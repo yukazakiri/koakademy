@@ -6,6 +6,9 @@ use App\Enums\UserRole;
 use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
 use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
 use App\Models\User;
+use App\Notifications\FilamentEmailAuthenticationCode;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Notification;
 use Inertia\Testing\AssertableInertia;
 
 it('requires a two factor challenge when configured credentials are active for login', function (): void {
@@ -142,3 +145,85 @@ it('verifies portal authenticator challenges with the Filament app authenticatio
     $response->assertRedirect('/dashboard');
     $this->assertAuthenticatedAs($user);
 });
+
+it('accepts the emailed code for the pending login and prevents reuse', function (): void {
+    Notification::fake();
+    $user = User::factory()->create([
+        'has_email_authentication' => true,
+        'security_two_factor_enabled' => true,
+    ]);
+
+    $this->post('/login', ['email' => $user->email, 'password' => 'password'])
+        ->assertRedirect(route('two-factor.login'));
+    $this->assertGuest();
+
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId())
+        ->postJson(route('two-factor.send-email'))->assertOk();
+    Notification::assertSentTo($user, FilamentEmailAuthenticationCode::class);
+    $code = Notification::sent($user, FilamentEmailAuthenticationCode::class)->first()->code;
+
+    $this->withCookie(config('session.cookie'), session()->getId());
+    $this->post('/two-factor-challenge', ['code' => $code])->assertRedirect('/dashboard');
+    $this->assertAuthenticatedAs($user);
+
+    Auth::logout();
+    $this->withSession(['auth.2fa.id' => $user->id]);
+    $this->post('/two-factor-challenge', ['code' => $code])->assertSessionHasErrors('code');
+    $this->assertGuest();
+});
+
+it('rejects an incorrect or expired email code', function (bool $expired): void {
+    Notification::fake();
+    $user = User::factory()->create([
+        'has_email_authentication' => true,
+        'security_two_factor_enabled' => true,
+    ]);
+
+    $this->post('/login', ['email' => $user->email, 'password' => 'password'])
+        ->assertRedirect(route('two-factor.login'));
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId())
+        ->postJson(route('two-factor.send-email'))->assertOk();
+    Notification::assertSentTo($user, FilamentEmailAuthenticationCode::class);
+    $code = Notification::sent($user, FilamentEmailAuthenticationCode::class)->first()->code;
+
+    if ($expired) {
+        $this->travel(5)->minutes();
+    } else {
+        $code = $code === '000000' ? '000001' : '000000';
+    }
+
+    $this->withCookie(config('session.cookie'), session()->getId())
+        ->post('/two-factor-challenge', ['code' => $code])->assertSessionHasErrors('code');
+    $this->assertGuest();
+})->with(['incorrect' => [false], 'expired' => [true]]);
+
+it('does not accept an email code for a different account or browser session', function (bool $differentUser): void {
+    Notification::fake();
+    $user = User::factory()->create([
+        'has_email_authentication' => true,
+        'security_two_factor_enabled' => true,
+    ]);
+    $otherUser = User::factory()->create([
+        'has_email_authentication' => true,
+        'security_two_factor_enabled' => true,
+    ]);
+
+    $this->post('/login', ['email' => $user->email, 'password' => 'password'])
+        ->assertRedirect(route('two-factor.login'));
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId())
+        ->postJson(route('two-factor.send-email'))->assertOk();
+    Notification::assertSentTo($user, FilamentEmailAuthenticationCode::class);
+    $code = Notification::sent($user, FilamentEmailAuthenticationCode::class)->first()->code;
+
+    if ($differentUser) {
+        $this->withSession(['auth.2fa.id' => $otherUser->id]);
+        session()->save();
+    } else {
+        session()->regenerate();
+        session()->save();
+    }
+
+    $this->withCookie(config('session.cookie'), session()->getId())
+        ->post('/two-factor-challenge', ['code' => $code])->assertSessionHasErrors('code');
+    $this->assertGuest();
+})->with(['different user' => [true], 'different session' => [false]]);

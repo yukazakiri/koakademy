@@ -108,7 +108,8 @@ final class TwoFactorChallengeController extends Controller
             }
         }
 
-        if ($this->emailAuthentication->isEnabled($user) && $this->emailAuthentication->verifyCode($code)) {
+        // The user is not authenticated until this challenge succeeds.
+        if ($this->emailAuthentication->isEnabled($user) && $this->emailAuthentication->verifyCode($code, $user)) {
             $this->attempts->recordSuccess($challenge);
 
             return $this->loginUser($request, $user);

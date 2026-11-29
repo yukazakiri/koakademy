@@ -6,7 +6,9 @@ namespace Tests\Feature;
 
 use App\Models\School;
 use App\Models\User;
+use App\Notifications\FilamentEmailAuthenticationCode;
 use App\Notifications\MagicLoginLinkNotification;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Notification;
@@ -129,4 +131,102 @@ it('rejects an invalid or tampered signature on magic link verification', functi
     $response->assertRedirect(route('login'));
     $response->assertSessionHasErrors('email');
     $this->assertGuest();
+});
+
+it('completes a magic link login with an email two factor challenge', function (): void {
+    Notification::fake();
+    $user = User::factory()->create([
+        'has_email_authentication' => true,
+        'security_two_factor_enabled' => true,
+    ]);
+
+    $this->post(route('magic-link.send'), ['email' => $user->email])->assertRedirect();
+    Notification::assertSentTo($user, MagicLoginLinkNotification::class);
+    $url = Notification::sent($user, MagicLoginLinkNotification::class)->first()->url;
+
+    $preview = $this->get($url)->assertOk();
+    $this->post($preview->inertiaProps('consumeUrl'))
+        ->assertRedirect(route('two-factor.login'))
+        ->assertSessionHas('auth.2fa.id', $user->id);
+    $this->assertGuest();
+
+    $this->withCredentials()->withCookie(config('session.cookie'), session()->getId())
+        ->postJson(route('two-factor.send-email'))->assertOk();
+    Notification::assertSentTo($user, FilamentEmailAuthenticationCode::class);
+    $code = Notification::sent($user, FilamentEmailAuthenticationCode::class)->first()->code;
+    $this->withCookie(config('session.cookie'), session()->getId())
+        ->post('/two-factor-challenge', ['code' => $code])->assertRedirect('/dashboard');
+    $this->assertAuthenticatedAs($user);
+});
+
+it('rejects a magic link already claimed by another request', function (): void {
+    $user = User::factory()->create();
+    $token = Str::random(40);
+    $key = "magic_link:{$user->id}:{$token}";
+    Cache::put($key, true, now()->addMinutes(15));
+    $url = URL::temporarySignedRoute('magic-link.consume', now()->addMinutes(5), [
+        'user' => $user->id,
+        'token' => $token,
+    ]);
+
+    Cache::put("{$key}:consumed", true, now()->addMinutes(16));
+
+    $previewUrl = URL::temporarySignedRoute('magic-link.verify', now()->addMinutes(5), [
+        'user' => $user->id,
+        'token' => $token,
+    ]);
+    $this->get($previewUrl)->assertRedirect(route('login'))->assertSessionHasErrors('email');
+    $this->post($url)->assertRedirect(route('login'))->assertSessionHasErrors('email');
+    $this->assertGuest();
+    expect(Cache::has($key))->toBeTrue();
+});
+
+it('rejects expired magic links without consuming the token', function (): void {
+    $user = User::factory()->create();
+    $token = Str::random(40);
+    $key = "magic_link:{$user->id}:{$token}";
+    Cache::put($key, true, now()->addMinutes(15));
+    $url = URL::temporarySignedRoute('magic-link.verify', now()->subMinute(), [
+        'user' => $user->id,
+        'token' => $token,
+    ]);
+
+    $this->get($url)->assertRedirect(route('login'))->assertSessionHasErrors('email');
+    $this->assertGuest();
+    expect(Cache::has($key))->toBeTrue();
+});
+
+it('accepts https magic links through a trusted proxy but not a spoofed proxy', function (): void {
+    $user = User::factory()->create();
+    $token = Str::random(40);
+    Cache::put("magic_link:{$user->id}:{$token}", true, now()->addMinutes(15));
+    URL::forceScheme('https');
+    $url = URL::temporarySignedRoute('magic-link.verify', now()->addMinutes(15), [
+        'user' => $user->id,
+        'token' => $token,
+    ]);
+    $httpUrl = preg_replace('/^https:/', 'http:', $url);
+    TrustProxies::at(['10.0.1.4']);
+
+    try {
+        $headers = ['X-Forwarded-Proto' => 'https', 'X-Forwarded-Port' => '443'];
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.1.5'])
+            ->withHeaders($headers)
+            ->get($httpUrl)
+            ->assertRedirect(route('login'))
+            ->assertSessionHasErrors('email');
+
+        $preview = $this->withServerVariables(['REMOTE_ADDR' => '10.0.1.4'])
+            ->withHeaders($headers)
+            ->get($httpUrl)
+            ->assertOk();
+        expect($preview->inertiaProps('consumeUrl'))->toStartWith('https://');
+
+        $consumeHttpUrl = preg_replace('/^https:/', 'http:', $preview->inertiaProps('consumeUrl'));
+        $this->post($consumeHttpUrl)->assertRedirect();
+        $this->assertAuthenticatedAs($user);
+    } finally {
+        TrustProxies::flushState();
+        URL::forceScheme(null);
+    }
 });

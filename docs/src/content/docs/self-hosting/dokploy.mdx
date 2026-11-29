@@ -318,8 +318,19 @@ shared network or use `*` if other containers or clients can reach the app and
 forge forwarded headers.
 
 Ensure each trusted proxy overwrites or safely validates forwarded headers, and
-restrict direct application access. If a CDN precedes Traefik, configure
-Traefik to trust forwarded headers only from that CDN's verified addresses.
+restrict direct application access. If a CDN precedes Traefik, either configure
+Traefik to trust forwarded headers only from that CDN's verified addresses or
+rely on KoAkademy's built-in handling for Cloudflare below.
+
+When Cloudflare terminates TLS and forwards plain HTTP to the origin, Traefik
+reports the request as `http` and replaces the client address with a shared
+Cloudflare edge address. KoAkademy restores the visitor's HTTPS scheme and real
+client IP from Cloudflare's `CF-Visitor` and `CF-Connecting-IP` headers, but
+only when the immediate peer is listed in `TRUSTED_PROXIES` and the forwarding
+hop is a published Cloudflare edge address. Keep the ranges in
+`config/cloudflare.php` current; if you use another CDN, configure Traefik to
+trust it instead.
+
 Deploy the environment change, rebuild Laravel's cached configuration, and
 restart every application replica. Test a fresh HTTPS magic link through the
 public hostname and check that the application sees the intended client IP

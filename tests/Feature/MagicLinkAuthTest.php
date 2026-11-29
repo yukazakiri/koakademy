@@ -230,3 +230,32 @@ it('accepts https magic links through a trusted proxy but not a spoofed proxy', 
         URL::forceScheme(null);
     }
 });
+
+it('accepts an https magic link forwarded by Cloudflare through the trusted proxy', function (): void {
+    $user = User::factory()->create();
+    $token = Str::random(40);
+    Cache::put("magic_link:{$user->id}:{$token}", true, now()->addMinutes(15));
+    URL::forceScheme('https');
+    $url = URL::temporarySignedRoute('magic-link.verify', now()->addMinutes(15), [
+        'user' => $user->id,
+        'token' => $token,
+    ]);
+    $httpUrl = preg_replace('/^https:/', 'http:', $url);
+    TrustProxies::at(['10.0.1.7']);
+
+    try {
+        $this->withServerVariables(['REMOTE_ADDR' => '10.0.1.7'])
+            ->withHeaders([
+                'X-Forwarded-Proto' => 'http',
+                'X-Forwarded-Port' => '80',
+                'X-Forwarded-For' => '172.64.213.12',
+                'CF-Visitor' => '{"scheme":"https"}',
+                'CF-Connecting-IP' => '203.0.113.42',
+            ])
+            ->get($httpUrl)
+            ->assertOk();
+    } finally {
+        TrustProxies::flushState();
+        URL::forceScheme(null);
+    }
+});

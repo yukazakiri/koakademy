@@ -36,6 +36,7 @@ use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetApiTenantContext;
 use App\Http\Middleware\SetTenantContext;
+use App\Http\Middleware\TrustCloudflareProxy;
 use App\Support\HostingSecurity;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -62,6 +63,9 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->trustProxies(at: HostingSecurity::trustedProxies());
         $middleware->trustHosts(at: HostingSecurity::trustedHostPatterns());
+
+        // Runs after TrustProxies so the immediate peer is already verified.
+        $middleware->append(TrustCloudflareProxy::class);
 
         $middleware->web(append: [
             App\Http\Middleware\EnsureModuleEnabled::class,

@@ -248,7 +248,8 @@ APP_DEBUG="false"
 APP_URL="https://school.example.com"
 PORTAL_HOST="school.example.com"
 ADMIN_HOST="school.example.com"
-TRUSTED_PROXIES="*"
+# Replace with the verified proxy/ingress address(es) seen by the application.
+TRUSTED_PROXIES="192.0.2.10"
 APP_KEY="base64:..." # Generate with: php artisan key:generate --show
 
 # Database
@@ -305,6 +306,31 @@ FILESYSTEM_DISK="public"
 :::tip[Handling Quotes in Dokploy]
 Dokploy's environment editor sometimes persists strings with surrounding quotation marks (e.g. `"false"`). KoAkademy's container entrypoint automatically strips surrounding quotes at boot to ensure flags like `APP_DEBUG=false` or `AUTO_MIGRATE=true` parse as strict booleans.
 :::
+
+`192.0.2.10` is a documentation placeholder, not a usable default. Set
+`TRUSTED_PROXIES` to the actual immediate proxy or Swarm ingress peer addresses
+seen by the application. Inspect the application access logs and
+`docker network inspect` after confirming the path through Traefik. Swarm VIP
+routing can make the peer a network ingress endpoint rather than the Traefik
+container itself, and addresses can change after redeployment. Trust only the
+verified addresses or a narrowly isolated proxy subnet; do not trust an entire
+shared network or use `*` if other containers or clients can reach the app and
+forge forwarded headers.
+
+Ensure each trusted proxy overwrites or safely validates forwarded headers, and
+restrict direct application access. If a CDN precedes Traefik, configure
+Traefik to trust forwarded headers only from that CDN's verified addresses.
+Deploy the environment change, rebuild Laravel's cached configuration, and
+restart every application replica. Test a fresh HTTPS magic link through the
+public hostname and check that the application sees the intended client IP
+and HTTPS scheme. This proxy configuration change is required even after the
+email-code application fix is deployed; `APP_URL=https://...` alone does not
+make Laravel trust forwarded HTTPS headers.
+
+Magic links also require a single cache store shared by all application replicas
+and supporting atomic `add`, such as Redis or a shared database cache. A
+per-process array cache is for tests only; a failover cache is not suitable for
+single-use tokens because separate stores do not share consumption markers.
 
 ### Step 4: Domain & SSL Routing
 

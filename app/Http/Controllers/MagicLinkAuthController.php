@@ -7,10 +7,10 @@ namespace App\Http\Controllers;
 use App\Http\Requests\Auth\SendMagicLinkRequest;
 use App\Models\User;
 use App\Notifications\MagicLoginLinkNotification;
+use App\Services\Auth\MagicLinkTokenService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -18,6 +18,8 @@ use Inertia\Response;
 
 final class MagicLinkAuthController extends Controller
 {
+    public function __construct(private readonly MagicLinkTokenService $tokens) {}
+
     /**
      * Display the magic link sign-in request page.
      */
@@ -41,10 +43,10 @@ final class MagicLinkAuthController extends Controller
 
         if ($user instanceof User) {
             $token = Str::random(40);
-            $expiresMinutes = 15;
+            $expiresMinutes = MagicLinkTokenService::EXPIRY_MINUTES;
 
-            // Cache token with single-use atomic retrieval
-            Cache::put("magic_link:{$user->id}:{$token}", true, now()->addMinutes($expiresMinutes));
+            // Keep the token available until it expires or is consumed.
+            $this->tokens->issue($user, $token);
 
             $signedUrl = URL::temporarySignedRoute(
                 'magic-link.verify',
@@ -84,9 +86,7 @@ final class MagicLinkAuthController extends Controller
         }
 
         $token = (string) $request->query('token');
-        $cacheKey = "magic_link:{$user->id}:{$token}";
-
-        if (! Cache::has($cacheKey)) {
+        if (! $this->tokens->isAvailable($user, $token)) {
             return redirect()->route('login')->withErrors([
                 'email' => 'This sign-in link has already been used or has expired. Please request a new one.',
             ]);
@@ -125,12 +125,7 @@ final class MagicLinkAuthController extends Controller
         }
 
         $token = (string) $request->query('token');
-        $cacheKey = "magic_link:{$user->id}:{$token}";
-
-        // Atomic retrieval & deletion protects against replay attacks
-        $isTokenValid = Cache::pull($cacheKey);
-
-        if (! $isTokenValid) {
+        if (! $this->tokens->consume($user, $token)) {
             return redirect()->route('login')->withErrors([
                 'email' => 'This sign-in link has already been used or has expired. Please request a new one.',
             ]);

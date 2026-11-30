@@ -6,14 +6,14 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\GeneralSetting;
+use App\Modules\ModuleAccessService;
 use App\Settings\SiteSettings;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 
 final class PublicMobileConfigController extends Controller
 {
-    public function __invoke(SiteSettings $siteSettings): JsonResponse
+    public function __invoke(SiteSettings $siteSettings, ModuleAccessService $modules): JsonResponse
     {
         $general = GeneralSetting::query()->first();
 
@@ -57,19 +57,14 @@ final class PublicMobileConfigController extends Controller
             'student.finance',
             'faculty.attendance',
             'faculty.grading',
-            'module.announcements',
         ];
+
+        if ($modules->isAvailable('Announcement')) {
+            $capabilities[] = 'module.announcements';
+        }
 
         if ((bool) config('mobile.email_otp_enabled', true)) {
             $capabilities[] = 'auth.email_otp';
-        }
-
-        if (
-            Route::has('passkeys.login.options')
-            && is_string(config('passkeys.relying_party_id'))
-            && mb_trim((string) config('passkeys.relying_party_id')) !== ''
-        ) {
-            $capabilities[] = 'auth.passkeys';
         }
 
         if ((bool) ($general?->library_module_enabled ?? false)) {

@@ -27,7 +27,7 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
     ]);
 
     config([
-        'app.version' => '1.25.0',
+        'app.version' => '1.29.0',
         'mobile.min_version' => '1.0.0',
         'mobile.email_otp_enabled' => true,
         'passkeys.relying_party_id' => 'portal.stjude.edu.ph',
@@ -38,7 +38,7 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
     $response->assertOk()
         ->assertJson([
             'api_version' => 1,
-            'server_version' => '1.25.0',
+            'server_version' => '1.29.0',
             'min_mobile_version' => '1.0.0',
             'institution' => [
                 'name' => 'St. Jude College',
@@ -58,7 +58,6 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
         ->and($payload['capabilities'])->toContain(
             'auth.sanctum',
             'auth.email_otp',
-            'auth.passkeys',
             'student.schedule',
             'student.grades',
             'student.finance',
@@ -69,10 +68,11 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
             'module.clearance',
             'module.enrollment',
             'module.qr',
-        );
+        )
+        ->not->toContain('auth.passkeys');
 });
 
-it('reflects disabled optional modules in the mobile capabilities list', function (): void {
+it('omits disabled and incompatible modules from the mobile capabilities list', function (): void {
     $general = GeneralSetting::firstOrCreateGlobal([
         'site_name' => 'KoAkademy',
     ]);
@@ -85,7 +85,7 @@ it('reflects disabled optional modules in the mobile capabilities list', functio
 
     config([
         'mobile.email_otp_enabled' => false,
-        'passkeys.relying_party_id' => '',
+        'app.version' => '1.25.0',
     ]);
 
     $response = $this->getJson('/api/v1/public/mobile-config');
@@ -98,7 +98,7 @@ it('reflects disabled optional modules in the mobile capabilities list', functio
         ->toContain('auth.sanctum', 'student.schedule', 'student.grades')
         ->not->toContain(
             'auth.email_otp',
-            'auth.passkeys',
+            'module.announcements',
             'module.library',
             'module.clearance',
             'module.enrollment',

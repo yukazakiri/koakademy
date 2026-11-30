@@ -78,6 +78,10 @@
             font-size: 0.98rem;
             margin-bottom: 16px;
         }
+        .cta:active {
+            box-shadow: inset 0 0 0 100vmax rgba(0, 0, 0, 0.18);
+            transition: none;
+        }
         .server-box {
             padding: 10px 14px;
             background: #f5f5f4;

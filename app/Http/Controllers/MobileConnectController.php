@@ -44,6 +44,10 @@ final class MobileConnectController extends Controller
         $branding = $brandingService->resolve();
         $general = GeneralSetting::query()->first();
 
+        $schoolName = is_string($siteSettings->portal_name) && mb_trim($siteSettings->portal_name) !== ''
+            ? mb_trim($siteSettings->portal_name)
+            : $branding['name'];
+
         $rawColor = is_string($siteSettings->theme_color) && mb_trim($siteSettings->theme_color) !== ''
             ? mb_trim($siteSettings->theme_color)
             : (is_string($general?->theme_color) && mb_trim($general->theme_color) !== ''
@@ -60,7 +64,7 @@ final class MobileConnectController extends Controller
         }
 
         return view('mobile-connect', [
-            'schoolName' => $branding['name'],
+            'schoolName' => $schoolName,
             'logoUrl' => $logoUrl,
             'primaryColor' => $primaryColor,
             'serverUrl' => $serverUrl,

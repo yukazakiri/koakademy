@@ -16,7 +16,7 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
     $siteSettings->currency = 'PHP';
     $siteSettings->save();
 
-    $general = GeneralSetting::query()->firstOrCreateGlobal([
+    $general = GeneralSetting::firstOrCreateGlobal([
         'site_name' => 'St. Jude College',
     ]);
     $general->update([
@@ -73,7 +73,7 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
 });
 
 it('reflects disabled optional modules in the mobile capabilities list', function (): void {
-    $general = GeneralSetting::query()->firstOrCreateGlobal([
+    $general = GeneralSetting::firstOrCreateGlobal([
         'site_name' => 'KoAkademy',
     ]);
     $general->update([

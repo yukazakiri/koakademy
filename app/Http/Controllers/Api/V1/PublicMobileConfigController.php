@@ -57,6 +57,7 @@ final class PublicMobileConfigController extends Controller
             'student.finance',
             'faculty.attendance',
             'faculty.grading',
+            'admin.portal',
             'module.announcements',
         ];
 

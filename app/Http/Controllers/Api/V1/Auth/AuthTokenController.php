@@ -70,10 +70,14 @@ final class AuthTokenController extends Controller
 
         abort_if($user->suspended_at !== null, 403, 'Account access is unavailable.');
 
-        if (! $user->isStudentRole() && ! $user->isFaculty()) {
+        $canUseMobile = $user->isStudentRole()
+            || $user->isFaculty()
+            || ($user->role?->canAccessAdminPortal() ?? false);
+
+        if (! $canUseMobile) {
             return response()->json([
                 'error' => true,
-                'message' => 'This mobile application is available to Student and Faculty accounts only.',
+                'message' => 'This mobile application is available to Student, Faculty, and Admin accounts only.',
                 'code' => 'MOBILE_ROLE_UNSUPPORTED',
             ], 403);
         }

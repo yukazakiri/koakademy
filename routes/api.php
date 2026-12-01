@@ -55,6 +55,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/students/{student}/holds', [AdminPortalController::class, 'placeStudentHold'])->whereNumber('student')->name('students.holds.store');
         Route::get('/classes', [AdminPortalController::class, 'searchClasses'])->name('classes.index');
         Route::post('/incidents', [AdminPortalController::class, 'createIncidentReport'])->name('incidents.store');
+        Route::post('/ai/ask', [AdminPortalController::class, 'askAssistant'])->name('ai.ask');
+        Route::get('/grade-releases', [AdminPortalController::class, 'gradeReleaseSummary'])->name('grade-releases.index');
+        Route::post('/grade-releases/{classId}/publish', [AdminPortalController::class, 'publishClassGrades'])->whereNumber('classId')->name('grade-releases.publish');
         Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
         Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
     });

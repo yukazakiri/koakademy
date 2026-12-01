@@ -98,11 +98,30 @@ final class AuthTokenController extends Controller
                 $methods[] = 'email';
             }
 
+            $methods = array_values(array_unique($methods));
+            $emailCodeSent = false;
+
+            // If email OTP is the only configured MFA method, dispatch the 6-digit code
+            // immediately so the user doesn't have to tap a second button on mobile.
+            if ($methods === ['email']) {
+                $cooldownKey = self::CHALLENGE_PREFIX.'email-cooldown:'.$user->getKey();
+                if (! Cache::has($cooldownKey)) {
+                    $code = mb_str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+                    Cache::put(self::CHALLENGE_PREFIX.$challengeId.':code', Hash::make($code), now()->addMinutes(4));
+                    Cache::put($cooldownKey, true, now()->addSeconds(30));
+                    $user->notify(new FilamentEmailAuthenticationCode($code, 4));
+                    $emailCodeSent = true;
+                }
+            }
+
             return response()->json([
-                'message' => 'Additional authentication is required.',
+                'message' => $emailCodeSent
+                    ? 'A 6-digit verification code was sent to your email address.'
+                    : 'Additional authentication is required.',
                 'data' => [
                     'challenge_id' => $challengeId,
-                    'methods' => array_values(array_unique($methods)),
+                    'methods' => $methods,
+                    'email_code_sent' => $emailCodeSent,
                     'expires_at' => now()->addMinutes(5)->toIso8601String(),
                 ],
             ], 202);

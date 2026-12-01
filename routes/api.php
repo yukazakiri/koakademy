@@ -49,6 +49,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/tickets/{ticket}/reply', [AdminPortalController::class, 'replyTicket'])->whereNumber('ticket')->name('tickets.reply');
         Route::patch('/tickets/{ticket}/status', [AdminPortalController::class, 'updateTicketStatus'])->whereNumber('ticket')->name('tickets.status');
         Route::patch('/feature-toggles', [AdminPortalController::class, 'updateFeatureToggle'])->name('feature-toggles.update');
+        Route::patch('/term', [AdminPortalController::class, 'updateAcademicTerm'])->name('term.update');
+        Route::post('/rooms/{room}/toggle-active', [AdminPortalController::class, 'toggleRoomActive'])->whereNumber('room')->name('rooms.toggle-active');
         Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
         Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
     });

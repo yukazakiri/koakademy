@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use App\Enums\UserRole;
+use App\Models\Event;
+use App\Models\GeneralSetting;
 use App\Models\PendingEnrollment;
+use App\Models\Room;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentClearance;
@@ -190,4 +193,67 @@ it('retries failed jobs cleanly', function (): void {
         ->postJson('/api/v1/admin/jobs/retry-failed')
         ->assertOk()
         ->assertJsonPath('data.failed_jobs', 0);
+});
+
+it('returns role-scoped desk, finance summary, rooms, upcoming events, and term context', function (): void {
+    GeneralSetting::query()->create([
+        'site_name' => 'KoAkademy Test',
+        'semester' => 1,
+        'online_enrollment_enabled' => true,
+        'school_portal_maintenance' => false,
+    ]);
+
+    $room = Room::query()->create([
+        'name' => 'Lab 301',
+        'building' => 'Science Wing',
+        'type' => 'Computer Lab',
+        'capacity' => 40,
+        'is_active' => true,
+        'school_id' => $this->school->id,
+    ]);
+
+    Event::query()->create([
+        'title' => 'Foundation Day Assembly',
+        'category' => 'Campus',
+        'location' => 'Main Auditorium',
+        'start_datetime' => now()->addDays(2),
+        'end_datetime' => now()->addDays(2)->addHours(2),
+        'max_attendees' => 300,
+        'status' => 'published',
+        'created_by' => $this->admin->id,
+    ]);
+
+    $registrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $this->school->id,
+    ]);
+
+    $this->actingAs($registrar, 'sanctum')
+        ->getJson('/api/v1/admin/portal')
+        ->assertOk()
+        ->assertJsonPath('data.desk.key', 'registrar')
+        ->assertJsonPath('data.term_context.semester', 1)
+        ->assertJsonPath('data.rooms.0.name', 'Lab 301')
+        ->assertJsonPath('data.upcoming_events.0.title', 'Foundation Day Assembly');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/rooms/{$room->id}/toggle-active")
+        ->assertOk()
+        ->assertJsonPath('data.is_active', false);
+
+    expect($room->fresh()->is_active)->toBeFalse();
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->patchJson('/api/v1/admin/term', ['semester' => 2])
+        ->assertOk()
+        ->assertJsonPath('data.semester', 2)
+        ->assertJsonPath('data.semester_label', '2nd Semester');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->patchJson('/api/v1/admin/feature-toggles', [
+            'key' => 'school_portal_maintenance',
+            'enabled' => true,
+        ])
+        ->assertOk()
+        ->assertJsonPath('data.enabled', true);
 });

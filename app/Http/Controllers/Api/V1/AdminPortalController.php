@@ -6,11 +6,13 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
+use App\Models\Event;
 use App\Models\Faculty;
 use App\Models\GeneralSetting;
 use App\Models\HelpTicket;
 use App\Models\HelpTicketReply;
 use App\Models\PendingEnrollment;
+use App\Models\Room;
 use App\Models\Student;
 use App\Models\StudentClearance;
 use App\Models\StudentHold;
@@ -49,6 +51,8 @@ final class AdminPortalController extends Controller
         $activeClasses = $this->safeCount(static fn (): int => Classes::query()->count());
 
         $collectionRate = 0;
+        $totalAssessed = 0.0;
+        $totalBalance = 0.0;
         try {
             $totalAssessed = (float) StudentTuition::query()->sum('overall_tuition');
             $totalBalance = (float) StudentTuition::query()->sum('total_balance');
@@ -58,6 +62,7 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
             $collectionRate = 0;
         }
+        $totalCollected = max(0.0, $totalAssessed - $totalBalance);
 
         // Online presence via OnlineUserPresenceService + recent last_active_at fallback
         $onlineIds = [];
@@ -308,6 +313,18 @@ final class AdminPortalController extends Controller
                 'description' => 'Expose library catalog and borrowing checks.',
                 'enabled' => (bool) ($general?->library_module_enabled ?? false),
             ],
+            [
+                'key' => 'inventory_module_enabled',
+                'label' => 'Inventory Module',
+                'description' => 'Enable campus stock tracking and equipment borrowing.',
+                'enabled' => (bool) ($general?->inventory_module_enabled ?? false),
+            ],
+            [
+                'key' => 'school_portal_maintenance',
+                'label' => 'Portal Maintenance Mode',
+                'description' => 'Temporarily pause student & faculty portal access.',
+                'enabled' => (bool) ($general?->school_portal_maintenance ?? false),
+            ],
         ];
 
         $roster = [];
@@ -384,9 +401,93 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
         }
 
+        $rooms = [];
+        try {
+            if (Schema::hasTable('rooms')) {
+                $roomRows = Room::query()
+                    ->withCount('classes')
+                    ->orderBy('name')
+                    ->limit(25)
+                    ->get();
+                foreach ($roomRows as $room) {
+                    $rooms[] = [
+                        'id' => (string) $room->id,
+                        'name' => (string) ($room->name ?? 'Room'),
+                        'building' => (string) ($room->building ?? 'Main Campus'),
+                        'type' => (string) ($room->type ?? 'Classroom'),
+                        'capacity' => (int) ($room->capacity ?? 0),
+                        'is_active' => (bool) ($room->is_active ?? true),
+                        'classes_count' => (int) ($room->classes_count ?? 0),
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        $upcomingEvents = [];
+        try {
+            if (Schema::hasTable('events')) {
+                $eventRows = Event::query()
+                    ->withCount('attendingRsvps')
+                    ->where(static function ($q): void {
+                        $q->whereNull('start_datetime')
+                            ->orWhere('start_datetime', '>=', now()->startOfDay());
+                    })
+                    ->orderBy('start_datetime')
+                    ->limit(10)
+                    ->get();
+                foreach ($eventRows as $ev) {
+                    $start = $ev->start_datetime;
+                    $upcomingEvents[] = [
+                        'id' => (string) $ev->id,
+                        'title' => (string) ($ev->title ?? 'Campus Event'),
+                        'category' => (string) ($ev->category ?? $ev->type ?? 'Campus'),
+                        'location' => (string) ($ev->location ?? 'TBA'),
+                        'starts_at' => $start ? $start->format('M j · g:i A') : 'Schedule TBA',
+                        'day_badge' => $start ? $start->format('d') : '--',
+                        'month_badge' => $start ? strtoupper($start->format('M')) : 'TBA',
+                        'rsvp_count' => (int) ($ev->attending_rsvps_count ?? 0),
+                        'max_attendees' => (int) ($ev->max_attendees ?? 0),
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        $openTuitionRequestsCount = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
+        $activeHoldsCount = $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count());
+        $activeRoomsCount = collect($rooms)->where('is_active', true)->count();
+
+        $semesterInt = (int) ($general?->semester ?? 1);
+        $semesterLabel = match ($semesterInt) {
+            1 => '1st Semester',
+            2 => '2nd Semester',
+            3 => 'Summer Term',
+            default => "Semester {$semesterInt}",
+        };
+        $schoolYear = (string) ($general?->school_year ?? trim(implode('–', array_filter([
+            $general?->school_starting_date ? date('Y', strtotime((string) $general->school_starting_date)) : null,
+            $general?->school_ending_date ? date('Y', strtotime((string) $general->school_ending_date)) : null,
+        ]))) ?: now()->format('Y').'–'.now()->addYear()->format('Y'));
+
         $totalUsers = $this->safeCount(static fn (): int => User::query()->count());
         $suspendedUsers = $this->safeCount(static fn (): int => User::query()->whereNotNull('suspended_at')->count());
         $openTicketsCount = collect($tickets)->filter(static fn (array $t): bool => ! in_array(strtolower($t['status']), ['resolved', 'closed'], true))->count();
+
+        $desk = $this->buildRoleDeskSummary(
+            roleValue: (string) ($user->role?->value ?? 'admin'),
+            activeStudents: $activeStudents,
+            activeFaculty: $activeFaculty,
+            activeClasses: $activeClasses,
+            pendingApprovals: count($approvals),
+            openTickets: $openTicketsCount,
+            collectionRate: $collectionRate,
+            openTuitionRequests: $openTuitionRequestsCount,
+            activeHolds: $activeHoldsCount,
+            activeRooms: $activeRoomsCount,
+            failedJobs: $failedJobs,
+            onlineTotal: count($onlineIds),
+        );
 
         return response()->json([
             'data' => [
@@ -398,6 +499,21 @@ final class AdminPortalController extends Controller
                     'role' => $user->role?->value ?? 'admin',
                     'role_label' => $user->role?->getLabel() ?? 'Administrator',
                     'office' => $user->department?->name ?? 'Office of Administration',
+                ],
+                'desk' => $desk,
+                'term_context' => [
+                    'semester' => $semesterInt,
+                    'semester_label' => $semesterLabel,
+                    'school_year' => $schoolYear,
+                    'maintenance_mode' => (bool) ($general?->school_portal_maintenance ?? false),
+                ],
+                'finance_summary' => [
+                    'total_assessed' => round($totalAssessed, 2),
+                    'total_collected' => round($totalCollected, 2),
+                    'total_outstanding' => round($totalBalance, 2),
+                    'collection_rate_percent' => $collectionRate,
+                    'open_tuition_requests' => $openTuitionRequestsCount,
+                    'active_holds' => $activeHoldsCount,
                 ],
                 'stats' => [
                     'active_students' => $activeStudents,
@@ -432,6 +548,8 @@ final class AdminPortalController extends Controller
                 'feature_toggles' => $featureToggles,
                 'broadcasts' => $broadcasts,
                 'audit_logs' => $auditLogs,
+                'rooms' => $rooms,
+                'upcoming_events' => $upcomingEvents,
                 'roster' => $roster,
             ],
         ]);
@@ -940,7 +1058,7 @@ final class AdminPortalController extends Controller
         }
 
         $validated = $request->validate([
-            'key' => ['required', 'string', 'in:online_enrollment_enabled,enable_clearance_check,enable_qr_codes,library_module_enabled'],
+            'key' => ['required', 'string', 'in:online_enrollment_enabled,enable_clearance_check,enable_qr_codes,library_module_enabled,inventory_module_enabled,school_portal_maintenance'],
             'enabled' => ['required', 'boolean'],
         ]);
 
@@ -960,6 +1078,156 @@ final class AdminPortalController extends Controller
                 'enabled' => (bool) $validated['enabled'],
             ],
         ]);
+    }
+
+    public function toggleRoomActive(Request $request, Room $room): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $room->is_active = ! (bool) $room->is_active;
+        $room->save();
+
+        return response()->json([
+            'message' => $room->is_active ? "{$room->name} marked available." : "{$room->name} marked unavailable.",
+            'data' => [
+                'id' => (string) $room->id,
+                'is_active' => (bool) $room->is_active,
+            ],
+        ]);
+    }
+
+    public function updateAcademicTerm(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'semester' => ['required', 'integer', 'in:1,2,3'],
+        ]);
+
+        $general = GeneralSetting::query()->first();
+        if (! $general instanceof GeneralSetting) {
+            return response()->json(['error' => true, 'message' => 'General settings record not found.'], 404);
+        }
+
+        $semester = (int) $validated['semester'];
+        $general->semester = $semester;
+        $general->save();
+
+        $semesterLabel = match ($semester) {
+            1 => '1st Semester',
+            2 => '2nd Semester',
+            default => 'Summer Term',
+        };
+
+        return response()->json([
+            'message' => "Switched active term to {$semesterLabel}.",
+            'data' => [
+                'semester' => $semester,
+                'semester_label' => $semesterLabel,
+            ],
+        ]);
+    }
+
+    /**
+     * @return array{key: string, title: string, subtitle: string, highlights: list<array{label: string, value: string}>}
+     */
+    private function buildRoleDeskSummary(
+        string $roleValue,
+        int $activeStudents,
+        int $activeFaculty,
+        int $activeClasses,
+        int $pendingApprovals,
+        int $openTickets,
+        int $collectionRate,
+        int $openTuitionRequests,
+        int $activeHolds,
+        int $activeRooms,
+        int $failedJobs,
+        int $onlineTotal,
+    ): array {
+        $role = strtolower($roleValue);
+
+        if (str_contains($role, 'registrar')) {
+            return [
+                'key' => 'registrar',
+                'title' => 'Registrar Desk',
+                'subtitle' => 'Enrollments, clearances & student records',
+                'highlights' => [
+                    ['label' => 'Pending Queue', 'value' => (string) $pendingApprovals],
+                    ['label' => 'Active Holds', 'value' => (string) $activeHolds],
+                    ['label' => 'Students', 'value' => (string) $activeStudents],
+                ],
+            ];
+        }
+
+        if (str_contains($role, 'cashier') || str_contains($role, 'account') || str_contains($role, 'bursar')) {
+            return [
+                'key' => 'accounting',
+                'title' => 'Accounting Desk',
+                'subtitle' => 'Tuition collection, requests & holds',
+                'highlights' => [
+                    ['label' => 'Collection', 'value' => "{$collectionRate}%"],
+                    ['label' => 'Tuition Reqs', 'value' => (string) $openTuitionRequests],
+                    ['label' => 'Active Holds', 'value' => (string) $activeHolds],
+                ],
+            ];
+        }
+
+        if (str_contains($role, 'dean') || str_contains($role, 'chair') || str_contains($role, 'department')) {
+            return [
+                'key' => 'academic',
+                'title' => 'Academic Desk',
+                'subtitle' => 'Classes, faculty load & room readiness',
+                'highlights' => [
+                    ['label' => 'Classes', 'value' => (string) $activeClasses],
+                    ['label' => 'Faculty', 'value' => (string) $activeFaculty],
+                    ['label' => 'Active Rooms', 'value' => (string) $activeRooms],
+                ],
+            ];
+        }
+
+        if (str_contains($role, 'it_') || str_contains($role, 'developer')) {
+            return [
+                'key' => 'it_admin',
+                'title' => 'IT Command Desk',
+                'subtitle' => 'Live traffic, queue health & support',
+                'highlights' => [
+                    ['label' => 'Online Now', 'value' => (string) $onlineTotal],
+                    ['label' => 'Failed Jobs', 'value' => (string) $failedJobs],
+                    ['label' => 'Open Tickets', 'value' => (string) $openTickets],
+                ],
+            ];
+        }
+
+        if (str_contains($role, 'student_affairs') || str_contains($role, 'guidance')) {
+            return [
+                'key' => 'student_affairs',
+                'title' => 'Student Affairs Desk',
+                'subtitle' => 'Support tickets, holds & campus life',
+                'highlights' => [
+                    ['label' => 'Open Tickets', 'value' => (string) $openTickets],
+                    ['label' => 'Active Holds', 'value' => (string) $activeHolds],
+                    ['label' => 'Students', 'value' => (string) $activeStudents],
+                ],
+            ];
+        }
+
+        return [
+            'key' => 'executive',
+            'title' => 'Executive Desk',
+            'subtitle' => 'Institution-wide pulse across academics & finance',
+            'highlights' => [
+                ['label' => 'Collection', 'value' => "{$collectionRate}%"],
+                ['label' => 'Pending Queue', 'value' => (string) $pendingApprovals],
+                ['label' => 'Active Rooms', 'value' => (string) $activeRooms],
+            ],
+        ];
     }
 
     /**

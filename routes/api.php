@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\V1\ClassPostController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
 use App\Http\Controllers\Api\V1\ProfileController;
+use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\StudentVerificationController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -22,6 +23,7 @@ Route::get('/user', function (Request $request) {
 
 Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::prefix('public')->name('public.')->group(function (): void {
+        Route::get('/mobile-config', PublicMobileConfigController::class)->middleware('throttle:60,1')->name('mobile-config');
         Route::get('/settings', [GeneralSettingController::class, 'publicWebsiteSettings'])->name('settings');
     });
 

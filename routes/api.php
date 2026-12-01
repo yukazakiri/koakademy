@@ -39,11 +39,18 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/portal', AdminPortalController::class)->name('portal');
+        Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
+        Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->name('broadcasts.store');
+        Route::get('/users', [AdminPortalController::class, 'searchUsers'])->name('users.index');
         Route::post('/users/{targetUser}/toggle-suspend', [AdminPortalController::class, 'toggleSuspendUser'])->whereNumber('targetUser')->name('users.toggle-suspend');
         Route::post('/users/{targetUser}/revoke-sessions', [AdminPortalController::class, 'revokeUserSessions'])->whereNumber('targetUser')->name('users.revoke-sessions');
+        Route::post('/users/{targetUser}/send-password-reset', [AdminPortalController::class, 'sendPasswordReset'])->whereNumber('targetUser')->name('users.password-reset');
+        Route::post('/users/{targetUser}/verify-email', [AdminPortalController::class, 'verifyUserEmail'])->whereNumber('targetUser')->name('users.verify-email');
         Route::post('/tickets/{ticket}/reply', [AdminPortalController::class, 'replyTicket'])->whereNumber('ticket')->name('tickets.reply');
         Route::patch('/tickets/{ticket}/status', [AdminPortalController::class, 'updateTicketStatus'])->whereNumber('ticket')->name('tickets.status');
         Route::patch('/feature-toggles', [AdminPortalController::class, 'updateFeatureToggle'])->name('feature-toggles.update');
+        Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
+        Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
     });
     Route::prefix('auth')->name('auth.')->group(function (): void {
         Route::post('/login', [AuthTokenController::class, 'login'])->middleware('throttle:api-login')->name('login');

@@ -20,6 +20,7 @@ use App\Models\StudentTuition;
 use App\Models\StudentTuitionUpdateRequest;
 use App\Models\User;
 use App\Services\OnlineUserPresenceService;
+use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -41,7 +42,7 @@ final class AdminPortalController extends Controller
         }
 
         $general = GeneralSetting::query()->first();
-        $term = trim(implode(' · ', array_filter([
+        $term = mb_trim(implode(' · ', array_filter([
             $general?->semester,
             $general?->school_year,
         ]))) ?: 'Current Academic Term';
@@ -151,10 +152,10 @@ final class AdminPortalController extends Controller
                 ->limit(10)
                 ->get();
             foreach ($pendingEnrollments as $idx => $entry) {
-                $fullName = trim(implode(' ', array_filter([
+                $fullName = mb_trim(implode(' ', array_filter([
                     (string) ($entry->first_name ?? ''),
                     (string) ($entry->last_name ?? ''),
-                ]))) ?: trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant'));
+                ]))) ?: mb_trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant'));
 
                 $approvals[] = [
                     'id' => 'ENR-'.($entry->getKey() ?? ($idx + 1)),
@@ -235,10 +236,10 @@ final class AdminPortalController extends Controller
                     'id' => 'TUR-'.$req->id,
                     'student_name' => (string) ($req->student?->full_name ?? 'Student #'.$req->student_id),
                     'student_id' => (string) ($req->student?->student_id ?? $req->student_id),
-                    'program' => trim("{$req->school_year} · Sem {$req->semester}"),
+                    'program' => mb_trim("{$req->school_year} · Sem {$req->semester}"),
                     'category' => 'finance',
                     'title' => "Tuition Request · {$concernLabel}",
-                    'detail' => trim($receiptPart.(string) ($req->details ?: 'Awaiting finance verification')),
+                    'detail' => mb_trim($receiptPart.(string) ($req->details ?: 'Awaiting finance verification')),
                     'submitted_at' => $req->created_at?->diffForHumans() ?? 'Recently',
                     'urgent' => $req->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment,
                     'status' => 'pending',
@@ -337,7 +338,7 @@ final class AdminPortalController extends Controller
                     'email' => (string) ($student->email ?? ''),
                     'program' => (string) ($student->course?->code ?? $student->student_type ?? 'Student'),
                     'status' => (string) ($student->status ?? 'verified'),
-                    'note' => trim(implode(' · ', array_filter([
+                    'note' => mb_trim(implode(' · ', array_filter([
                         $student->student_type ? (string) $student->student_type : null,
                         $student->status ? (string) $student->status : 'Active',
                     ]))),
@@ -363,12 +364,12 @@ final class AdminPortalController extends Controller
                         $roles === ['faculty'] => 'Faculty Only',
                         default => 'All Students & Faculty',
                     };
-                    $priority = strtolower((string) ($announcement->priority ?? ''));
-                    $type = strtolower((string) ($announcement->type ?? ''));
+                    $priority = mb_strtolower((string) ($announcement->priority ?? ''));
+                    $type = mb_strtolower((string) ($announcement->type ?? ''));
                     $broadcasts[] = [
                         'id' => 'ANN-'.$announcement->id,
                         'title' => (string) ($announcement->title ?? 'Campus Notice'),
-                        'message' => trim(strip_tags((string) ($announcement->content ?? ''))),
+                        'message' => mb_trim(strip_tags((string) ($announcement->content ?? ''))),
                         'audience' => $audienceLabel,
                         'urgent' => in_array($priority, ['high', 'urgent', 'critical'], true)
                             || in_array($type, ['urgent', 'danger', 'warning'], true),
@@ -445,7 +446,7 @@ final class AdminPortalController extends Controller
                         'location' => (string) ($ev->location ?? 'TBA'),
                         'starts_at' => $start ? $start->format('M j · g:i A') : 'Schedule TBA',
                         'day_badge' => $start ? $start->format('d') : '--',
-                        'month_badge' => $start ? strtoupper($start->format('M')) : 'TBA',
+                        'month_badge' => $start ? mb_strtoupper($start->format('M')) : 'TBA',
                         'rsvp_count' => (int) ($ev->attending_rsvps_count ?? 0),
                         'max_attendees' => (int) ($ev->max_attendees ?? 0),
                     ];
@@ -465,14 +466,14 @@ final class AdminPortalController extends Controller
             3 => 'Summer Term',
             default => "Semester {$semesterInt}",
         };
-        $schoolYear = (string) ($general?->school_year ?? trim(implode('–', array_filter([
+        $schoolYear = (string) ($general?->school_year ?? mb_trim(implode('–', array_filter([
             $general?->school_starting_date ? date('Y', strtotime((string) $general->school_starting_date)) : null,
             $general?->school_ending_date ? date('Y', strtotime((string) $general->school_ending_date)) : null,
         ]))) ?: now()->format('Y').'–'.now()->addYear()->format('Y'));
 
         $totalUsers = $this->safeCount(static fn (): int => User::query()->count());
         $suspendedUsers = $this->safeCount(static fn (): int => User::query()->whereNotNull('suspended_at')->count());
-        $openTicketsCount = collect($tickets)->filter(static fn (array $t): bool => ! in_array(strtolower($t['status']), ['resolved', 'closed'], true))->count();
+        $openTicketsCount = collect($tickets)->filter(static fn (array $t): bool => ! in_array(mb_strtolower($t['status']), ['resolved', 'closed'], true))->count();
 
         $desk = $this->buildRoleDeskSummary(
             roleValue: (string) ($user->role?->value ?? 'admin'),
@@ -568,7 +569,7 @@ final class AdminPortalController extends Controller
         ]);
 
         $decision = (string) $validated['decision'];
-        $note = isset($validated['note']) ? trim((string) $validated['note']) : null;
+        $note = isset($validated['note']) ? mb_trim((string) $validated['note']) : null;
         $note = $note === '' ? null : $note;
 
         if (! preg_match('/^(ENR|CLR|HOLD|TUR)-(\d+)$/i', $approvalId, $matches)) {
@@ -578,7 +579,7 @@ final class AdminPortalController extends Controller
             ], 422);
         }
 
-        $prefix = strtoupper($matches[1]);
+        $prefix = mb_strtoupper($matches[1]);
         $recordId = (int) $matches[2];
 
         if ($prefix === 'ENR') {
@@ -691,12 +692,12 @@ final class AdminPortalController extends Controller
             'urgent' => ['nullable', 'boolean'],
         ]);
 
-        $title = trim((string) $validated['title']);
-        $message = trim((string) $validated['message']);
-        $audience = trim((string) ($validated['audience'] ?? 'All Students & Faculty'));
+        $title = mb_trim((string) $validated['title']);
+        $message = mb_trim((string) $validated['message']);
+        $audience = mb_trim((string) ($validated['audience'] ?? 'All Students & Faculty'));
         $urgent = (bool) ($validated['urgent'] ?? false);
 
-        $audienceLower = strtolower($audience);
+        $audienceLower = mb_strtolower($audience);
         $audienceRoles = match (true) {
             str_contains($audienceLower, 'student') && ! str_contains($audienceLower, 'faculty') => ['student'],
             str_contains($audienceLower, 'faculty') && ! str_contains($audienceLower, 'student') => ['faculty'],
@@ -740,8 +741,8 @@ final class AdminPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
-        $q = trim((string) $request->query('q', ''));
-        $filter = strtolower(trim((string) $request->query('filter', 'all')));
+        $q = mb_trim((string) $request->query('q', ''));
+        $filter = mb_strtolower(mb_trim((string) $request->query('filter', 'all')));
 
         $onlineIds = [];
         try {
@@ -852,8 +853,8 @@ final class AdminPortalController extends Controller
             'email' => ['nullable', 'email', 'max:255', 'required_without:student_id'],
         ]);
 
-        $studentId = trim((string) ($validated['student_id'] ?? ''));
-        $email = trim((string) ($validated['email'] ?? ''));
+        $studentId = mb_trim((string) ($validated['student_id'] ?? ''));
+        $email = mb_trim((string) ($validated['email'] ?? ''));
 
         $query = Student::query();
         if ($studentId !== '' && $email !== '') {
@@ -886,17 +887,17 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
         }
 
-        $rawStudentStatus = $student->status instanceof \BackedEnum
+        $rawStudentStatus = $student->status instanceof BackedEnum
             ? (string) $student->status->value
             : (string) ($student->status ?? '');
-        $rawStudentType = $student->student_type instanceof \BackedEnum
+        $rawStudentType = $student->student_type instanceof BackedEnum
             ? (string) $student->student_type->value
             : (string) ($student->student_type ?? '');
 
         $status = $hasBlockingHold ? 'hold' : ($rawStudentStatus !== '' ? $rawStudentStatus : 'verified');
         $note = $hasBlockingHold
             ? 'Active blocking hold on student account'
-            : trim(implode(' · ', array_filter([
+            : mb_trim(implode(' · ', array_filter([
                 $rawStudentType !== '' ? $rawStudentType : 'Student',
                 $rawStudentStatus !== '' ? ucfirst($rawStudentStatus) : 'Active',
             ])));
@@ -1009,10 +1010,10 @@ final class AdminPortalController extends Controller
         $reply = HelpTicketReply::query()->create([
             'help_ticket_id' => $ticket->id,
             'user_id' => $admin->id,
-            'message' => trim((string) $validated['message']),
+            'message' => mb_trim((string) $validated['message']),
         ]);
 
-        if (strtolower((string) $ticket->status) === 'open') {
+        if (mb_strtolower((string) $ticket->status) === 'open') {
             $ticket->update(['status' => 'in_progress']);
         }
 
@@ -1141,7 +1142,7 @@ final class AdminPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
-        $q = trim((string) $request->query('q', ''));
+        $q = mb_trim((string) $request->query('q', ''));
         $query = Student::query()->with(['Course', 'StudentTuition', 'clearances']);
 
         if ($q !== '') {
@@ -1178,10 +1179,10 @@ final class AdminPortalController extends Controller
         }
 
         $results = $students->map(static function (Student $student) use ($holdsByStudent): array {
-            $rawStatus = $student->status instanceof \BackedEnum
+            $rawStatus = $student->status instanceof BackedEnum
                 ? (string) $student->status->value
                 : (string) ($student->status ?? 'active');
-            $rawType = $student->student_type instanceof \BackedEnum
+            $rawType = $student->student_type instanceof BackedEnum
                 ? (string) $student->student_type->value
                 : (string) ($student->student_type ?? 'Student');
             $tuitions = $student->StudentTuition;
@@ -1193,7 +1194,7 @@ final class AdminPortalController extends Controller
             return [
                 'id' => (string) $student->id,
                 'student_id' => (string) ($student->student_id ?? '—'),
-                'full_name' => (string) ($student->full_name ?: trim("{$student->first_name} {$student->last_name}")),
+                'full_name' => (string) ($student->full_name ?: mb_trim("{$student->first_name} {$student->last_name}")),
                 'email' => (string) ($student->email ?? ''),
                 'program' => (string) ($student->Course?->code ?? $rawType),
                 'status' => ucfirst($rawStatus),
@@ -1231,8 +1232,8 @@ final class AdminPortalController extends Controller
             'office' => $office,
             'hold_type' => $office === 'accounting' ? 'financial' : 'administrative',
             'severity' => $severity,
-            'title' => trim((string) $validated['title']),
-            'reason' => trim((string) ($validated['reason'] ?? 'Placed via mobile admin')),
+            'title' => mb_trim((string) $validated['title']),
+            'reason' => mb_trim((string) ($validated['reason'] ?? 'Placed via mobile admin')),
             'blocks_enrollment' => $severity === StudentHold::SeverityBlocking,
             'blocks_add_drop' => $severity === StudentHold::SeverityBlocking,
             'blocks_grade_release' => $severity === StudentHold::SeverityBlocking,
@@ -1259,7 +1260,7 @@ final class AdminPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
-        $q = trim((string) $request->query('q', ''));
+        $q = mb_trim((string) $request->query('q', ''));
         $query = Classes::query()
             ->with(['Faculty', 'Room', 'Subject', 'schedules'])
             ->withCount('class_enrollments');
@@ -1286,7 +1287,7 @@ final class AdminPortalController extends Controller
                 $first = $schedules->first();
                 $start = $first?->start_time ? date('g:i A', strtotime((string) $first->start_time)) : '';
                 $end = $first?->end_time ? date('g:i A', strtotime((string) $first->end_time)) : '';
-                $scheduleSummary = trim("{$days} {$start}".($end !== '' ? "–{$end}" : '')) ?: 'Schedule TBA';
+                $scheduleSummary = mb_trim("{$days} {$start}".($end !== '' ? "–{$end}" : '')) ?: 'Schedule TBA';
             }
 
             return [
@@ -1318,9 +1319,9 @@ final class AdminPortalController extends Controller
             'category' => ['nullable', 'string', 'max:60'],
         ]);
 
-        $location = trim((string) $validated['location']);
-        $notes = trim((string) $validated['notes']);
-        $category = trim((string) ($validated['category'] ?? 'Field Inspection'));
+        $location = mb_trim((string) $validated['location']);
+        $notes = mb_trim((string) $validated['notes']);
+        $category = mb_trim((string) ($validated['category'] ?? 'Field Inspection'));
 
         $ticket = HelpTicket::query()->create([
             'user_id' => $admin->id,
@@ -1354,7 +1355,7 @@ final class AdminPortalController extends Controller
             'prompt' => ['required', 'string', 'min:2', 'max:1000'],
         ]);
 
-        $prompt = trim((string) $validated['prompt']);
+        $prompt = mb_trim((string) $validated['prompt']);
         $lower = mb_strtolower($prompt);
 
         $students = $this->safeCount(static fn (): int => Student::query()->count());
@@ -1500,7 +1501,7 @@ final class AdminPortalController extends Controller
         int $failedJobs,
         int $onlineTotal,
     ): array {
-        $role = strtolower($roleValue);
+        $role = mb_strtolower($roleValue);
 
         if (str_contains($role, 'registrar')) {
             return [

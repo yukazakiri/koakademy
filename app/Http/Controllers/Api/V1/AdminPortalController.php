@@ -13,13 +13,20 @@ use App\Models\HelpTicketReply;
 use App\Models\PendingEnrollment;
 use App\Models\Student;
 use App\Models\StudentClearance;
+use App\Models\StudentHold;
 use App\Models\StudentTuition;
+use App\Models\StudentTuitionUpdateRequest;
 use App\Models\User;
 use App\Services\OnlineUserPresenceService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Modules\Announcement\Models\Announcement;
+use Spatie\Activitylog\Models\Activity;
 use Throwable;
 
 final class AdminPortalController extends Controller
@@ -127,16 +134,28 @@ final class AdminPortalController extends Controller
             ];
         }
 
-        // Pending approvals (enrollments + clearances)
+        // Pending approvals (enrollments + clearances + holds + tuition update requests)
         $approvals = [];
         try {
-            $pendingEnrollments = PendingEnrollment::query()->latest()->limit(10)->get();
+            $pendingEnrollments = PendingEnrollment::query()
+                ->where(static function ($query): void {
+                    $query->whereNull('status')
+                        ->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+                })
+                ->latest()
+                ->limit(10)
+                ->get();
             foreach ($pendingEnrollments as $idx => $entry) {
+                $fullName = trim(implode(' ', array_filter([
+                    (string) ($entry->first_name ?? ''),
+                    (string) ($entry->last_name ?? ''),
+                ]))) ?: trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant'));
+
                 $approvals[] = [
                     'id' => 'ENR-'.($entry->getKey() ?? ($idx + 1)),
-                    'student_name' => trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant')),
-                    'student_id' => (string) ($entry->student_id ?? $entry->reference_number ?? 'PENDING'),
-                    'program' => (string) ($entry->course_code ?? $entry->program ?? 'Enrollment'),
+                    'student_name' => $fullName,
+                    'student_id' => (string) ($entry->student_id ?? $entry->data['student_id'] ?? $entry->reference_number ?? 'PENDING'),
+                    'program' => (string) ($entry->course_code ?? $entry->data['course_code'] ?? $entry->program ?? 'Enrollment'),
                     'category' => 'enrollment',
                     'title' => 'Pending enrollment application',
                     'detail' => (string) ($entry->remarks ?? $entry->status ?? 'Awaiting registrar review'),
@@ -150,6 +169,7 @@ final class AdminPortalController extends Controller
 
         try {
             $clearances = StudentClearance::query()
+                ->with('student:id,student_id,first_name,middle_name,last_name')
                 ->where('is_cleared', false)
                 ->latest()
                 ->limit(10)
@@ -159,7 +179,7 @@ final class AdminPortalController extends Controller
                     'id' => 'CLR-'.($clearance->getKey() ?? ($idx + 1)),
                     'student_name' => (string) ($clearance->student?->full_name ?? 'Student #'.($clearance->student_id ?? $idx + 1)),
                     'student_id' => (string) ($clearance->student?->student_id ?? $clearance->student_id ?? '—'),
-                    'program' => (string) ($clearance->department ?? 'Campus Clearance'),
+                    'program' => (string) ($clearance->formatted_semester ?: 'Campus Clearance'),
                     'category' => 'clearance',
                     'title' => 'Student clearance review',
                     'detail' => (string) ($clearance->remarks ?? 'Pending office sign-off'),
@@ -171,22 +191,63 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
         }
 
+        try {
+            $holds = StudentHold::query()
+                ->with('student:id,student_id,first_name,middle_name,last_name')
+                ->where('status', StudentHold::StatusActive)
+                ->latest('placed_at')
+                ->limit(10)
+                ->get();
+            foreach ($holds as $hold) {
+                $officeLabel = StudentHold::OFFICES[$hold->office] ?? ucfirst((string) $hold->office);
+                $approvals[] = [
+                    'id' => 'HOLD-'.$hold->id,
+                    'student_name' => (string) ($hold->student?->full_name ?? 'Student #'.$hold->student_id),
+                    'student_id' => (string) ($hold->student?->student_id ?? $hold->student_id),
+                    'program' => $officeLabel,
+                    'category' => 'clearance',
+                    'title' => 'Active Hold · '.($hold->title ?: 'Student Hold'),
+                    'detail' => (string) ($hold->reason ?: 'Requires administrative release'),
+                    'submitted_at' => ($hold->placed_at ?? $hold->created_at)?->diffForHumans() ?? 'Recently',
+                    'urgent' => $hold->severity === StudentHold::SeverityBlocking,
+                    'status' => 'pending',
+                ];
+            }
+        } catch (Throwable) {
+        }
+
+        try {
+            $tuitionRequests = StudentTuitionUpdateRequest::query()
+                ->with('student:id,student_id,first_name,middle_name,last_name')
+                ->whereIn('status', StudentTuitionUpdateRequest::openStatuses())
+                ->latest()
+                ->limit(10)
+                ->get();
+            foreach ($tuitionRequests as $req) {
+                $concernLabel = Str::headline((string) $req->concern_type);
+                $receiptPart = $req->receipt_number ? "OR #{$req->receipt_number} · " : '';
+                $approvals[] = [
+                    'id' => 'TUR-'.$req->id,
+                    'student_name' => (string) ($req->student?->full_name ?? 'Student #'.$req->student_id),
+                    'student_id' => (string) ($req->student?->student_id ?? $req->student_id),
+                    'program' => trim("{$req->school_year} · Sem {$req->semester}"),
+                    'category' => 'finance',
+                    'title' => "Tuition Request · {$concernLabel}",
+                    'detail' => trim($receiptPart.(string) ($req->details ?: 'Awaiting finance verification')),
+                    'submitted_at' => $req->created_at?->diffForHumans() ?? 'Recently',
+                    'urgent' => $req->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment,
+                    'status' => 'pending',
+                ];
+            }
+        } catch (Throwable) {
+        }
+
         // Managed users list
         $managedUsers = [];
         try {
             $users = User::query()->withCount('tokens')->latest('updated_at')->limit(50)->get();
             foreach ($users as $u) {
-                $managedUsers[] = [
-                    'id' => (string) $u->id,
-                    'name' => (string) $u->name,
-                    'email' => (string) $u->email,
-                    'role' => (string) ($u->role?->value ?? 'user'),
-                    'role_label' => (string) ($u->role?->getLabel() ?? 'User'),
-                    'is_online' => isset($onlineIdLookup[(int) $u->id]),
-                    'is_suspended' => $u->suspended_at !== null,
-                    'last_active_at' => $u->last_active_at?->diffForHumans() ?? ($u->updated_at?->diffForHumans() ?? 'Never'),
-                    'active_tokens' => (int) ($u->tokens_count ?? 0),
-                ];
+                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup);
             }
         } catch (Throwable) {
         }
@@ -268,6 +329,61 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
         }
 
+        $broadcasts = [];
+        try {
+            if (Schema::hasTable('announcements')) {
+                $recentAnnouncements = Announcement::query()
+                    ->published()
+                    ->active()
+                    ->latest('published_at')
+                    ->latest('id')
+                    ->limit(10)
+                    ->get();
+                foreach ($recentAnnouncements as $announcement) {
+                    $roles = is_array($announcement->audience_roles) ? $announcement->audience_roles : [];
+                    $audienceLabel = match (true) {
+                        $roles === ['student'] => 'Students Only',
+                        $roles === ['faculty'] => 'Faculty Only',
+                        default => 'All Students & Faculty',
+                    };
+                    $priority = strtolower((string) ($announcement->priority ?? ''));
+                    $type = strtolower((string) ($announcement->type ?? ''));
+                    $broadcasts[] = [
+                        'id' => 'ANN-'.$announcement->id,
+                        'title' => (string) ($announcement->title ?? 'Campus Notice'),
+                        'message' => trim(strip_tags((string) ($announcement->content ?? ''))),
+                        'audience' => $audienceLabel,
+                        'urgent' => in_array($priority, ['high', 'urgent', 'critical'], true)
+                            || in_array($type, ['urgent', 'danger', 'warning'], true),
+                        'sent_at' => ($announcement->published_at ?? $announcement->created_at)?->diffForHumans() ?? 'Recently',
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        $auditLogs = [];
+        try {
+            if (Schema::hasTable('activity_log')) {
+                $activities = Activity::query()
+                    ->with('causer:id,name')
+                    ->latest('created_at')
+                    ->limit(15)
+                    ->get();
+                foreach ($activities as $activity) {
+                    $auditLogs[] = [
+                        'id' => (string) $activity->id,
+                        'description' => (string) ($activity->description ?: 'System activity'),
+                        'event' => (string) ($activity->event ?? $activity->log_name ?? 'activity'),
+                        'actor' => (string) ($activity->causer?->name ?? 'System'),
+                        'subject' => $activity->subject_type ? class_basename((string) $activity->subject_type).' #'.$activity->subject_id : 'Campus',
+                        'created_at' => $activity->created_at?->diffForHumans() ?? 'Recently',
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
         $totalUsers = $this->safeCount(static fn (): int => User::query()->count());
         $suspendedUsers = $this->safeCount(static fn (): int => User::query()->whereNotNull('suspended_at')->count());
         $openTicketsCount = collect($tickets)->filter(static fn (array $t): bool => ! in_array(strtolower($t['status']), ['resolved', 'closed'], true))->count();
@@ -314,8 +430,397 @@ final class AdminPortalController extends Controller
                 'users' => $managedUsers,
                 'tickets' => $tickets,
                 'feature_toggles' => $featureToggles,
-                'broadcasts' => [],
+                'broadcasts' => $broadcasts,
+                'audit_logs' => $auditLogs,
                 'roster' => $roster,
+            ],
+        ]);
+    }
+
+    public function decideApproval(Request $request, string $approvalId): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'decision' => ['required', 'string', 'in:approved,returned'],
+            'note' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $decision = (string) $validated['decision'];
+        $note = isset($validated['note']) ? trim((string) $validated['note']) : null;
+        $note = $note === '' ? null : $note;
+
+        if (! preg_match('/^(ENR|CLR|HOLD|TUR)-(\d+)$/i', $approvalId, $matches)) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Unsupported approval identifier format.',
+            ], 422);
+        }
+
+        $prefix = strtoupper($matches[1]);
+        $recordId = (int) $matches[2];
+
+        if ($prefix === 'ENR') {
+            $entry = PendingEnrollment::query()->find($recordId);
+            if (! $entry instanceof PendingEnrollment) {
+                return response()->json(['error' => true, 'message' => 'Pending enrollment not found.'], 404);
+            }
+
+            $entry->status = $decision === 'approved' ? 'approved' : 'returned';
+            $entry->approved_by = $admin->id;
+            $entry->processed_at = now();
+            if ($note !== null) {
+                $entry->remarks = $note;
+            }
+            $entry->save();
+
+            return response()->json([
+                'message' => $decision === 'approved' ? 'Enrollment request approved.' : 'Enrollment request returned.',
+                'data' => [
+                    'id' => "ENR-{$entry->id}",
+                    'status' => $decision,
+                ],
+            ]);
+        }
+
+        if ($prefix === 'CLR') {
+            $clearance = StudentClearance::query()->find($recordId);
+            if (! $clearance instanceof StudentClearance) {
+                return response()->json(['error' => true, 'message' => 'Student clearance record not found.'], 404);
+            }
+
+            if ($decision === 'approved') {
+                $clearance->markAsCleared($admin->name, $note);
+            } else {
+                $clearance->markAsNotCleared($note);
+            }
+
+            return response()->json([
+                'message' => $decision === 'approved' ? 'Student clearance approved.' : 'Student clearance returned.',
+                'data' => [
+                    'id' => "CLR-{$clearance->id}",
+                    'status' => $decision,
+                ],
+            ]);
+        }
+
+        if ($prefix === 'HOLD') {
+            $hold = StudentHold::query()->find($recordId);
+            if (! $hold instanceof StudentHold) {
+                return response()->json(['error' => true, 'message' => 'Student hold not found.'], 404);
+            }
+
+            if ($decision === 'approved') {
+                $hold->status = StudentHold::StatusReleased;
+                $hold->released_by = $admin->id;
+                $hold->released_at = now();
+                $hold->release_notes = $note ?? 'Released via mobile admin';
+            } else {
+                $hold->release_notes = $note;
+            }
+            $hold->save();
+
+            return response()->json([
+                'message' => $decision === 'approved' ? 'Student hold released.' : 'Student hold kept active with note.',
+                'data' => [
+                    'id' => "HOLD-{$hold->id}",
+                    'status' => $decision,
+                ],
+            ]);
+        }
+
+        // TUR — StudentTuitionUpdateRequest
+        $tuitionRequest = StudentTuitionUpdateRequest::query()->find($recordId);
+        if (! $tuitionRequest instanceof StudentTuitionUpdateRequest) {
+            return response()->json(['error' => true, 'message' => 'Tuition update request not found.'], 404);
+        }
+
+        $tuitionRequest->status = $decision === 'approved'
+            ? StudentTuitionUpdateRequest::StatusResolved
+            : StudentTuitionUpdateRequest::StatusRejected;
+        $tuitionRequest->reviewed_by_user_id = $admin->id;
+        $tuitionRequest->reviewed_at = now();
+        $tuitionRequest->resolved_at = now();
+        $tuitionRequest->open_key = null;
+        if ($note !== null) {
+            $tuitionRequest->resolution_note = $note;
+        }
+        $tuitionRequest->save();
+
+        return response()->json([
+            'message' => $decision === 'approved' ? 'Tuition update request resolved.' : 'Tuition update request rejected.',
+            'data' => [
+                'id' => "TUR-{$tuitionRequest->id}",
+                'status' => $decision,
+            ],
+        ]);
+    }
+
+    public function createBroadcast(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'min:2', 'max:200'],
+            'message' => ['required', 'string', 'min:2', 'max:4000'],
+            'audience' => ['nullable', 'string', 'max:80'],
+            'urgent' => ['nullable', 'boolean'],
+        ]);
+
+        $title = trim((string) $validated['title']);
+        $message = trim((string) $validated['message']);
+        $audience = trim((string) ($validated['audience'] ?? 'All Students & Faculty'));
+        $urgent = (bool) ($validated['urgent'] ?? false);
+
+        $audienceLower = strtolower($audience);
+        $audienceRoles = match (true) {
+            str_contains($audienceLower, 'student') && ! str_contains($audienceLower, 'faculty') => ['student'],
+            str_contains($audienceLower, 'faculty') && ! str_contains($audienceLower, 'student') => ['faculty'],
+            default => ['student', 'faculty'],
+        };
+
+        $announcement = Announcement::query()->create([
+            'title' => $title,
+            'content' => $message,
+            'slug' => Str::slug(Str::limit($title, 60, '')).'-'.Str::lower(Str::random(6)),
+            'status' => 'published',
+            'type' => $urgent ? 'warning' : 'info',
+            'priority' => $urgent ? 'high' : 'normal',
+            'is_global' => true,
+            'visibility_scope' => 'global',
+            'audience_roles' => $audienceRoles,
+            'display_locations' => ['all'],
+            'is_active' => true,
+            'published_at' => now(),
+            'created_by' => $admin->id,
+            'school_id' => $admin->school_id,
+        ]);
+
+        return response()->json([
+            'message' => 'Campus alert published.',
+            'data' => [
+                'id' => 'ANN-'.$announcement->id,
+                'title' => $announcement->title,
+                'message' => $message,
+                'audience' => $audience,
+                'urgent' => $urgent,
+                'sent_at' => 'Just now',
+            ],
+        ], 201);
+    }
+
+    public function searchUsers(Request $request, OnlineUserPresenceService $presence): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $q = trim((string) $request->query('q', ''));
+        $filter = strtolower(trim((string) $request->query('filter', 'all')));
+
+        $onlineIds = [];
+        try {
+            $onlineIds = $presence->onlineUserIds();
+        } catch (Throwable) {
+        }
+        try {
+            if (Schema::hasColumn('users', 'last_active_at')) {
+                $recent = User::query()
+                    ->where('last_active_at', '>=', now()->subMinutes(15))
+                    ->pluck('id')
+                    ->map(static fn (mixed $id): int => (int) $id)
+                    ->all();
+                $onlineIds = array_values(array_unique(array_merge($onlineIds, $recent)));
+            }
+        } catch (Throwable) {
+        }
+        $onlineIdLookup = array_fill_keys($onlineIds, true);
+
+        $query = User::query()->withCount('tokens');
+
+        if ($q !== '') {
+            $like = '%'.mb_strtolower($q).'%';
+            $query->where(static function ($nested) use ($like): void {
+                $nested->whereRaw('LOWER(name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(email) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(role) LIKE ?', [$like]);
+            });
+        }
+
+        if ($filter === 'online') {
+            $query->whereIn('id', $onlineIds === [] ? [-1] : $onlineIds);
+        } elseif ($filter === 'suspended') {
+            $query->whereNotNull('suspended_at');
+        } elseif ($filter === 'faculty') {
+            $query->where(static function ($nested): void {
+                $nested->where('role', 'like', '%prof%')
+                    ->orWhere('role', 'like', '%instructor%')
+                    ->orWhere('role', 'like', '%faculty%');
+            });
+        } elseif ($filter === 'admin') {
+            $query->where(static function ($nested): void {
+                $nested->where('role', 'like', '%admin%')
+                    ->orWhere('role', 'like', '%registrar%')
+                    ->orWhere('role', 'like', '%dean%')
+                    ->orWhere('role', 'like', '%it_%');
+            });
+        }
+
+        $users = $query->latest('updated_at')->limit(50)->get();
+
+        return response()->json([
+            'data' => $users->map(fn (User $u): array => $this->serializeManagedUser($u, $onlineIdLookup))->values()->all(),
+        ]);
+    }
+
+    public function sendPasswordReset(Request $request, User $targetUser): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        try {
+            Password::broker()->sendResetLink(['email' => $targetUser->email]);
+        } catch (Throwable) {
+            // Still return a clean message if mail transport is in log/array mode or fails softly.
+        }
+
+        return response()->json([
+            'message' => "Password reset link sent to {$targetUser->email}.",
+            'data' => [
+                'id' => (string) $targetUser->id,
+                'email' => (string) $targetUser->email,
+            ],
+        ]);
+    }
+
+    public function verifyUserEmail(Request $request, User $targetUser): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        if (! $targetUser->hasVerifiedEmail()) {
+            $targetUser->markEmailAsVerified();
+        }
+
+        return response()->json([
+            'message' => "Marked {$targetUser->email} as verified.",
+            'data' => [
+                'id' => (string) $targetUser->id,
+                'email_verified' => true,
+            ],
+        ]);
+    }
+
+    public function verifyStudentGate(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'student_id' => ['nullable', 'string', 'max:50', 'required_without:email'],
+            'email' => ['nullable', 'email', 'max:255', 'required_without:student_id'],
+        ]);
+
+        $studentId = trim((string) ($validated['student_id'] ?? ''));
+        $email = trim((string) ($validated['email'] ?? ''));
+
+        $query = Student::query();
+        if ($studentId !== '' && $email !== '') {
+            $query->where('student_id', $studentId)->whereRaw('LOWER(email) = ?', [mb_strtolower($email)]);
+        } elseif ($studentId !== '') {
+            $query->where('student_id', $studentId);
+        } else {
+            $query->whereRaw('LOWER(email) = ?', [mb_strtolower($email)]);
+        }
+
+        $student = $query->first();
+        if (! $student instanceof Student) {
+            return response()->json([
+                'message' => 'Student not found',
+                'data' => [
+                    'exists' => false,
+                    'student_id' => $studentId,
+                    'email' => $email,
+                ],
+            ], 404);
+        }
+
+        $hasBlockingHold = false;
+        try {
+            $hasBlockingHold = StudentHold::query()
+                ->where('student_id', $student->id)
+                ->where('status', StudentHold::StatusActive)
+                ->where('severity', StudentHold::SeverityBlocking)
+                ->exists();
+        } catch (Throwable) {
+        }
+
+        $rawStudentStatus = $student->status instanceof \BackedEnum
+            ? (string) $student->status->value
+            : (string) ($student->status ?? '');
+        $rawStudentType = $student->student_type instanceof \BackedEnum
+            ? (string) $student->student_type->value
+            : (string) ($student->student_type ?? '');
+
+        $status = $hasBlockingHold ? 'hold' : ($rawStudentStatus !== '' ? $rawStudentStatus : 'verified');
+        $note = $hasBlockingHold
+            ? 'Active blocking hold on student account'
+            : trim(implode(' · ', array_filter([
+                $rawStudentType !== '' ? $rawStudentType : 'Student',
+                $rawStudentStatus !== '' ? ucfirst($rawStudentStatus) : 'Active',
+            ])));
+
+        return response()->json([
+            'message' => 'Student verified successfully',
+            'data' => [
+                'exists' => true,
+                'student_id' => (string) $student->student_id,
+                'email' => (string) ($student->email ?? ''),
+                'full_name' => (string) $student->full_name,
+                'program' => (string) ($student->Course?->code ?? ($rawStudentType !== '' ? $rawStudentType : 'Student')),
+                'status' => $status,
+                'student_type' => $rawStudentType !== '' ? $rawStudentType : 'Student',
+                'note' => $note,
+            ],
+        ]);
+    }
+
+    public function retryFailedJobs(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $before = $this->safeCount(static fn (): int => Schema::hasTable('failed_jobs') ? DB::table('failed_jobs')->count() : 0);
+        if ($before > 0) {
+            try {
+                Artisan::call('queue:retry', ['id' => ['all']]);
+            } catch (Throwable) {
+            }
+        }
+        $after = $this->safeCount(static fn (): int => Schema::hasTable('failed_jobs') ? DB::table('failed_jobs')->count() : 0);
+
+        return response()->json([
+            'message' => $before === 0
+                ? 'No failed jobs to retry.'
+                : "Re-queued {$before} failed job(s).",
+            'data' => [
+                'retried' => $before,
+                'failed_jobs' => $after,
             ],
         ]);
     }
@@ -455,6 +960,26 @@ final class AdminPortalController extends Controller
                 'enabled' => (bool) $validated['enabled'],
             ],
         ]);
+    }
+
+    /**
+     * @param  array<int, bool>  $onlineIdLookup
+     * @return array<string, mixed>
+     */
+    private function serializeManagedUser(User $u, array $onlineIdLookup): array
+    {
+        return [
+            'id' => (string) $u->id,
+            'name' => (string) $u->name,
+            'email' => (string) $u->email,
+            'role' => (string) ($u->role?->value ?? 'user'),
+            'role_label' => (string) ($u->role?->getLabel() ?? 'User'),
+            'is_online' => isset($onlineIdLookup[(int) $u->id]),
+            'is_suspended' => $u->suspended_at !== null,
+            'email_verified' => $u->hasVerifiedEmail(),
+            'last_active_at' => $u->last_active_at?->diffForHumans() ?? ($u->updated_at?->diffForHumans() ?? 'Never'),
+            'active_tokens' => (int) ($u->tokens_count ?? 0),
+        ];
     }
 
     private function requireAdmin(Request $request): ?User

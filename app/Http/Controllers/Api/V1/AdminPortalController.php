@@ -1343,6 +1343,146 @@ final class AdminPortalController extends Controller
         ], 201);
     }
 
+    public function askAssistant(Request $request, OnlineUserPresenceService $presence): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'prompt' => ['required', 'string', 'min:2', 'max:1000'],
+        ]);
+
+        $prompt = trim((string) $validated['prompt']);
+        $lower = mb_strtolower($prompt);
+
+        $students = $this->safeCount(static fn (): int => Student::query()->count());
+        $pendingEnrollments = $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
+            $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+        })->count());
+        $uncleared = $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count());
+        $activeHolds = $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count());
+        $openTickets = $this->safeCount(static fn (): int => HelpTicket::query()->whereNotIn('status', ['resolved', 'closed'])->count());
+        $openTuitionReqs = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
+        $failedJobs = $this->safeCount(static fn (): int => Schema::hasTable('failed_jobs') ? DB::table('failed_jobs')->count() : 0);
+        $inactiveRooms = $this->safeCount(static fn (): int => Schema::hasTable('rooms') ? Room::query()->where('is_active', false)->count() : 0);
+
+        $totalAssessed = 0.0;
+        $totalBalance = 0.0;
+        try {
+            $totalAssessed = (float) StudentTuition::query()->sum('overall_tuition');
+            $totalBalance = (float) StudentTuition::query()->sum('total_balance');
+        } catch (Throwable) {
+        }
+        $collected = max(0.0, $totalAssessed - $totalBalance);
+        $rate = $totalAssessed > 0.0 ? (int) round(($collected / $totalAssessed) * 100.0) : 0;
+
+        $onlineCount = 0;
+        try {
+            $onlineCount = count($presence->onlineUserIds());
+        } catch (Throwable) {
+        }
+
+        $answer = match (true) {
+            str_contains($lower, 'tuition') || str_contains($lower, 'finance') || str_contains($lower, 'collect') || str_contains($lower, 'balance') => "Tuition collection is currently at {$rate}% (₱".number_format($collected, 0).' collected of ₱'.number_format($totalAssessed, 0).', with ₱'.number_format($totalBalance, 0)." outstanding). There are {$openTuitionReqs} open tuition update request(s) and {$activeHolds} active student hold(s).",
+            str_contains($lower, 'enroll') || str_contains($lower, 'clearance') || str_contains($lower, 'hold') || str_contains($lower, 'approval') => "There are {$pendingEnrollments} pending enrollment application(s), {$uncleared} uncleared student clearance(s), and {$activeHolds} active student hold(s) across {$students} total students. You can approve or release them directly in the Inbox tab.",
+            str_contains($lower, 'server') || str_contains($lower, 'job') || str_contains($lower, 'health') || str_contains($lower, 'online') || str_contains($lower, 'ticket') => "Campus systems report {$failedJobs} failed queue job(s), {$onlineCount} user(s) online right now, and {$openTickets} open help desk ticket(s).".($failedJobs > 0 ? ' You can retry failed jobs from the Pulse Server Telemetry sheet.' : ' All core services look healthy.'),
+            str_contains($lower, 'room') || str_contains($lower, 'facility') || str_contains($lower, 'class') => "There are currently {$inactiveRooms} room(s) marked unavailable. Open Rooms & Events on Pulse to toggle room availability on the go.",
+            default => "Campus Briefing: {$students} students · {$rate}% tuition collected · {$pendingEnrollments} pending enrollments · {$activeHolds} active holds · {$openTickets} open tickets · {$failedJobs} failed jobs.",
+        };
+
+        return response()->json([
+            'data' => [
+                'answer' => $answer,
+                'metrics' => [
+                    ['label' => 'Students', 'value' => (string) $students],
+                    ['label' => 'Collection', 'value' => "{$rate}%"],
+                    ['label' => 'Inbox', 'value' => (string) ($pendingEnrollments + $uncleared + $openTickets)],
+                ],
+                'suggestions' => [
+                    'Tuition & collection status',
+                    'Pending enrollments & holds',
+                    'Server health & open tickets',
+                ],
+            ],
+        ]);
+    }
+
+    public function gradeReleaseSummary(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $classes = Classes::query()
+            ->with(['Faculty', 'Subject', 'class_enrollments'])
+            ->latest('id')
+            ->limit(25)
+            ->get();
+
+        $items = $classes->map(static function (Classes $cls): array {
+            $enrollments = $cls->class_enrollments;
+            $total = $enrollments->count();
+            $graded = $enrollments->filter(static fn ($e): bool => $e->total_average !== null || $e->finals_grade !== null)->count();
+            $finalized = $enrollments->filter(static fn ($e): bool => (bool) ($e->is_grades_finalized ?? false) || (bool) ($e->is_grades_verified ?? false))->count();
+            $isPublished = $total > 0 && $finalized >= $total;
+
+            return [
+                'id' => (string) $cls->id,
+                'subject_code' => (string) ($cls->subject_code ?? 'CLASS'),
+                'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_code ?? 'Class'),
+                'section' => (string) ($cls->section ?? 'Section A'),
+                'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
+                'enrolled_count' => $total,
+                'graded_count' => $graded,
+                'finalized_count' => $finalized,
+                'is_published' => $isPublished,
+            ];
+        })->values()->all();
+
+        return response()->json(['data' => $items]);
+    }
+
+    public function publishClassGrades(Request $request, int $classId): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $cls = Classes::query()->with('class_enrollments')->find($classId);
+        if (! $cls instanceof Classes) {
+            return response()->json(['error' => true, 'message' => 'Class not found.'], 404);
+        }
+
+        $updates = [];
+        if (Schema::hasColumn('class_enrollments', 'is_grades_finalized')) {
+            $updates['is_grades_finalized'] = true;
+        }
+        if (Schema::hasColumn('class_enrollments', 'is_grades_verified')) {
+            $updates['is_grades_verified'] = true;
+        }
+        if (Schema::hasColumn('class_enrollments', 'verified_at')) {
+            $updates['verified_at'] = now();
+        }
+
+        $affected = 0;
+        if ($updates !== []) {
+            $affected = $cls->class_enrollments()->update($updates);
+        }
+
+        return response()->json([
+            'message' => "Published grades for {$cls->subject_code} ({$affected} student record(s)).",
+            'data' => [
+                'id' => (string) $cls->id,
+                'published_count' => $affected,
+                'is_published' => true,
+            ],
+        ]);
+    }
+
     /**
      * @return array{key: string, title: string, subtitle: string, highlights: list<array{label: string, value: string}>}
      */

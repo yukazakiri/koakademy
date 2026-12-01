@@ -14,6 +14,7 @@ use App\Models\Student;
 use App\Models\StudentClearance;
 use App\Models\StudentHold;
 use App\Models\User;
+use Illuminate\Support\Facades\Notification;
 use Modules\Announcement\Models\Announcement;
 
 beforeEach(function (): void {
@@ -312,4 +313,52 @@ it('searches student dossiers, places holds, searches classes, and persists fiel
         ->assertJsonPath('data.location', 'Science Wing 302');
 
     expect(HelpTicket::query()->where('type', 'campus_incident')->where('subject', '[Facility] Science Wing 302')->exists())->toBeTrue();
+});
+
+it('allows admin login with email MFA auto-dispatch and supports AI assistant and grade release publishing', function (): void {
+    Notification::fake();
+
+    $mfaAdmin = User::factory()->create([
+        'email' => 'dean.mfa@school.edu',
+        'password' => 'SecretPass123!',
+        'role' => UserRole::Dean,
+        'school_id' => $this->school->id,
+        'has_email_authentication' => true,
+    ]);
+
+    $loginResponse = $this->postJson('/api/v1/auth/login', [
+        'email' => 'dean.mfa@school.edu',
+        'password' => 'SecretPass123!',
+        'device_name' => 'KoAkademy Android',
+    ]);
+
+    $loginResponse->assertStatus(202)
+        ->assertJsonPath('data.methods', ['email'])
+        ->assertJsonPath('data.email_code_sent', true);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson('/api/v1/admin/ai/ask', [
+            'prompt' => 'Give me a campus briefing on tuition and enrollments',
+        ])
+        ->assertOk()
+        ->assertJsonStructure(['data' => ['answer', 'metrics', 'suggestions']]);
+
+    $cls = Classes::query()->create([
+        'subject_code' => 'CS401',
+        'section' => 'BSCS-4A',
+        'school_year' => '2026-2027',
+        'semester' => 1,
+        'maximum_slots' => 40,
+        'school_id' => $this->school->id,
+    ]);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson('/api/v1/admin/grade-releases')
+        ->assertOk()
+        ->assertJsonPath('data.0.subject_code', 'CS401');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/grade-releases/{$cls->id}/publish")
+        ->assertOk()
+        ->assertJsonPath('data.is_published', true);
 });

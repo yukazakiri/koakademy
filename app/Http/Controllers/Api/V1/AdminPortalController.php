@@ -1134,6 +1134,215 @@ final class AdminPortalController extends Controller
         ]);
     }
 
+    public function searchStudents(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $q = trim((string) $request->query('q', ''));
+        $query = Student::query()->with(['Course', 'StudentTuition', 'clearances']);
+
+        if ($q !== '') {
+            $like = '%'.mb_strtolower($q).'%';
+            $query->where(static function ($nested) use ($like): void {
+                $nested->whereRaw('LOWER(first_name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(last_name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(email) LIKE ?', [$like])
+                    ->orWhere('student_id', 'like', $like);
+            });
+        }
+
+        $students = $query->latest('id')->limit(30)->get();
+        $studentIds = $students->pluck('id')->all();
+
+        $holdsByStudent = [];
+        try {
+            if ($studentIds !== [] && Schema::hasTable('student_holds')) {
+                $activeHolds = StudentHold::query()
+                    ->whereIn('student_id', $studentIds)
+                    ->where('status', StudentHold::StatusActive)
+                    ->latest('placed_at')
+                    ->get();
+                foreach ($activeHolds as $hold) {
+                    $holdsByStudent[(int) $hold->student_id][] = [
+                        'id' => 'HOLD-'.$hold->id,
+                        'title' => (string) ($hold->title ?: 'Student Hold'),
+                        'office' => StudentHold::OFFICES[$hold->office] ?? ucfirst((string) $hold->office),
+                        'severity' => (string) ($hold->severity ?: StudentHold::SeverityBlocking),
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        $results = $students->map(static function (Student $student) use ($holdsByStudent): array {
+            $rawStatus = $student->status instanceof \BackedEnum
+                ? (string) $student->status->value
+                : (string) ($student->status ?? 'active');
+            $rawType = $student->student_type instanceof \BackedEnum
+                ? (string) $student->student_type->value
+                : (string) ($student->student_type ?? 'Student');
+            $tuitions = $student->StudentTuition;
+            $overall = (float) $tuitions->sum('overall_tuition');
+            $balance = (float) $tuitions->sum('total_balance');
+            $latestClearance = $student->clearances->sortByDesc('id')->first();
+            $holds = $holdsByStudent[(int) $student->id] ?? [];
+
+            return [
+                'id' => (string) $student->id,
+                'student_id' => (string) ($student->student_id ?? '—'),
+                'full_name' => (string) ($student->full_name ?: trim("{$student->first_name} {$student->last_name}")),
+                'email' => (string) ($student->email ?? ''),
+                'program' => (string) ($student->Course?->code ?? $rawType),
+                'status' => ucfirst($rawStatus),
+                'overall_tuition' => round($overall, 2),
+                'balance' => round($balance, 2),
+                'is_cleared' => $latestClearance ? (bool) $latestClearance->is_cleared : true,
+                'active_holds_count' => count($holds),
+                'active_holds' => $holds,
+            ];
+        })->values()->all();
+
+        return response()->json(['data' => $results]);
+    }
+
+    public function placeStudentHold(Request $request, Student $student): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'office' => ['nullable', 'string', 'max:60'],
+            'title' => ['required', 'string', 'min:2', 'max:160'],
+            'reason' => ['nullable', 'string', 'max:1000'],
+            'severity' => ['nullable', 'string', 'in:blocking,warning'],
+        ]);
+
+        $office = (string) ($validated['office'] ?? 'registrar');
+        $severity = (string) ($validated['severity'] ?? StudentHold::SeverityBlocking);
+
+        $hold = StudentHold::query()->create([
+            'school_id' => $student->school_id ?? $admin->school_id,
+            'student_id' => $student->id,
+            'office' => $office,
+            'hold_type' => $office === 'accounting' ? 'financial' : 'administrative',
+            'severity' => $severity,
+            'title' => trim((string) $validated['title']),
+            'reason' => trim((string) ($validated['reason'] ?? 'Placed via mobile admin')),
+            'blocks_enrollment' => $severity === StudentHold::SeverityBlocking,
+            'blocks_add_drop' => $severity === StudentHold::SeverityBlocking,
+            'blocks_grade_release' => $severity === StudentHold::SeverityBlocking,
+            'status' => StudentHold::StatusActive,
+            'placed_by' => $admin->id,
+            'placed_at' => now(),
+        ]);
+
+        return response()->json([
+            'message' => "Placed hold on {$student->full_name}.",
+            'data' => [
+                'id' => 'HOLD-'.$hold->id,
+                'title' => $hold->title,
+                'office' => StudentHold::OFFICES[$hold->office] ?? ucfirst((string) $hold->office),
+                'severity' => $hold->severity,
+            ],
+        ], 201);
+    }
+
+    public function searchClasses(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $q = trim((string) $request->query('q', ''));
+        $query = Classes::query()
+            ->with(['Faculty', 'Room', 'Subject', 'schedules'])
+            ->withCount('class_enrollments');
+
+        if ($q !== '') {
+            $like = '%'.mb_strtolower($q).'%';
+            $query->where(static function ($nested) use ($like): void {
+                $nested->whereRaw('LOWER(subject_code) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(section) LIKE ?', [$like]);
+            });
+        }
+
+        $classes = $query->latest('id')->limit(30)->get();
+
+        $results = $classes->map(static function (Classes $cls): array {
+            $schedules = $cls->schedules;
+            $scheduleSummary = 'Schedule TBA';
+            if ($schedules->isNotEmpty()) {
+                $days = $schedules->pluck('day_of_week')
+                    ->filter()
+                    ->map(static fn (mixed $d): string => ucfirst(mb_substr((string) $d, 0, 3)))
+                    ->unique()
+                    ->implode('/');
+                $first = $schedules->first();
+                $start = $first?->start_time ? date('g:i A', strtotime((string) $first->start_time)) : '';
+                $end = $first?->end_time ? date('g:i A', strtotime((string) $first->end_time)) : '';
+                $scheduleSummary = trim("{$days} {$start}".($end !== '' ? "–{$end}" : '')) ?: 'Schedule TBA';
+            }
+
+            return [
+                'id' => (string) $cls->id,
+                'subject_code' => (string) ($cls->subject_code ?? 'CLASS'),
+                'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_title ?? $cls->subject_code ?? 'Class'),
+                'section' => (string) ($cls->section ?? 'Section A'),
+                'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
+                'room_name' => (string) ($cls->Room?->name ?? 'TBA'),
+                'schedule_summary' => $scheduleSummary,
+                'enrolled_count' => (int) ($cls->class_enrollments_count ?? 0),
+                'capacity' => (int) ($cls->maximum_slots ?? 40),
+            ];
+        })->values()->all();
+
+        return response()->json(['data' => $results]);
+    }
+
+    public function createIncidentReport(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'location' => ['required', 'string', 'min:2', 'max:160'],
+            'notes' => ['required', 'string', 'min:2', 'max:2000'],
+            'category' => ['nullable', 'string', 'max:60'],
+        ]);
+
+        $location = trim((string) $validated['location']);
+        $notes = trim((string) $validated['notes']);
+        $category = trim((string) ($validated['category'] ?? 'Field Inspection'));
+
+        $ticket = HelpTicket::query()->create([
+            'user_id' => $admin->id,
+            'subject' => "[{$category}] {$location}",
+            'message' => $notes,
+            'type' => 'campus_incident',
+            'status' => 'open',
+            'priority' => 'high',
+        ]);
+
+        return response()->json([
+            'message' => "Incident logged as Ticket #{$ticket->id}.",
+            'data' => [
+                'id' => 'INC-'.$ticket->id,
+                'ticket_id' => (string) $ticket->id,
+                'location' => $location,
+                'notes' => $notes,
+                'timestamp' => 'Just now',
+            ],
+        ], 201);
+    }
+
     /**
      * @return array{key: string, title: string, subtitle: string, highlights: list<array{label: string, value: string}>}
      */

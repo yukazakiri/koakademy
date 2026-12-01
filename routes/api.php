@@ -51,6 +51,10 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::patch('/feature-toggles', [AdminPortalController::class, 'updateFeatureToggle'])->name('feature-toggles.update');
         Route::patch('/term', [AdminPortalController::class, 'updateAcademicTerm'])->name('term.update');
         Route::post('/rooms/{room}/toggle-active', [AdminPortalController::class, 'toggleRoomActive'])->whereNumber('room')->name('rooms.toggle-active');
+        Route::get('/students', [AdminPortalController::class, 'searchStudents'])->name('students.index');
+        Route::post('/students/{student}/holds', [AdminPortalController::class, 'placeStudentHold'])->whereNumber('student')->name('students.holds.store');
+        Route::get('/classes', [AdminPortalController::class, 'searchClasses'])->name('classes.index');
+        Route::post('/incidents', [AdminPortalController::class, 'createIncidentReport'])->name('incidents.store');
         Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
         Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
     });

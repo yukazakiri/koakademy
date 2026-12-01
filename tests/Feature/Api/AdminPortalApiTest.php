@@ -3,8 +3,10 @@
 declare(strict_types=1);
 
 use App\Enums\UserRole;
+use App\Models\Classes;
 use App\Models\Event;
 use App\Models\GeneralSetting;
+use App\Models\HelpTicket;
 use App\Models\PendingEnrollment;
 use App\Models\Room;
 use App\Models\School;
@@ -256,4 +258,58 @@ it('returns role-scoped desk, finance summary, rooms, upcoming events, and term 
         ])
         ->assertOk()
         ->assertJsonPath('data.enabled', true);
+});
+
+it('searches student dossiers, places holds, searches classes, and persists field incident reports', function (): void {
+    $student = Student::factory()->create([
+        'student_id' => 2026099,
+        'first_name' => 'Kira',
+        'last_name' => 'Mendoza',
+        'email' => 'kira.mendoza@school.edu',
+        'school_id' => $this->school->id,
+    ]);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/students/{$student->id}/holds", [
+            'office' => 'accounting',
+            'title' => 'Unsettled lab fee',
+            'reason' => 'Pending payment at cashier',
+            'severity' => 'blocking',
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.title', 'Unsettled lab fee');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson('/api/v1/admin/students?q=kira')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.active_holds_count', 1)
+        ->assertJsonPath('data.0.active_holds.0.title', 'Unsettled lab fee');
+
+    Classes::query()->create([
+        'subject_code' => 'CS301',
+        'section' => 'BSCS-3A',
+        'school_year' => '2026-2027',
+        'semester' => 1,
+        'maximum_slots' => 45,
+        'school_id' => $this->school->id,
+    ]);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson('/api/v1/admin/classes?q=CS301')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.subject_code', 'CS301')
+        ->assertJsonPath('data.0.section', 'BSCS-3A');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson('/api/v1/admin/incidents', [
+            'location' => 'Science Wing 302',
+            'notes' => 'Projector bulb burned out before 10 AM lecture.',
+            'category' => 'Facility',
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.location', 'Science Wing 302');
+
+    expect(HelpTicket::query()->where('type', 'campus_incident')->where('subject', '[Facility] Science Wing 302')->exists())->toBeTrue();
 });

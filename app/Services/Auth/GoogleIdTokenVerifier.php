@@ -16,7 +16,7 @@ final class GoogleIdTokenVerifier implements GoogleIdTokenVerifierContract
      *
      * @return array{sub: string, email: string, email_verified: bool, name: ?string, picture: ?string}|null
      */
-    public function verify(string $idToken, string $expectedClientId): ?array
+    public function verify(string $idToken, string $expectedClientId, ?string $expectedNonce = null): ?array
     {
         $token = mb_trim($idToken);
         $clientId = mb_trim($expectedClientId);
@@ -42,6 +42,24 @@ final class GoogleIdTokenVerifier implements GoogleIdTokenVerifierContract
 
         if (! in_array($payload['iss'] ?? null, ['https://accounts.google.com', 'accounts.google.com'], true)) {
             return null;
+        }
+
+        if ($expectedNonce !== null && mb_trim($expectedNonce) !== '') {
+            $rawNonce = mb_trim($expectedNonce);
+            $tokenNonce = isset($payload['nonce']) && is_string($payload['nonce']) ? mb_trim($payload['nonce']) : '';
+            $sha256Hex = hash('sha256', $rawNonce);
+            $sha256B64Url = rtrim(strtr(base64_encode(hash('sha256', $rawNonce, true)), '+/', '-_'), '=');
+
+            if (
+                $tokenNonce === ''
+                || (
+                    ! hash_equals($rawNonce, $tokenNonce)
+                    && ! hash_equals($sha256Hex, $tokenNonce)
+                    && ! hash_equals($sha256B64Url, $tokenNonce)
+                )
+            ) {
+                return null;
+            }
         }
 
         $sub = isset($payload['sub']) && is_string($payload['sub']) ? mb_trim($payload['sub']) : '';

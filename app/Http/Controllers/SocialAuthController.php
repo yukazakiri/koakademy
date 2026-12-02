@@ -39,9 +39,18 @@ final class SocialAuthController extends Controller
 
         if ($request->boolean('mobile')) {
             $server = mb_rtrim($request->getSchemeAndHttpHost() ?: (string) config('app.url'), '/');
+            $rawChallenge = $request->query('code_challenge');
+            $method = mb_strtoupper((string) $request->query('code_challenge_method', 'S256'));
+            $codeChallenge = (
+                is_string($rawChallenge)
+                && $method === 'S256'
+                && preg_match('/^[A-Za-z0-9\-_]{43,128}$/', mb_trim($rawChallenge)) === 1
+            ) ? mb_trim($rawChallenge) : null;
+
             $request->session()->put(self::MOBILE_AUTH_SESSION_KEY, [
                 'started_at' => now()->timestamp,
                 'server' => $server,
+                'code_challenge' => $codeChallenge,
             ]);
             $request->session()->save();
         } else {
@@ -61,6 +70,9 @@ final class SocialAuthController extends Controller
         $mobileServer = is_string($mobileAuth['server'] ?? null) && $mobileAuth['server'] !== ''
             ? $mobileAuth['server']
             : mb_rtrim($request->getSchemeAndHttpHost() ?: (string) config('app.url'), '/');
+        $mobileCodeChallenge = is_string($mobileAuth['code_challenge'] ?? null) && $mobileAuth['code_challenge'] !== ''
+            ? $mobileAuth['code_challenge']
+            : null;
 
         try {
             $socialUser = $this->driver($provider)->user();
@@ -103,7 +115,7 @@ final class SocialAuthController extends Controller
                 $this->studentOrganizations->reconcileExistingStudent($user);
 
                 return $isMobile
-                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider)
+                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider, $mobileCodeChallenge)
                     : $this->completeLogin($request, $user);
             }
 
@@ -139,7 +151,7 @@ final class SocialAuthController extends Controller
                 $this->studentOrganizations->reconcileExistingStudent($user);
 
                 return $isMobile
-                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider)
+                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider, $mobileCodeChallenge)
                     : $this->completeLogin(
                         $request,
                         $user,
@@ -301,8 +313,12 @@ final class SocialAuthController extends Controller
         $user->forceFill(['avatar_url' => $avatar])->save();
     }
 
-    private function mobileSuccessRedirect(User $user, string $serverUrl, string $provider): HttpResponse
-    {
+    private function mobileSuccessRedirect(
+        User $user,
+        string $serverUrl,
+        string $provider,
+        ?string $codeChallenge = null,
+    ): HttpResponse {
         if ($user->fresh()?->suspended_at !== null) {
             return $this->mobileErrorRedirect($serverUrl, $provider, 'Account access is unavailable.');
         }
@@ -315,7 +331,7 @@ final class SocialAuthController extends Controller
             );
         }
 
-        $code = $this->mobileAuth->issueSocialExchangeCode($user, $provider);
+        $code = $this->mobileAuth->issueSocialExchangeCode($user, $provider, $codeChallenge);
         $deepLink = 'koakademy://auth/social?code='.rawurlencode($code)
             .'&provider='.rawurlencode($provider)
             .'&server='.rawurlencode($serverUrl);

@@ -80,14 +80,21 @@ final class MobileSocialAuthController extends Controller
      * Redirect mobile clients into the session-backed Socialite OAuth entry route
      * so institutions reuse their existing registered `/auth/{provider}/callback` URL.
      */
-    public function redirect(string $provider): RedirectResponse
+    public function redirect(Request $request, string $provider): RedirectResponse
     {
         abort_unless($this->socialiteProviders->isEnabled($provider), 404);
 
-        return redirect()->to(route('social.auth.redirect', [
+        $params = [
             'provider' => $provider,
             'mobile' => 1,
-        ]));
+        ];
+        $challenge = $request->query('code_challenge');
+        if (is_string($challenge) && preg_match('/^[A-Za-z0-9\-_]{43,128}$/', mb_trim($challenge)) === 1) {
+            $params['code_challenge'] = mb_trim($challenge);
+            $params['code_challenge_method'] = 'S256';
+        }
+
+        return redirect()->to(route('social.auth.redirect', $params));
     }
 
     /**
@@ -97,10 +104,14 @@ final class MobileSocialAuthController extends Controller
     {
         $validated = $request->validate([
             'code' => ['required', 'string', 'max:256'],
+            'code_verifier' => ['nullable', 'string', 'min:43', 'max:128'],
             'device_name' => ['nullable', 'string', 'max:120'],
         ]);
 
-        $payload = $this->mobileAuth->consumeSocialExchangeCode((string) $validated['code']);
+        $payload = $this->mobileAuth->consumeSocialExchangeCode(
+            (string) $validated['code'],
+            isset($validated['code_verifier']) ? (string) $validated['code_verifier'] : null,
+        );
         if ($payload === null) {
             return response()->json([
                 'error' => true,
@@ -133,11 +144,15 @@ final class MobileSocialAuthController extends Controller
 
         $validated = $request->validate([
             'id_token' => ['required', 'string', 'max:4096'],
+            'nonce' => ['nullable', 'string', 'max:256'],
             'device_name' => ['nullable', 'string', 'max:120'],
         ]);
 
         $googleClientId = (string) Arr::get($this->socialiteProviders->config(), 'google_client_id', '');
-        $claims = $this->googleVerifier->verify((string) $validated['id_token'], $googleClientId);
+        $nonce = isset($validated['nonce']) ? mb_trim((string) $validated['nonce']) : '';
+        $claims = $nonce !== ''
+            ? $this->googleVerifier->verify((string) $validated['id_token'], $googleClientId, $nonce)
+            : $this->googleVerifier->verify((string) $validated['id_token'], $googleClientId);
 
         if ($claims === null) {
             return response()->json([

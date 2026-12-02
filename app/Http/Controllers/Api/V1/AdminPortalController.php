@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\UserRole;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
@@ -917,6 +918,14 @@ final class AdminPortalController extends Controller
         $prefix = mb_strtoupper($matches[1]);
         $recordId = (int) $matches[2];
 
+        if ($prefix === 'TUR' && ! $this->hasFinanceAuthority($admin)) {
+            return $this->forbiddenResponse('Finance or system administrator permissions are required to decide tuition requests.');
+        }
+
+        if (in_array($prefix, ['ENR', 'DOC'], true) && ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbiddenResponse('Academic or registrar permissions are required to decide enrollment or document requests.');
+        }
+
         if ($prefix === 'ENR') {
             $entry = PendingEnrollment::query()->find($recordId);
             if (! $entry instanceof PendingEnrollment) {
@@ -1210,6 +1219,9 @@ final class AdminPortalController extends Controller
         if (! $admin instanceof User) {
             return $this->forbiddenResponse();
         }
+        if (! $admin->is($targetUser) && ! $admin->hasHigherAuthorityThan($targetUser)) {
+            return $this->insufficientAuthorityResponse('You cannot trigger a password reset for a user with equal or higher authority.');
+        }
 
         try {
             Password::broker()->sendResetLink(['email' => $targetUser->email]);
@@ -1231,6 +1243,9 @@ final class AdminPortalController extends Controller
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
             return $this->forbiddenResponse();
+        }
+        if (! $admin->is($targetUser) && ! $admin->hasHigherAuthorityThan($targetUser)) {
+            return $this->insufficientAuthorityResponse('You cannot verify email for a user with equal or higher authority.');
         }
 
         if (! $targetUser->hasVerifiedEmail()) {
@@ -1324,9 +1339,9 @@ final class AdminPortalController extends Controller
 
     public function retryFailedJobs(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireSystemAdmin($request, allowItSupport: true);
         if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+            return $this->forbiddenResponse('System administrator or IT support permissions are required to retry failed jobs.');
         }
 
         $before = $this->safeCount(static fn (): int => Schema::hasTable('failed_jobs') ? DB::table('failed_jobs')->count() : 0);
@@ -1358,9 +1373,15 @@ final class AdminPortalController extends Controller
         if ($admin->id === $targetUser->id) {
             return response()->json(['error' => true, 'message' => 'You cannot suspend your own account.'], 422);
         }
+        if (! $admin->hasHigherAuthorityThan($targetUser)) {
+            return $this->insufficientAuthorityResponse('You cannot suspend or reactivate a user with equal or higher authority.');
+        }
 
         $isSuspending = $targetUser->suspended_at === null;
         $targetUser->suspended_at = $isSuspending ? now() : null;
+        if ($isSuspending) {
+            $targetUser->session_version = ((int) ($targetUser->session_version ?? 0)) + 1;
+        }
         $targetUser->save();
 
         if ($isSuspending) {
@@ -1382,6 +1403,13 @@ final class AdminPortalController extends Controller
         if (! $admin instanceof User) {
             return $this->forbiddenResponse();
         }
+        if (! $admin->is($targetUser) && ! $admin->hasHigherAuthorityThan($targetUser)) {
+            return $this->insufficientAuthorityResponse('You cannot revoke sessions for a user with equal or higher authority.');
+        }
+
+        $targetUser->forceFill([
+            'session_version' => ((int) ($targetUser->session_version ?? 0)) + 1,
+        ])->save();
 
         $revokedTokens = $targetUser->tokens()->delete();
         try {
@@ -1458,9 +1486,9 @@ final class AdminPortalController extends Controller
 
     public function updateFeatureToggle(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireSystemAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+            return $this->forbiddenResponse('System administrator permissions are required to change portal feature toggles.');
         }
 
         $validated = $request->validate([
@@ -1507,9 +1535,9 @@ final class AdminPortalController extends Controller
 
     public function updateAcademicTerm(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireSystemAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+            return $this->forbiddenResponse('System administrator permissions are required to change the active academic term.');
         }
 
         $validated = $request->validate([
@@ -1965,9 +1993,9 @@ final class AdminPortalController extends Controller
         GradeReleaseService $gradeReleases,
         GradeReleaseNotificationService $notifications,
     ): JsonResponse {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+            return $this->forbiddenResponse('Academic or registrar administrator permissions are required to publish class grades.');
         }
 
         $validated = $request->validate([
@@ -2171,11 +2199,68 @@ final class AdminPortalController extends Controller
         return ($user instanceof User && ($user->role?->canAccessAdminPortal() ?? false)) ? $user : null;
     }
 
-    private function forbiddenResponse(): JsonResponse
+    private function requireSystemAdmin(Request $request, bool $allowItSupport = false): ?User
+    {
+        $user = $this->requireAdmin($request);
+        if (! $user instanceof User) {
+            return null;
+        }
+
+        $allowed = [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::President,
+            UserRole::VicePresident,
+        ];
+        if ($allowItSupport) {
+            $allowed[] = UserRole::ITSupport;
+        }
+
+        return in_array($user->role, $allowed, true) ? $user : null;
+    }
+
+    private function hasFinanceAuthority(User $user): bool
+    {
+        return ($user->role?->isFinance() ?? false)
+            || in_array($user->role, [
+                UserRole::Developer,
+                UserRole::SuperAdmin,
+                UserRole::Admin,
+                UserRole::President,
+                UserRole::VicePresident,
+            ], true)
+            || $user->can('manage_tuition_fees');
+    }
+
+    private function hasAcademicOrRegistrarAuthority(User $user): bool
+    {
+        return ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [UserRole::Registrar, UserRole::AssistantRegistrar], true);
+    }
+
+    private function requireAcademicOrRegistrarAdmin(Request $request): ?User
+    {
+        $user = $this->requireAdmin($request);
+
+        return ($user instanceof User && $this->hasAcademicOrRegistrarAuthority($user)) ? $user : null;
+    }
+
+    private function forbiddenResponse(string $message = 'Administrator permissions are required to access this endpoint.'): JsonResponse
     {
         return response()->json([
             'error' => true,
-            'message' => 'Administrator permissions are required to access this endpoint.',
+            'message' => $message,
+            'code' => 'FORBIDDEN',
+        ], 403);
+    }
+
+    private function insufficientAuthorityResponse(string $message): JsonResponse
+    {
+        return response()->json([
+            'error' => true,
+            'message' => $message,
+            'code' => 'INSUFFICIENT_AUTHORITY',
         ], 403);
     }
 

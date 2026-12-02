@@ -12,5 +12,5 @@ interface GoogleIdTokenVerifier
      *
      * @return array{sub: string, email: string, email_verified: bool, name: ?string, picture: ?string}|null
      */
-    public function verify(string $idToken, string $expectedClientId): ?array;
+    public function verify(string $idToken, string $expectedClientId, ?string $expectedNonce = null): ?array;
 }

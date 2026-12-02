@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\UserRole;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\StudentTuition;
@@ -26,7 +27,7 @@ final class AdminTuitionUpdateRequestApiController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAdmin($request, readOnly: true);
         if (! $admin instanceof User) {
             return $this->forbidden();
         }
@@ -206,13 +207,24 @@ final class AdminTuitionUpdateRequestApiController extends Controller
         ];
     }
 
-    private function requireAdmin(Request $request): ?User
+    private function requireAdmin(Request $request, bool $readOnly = false): ?User
     {
         $user = $request->user();
         if (! $user instanceof User) {
             return null;
         }
-        if ($user->role?->canAccessAdminPortal() || $user->can('manage_tuition_fees') || $user->can('view_tuition_fees')) {
+        if (
+            ($user->role?->isFinance() ?? false)
+            || in_array($user->role, [
+                UserRole::Developer,
+                UserRole::SuperAdmin,
+                UserRole::Admin,
+                UserRole::President,
+                UserRole::VicePresident,
+            ], true)
+            || $user->can('manage_tuition_fees')
+            || ($readOnly && $user->can('view_tuition_fees'))
+        ) {
             return $user;
         }
 

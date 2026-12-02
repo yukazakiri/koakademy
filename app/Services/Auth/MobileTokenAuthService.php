@@ -112,16 +112,20 @@ final class MobileTokenAuthService
 
     /**
      * Issue a short-lived, single-use exchange code returned via deep link after browser/Custom Tab OAuth.
+     * When a PKCE S256 `code_challenge` is supplied by the mobile app, it is bound to the exchange code
+     * so an intercepted custom-scheme redirect cannot be redeemed without the app's private `code_verifier`.
      */
-    public function issueSocialExchangeCode(User $user, string $provider): string
+    public function issueSocialExchangeCode(User $user, string $provider, ?string $codeChallenge = null): string
     {
         $code = Str::random(64);
+        $cleanChallenge = $codeChallenge !== null ? mb_trim($codeChallenge) : '';
 
         Cache::put(
             self::SOCIAL_EXCHANGE_PREFIX.hash('sha256', $code),
             [
                 'user_id' => $user->id,
                 'provider' => $provider,
+                'code_challenge' => $cleanChallenge !== '' ? $cleanChallenge : null,
             ],
             now()->addSeconds(60),
         );
@@ -130,11 +134,11 @@ final class MobileTokenAuthService
     }
 
     /**
-     * Atomically consume a single-use social exchange code.
+     * Atomically consume a single-use social exchange code and verify any bound PKCE S256 verifier.
      *
      * @return array{user_id: int, provider: string}|null
      */
-    public function consumeSocialExchangeCode(string $code): ?array
+    public function consumeSocialExchangeCode(string $code, ?string $codeVerifier = null): ?array
     {
         $trimmed = mb_trim($code);
         if ($trimmed === '') {
@@ -144,6 +148,19 @@ final class MobileTokenAuthService
         $payload = Cache::pull(self::SOCIAL_EXCHANGE_PREFIX.hash('sha256', $trimmed));
         if (! is_array($payload) || ! isset($payload['user_id'], $payload['provider'])) {
             return null;
+        }
+
+        $expectedChallenge = is_string($payload['code_challenge'] ?? null) ? mb_trim($payload['code_challenge']) : '';
+        if ($expectedChallenge !== '') {
+            $verifier = $codeVerifier !== null ? mb_trim($codeVerifier) : '';
+            if ($verifier === '' || mb_strlen($verifier) < 43 || mb_strlen($verifier) > 128) {
+                return null;
+            }
+
+            $computedChallenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+            if (! hash_equals($expectedChallenge, $computedChallenge)) {
+                return null;
+            }
         }
 
         return [

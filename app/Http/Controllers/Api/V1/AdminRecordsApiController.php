@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Enums\PaymentMethod;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
+use App\Enums\UserRole;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
@@ -122,9 +123,9 @@ final class AdminRecordsApiController extends Controller
 
     public function updateFacultyStatus(Request $request, string $facultyId): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Academic or registrar permissions are required to update faculty status.');
         }
 
         $validated = $request->validate([
@@ -191,9 +192,9 @@ final class AdminRecordsApiController extends Controller
 
     public function storeDepartment(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Academic administrator permissions are required to create departments.');
         }
 
         $schoolId = $admin->school_id ?? School::query()->value('id');
@@ -242,9 +243,9 @@ final class AdminRecordsApiController extends Controller
 
     public function updateDepartment(Request $request, Department $department): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Academic administrator permissions are required to update departments.');
         }
 
         $validated = $request->validate([
@@ -489,9 +490,9 @@ final class AdminRecordsApiController extends Controller
 
     public function decideDocument(Request $request, StudentDocumentRecord $documentRecord): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Registrar or academic administrator permissions are required to verify student documents.');
         }
 
         $validated = $request->validate([
@@ -643,9 +644,9 @@ final class AdminRecordsApiController extends Controller
         RecordFinancePayment $payments,
         EnrollmentBillingService $billing,
     ): JsonResponse {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireFinanceAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Finance or system administrator permissions are required to record payments.');
         }
 
         $validated = $request->validate([
@@ -734,9 +735,9 @@ final class AdminRecordsApiController extends Controller
      */
     public function updateStudent(Request $request, Student $student): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Registrar or academic administrator permissions are required to edit student records.');
         }
 
         $statusValues = array_map(static fn (StudentStatus $s): string => $s->value, StudentStatus::cases());
@@ -1125,9 +1126,9 @@ final class AdminRecordsApiController extends Controller
 
     public function storeSchedule(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Academic or registrar permissions are required to add schedule slots.');
         }
 
         $validated = $request->validate([
@@ -1198,9 +1199,9 @@ final class AdminRecordsApiController extends Controller
 
     public function updateSchedule(Request $request, Schedule $schedule): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Academic or registrar permissions are required to update schedules.');
         }
 
         $validated = $request->validate([
@@ -1268,9 +1269,9 @@ final class AdminRecordsApiController extends Controller
 
     public function destroySchedule(Request $request, Schedule $schedule): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Academic or registrar permissions are required to delete schedules.');
         }
 
         $scheduleId = (string) $schedule->id;
@@ -1287,9 +1288,9 @@ final class AdminRecordsApiController extends Controller
 
     public function toggleMaintenance(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireSystemAdmin($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('System administrator permissions are required to toggle portal maintenance mode.');
         }
 
         $validated = $request->validate([
@@ -1827,11 +1828,68 @@ final class AdminRecordsApiController extends Controller
         return null;
     }
 
-    private function forbidden(): JsonResponse
+    private function requireSystemAdmin(Request $request): ?User
+    {
+        $user = $this->requireAdmin($request);
+        if (! $user instanceof User) {
+            return null;
+        }
+
+        return in_array($user->role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::President,
+            UserRole::VicePresident,
+        ], true) ? $user : null;
+    }
+
+    private function requireFinanceAdmin(Request $request): ?User
+    {
+        $user = $this->requireAdmin($request);
+        if (! $user instanceof User) {
+            return null;
+        }
+
+        if (
+            ($user->role?->isFinance() ?? false)
+            || in_array($user->role, [
+                UserRole::Developer,
+                UserRole::SuperAdmin,
+                UserRole::Admin,
+                UserRole::President,
+                UserRole::VicePresident,
+            ], true)
+            || $user->can('manage_tuition_fees')
+        ) {
+            return $user;
+        }
+
+        return null;
+    }
+
+    private function requireAcademicOrRegistrarAdmin(Request $request): ?User
+    {
+        $user = $this->requireAdmin($request);
+        if (! $user instanceof User) {
+            return null;
+        }
+
+        if (
+            ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [UserRole::Registrar, UserRole::AssistantRegistrar], true)
+        ) {
+            return $user;
+        }
+
+        return null;
+    }
+
+    private function forbidden(string $message = 'Administrator access is required.'): JsonResponse
     {
         return response()->json([
             'error' => true,
-            'message' => 'Administrator access is required.',
+            'message' => $message,
             'code' => 'FORBIDDEN',
         ], 403);
     }

@@ -263,6 +263,8 @@ it('returns real enrolled courses, schedule sessions, and tuition data without q
 
     expect($response->json('data.courses'))->toHaveCount(1)
         ->and($response->json('data.courses.0.code'))->toBe('IT-201')
+        ->and($response->json('data.courses.0.final_rating'))->toBe('—')
+        ->and($response->json('data.courses.0.final_grade'))->toBe('—')
         ->and($response->json('data.courses.0.sessions.0.day'))->toBe('Mon')
         ->and($response->json('data.courses.0.attendance_percent'))->toBe(75)
         ->and($response->json('data.hold_note'))->toContain('Balance Reminder')

@@ -323,15 +323,65 @@ it('blocks student data transfers that would strand grade-release records', func
     expect(fn () => $service->transfer($this->student, $target, $this->admin))->toThrow(InvalidArgumentException::class, 'grade-release');
 });
 
-it('uses a class result for its linked subject without overwriting the administrative grade record', function (): void {
+it('ignores class results when admin has not uploaded the subject grade and ignores missing class results when publishing', function (): void {
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
     $this->subjectEnrollment->update(['class_id' => $class->id, 'grade' => null]);
-    ClassEnrollment::factory()->create(['school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id, 'total_average' => 89, 'grade_symbol' => null]);
+    $classEnrollment = ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id,
+        'finals_grade' => 92, 'total_average' => 89, 'grade_symbol' => null,
+    ]);
     GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
     $service = app(GradeReleaseService::class);
+
+    $period = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($period['total'])->toBe(1)
+        ->and($period['missing'])->toBe(1)
+        ->and($period['missing_items'])->toHaveCount(1)
+        ->and($period['missing_items'][0])->toStartWith('Subject:');
+
+    $this->actingAs($this->admin)->post(portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases"), [
+        'school_year' => '2025 - 2026', 'semester' => 2,
+    ])->assertSessionHasErrors('period');
+
+    // Baseline snapshot with a legacy class-copied grade must still be hidden when admin has not uploaded a subject grade.
+    GradeRelease::query()->create([
+        'student_id' => $this->student->id, 'school_year' => '2025 - 2026', 'semester' => 2,
+        'snapshot' => [
+            'subjects' => [(string) $this->subjectEnrollment->id => ['grade' => '89.00', 'grade_symbol' => null, 'grade_outcome' => 'pass', 'grade_quality_points' => null, 'remarks' => null, 'is_credited' => false]],
+            'classes' => [(string) $classEnrollment->id => ['finals_grade' => '92.00', 'total_average' => '89.00', 'grade_symbol' => null, 'grade_outcome' => 'pass', 'grade_quality_points' => null, 'grading_components' => null]],
+        ],
+        'revision' => 1, 'published_at' => now(), 'published_by' => null,
+    ]);
+    expect($service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student)))->toBeNull()
+        ->and($service->publishedClass($classEnrollment->fresh(), $service->releases($this->student)))->toBeNull();
+
+    // Once admin uploads the subject grade, publishing succeeds even if class results are blank.
+    $this->subjectEnrollment->update(['grade' => 87]);
+    $classEnrollment->update(['finals_grade' => null, 'total_average' => null, 'grade_symbol' => null]);
+    $periodAfterUpload = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($periodAfterUpload['total'])->toBe(1)
+        ->and($periodAfterUpload['missing'])->toBe(0)
+        ->and($periodAfterUpload['missing_items'])->toBe([]);
+
     $release = $service->publish($this->student, '2025 - 2026', 2, $this->admin)['release'];
-    expect((float) $release->snapshot['subjects'][$this->subjectEnrollment->id]['grade'])->toBe(89.0)
-        ->and($this->subjectEnrollment->fresh()->grade)->toBeNull();
+    expect((float) $release->snapshot['subjects'][$this->subjectEnrollment->id]['grade'])->toBe(87.0)
+        ->and($release->snapshot['classes'])->toBe([])
+        ->and((float) $service->publishedClass($classEnrollment->fresh(), $service->releases($this->student))['total_average'])->toBe(87.0);
+
+    // Multi-subject classes (using subject_ids without class_id link) also resolve the admin-uploaded subject grade.
+    $multiSubjectClass = Classes::factory()->create([
+        'school_id' => $this->student->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'subject_id' => null,
+        'subject_ids' => [$this->subjectEnrollment->subject_id],
+        'subject_code' => null,
+    ]);
+    $multiClassEnrollment = ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $multiSubjectClass->id,
+        'finals_grade' => 95, 'total_average' => 94, 'grade_symbol' => null,
+    ]);
+    expect((float) $service->publishedClass($multiClassEnrollment->fresh(), $service->releases($this->student))['total_average'])->toBe(87.0);
 });
 
 it('enforces the publication and clearance permissions for administrative staff', function (): void {
@@ -371,15 +421,20 @@ it('does not republish an unchanged numeric class snapshot', function (): void {
         ->and($service->publish($this->student, '2025 - 2026', 2, $this->admin)['changed'])->toBeFalse();
 });
 
-it('masks finals in the student API until published and never exposes later drafts', function (): void {
+it('masks finals in the student API until published and exposes only admin-uploaded subject grades', function (): void {
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $unlinkedClass = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
     $classEnrollment = ClassEnrollment::factory()->create(['school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id, 'prelim_grade' => 80, 'finals_grade' => 90, 'total_average' => 85, 'grade_symbol' => null]);
+    $unlinkedEnrollment = ClassEnrollment::factory()->create(['school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $unlinkedClass->id, 'prelim_grade' => 80, 'finals_grade' => 90, 'total_average' => 85, 'grade_symbol' => null]);
     $url = "/api/class-enrollments/{$classEnrollment->id}";
     $this->actingAs($this->studentUser, 'sanctum')->getJson($url)->assertOk()->assertJsonPath('data.finals_grade', null)->assertJsonPath('data.total_average', null);
     GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
     app(GradeReleaseService::class)->publish($this->student, '2025 - 2026', 2, $this->admin);
+    $this->subjectEnrollment->update(['grade' => 92]);
     $classEnrollment->update(['finals_grade' => 95, 'total_average' => 92]);
-    $this->actingAs($this->studentUser, 'sanctum')->getJson($url)->assertOk()->assertJsonPath('data.finals_grade', '90.00')->assertJsonPath('data.total_average', '85.00');
+    $this->actingAs($this->studentUser, 'sanctum')->getJson($url)->assertOk()->assertJsonPath('data.finals_grade', '87.00')->assertJsonPath('data.total_average', '87.00');
+    $this->actingAs($this->studentUser, 'sanctum')->getJson("/api/class-enrollments/{$unlinkedEnrollment->id}")->assertOk()->assertJsonPath('data.finals_grade', null)->assertJsonPath('data.total_average', null);
     $this->actingAs($this->studentUser, 'sanctum')->getJson('/api/class-enrollments?has_grades=1')->assertForbidden();
 });
 
@@ -411,6 +466,7 @@ it('masks finals on the student dashboard and class page', function (): void {
 it('keeps prelim and midterm visible while hiding posted finals on portal and api until clearance', function (): void {
     config(['inertia.testing.ensure_pages_exist' => false]);
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
     $classEnrollment = ClassEnrollment::factory()->create([
         'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id,
         'prelim_grade' => 80, 'midterm_grade' => 82, 'finals_grade' => 90, 'total_average' => 85,
@@ -428,7 +484,7 @@ it('keeps prelim and midterm visible while hiding posted finals on portal and ap
 
     $service->updateClearance($this->student, '2025 - 2026', 2, true, null, $this->admin);
     $this->actingAs($this->studentUser, 'sanctum')->getJson('/api/class-enrollments/'.$classEnrollment->id)
-        ->assertOk()->assertJsonPath('data.finals_grade', '90.00')->assertJsonPath('data.total_average', '85.00');
+        ->assertOk()->assertJsonPath('data.finals_grade', '87.00')->assertJsonPath('data.total_average', '87.00');
     $service->updateClearance($this->student, '2025 - 2026', 2, false, null, $this->admin);
     $this->actingAs($this->studentUser, 'sanctum')->getJson('/api/class-enrollments/'.$classEnrollment->id)
         ->assertOk()->assertJsonPath('data.finals_grade', null)->assertJsonPath('data.total_average', null);
@@ -436,6 +492,7 @@ it('keeps prelim and midterm visible while hiding posted finals on portal and ap
 
 it('masks student api fields and transformers while keeping staff results intact', function (): void {
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
     $enrollment = ClassEnrollment::factory()->create([
         'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id,
         'prelim_grade' => 80, 'midterm_grade' => 82, 'finals_grade' => 90, 'total_average' => 85, 'grade_symbol' => 'B',
@@ -461,7 +518,7 @@ it('masks student api fields and transformers while keeping staff results intact
 
     $service->updateClearance($this->student, '2025 - 2026', 2, true, null, $this->admin);
     $visible = (new App\Http\Resources\Api\V1\ClassEnrollmentResource($enrollment))->toArray($studentRequest);
-    expect($visible['grades']['finals'])->toEqual(90)->and($visible['grades']['average'])->toEqual(85);
+    expect($visible['grades']['finals'])->toEqual(87)->and($visible['grades']['average'])->toEqual(87);
     $visibleStudent = (new App\Filament\Resources\Students\Api\Transformers\StudentTransformer($this->student))->toArray($studentRequest);
     expect($visibleStudent['current_enrolled_subjects'][0]['grade'])->toEqual(87);
     $service->updateClearance($this->student, '2025 - 2026', 2, false, null, $this->admin);

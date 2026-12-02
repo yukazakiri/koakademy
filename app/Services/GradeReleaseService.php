@@ -25,6 +25,9 @@ final class GradeReleaseService
     /** @var array<int, Collection<string, GradeReleaseClearance>> */
     private array $clearanceCache = [];
 
+    /** @var array<string, Collection<int, SubjectEnrollment>> */
+    private array $subjectEnrollmentCache = [];
+
     public function requiresClearance(): bool
     {
         return (bool) data_get(app(GeneralSettingsService::class)->getGlobalSettingsModel()?->more_configs, 'grade_release.require_clearance', false);
@@ -88,49 +91,32 @@ final class GradeReleaseService
         $years = $this->yearVariants($year);
         $subjects = SubjectEnrollment::withoutSchoolScope()->where('student_id', $student->id)
             ->whereIn('school_year', $years)->where('semester', $semester)->orderBy('id');
-        $classes = ClassEnrollment::withoutSchoolScope()->where('student_id', $student->id)
-            ->whereHas('class', fn ($query) => $query->withoutSchoolScope()->whereIn('school_year', $years)->where('semester', $semester))
-            ->orderBy('id');
 
         if ($lock) {
             $subjects->lockForUpdate();
-            $classes->lockForUpdate();
         }
 
         $subjectRows = $subjects->get();
-        $classRows = $classes->get();
-        $classById = $classRows->keyBy('class_id');
 
         return [
-            'subjects' => $subjectRows->mapWithKeys(function (SubjectEnrollment $row) use ($classById): array {
-                $matchingClass = $row->class_id ? $classById->get($row->class_id) : null;
-                $useClassResult = $row->grade === null && $row->grade_symbol === null && $matchingClass !== null;
-
-                return [(string) $row->id => [
-                    'grade' => $useClassResult ? $matchingClass->total_average : $row->grade,
-                    'grade_symbol' => $useClassResult ? $matchingClass->grade_symbol : $row->grade_symbol,
-                    'grade_outcome' => $useClassResult ? $matchingClass->grade_outcome : $row->grade_outcome,
-                    'grade_quality_points' => $useClassResult ? $matchingClass->grade_quality_points : $row->grade_quality_points,
-                    'remarks' => $row->remarks,
-                    'is_credited' => (bool) $row->is_credited,
-                ]];
-            })->all(),
-            'classes' => $classRows->mapWithKeys(fn (ClassEnrollment $row): array => [(string) $row->id => [
-                'finals_grade' => $row->finals_grade,
-                'total_average' => $row->total_average,
+            'subjects' => $subjectRows->mapWithKeys(fn (SubjectEnrollment $row): array => [(string) $row->id => [
+                'grade' => $row->grade,
                 'grade_symbol' => $row->grade_symbol,
                 'grade_outcome' => $row->grade_outcome,
                 'grade_quality_points' => $row->grade_quality_points,
-                'grading_components' => $row->grading_components,
+                'remarks' => $row->remarks,
+                'is_credited' => (bool) $row->is_credited,
             ]])->all(),
+            'classes' => [],
         ];
     }
 
     /** @param array<string, array<string, array<string, mixed>>> $snapshot */
     public function missingCount(array $snapshot): int
     {
-        return collect($snapshot['subjects'])->filter(fn (array $grade): bool => $grade['grade'] === null && $grade['grade_symbol'] === null)->count()
-            + collect($snapshot['classes'])->filter(fn (array $grade): bool => $grade['total_average'] === null && $grade['grade_symbol'] === null)->count();
+        return collect($snapshot['subjects'] ?? [])
+            ->filter(fn (array $grade): bool => ($grade['grade'] ?? null) === null && ($grade['grade_symbol'] ?? null) === null)
+            ->count();
     }
 
     /** @return array{release: GradeRelease, changed: bool} */
@@ -144,16 +130,16 @@ final class GradeReleaseService
             $existing = GradeRelease::query()->where('student_id', $student->id)->whereIn('school_year', $this->yearVariants($year))
                 ->where('semester', $semester)->orderByDesc('updated_at')->orderByDesc('id')->lockForUpdate()->first();
 
-            if ($existing && $existing->published_by !== null && $this->canonical($existing->snapshot) === $this->canonical($snapshot)) {
+            if ($existing && $existing->published_by !== null && $this->canonical($existing->snapshot['subjects'] ?? []) === $this->canonical($snapshot['subjects'] ?? [])) {
                 return ['release' => $existing, 'changed' => false];
             }
 
-            if (count($snapshot['subjects']) + count($snapshot['classes']) === 0) {
-                throw ValidationException::withMessages(['period' => 'There are no enrolled subjects or classes for this semester.']);
+            if (count($snapshot['subjects']) === 0) {
+                throw ValidationException::withMessages(['period' => 'There are no enrolled subjects for this semester.']);
             }
 
             if ($this->missingCount($snapshot) > 0) {
-                throw ValidationException::withMessages(['period' => 'Enter a final result for every enrolled subject and class before publishing.']);
+                throw ValidationException::withMessages(['period' => 'Enter a final result for every enrolled subject before publishing.']);
             }
 
             if ($existing?->published_by !== null && blank($correctionReason)) {
@@ -177,6 +163,7 @@ final class GradeReleaseService
             ]);
 
             unset($this->releaseCache[$student->id]);
+            $this->subjectEnrollmentCache = [];
 
             return ['release' => $release, 'changed' => true];
         });
@@ -222,8 +209,6 @@ final class GradeReleaseService
     {
         $subjectLabels = SubjectEnrollment::withoutSchoolScope()->where('student_id', $student->id)->with(['subject' => fn ($query) => $query->withoutSchoolScope()])->get()
             ->mapWithKeys(fn (SubjectEnrollment $row): array => [(string) $row->id => $row->subject?->code ?? $row->external_subject_code ?? 'Subject #'.$row->id]);
-        $classLabels = ClassEnrollment::withoutSchoolScope()->where('student_id', $student->id)->with(['class' => fn ($query) => $query->withoutSchoolScope()])->get()
-            ->mapWithKeys(fn (ClassEnrollment $row): array => [(string) $row->id => $row->class?->subject_code ?? 'Class #'.$row->class_id]);
         $periods = [];
         $add = function (?string $year, int|string|null $semester) use (&$periods): void {
             if (! $year || preg_match('/^\s*\d{4}\s*-\s*\d{4}\s*$/', $year) !== 1 || (int) $semester < 1 || (int) $semester > 3) {
@@ -237,7 +222,6 @@ final class GradeReleaseService
         $add($settings?->getSchoolYearString(), $settings?->semester);
         StudentEnrollment::withoutSchoolScope()->where('student_id', $student->id)->get(['school_year', 'semester'])->each(fn ($row) => $add($row->school_year, $row->semester));
         SubjectEnrollment::withoutSchoolScope()->where('student_id', $student->id)->get(['school_year', 'semester'])->each(fn ($row) => $add($row->school_year, $row->semester));
-        ClassEnrollment::withoutSchoolScope()->where('student_id', $student->id)->with(['class' => fn ($query) => $query->withoutSchoolScope()->select('id', 'school_year', 'semester')])->get()->each(fn ($row) => $add($row->class?->school_year, $row->class?->semester));
         $clearances = GradeReleaseClearance::query()->where('student_id', $student->id)->with('clearedBy:id,name')->get()->keyBy(fn ($row): string => $this->key($row->school_year, $row->semester));
         $releases = $this->releases($student);
         $clearances->each(fn ($row) => $add($row->school_year, $row->semester));
@@ -247,16 +231,14 @@ final class GradeReleaseService
             ->groupBy(fn (GradeReleaseEvent $event): string => $this->key($event->school_year, $event->semester));
         $actors = User::query()->whereIn('id', $eventsByPeriod->flatten()->pluck('actor_id')->filter()->unique())->pluck('name', 'id');
 
-        return collect($periods)->map(function (array $period, string $key) use ($student, $clearances, $releases, $eventsByPeriod, $actors, $subjectLabels, $classLabels): array {
+        return collect($periods)->map(function (array $period, string $key) use ($student, $clearances, $releases, $eventsByPeriod, $actors, $subjectLabels): array {
             $clearance = $clearances->get($key);
             $release = $releases->get($key);
             $snapshot = $this->snapshot($student, $period['school_year'], $period['semester']);
-            $total = count($snapshot['subjects']) + count($snapshot['classes']);
+            $total = count($snapshot['subjects']);
             $missing = $this->missingCount($snapshot);
             $missingItems = collect($snapshot['subjects'])->filter(fn (array $grade): bool => $grade['grade'] === null && $grade['grade_symbol'] === null)
                 ->map(fn (array $grade, int|string $id): string => 'Subject: '.$subjectLabels->get($id, '#'.$id))
-                ->concat(collect($snapshot['classes'])->filter(fn (array $grade): bool => $grade['total_average'] === null && $grade['grade_symbol'] === null)
-                    ->map(fn (array $grade, int|string $id): string => 'Class: '.$classLabels->get($id, '#'.$id)))
                 ->values()->all();
             $events = $eventsByPeriod->get($key, collect())->take(10);
 
@@ -272,7 +254,9 @@ final class GradeReleaseService
                 'published_at' => $release?->published_at?->toIso8601String(),
                 'revision' => $release?->revision,
                 'needs_correction_reason' => $release !== null && $release->published_by !== null,
-                'has_changes' => $release ? $release->published_by === null || $this->canonical($release->snapshot) !== $this->canonical($snapshot) : false,
+                'has_changes' => $release
+                    ? $release->published_by === null || $this->canonical($release->snapshot['subjects'] ?? []) !== $this->canonical($snapshot['subjects'] ?? [])
+                    : false,
                 'notification_status' => $release?->notification_status,
                 'events' => $events->map(fn (GradeReleaseEvent $event): array => [
                     'id' => $event->id, 'event' => $event->event, 'actor' => $actors->get($event->actor_id),
@@ -342,6 +326,10 @@ final class GradeReleaseService
             return null;
         }
 
+        if ($release?->published_by === null && $enrollment->grade === null && $enrollment->grade_symbol === null) {
+            return null;
+        }
+
         return $published;
     }
 
@@ -379,14 +367,70 @@ final class GradeReleaseService
         if (! $student instanceof Student || (int) $student->id !== (int) $enrollment->student_id || ! $this->canViewPeriod($student, $class->school_year, $class->semester)) {
             return null;
         }
-        $release = $releases->get($this->key($class->school_year, $class->semester));
-
-        $published = $release?->snapshot['classes'][(string) $enrollment->id] ?? null;
-        if ($published === null) {
+        $periodKey = $this->key($class->school_year, $class->semester);
+        $release = $releases->get($periodKey);
+        if (! $release instanceof GradeRelease) {
             return null;
         }
 
-        return $published;
+        $cacheKey = "{$student->id}|{$release->id}|{$release->revision}|{$periodKey}";
+        $periodSubjects = $this->subjectEnrollmentCache[$cacheKey] ??= SubjectEnrollment::withoutSchoolScope()
+            ->where('student_id', $student->id)
+            ->whereIn('school_year', $this->yearVariants((string) $class->school_year))
+            ->where('semester', (int) $class->semester)
+            ->with(['subject' => fn ($query) => $query->withoutSchoolScope()])
+            ->orderByDesc('id')
+            ->get();
+
+        $matching = $periodSubjects->first(
+            fn (SubjectEnrollment $row): bool => $row->class_id !== null && (int) $row->class_id === (int) $enrollment->class_id,
+        );
+
+        $classSubjectIds = array_values(array_unique(array_filter(array_map(
+            intval(...),
+            array_merge(
+                $class->subject_id !== null ? [$class->subject_id] : [],
+                is_array($class->subject_ids) ? $class->subject_ids : [],
+            ),
+        ), static fn (int $id): bool => $id > 0)));
+
+        if (! $matching && $classSubjectIds !== []) {
+            $matching = $periodSubjects->first(
+                fn (SubjectEnrollment $row): bool => $row->subject_id !== null && in_array((int) $row->subject_id, $classSubjectIds, true),
+            );
+        }
+
+        if (! $matching && filled($class->subject_code)) {
+            $codes = collect(explode(',', (string) $class->subject_code))
+                ->map(fn (string $code): string => mb_strtoupper(mb_trim($code)))
+                ->filter()
+                ->all();
+            if ($codes !== []) {
+                $matching = $periodSubjects->first(function (SubjectEnrollment $row) use ($codes): bool {
+                    $code = mb_strtoupper(mb_trim((string) ($row->subject?->code ?? $row->external_subject_code ?? '')));
+
+                    return $code !== '' && in_array($code, $codes, true);
+                });
+            }
+        }
+
+        if (! $matching instanceof SubjectEnrollment) {
+            return null;
+        }
+
+        $published = $this->publishedSubject($matching, $releases, $student);
+        if ($published === null || (($published['grade'] ?? null) === null && ($published['grade_symbol'] ?? null) === null)) {
+            return null;
+        }
+
+        return [
+            'finals_grade' => $published['grade'] ?? null,
+            'total_average' => $published['grade'] ?? null,
+            'grade_symbol' => $published['grade_symbol'] ?? null,
+            'grade_outcome' => $published['grade_outcome'] ?? null,
+            'grade_quality_points' => $published['grade_quality_points'] ?? null,
+            'grading_components' => null,
+        ];
     }
 
     /**

@@ -96,8 +96,7 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
                                 </div>
                                 <div className="text-muted-foreground flex flex-col gap-1 text-sm">
                                     <span>
-                                        {period.total - period.missing}/{period.total} subject and class records have a final result.{" "}
-                                        {period.total > 0 && "Records are counted separately where both exist."}
+                                        {period.total - period.missing}/{period.total} enrolled subjects have a final result.
                                     </span>
                                     {period.missing_items.length > 0 && <span>Missing results: {period.missing_items.join(", ")}</span>}
                                     {period.clearance?.cleared_by && (

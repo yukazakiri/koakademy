@@ -19,6 +19,7 @@ use App\Http\Controllers\Api\V1\ClassPostController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
 use App\Http\Controllers\Api\V1\HelpTicketApiController;
+use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
@@ -65,6 +66,17 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/tickets/{ticket}', [HelpTicketApiController::class, 'show'])->whereNumber('ticket')->name('tickets.show');
         Route::post('/tickets/{ticket}/reply', [HelpTicketApiController::class, 'reply'])->whereNumber('ticket')->middleware('throttle:30,1')->name('tickets.reply');
     });
+
+    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('notifications')->name('notifications.')->group(function (): void {
+        Route::get('/', [NotificationApiController::class, 'index'])->name('index');
+        Route::post('/read-all', [NotificationApiController::class, 'markAllAsRead'])->name('read-all');
+        Route::post('/{id}/read', [NotificationApiController::class, 'markAsRead'])->name('read');
+        Route::delete('/{id}', [NotificationApiController::class, 'destroy'])->name('destroy');
+    });
+
+    Route::post('/broadcasting/auth', [NotificationApiController::class, 'broadcastAuth'])
+        ->middleware(['auth:sanctum', 'api.ability:mobile:read', 'throttle:60,1'])
+        ->name('broadcasting.auth');
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/portal', AdminPortalController::class)->name('portal');

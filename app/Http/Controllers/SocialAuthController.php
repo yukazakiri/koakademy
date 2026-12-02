@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Enums\UserRole;
 use App\Models\ConnectedAccount;
 use App\Models\User;
+use App\Services\Auth\MobileTokenAuthService;
 use App\Services\Auth\PendingSocialSignupService;
 use App\Services\SocialiteProviderService;
 use App\Services\StudentOrganizationAssignmentService;
@@ -21,15 +22,28 @@ use Laravel\Socialite\Facades\Socialite;
 
 final class SocialAuthController extends Controller
 {
+    private const string MOBILE_AUTH_SESSION_KEY = 'mobile_social_auth';
+
     public function __construct(
         private readonly SocialiteProviderService $socialiteProviders,
         private readonly StudentOrganizationAssignmentService $studentOrganizations,
         private readonly PendingSocialSignupService $pendingSocialSignup,
+        private readonly MobileTokenAuthService $mobileAuth,
     ) {}
 
-    public function redirect(string $provider): RedirectResponse
+    public function redirect(Request $request, string $provider): RedirectResponse
     {
         abort_unless($this->socialiteProviders->isEnabled($provider), 404);
+
+        if ($request->boolean('mobile')) {
+            $server = mb_rtrim($request->getSchemeAndHttpHost() ?: (string) config('app.url'), '/');
+            $request->session()->put(self::MOBILE_AUTH_SESSION_KEY, [
+                'started_at' => now()->timestamp,
+                'server' => $server,
+            ]);
+        } else {
+            $request->session()->forget(self::MOBILE_AUTH_SESSION_KEY);
+        }
 
         return $this->driver($provider)->redirect();
     }
@@ -38,14 +52,23 @@ final class SocialAuthController extends Controller
     {
         abort_unless($this->socialiteProviders->isEnabled($provider), 404);
 
+        $mobileAuth = $request->session()->pull(self::MOBILE_AUTH_SESSION_KEY);
+        $isMobile = is_array($mobileAuth)
+            && (now()->timestamp - (int) ($mobileAuth['started_at'] ?? 0)) <= 600;
+        $mobileServer = is_string($mobileAuth['server'] ?? null) && $mobileAuth['server'] !== ''
+            ? $mobileAuth['server']
+            : mb_rtrim($request->getSchemeAndHttpHost() ?: (string) config('app.url'), '/');
+
         try {
             $socialUser = $this->driver($provider)->user();
             $email = $socialUser->getEmail();
 
             if (! filled($email)) {
-                return redirect('/login')->withErrors([
-                    'email' => ucfirst($provider).' did not provide an email address.',
-                ]);
+                $message = ucfirst($provider).' did not provide an email address.';
+
+                return $isMobile
+                    ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                    : redirect('/login')->withErrors(['email' => $message]);
             }
 
             $email = mb_strtolower(mb_trim($email));
@@ -59,9 +82,15 @@ final class SocialAuthController extends Controller
                 $user = $connectedAccount->user;
 
                 if (! $user instanceof User) {
-                    return redirect('/login')->withErrors([
-                        'email' => 'This social account is no longer linked to a user.',
-                    ]);
+                    $message = 'This social account is no longer linked to a user.';
+
+                    return $isMobile
+                        ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                        : redirect('/login')->withErrors(['email' => $message]);
+                }
+
+                if ($isMobile && ($eligibility = $this->mobileAuth->eligibilityError($user)) !== null) {
+                    return $this->mobileErrorRedirect($mobileServer, $provider, $eligibility['message']);
                 }
 
                 $this->storeConnectedAccount($user, $provider, $socialUser);
@@ -70,7 +99,9 @@ final class SocialAuthController extends Controller
                 }
                 $this->studentOrganizations->reconcileExistingStudent($user);
 
-                return $this->completeLogin($request, $user);
+                return $isMobile
+                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider)
+                    : $this->completeLogin($request, $user);
             }
 
             $emailMatches = User::query()
@@ -78,28 +109,46 @@ final class SocialAuthController extends Controller
                 ->get();
 
             if ($emailMatches->count() > 1) {
-                return redirect('/login')->withErrors([
-                    'email' => 'Multiple accounts match this email. Please contact support.',
-                ]);
+                $message = 'Multiple accounts match this email. Please contact support.';
+
+                return $isMobile
+                    ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                    : redirect('/login')->withErrors(['email' => $message]);
             }
 
             $user = $emailMatches->first();
 
             if ($user instanceof User) {
                 if (! $this->hasVerifiedProviderEmail($provider, $socialUser)) {
-                    return redirect('/login')->withErrors([
-                        'email' => 'This '.ucfirst($provider).' email address is not verified. Please sign in with your password and link '.ucfirst($provider).' from your profile settings.',
-                    ]);
+                    $message = 'This '.ucfirst($provider).' email address is not verified. Please sign in with your password and link '.ucfirst($provider).' from your profile settings.';
+
+                    return $isMobile
+                        ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                        : redirect('/login')->withErrors(['email' => $message]);
+                }
+
+                if ($isMobile && ($eligibility = $this->mobileAuth->eligibilityError($user)) !== null) {
+                    return $this->mobileErrorRedirect($mobileServer, $provider, $eligibility['message']);
                 }
 
                 $this->storeConnectedAccount($user, $provider, $socialUser);
                 $this->syncAvatar($user, $socialUser);
                 $this->studentOrganizations->reconcileExistingStudent($user);
 
-                return $this->completeLogin(
-                    $request,
-                    $user,
-                    ucfirst($provider).' is now linked. You can use it to sign in next time.',
+                return $isMobile
+                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider)
+                    : $this->completeLogin(
+                        $request,
+                        $user,
+                        ucfirst($provider).' is now linked. You can use it to sign in next time.',
+                    );
+            }
+
+            if ($isMobile) {
+                return $this->mobileErrorRedirect(
+                    $mobileServer,
+                    $provider,
+                    "No KoAkademy account matches {$email}. Create an account first or link ".ucfirst($provider).' from your campus web portal.',
                 );
             }
 
@@ -116,9 +165,11 @@ final class SocialAuthController extends Controller
         } catch (Exception $e) {
             Log::error(ucfirst($provider).' OAuth login error: '.$e->getMessage());
 
-            return redirect('/login')->withErrors([
-                'email' => 'Failed to sign in with '.ucfirst($provider).'.',
-            ]);
+            $message = 'Failed to sign in with '.ucfirst($provider).'.';
+
+            return $isMobile
+                ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                : redirect('/login')->withErrors(['email' => $message]);
         }
     }
 
@@ -235,9 +286,48 @@ final class SocialAuthController extends Controller
     {
         $avatar = $socialUser->getAvatar();
 
-        if (filled($avatar)) {
-            $user->forceFill(['avatar_url' => $avatar])->save();
+        if (! filled($avatar)) {
+            return;
         }
+
+        // Preserve any custom uploaded profile photo stored under /storage/avatars/
+        if (is_string($user->avatar_url) && str_contains($user->avatar_url, 'avatars/')) {
+            return;
+        }
+
+        $user->forceFill(['avatar_url' => $avatar])->save();
+    }
+
+    private function mobileSuccessRedirect(User $user, string $serverUrl, string $provider): RedirectResponse
+    {
+        if ($user->fresh()?->suspended_at !== null) {
+            return $this->mobileErrorRedirect($serverUrl, $provider, 'Account access is unavailable.');
+        }
+
+        if (! $this->mobileAuth->canUseMobile($user)) {
+            return $this->mobileErrorRedirect(
+                $serverUrl,
+                $provider,
+                'This mobile application is available to Student, Faculty, and Admin accounts only.',
+            );
+        }
+
+        $code = $this->mobileAuth->issueSocialExchangeCode($user, $provider);
+
+        return redirect()->away(
+            'koakademy://auth/social?code='.rawurlencode($code)
+            .'&provider='.rawurlencode($provider)
+            .'&server='.rawurlencode($serverUrl),
+        );
+    }
+
+    private function mobileErrorRedirect(string $serverUrl, string $provider, string $message): RedirectResponse
+    {
+        return redirect()->away(
+            'koakademy://auth/social?error='.rawurlencode($message)
+            .'&provider='.rawurlencode($provider)
+            .'&server='.rawurlencode($serverUrl),
+        );
     }
 
     private function completeLogin(Request $request, User $user, ?string $status = null): RedirectResponse

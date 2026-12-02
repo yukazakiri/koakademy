@@ -7,14 +7,18 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\GeneralSetting;
 use App\Modules\ModuleAccessService;
+use App\Services\SocialiteProviderService;
 use App\Settings\SiteSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Storage;
 
 final class PublicMobileConfigController extends Controller
 {
-    public function __invoke(SiteSettings $siteSettings, ModuleAccessService $modules): JsonResponse
-    {
+    public function __invoke(
+        SiteSettings $siteSettings,
+        ModuleAccessService $modules,
+        SocialiteProviderService $socialiteProviders,
+    ): JsonResponse {
         $general = GeneralSetting::query()->first();
 
         $name = $this->firstNonEmptyString(
@@ -66,6 +70,10 @@ final class PublicMobileConfigController extends Controller
 
         if ((bool) config('mobile.email_otp_enabled', true)) {
             $capabilities[] = 'auth.email_otp';
+        }
+
+        if ($socialiteProviders->isEnabled('google')) {
+            $capabilities[] = 'auth.social.google';
         }
 
         if ((bool) ($general?->library_module_enabled ?? false)) {

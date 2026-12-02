@@ -1,0 +1,262 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers\Api\V1\Auth;
+
+use App\Contracts\GoogleIdTokenVerifier;
+use App\Http\Controllers\Controller;
+use App\Models\ConnectedAccount;
+use App\Models\User;
+use App\Services\Auth\MobileTokenAuthService;
+use App\Services\SocialiteProviderService;
+use App\Services\StudentOrganizationAssignmentService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+
+final class MobileSocialAuthController extends Controller
+{
+    public function __construct(
+        private readonly SocialiteProviderService $socialiteProviders,
+        private readonly MobileTokenAuthService $mobileAuth,
+        private readonly GoogleIdTokenVerifier $googleVerifier,
+        private readonly StudentOrganizationAssignmentService $studentOrganizations,
+    ) {}
+
+    /**
+     * Advertise available mobile authentication methods and enabled Socialite providers.
+     */
+    public function methods(): JsonResponse
+    {
+        $enabledProviders = collect($this->socialiteProviders->enabledProviders())
+            ->map(fn (array $provider): array => [
+                'key' => $provider['key'],
+                'label' => $provider['label'],
+                'redirect_url' => route('social.auth.redirect', [
+                    'provider' => $provider['key'],
+                    'mobile' => 1,
+                ]),
+            ])
+            ->values()
+            ->all();
+
+        $googleClientId = null;
+        if ($this->socialiteProviders->isEnabled('google')) {
+            $configuredId = Arr::get($this->socialiteProviders->config(), 'google_client_id');
+            if (is_string($configuredId) && mb_trim($configuredId) !== '') {
+                $googleClientId = mb_trim($configuredId);
+            }
+        }
+
+        return response()->json([
+            'data' => [
+                'password_reset' => true,
+                'magic_link' => false,
+                'email_otp' => false,
+                'passkeys' => false,
+                'social' => [
+                    'google' => $googleClientId !== null ? ['client_id' => $googleClientId] : null,
+                    'providers' => $enabledProviders,
+                ],
+            ],
+        ], 200, [
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    /**
+     * Redirect mobile clients into the session-backed Socialite OAuth entry route
+     * so institutions reuse their existing registered `/auth/{provider}/callback` URL.
+     */
+    public function redirect(string $provider): RedirectResponse
+    {
+        abort_unless($this->socialiteProviders->isEnabled($provider), 404);
+
+        return redirect()->to(route('social.auth.redirect', [
+            'provider' => $provider,
+            'mobile' => 1,
+        ]));
+    }
+
+    /**
+     * Exchange a single-use 60-second social callback code for a Sanctum token (or 202 2FA challenge).
+     */
+    public function exchange(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'code' => ['required', 'string', 'max:256'],
+            'device_name' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $payload = $this->mobileAuth->consumeSocialExchangeCode((string) $validated['code']);
+        if ($payload === null) {
+            return response()->json([
+                'error' => true,
+                'message' => 'This social sign-in session expired or was already used. Please sign in again.',
+                'code' => 'SOCIAL_EXCHANGE_INVALID',
+            ], 422);
+        }
+
+        $user = User::query()->find($payload['user_id']);
+        if (! $user instanceof User) {
+            return response()->json([
+                'error' => true,
+                'message' => 'This social account is no longer linked to a user.',
+                'code' => 'SOCIAL_ACCOUNT_NOT_FOUND',
+            ], 404);
+        }
+
+        return $this->mobileAuth->issueMobileResponse(
+            $user,
+            (string) ($validated['device_name'] ?? 'KoAkademy Mobile'),
+        );
+    }
+
+    /**
+     * Verify a native Android Credential Manager Google ID token and issue a Sanctum token (or 202 2FA challenge).
+     */
+    public function google(Request $request): JsonResponse
+    {
+        abort_unless($this->socialiteProviders->isEnabled('google'), 404, 'Google sign-in is not enabled on this campus.');
+
+        $validated = $request->validate([
+            'id_token' => ['required', 'string', 'max:4096'],
+            'device_name' => ['nullable', 'string', 'max:120'],
+        ]);
+
+        $googleClientId = (string) Arr::get($this->socialiteProviders->config(), 'google_client_id', '');
+        $claims = $this->googleVerifier->verify((string) $validated['id_token'], $googleClientId);
+
+        if ($claims === null) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Google sign-in could not be verified. Please try again.',
+                'code' => 'INVALID_GOOGLE_TOKEN',
+            ], 401);
+        }
+
+        $deviceName = (string) ($validated['device_name'] ?? 'KoAkademy Mobile');
+        $email = $claims['email'];
+        $providerId = $claims['sub'];
+
+        $connectedAccount = ConnectedAccount::query()
+            ->where('provider', 'google')
+            ->where('provider_id', $providerId)
+            ->first();
+
+        if ($connectedAccount instanceof ConnectedAccount) {
+            $user = $connectedAccount->user;
+
+            if (! $user instanceof User) {
+                return response()->json([
+                    'error' => true,
+                    'message' => 'This Google account is no longer linked to a user.',
+                    'code' => 'SOCIAL_ACCOUNT_ORPHANED',
+                ], 422);
+            }
+
+            if ($eligibility = $this->mobileAuth->eligibilityError($user)) {
+                return response()->json([
+                    'error' => true,
+                    'message' => $eligibility['message'],
+                    'code' => $eligibility['code'],
+                ], $eligibility['status']);
+            }
+
+            $this->upsertGoogleAccount($user, $claims);
+            $this->syncAvatarIfUnset($user, $claims['picture']);
+            $this->studentOrganizations->reconcileExistingStudent($user);
+
+            return $this->mobileAuth->issueMobileResponse($user, $deviceName);
+        }
+
+        $emailMatches = User::query()
+            ->whereRaw('LOWER(email) = ?', [$email])
+            ->get();
+
+        if ($emailMatches->count() > 1) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Multiple accounts match this email. Please contact your campus IT or registrar.',
+                'code' => 'MULTIPLE_ACCOUNTS_MATCH',
+            ], 422);
+        }
+
+        $user = $emailMatches->first();
+        if (! $user instanceof User) {
+            return response()->json([
+                'error' => true,
+                'message' => "No KoAkademy account matches {$email}. Create an account first or link Google on your web portal.",
+                'code' => 'SOCIAL_ACCOUNT_NOT_FOUND',
+            ], 422);
+        }
+
+        if (! $claims['email_verified']) {
+            return response()->json([
+                'error' => true,
+                'message' => 'This Google email address is not verified. Sign in with your password and link Google from profile settings.',
+                'code' => 'SOCIAL_EMAIL_UNVERIFIED',
+            ], 422);
+        }
+
+        if ($eligibility = $this->mobileAuth->eligibilityError($user)) {
+            return response()->json([
+                'error' => true,
+                'message' => $eligibility['message'],
+                'code' => $eligibility['code'],
+            ], $eligibility['status']);
+        }
+
+        $this->upsertGoogleAccount($user, $claims);
+        $this->syncAvatarIfUnset($user, $claims['picture']);
+        $this->studentOrganizations->reconcileExistingStudent($user);
+
+        return $this->mobileAuth->issueMobileResponse(
+            $user,
+            $deviceName,
+            'Google is now linked. You can use it to sign in next time.',
+        );
+    }
+
+    /**
+     * @param  array{sub: string, email: string, email_verified: bool, name: ?string, picture: ?string}  $claims
+     */
+    private function upsertGoogleAccount(User $user, array $claims): void
+    {
+        $existing = ConnectedAccount::query()
+            ->where('provider', 'google')
+            ->where('provider_id', $claims['sub'])
+            ->first();
+
+        ConnectedAccount::query()->updateOrCreate(
+            [
+                'provider' => 'google',
+                'provider_id' => $claims['sub'],
+            ],
+            [
+                'user_id' => $user->id,
+                'name' => $claims['name'] ?? $existing?->name ?? $user->name,
+                'email' => $claims['email'],
+                'avatar_path' => $claims['picture'] ?? $existing?->avatar_path,
+                // Preserve any existing OAuth access token (e.g. Calendar integration) if already linked.
+                'token' => $existing?->token ?? '',
+            ],
+        );
+    }
+
+    private function syncAvatarIfUnset(User $user, ?string $pictureUrl): void
+    {
+        if (! filled($pictureUrl)) {
+            return;
+        }
+
+        // Preserve any custom uploaded profile photo stored under /storage/avatars/
+        if (is_string($user->avatar_url) && str_contains($user->avatar_url, 'avatars/')) {
+            return;
+        }
+
+        $user->forceFill(['avatar_url' => $pictureUrl])->save();
+    }
+}

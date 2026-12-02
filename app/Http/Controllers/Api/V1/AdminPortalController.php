@@ -335,9 +335,9 @@ final class AdminPortalController extends Controller
         // Managed users list
         $managedUsers = [];
         try {
-            $users = User::query()->withCount('tokens')->latest('updated_at')->limit(50)->get();
+            $users = User::query()->with(['departmentRelation:id,code,name'])->withCount('tokens')->latest('updated_at')->limit(50)->get();
             foreach ($users as $u) {
-                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup);
+                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $admin);
             }
         } catch (Throwable) {
         }
@@ -1144,14 +1144,19 @@ final class AdminPortalController extends Controller
         }
         $onlineIdLookup = array_fill_keys($onlineIds, true);
 
-        $query = User::query()->withCount('tokens');
+        $query = ($filter === 'archived' || $filter === 'deleted')
+            ? User::onlyTrashed()->with(['departmentRelation:id,code,name'])->withCount('tokens')
+            : User::query()->with(['departmentRelation:id,code,name'])->withCount('tokens');
 
         if ($q !== '') {
             $like = '%'.mb_strtolower($q).'%';
             $query->where(static function ($nested) use ($like): void {
                 $nested->whereRaw('LOWER(name) LIKE ?', [$like])
                     ->orWhereRaw('LOWER(email) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(role) LIKE ?', [$like]);
+                    ->orWhereRaw('LOWER(role) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(phone, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(department, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(position, \'\')) LIKE ?', [$like]);
             });
         }
 
@@ -1159,6 +1164,10 @@ final class AdminPortalController extends Controller
             $query->whereIn('id', $onlineIds === [] ? [-1] : $onlineIds);
         } elseif ($filter === 'suspended') {
             $query->whereNotNull('suspended_at');
+        } elseif ($filter === 'students' || $filter === 'student') {
+            $query->where(static function ($nested): void {
+                $nested->where('role', 'like', '%student%');
+            });
         } elseif ($filter === 'faculty') {
             $query->where(static function ($nested): void {
                 $nested->where('role', 'like', '%prof%')
@@ -1170,14 +1179,17 @@ final class AdminPortalController extends Controller
                 $nested->where('role', 'like', '%admin%')
                     ->orWhere('role', 'like', '%registrar%')
                     ->orWhere('role', 'like', '%dean%')
-                    ->orWhere('role', 'like', '%it_%');
+                    ->orWhere('role', 'like', '%it_%')
+                    ->orWhere('role', 'like', '%cashier%')
+                    ->orWhere('role', 'like', '%bursar%')
+                    ->orWhere('role', 'like', '%developer%');
             });
         }
 
-        $users = $query->latest('updated_at')->limit(50)->get();
+        $users = $query->latest('updated_at')->limit(60)->get();
 
         return response()->json([
-            'data' => $users->map(fn (User $u): array => $this->serializeManagedUser($u, $onlineIdLookup))->values()->all(),
+            'data' => $users->map(fn (User $u): array => $this->serializeManagedUser($u, $onlineIdLookup, $admin))->values()->all(),
         ]);
     }
 
@@ -1531,13 +1543,20 @@ final class AdminPortalController extends Controller
             $like = '%'.mb_strtolower($q).'%';
             $query->where(static function ($nested) use ($like): void {
                 $nested->whereRaw('LOWER(first_name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(middle_name, \'\')) LIKE ?', [$like])
                     ->orWhereRaw('LOWER(last_name) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(email) LIKE ?', [$like])
-                    ->orWhere('student_id', 'like', $like);
+                    ->orWhereRaw('LOWER(COALESCE(email, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(lrn, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(phone, \'\')) LIKE ?', [$like])
+                    ->orWhere('student_id', 'like', $like)
+                    ->orWhereHas('Course', static function ($c) use ($like): void {
+                        $c->whereRaw('LOWER(code) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(title) LIKE ?', [$like]);
+                    });
             });
         }
 
-        $students = $query->latest('id')->limit(30)->get();
+        $students = $query->latest('id')->limit(40)->get();
         $studentIds = $students->pluck('id')->all();
 
         $holdsByStudent = [];
@@ -1573,13 +1592,33 @@ final class AdminPortalController extends Controller
             $latestClearance = $student->clearances->sortByDesc('id')->first();
             $holds = $holdsByStudent[(int) $student->id] ?? [];
 
+            $yearInt = (int) ($student->academic_year ?? 0);
+            $yearLabel = match ($yearInt) {
+                1 => '1st Year',
+                2 => '2nd Year',
+                3 => '3rd Year',
+                4 => '4th Year',
+                5 => '5th Year',
+                11 => 'Grade 11',
+                12 => 'Grade 12',
+                default => $yearInt > 0 ? "Year {$yearInt}" : ucfirst($rawType),
+            };
+
             return [
                 'id' => (string) $student->id,
                 'student_id' => (string) ($student->student_id ?? '—'),
+                'lrn' => (string) ($student->lrn ?? ''),
                 'full_name' => (string) ($student->full_name ?: mb_trim("{$student->first_name} {$student->last_name}")),
                 'email' => (string) ($student->email ?? ''),
+                'phone' => (string) ($student->phone ?? ''),
+                'gender' => (string) ($student->gender ?? ''),
+                'student_type' => $rawType,
+                'year_level' => $yearLabel,
+                'academic_year' => $yearInt,
+                'course_id' => $student->course_id !== null ? (string) $student->course_id : '',
                 'program' => (string) ($student->Course?->code ?? $rawType),
-                'status' => ucfirst($rawStatus),
+                'program_title' => (string) ($student->Course?->title ?? $student->Course?->code ?? $rawType),
+                'status' => Str::headline($rawStatus),
                 'overall_tuition' => round($overall, 2),
                 'balance' => round($balance, 2),
                 'is_cleared' => $latestClearance ? (bool) $latestClearance->is_cleared : true,
@@ -2081,19 +2120,34 @@ final class AdminPortalController extends Controller
      * @param  array<int, bool>  $onlineIdLookup
      * @return array<string, mixed>
      */
-    private function serializeManagedUser(User $u, array $onlineIdLookup): array
+    private function serializeManagedUser(User $u, array $onlineIdLookup, ?User $actingAdmin = null): array
     {
+        $departmentName = ($u->relationLoaded('departmentRelation') ? $u->departmentRelation?->name : null)
+            ?? (is_string($u->getRawOriginal('department')) && mb_trim($u->getRawOriginal('department')) !== ''
+                ? mb_trim($u->getRawOriginal('department'))
+                : '');
+        $canEdit = $actingAdmin instanceof User ? ($actingAdmin->is($u) || $actingAdmin->hasHigherAuthorityThan($u)) : true;
+        $canDelete = $actingAdmin instanceof User ? (! $actingAdmin->is($u) && $actingAdmin->hasHigherAuthorityThan($u)) : false;
+
         return [
             'id' => (string) $u->id,
             'name' => (string) $u->name,
             'email' => (string) $u->email,
             'role' => (string) ($u->role?->value ?? 'user'),
             'role_label' => (string) ($u->role?->getLabel() ?? 'User'),
+            'phone' => (string) ($u->phone ?? ''),
+            'department_id' => $u->department_id !== null ? (string) $u->department_id : '',
+            'department' => (string) $departmentName,
+            'position' => (string) ($u->position ?? ''),
             'is_online' => isset($onlineIdLookup[(int) $u->id]),
             'is_suspended' => $u->suspended_at !== null,
+            'is_deleted' => $u->trashed(),
             'email_verified' => $u->hasVerifiedEmail(),
+            'two_factor_enabled' => (bool) ($u->security_two_factor_enabled ?? false),
             'last_active_at' => $u->last_active_at?->diffForHumans() ?? ($u->updated_at?->diffForHumans() ?? 'Never'),
             'active_tokens' => (int) ($u->tokens_count ?? 0),
+            'can_edit' => $canEdit,
+            'can_delete' => $canDelete,
         ];
     }
 

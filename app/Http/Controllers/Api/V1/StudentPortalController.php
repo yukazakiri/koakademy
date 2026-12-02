@@ -19,6 +19,7 @@ use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
 use App\Services\GradeReleaseService;
@@ -270,13 +271,16 @@ final class StudentPortalController extends Controller
                 ->first();
         }
 
+        $billing = app(EnrollmentBillingService::class);
         $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
         $tuitionTotal = $tuition instanceof StudentTuition
             ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
             : 0.0;
-        $tuitionBalance = $tuition instanceof StudentTuition ? (float) ($tuition->total_balance ?? 0.0) : 0.0;
         $tuitionPaid = $tuition instanceof StudentTuition
-            ? max(0.0, (float) ($tuition->paid ?? ($tuitionTotal - $tuitionBalance)))
+            ? max(0.0, $billing->totalPaid($tuition))
+            : 0.0;
+        $tuitionBalance = $tuition instanceof StudentTuition
+            ? max(0.0, $billing->balanceDue($tuition, $tuitionPaid))
             : 0.0;
 
         $fees = $tuition instanceof StudentTuition
@@ -407,10 +411,11 @@ final class StudentPortalController extends Controller
             $hasInstallmentsTable = Schema::hasTable('student_tuition_installments');
             $terms = [];
 
+            $billing = app(EnrollmentBillingService::class);
             foreach ($allTuitions as $index => $row) {
                 $total = (float) ($row->overall_tuition > 0 ? $row->overall_tuition : $row->total_tuition);
-                $balance = max(0.0, (float) ($row->total_balance ?? 0.0));
-                $paid = max(0.0, (float) ($row->paid ?? ($total - $balance)));
+                $paid = max(0.0, $billing->totalPaid($row));
+                $balance = max(0.0, $billing->balanceDue($row, $paid));
                 $isCurrent = $currentTuition instanceof StudentTuition
                     ? (int) $row->id === (int) $currentTuition->id
                     : $index === 0;

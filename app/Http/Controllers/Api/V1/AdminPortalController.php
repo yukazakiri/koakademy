@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
 use App\Models\Event;
@@ -18,11 +19,14 @@ use App\Models\StudentClearance;
 use App\Models\StudentHold;
 use App\Models\StudentTuition;
 use App\Models\StudentTuitionUpdateRequest;
+use App\Models\StudentTuitionUpdateRequestReceipt;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\EnrollmentBillingService;
 use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
 use App\Services\OnlineUserPresenceService;
+use App\Services\StudentTuitionUpdateRequestService;
 use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -227,15 +231,36 @@ final class AdminPortalController extends Controller
         }
 
         try {
+            $billing = app(EnrollmentBillingService::class);
             $tuitionRequests = StudentTuitionUpdateRequest::query()
-                ->with('student:id,student_id,first_name,middle_name,last_name')
+                ->with([
+                    'student:id,student_id,first_name,middle_name,last_name',
+                    'tuition',
+                    'receipts',
+                    'reviewer:id,name',
+                ])
                 ->whereIn('status', StudentTuitionUpdateRequest::openStatuses())
                 ->latest()
-                ->limit(10)
+                ->limit(15)
                 ->get();
             foreach ($tuitionRequests as $req) {
                 $concernLabel = Str::headline((string) $req->concern_type);
                 $receiptPart = $req->receipt_number ? "OR #{$req->receipt_number} · " : '';
+                $tuition = $req->tuition;
+                if (! $tuition instanceof StudentTuition && $req->student_id) {
+                    $tuition = StudentTuition::query()
+                        ->where('student_id', $req->student_id)
+                        ->where('school_year', $req->school_year)
+                        ->where('semester', (int) $req->semester)
+                        ->latest('id')
+                        ->first();
+                }
+                $overallTuition = $tuition instanceof StudentTuition
+                    ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
+                    : null;
+                $paidBefore = $tuition instanceof StudentTuition ? $billing->totalPaid($tuition) : null;
+                $balanceBefore = $tuition instanceof StudentTuition ? $billing->balanceDue($tuition) : null;
+
                 $approvals[] = [
                     'id' => 'TUR-'.$req->id,
                     'student_name' => (string) ($req->student?->full_name ?? 'Student #'.$req->student_id),
@@ -247,6 +272,29 @@ final class AdminPortalController extends Controller
                     'submitted_at' => $req->created_at?->diffForHumans() ?? 'Recently',
                     'urgent' => $req->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment,
                     'status' => 'pending',
+                    'tuition_request' => [
+                        'id' => (int) $req->id,
+                        'concern_type' => (string) $req->concern_type,
+                        'amount' => $req->amount !== null ? (float) $req->amount : null,
+                        'receipt_number' => $req->receipt_number,
+                        'school_year' => (string) $req->school_year,
+                        'semester' => (int) $req->semester,
+                        'request_status' => (string) $req->status,
+                        'reviewer_name' => $req->reviewer?->name,
+                        'overall_tuition' => $overallTuition,
+                        'paid_before' => $paidBefore,
+                        'balance_before' => $balanceBefore,
+                        'receipts' => $req->receipts->map(static fn (StudentTuitionUpdateRequestReceipt $r): array => [
+                            'id' => (int) $r->id,
+                            'receipt_number' => (string) $r->receipt_number,
+                            'amount' => $r->amount !== null ? (float) $r->amount : null,
+                            'file_name' => $r->file_name,
+                            'mime_type' => $r->mime_type,
+                            'image_url' => filled($r->image_path)
+                                ? route('api.v1.student.tuition-update-requests.receipts.show', ['receipt' => $r->id])
+                                : null,
+                        ])->values()->all(),
+                    ],
                 ];
             }
         } catch (Throwable) {
@@ -560,8 +608,13 @@ final class AdminPortalController extends Controller
         ]);
     }
 
-    public function decideApproval(Request $request, string $approvalId): JsonResponse
-    {
+    public function decideApproval(
+        Request $request,
+        string $approvalId,
+        StudentTuitionUpdateRequestService $tuitionRequests,
+        RecordFinancePayment $financePayments,
+        EnrollmentBillingService $billing,
+    ): JsonResponse {
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
             return $this->forbiddenResponse();
@@ -570,11 +623,17 @@ final class AdminPortalController extends Controller
         $validated = $request->validate([
             'decision' => ['required', 'string', 'in:approved,returned'],
             'note' => ['nullable', 'string', 'max:1000'],
+            'approved_amount' => ['nullable', 'numeric', 'min:0.01', 'max:9999999.99'],
+            'payment_method' => ['nullable', 'string', 'max:50'],
+            'reference_number' => ['nullable', 'string', 'max:255'],
         ]);
 
         $decision = (string) $validated['decision'];
         $note = isset($validated['note']) ? mb_trim((string) $validated['note']) : null;
         $note = $note === '' ? null : $note;
+        $approvedAmount = isset($validated['approved_amount']) ? round((float) $validated['approved_amount'], 2) : null;
+        $paymentMethod = isset($validated['payment_method']) ? mb_trim((string) $validated['payment_method']) : null;
+        $referenceNumber = isset($validated['reference_number']) ? mb_trim((string) $validated['reference_number']) : null;
 
         if (! preg_match('/^(ENR|CLR|HOLD|TUR)-(\d+)$/i', $approvalId, $matches)) {
             return response()->json([
@@ -655,29 +714,56 @@ final class AdminPortalController extends Controller
             ]);
         }
 
-        // TUR — StudentTuitionUpdateRequest
+        // TUR — StudentTuitionUpdateRequest (deducts verified receipt payment from student's overall tuition fee balance)
         $tuitionRequest = StudentTuitionUpdateRequest::query()->find($recordId);
         if (! $tuitionRequest instanceof StudentTuitionUpdateRequest) {
             return response()->json(['error' => true, 'message' => 'Tuition update request not found.'], 404);
         }
 
-        $tuitionRequest->status = $decision === 'approved'
-            ? StudentTuitionUpdateRequest::StatusResolved
-            : StudentTuitionUpdateRequest::StatusRejected;
-        $tuitionRequest->reviewed_by_user_id = $admin->id;
-        $tuitionRequest->reviewed_at = now();
-        $tuitionRequest->resolved_at = now();
-        $tuitionRequest->open_key = null;
-        if ($note !== null) {
-            $tuitionRequest->resolution_note = $note;
+        if ($decision === 'approved') {
+            $outcome = $tuitionRequests->approveAndDeduct(
+                request: $tuitionRequest,
+                actor: $admin,
+                approvedAmount: $approvedAmount,
+                paymentMethod: $paymentMethod,
+                referenceNumber: $referenceNumber,
+                note: $note,
+                payments: $financePayments,
+                billing: $billing,
+            );
+
+            $deductedLabel = number_format($outcome['deducted_amount'], 2);
+            $balanceLabel = number_format($outcome['balance_after'], 2);
+
+            return response()->json([
+                'message' => $outcome['deducted_amount'] > 0.0
+                    ? "Approved & deducted ₱{$deductedLabel}. New remaining balance: ₱{$balanceLabel}."
+                    : 'Tuition update request resolved.',
+                'data' => [
+                    'id' => "TUR-{$tuitionRequest->id}",
+                    'status' => 'approved',
+                    'deducted_amount' => $outcome['deducted_amount'],
+                    'overall_tuition' => $outcome['overall_tuition'],
+                    'paid_before' => $outcome['paid_before'],
+                    'paid_after' => $outcome['paid_after'],
+                    'balance_before' => $outcome['balance_before'],
+                    'balance_after' => $outcome['balance_after'],
+                    'transaction_number' => $outcome['transaction_number'],
+                ],
+            ]);
         }
-        $tuitionRequest->save();
+
+        $tuitionRequests->rejectDirect(
+            request: $tuitionRequest,
+            actor: $admin,
+            note: $note ?? 'Returned by Finance for additional details or receipt verification.',
+        );
 
         return response()->json([
-            'message' => $decision === 'approved' ? 'Tuition update request resolved.' : 'Tuition update request rejected.',
+            'message' => 'Tuition update request returned to student.',
             'data' => [
                 'id' => "TUR-{$tuitionRequest->id}",
-                'status' => $decision,
+                'status' => 'returned',
             ],
         ]);
     }

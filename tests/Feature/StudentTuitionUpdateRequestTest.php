@@ -60,7 +60,7 @@ it('lets a student submit and view their own tuition update request', function (
     $this->actingAs($user)
         ->post(route('student.tuition.update-requests.store'), [
             'school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment',
-            'receipt_number' => 'OR-2026-001', 'details' => 'I paid my downpayment yesterday, but it is still not reflected.',
+            'amount' => 3000, 'receipt_number' => 'OR-2026-001', 'details' => 'I paid my downpayment yesterday, but it is still not reflected.',
         ])->assertRedirect();
 
     $request = StudentTuitionUpdateRequest::query()->sole();
@@ -83,9 +83,10 @@ it('requires a receipt number only for payment-not-reflected requests and preven
     [$user] = tuitionRequestStudent();
     $payload = ['school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment', 'details' => 'A verified payment remains missing from my tuition page.'];
 
-    $this->actingAs($user)->post(route('student.tuition.update-requests.store'), $payload)->assertSessionHasErrors('receipt_number');
+    $this->actingAs($user)->post(route('student.tuition.update-requests.store'), $payload)->assertSessionHasErrors(['receipt_number', 'amount']);
 
     $payload['receipt_number'] = 'OR-2026-002';
+    $payload['amount'] = 2500;
     $this->actingAs($user)->post(route('student.tuition.update-requests.store'), $payload)->assertRedirect();
     $this->actingAs($user)->post(route('student.tuition.update-requests.store'), $payload)->assertSessionHasErrors('concern_type');
 
@@ -178,7 +179,7 @@ it('lets Finance claim and resolve a request only with the matching verified pay
     $finance = tuitionRequestFinanceUser();
     $this->actingAs($studentUser)->post(route('student.tuition.update-requests.store'), [
         'school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment',
-        'receipt_number' => 'OR-2026-003', 'details' => 'My cashier payment has not yet appeared on the tuition portal.',
+        'amount' => 2500, 'receipt_number' => 'OR-2026-003', 'details' => 'My cashier payment has not yet appeared on the tuition portal.',
     ]);
     $request = StudentTuitionUpdateRequest::query()->sole();
     $transaction = Transaction::query()->create([
@@ -210,7 +211,7 @@ it('rejects a transaction from another student and keeps the request in review',
     $finance = tuitionRequestFinanceUser();
     $this->actingAs($studentUser)->post(route('student.tuition.update-requests.store'), [
         'school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment',
-        'receipt_number' => 'OR-2026-004', 'details' => 'My payment must be reconciled with the cashier ledger.',
+        'amount' => 2000, 'receipt_number' => 'OR-2026-004', 'details' => 'My payment must be reconciled with the cashier ledger.',
     ]);
     $request = StudentTuitionUpdateRequest::query()->sole();
     $transaction = Transaction::query()->create(['description' => 'Other payment', 'status' => 'paid', 'transaction_date' => now(), 'settlements' => ['tuition_fee' => 1000], 'invoicenumber' => 'OR-2026-004']);
@@ -261,7 +262,7 @@ it('lets Finance record a new verified payment transaction and resolve a missing
 
     $this->actingAs($studentUser)->post(route('student.tuition.update-requests.store'), [
         'school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment',
-        'receipt_number' => 'OR-MANUAL-789', 'details' => 'I paid ₱3,500 at the cashier counter but it does not appear on my tuition page.',
+        'amount' => 3500, 'receipt_number' => 'OR-MANUAL-789', 'details' => 'I paid ₱3,500 at the cashier counter but it does not appear on my tuition page.',
     ]);
     $request = StudentTuitionUpdateRequest::query()->sole();
 
@@ -292,7 +293,7 @@ it('lets Finance resolve a request with a verified student payment when receipt 
 
     $this->actingAs($studentUser)->post(route('student.tuition.update-requests.store'), [
         'school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment',
-        'receipt_number' => 'OR-TYPO-999', 'details' => 'Payment made via bank transfer.',
+        'amount' => 2000, 'receipt_number' => 'OR-TYPO-999', 'details' => 'Payment made via bank transfer.',
     ]);
     $request = StudentTuitionUpdateRequest::query()->sole();
 
@@ -349,7 +350,7 @@ it('lets Finance resend email notifications on resolved requests', function (): 
 
     $this->actingAs($studentUser)->post(route('student.tuition.update-requests.store'), [
         'school_year' => '2026 - 2027', 'semester' => 1, 'concern_type' => 'missing_payment',
-        'receipt_number' => 'OR-2026-777', 'details' => 'Cashier payment not reflected.',
+        'amount' => 1000, 'receipt_number' => 'OR-2026-777', 'details' => 'Cashier payment not reflected.',
     ]);
     $request = StudentTuitionUpdateRequest::query()->sole();
 

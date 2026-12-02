@@ -6,6 +6,7 @@ use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
+use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\Auth\AuthTokenController;
 use App\Http\Controllers\Api\V1\Auth\SignupController;
 use App\Http\Controllers\Api\V1\ClassEnrollmentController;
@@ -16,6 +17,7 @@ use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
 use App\Http\Controllers\Api\V1\StudentPortalController;
+use App\Http\Controllers\Api\V1\StudentTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\StudentVerificationController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -45,6 +47,10 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/documents', [StudentDocumentApiController::class, 'store'])->name('documents.store');
         Route::delete('/documents/{documentType}', [StudentDocumentApiController::class, 'destroy'])->name('documents.destroy');
         Route::get('/documents/{documentType}/file', [StudentDocumentApiController::class, 'download'])->name('documents.file');
+        Route::get('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
+        Route::post('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'store'])->name('tuition-update-requests.store');
+        Route::delete('/tuition-update-requests/{tuitionUpdateRequest}', [StudentTuitionUpdateRequestApiController::class, 'destroy'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.destroy');
+        Route::get('/tuition-update-requests/receipts/{receipt}', [StudentTuitionUpdateRequestApiController::class, 'showReceipt'])->whereNumber('receipt')->name('tuition-update-requests.receipts.show');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {
@@ -70,6 +76,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/grade-releases/{classId}/publish', [AdminPortalController::class, 'publishClassGrades'])->whereNumber('classId')->name('grade-releases.publish');
         Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
         Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
+        Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
+        Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
+        Route::post('/tuition-update-requests/{tuitionUpdateRequest}/reject', [AdminTuitionUpdateRequestApiController::class, 'reject'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.reject');
     });
     Route::prefix('auth')->name('auth.')->group(function (): void {
         Route::post('/login', [AuthTokenController::class, 'login'])->middleware('throttle:api-login')->name('login');

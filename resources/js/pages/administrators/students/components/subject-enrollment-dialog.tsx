@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useGradingConfig } from "@/hooks/use-grading-config";
 import { convertTransfereePointToPercentage, isTransfereeDecimalGrade, parseNumericGrade } from "@/lib/gwa";
-import { BookOpen, CheckCircle, ExternalLink, FileText, Trash2 } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle, ExternalLink, Eye, EyeOff, FileText, Lock, ShieldAlert, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import type { ChecklistHistoryRecord, ChecklistSubject, StudentOptions, SubjectEnrollmentFormData } from "../types";
 
@@ -42,6 +42,10 @@ export function SubjectEnrollmentDialog({
     onDelete,
 }: SubjectEnrollmentDialogProps) {
     const gradingConfig = useGradingConfig();
+    const activeVisibility =
+        !isStandaloneNonCredited && selectedEnrollmentId !== "new"
+            ? (selectedSubject?.history?.find((h) => h.id === Number(selectedEnrollmentId))?.visibility ?? selectedSubject?.visibility ?? null)
+            : null;
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-h-[90vh] gap-0 overflow-y-auto p-0 sm:max-w-[700px]">
@@ -116,6 +120,47 @@ export function SubjectEnrollmentDialog({
 
                 <form onSubmit={onSubmit} className="flex flex-col">
                     <div className="space-y-6 p-6">
+                        {activeVisibility && (
+                            <div
+                                className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs ${
+                                    activeVisibility.state === "visible"
+                                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200"
+                                        : activeVisibility.state === "blocked_by_hold"
+                                          ? "border-rose-500/35 bg-rose-500/10 text-rose-900 dark:text-rose-200"
+                                          : activeVisibility.state === "modified" || activeVisibility.state === "awaiting_clearance"
+                                            ? "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                                            : "border-border bg-muted/40 text-muted-foreground"
+                                }`}
+                            >
+                                {activeVisibility.state === "visible" ? (
+                                    <Eye className="mt-0.5 h-4 w-4 shrink-0" />
+                                ) : activeVisibility.state === "blocked_by_hold" ? (
+                                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                                ) : activeVisibility.state === "modified" ? (
+                                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                                ) : activeVisibility.state === "awaiting_clearance" ? (
+                                    <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+                                ) : (
+                                    <EyeOff className="mt-0.5 h-4 w-4 shrink-0" />
+                                )}
+                                <div className="space-y-0.5">
+                                    <p className="font-semibold">
+                                        {activeVisibility.state === "visible"
+                                            ? `Student currently sees: ${activeVisibility.student_grade}`
+                                            : activeVisibility.state === "blocked_by_hold"
+                                              ? "Posted — blocked by active student hold"
+                                              : activeVisibility.state === "modified"
+                                                ? `Outdated — student still sees: ${activeVisibility.student_grade ?? "previous grade"}`
+                                                : activeVisibility.state === "awaiting_clearance"
+                                                  ? "Posted — waiting on student clearance"
+                                                  : activeVisibility.state === "draft"
+                                                    ? "Draft — hidden from student"
+                                                    : "No grade recorded yet"}
+                                    </p>
+                                    <p className="opacity-90">{activeVisibility.reason}</p>
+                                </div>
+                            </div>
+                        )}
                         <div className="space-y-3">
                             <Label className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">Classification</Label>
                             {isStandaloneNonCredited ? (

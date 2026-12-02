@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Enums\SubjectEnrolledEnum;
 use App\Models\Student;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
@@ -86,18 +87,28 @@ final class StudentClassesController extends Controller
 
         // --- 2. Fetch Student's History (All Subject Enrollments) ---
         $enrollments = SubjectEnrollment::where('student_id', $student->id)
+            ->where(function ($query): void {
+                $query->whereNull('classification')
+                    ->orWhere('classification', '!=', SubjectEnrolledEnum::NON_CREDITED->value);
+            })
             ->with(['subject', 'class.faculty', 'class.schedules.room', 'class.room'])
+            ->orderByDesc('id')
             ->get();
 
         // Create a lookup for enrollments by subject_id to map to curriculum
         // We handle multiple enrollments (retakes) by taking the "best" or "latest" one
         // For status checking, we prioritize: Passed > Enrolled > Failed
         $enrollmentMap = [];
+        $enrollmentHistoryMap = [];
         $gradeReleases = app(GradeReleaseService::class);
         $publishedGrades = $gradeReleases->releases($student);
+        $gradingConfig = $this->gradingSystem->getConfig($student->school);
+        $zeroIsDropped = (bool) ($gradingConfig['zero_is_dropped'] ?? false);
+        $hasGradeReleaseHold = $gradeReleases->hasGradeReleaseHold($student);
+        $clearanceBlockedPeriods = [];
 
         foreach ($enrollments as $enrollment) {
-            $subjectId = $enrollment->subject_id;
+            $subjectId = $enrollment->subject_id ?? $enrollment->credited_subject_id;
 
             // Fix for N/A issues: If subject relation is missing, try to recover info from enrollment fields or class
             $subjectCode = $enrollment->subject?->code
@@ -114,39 +125,57 @@ final class StudentClassesController extends Controller
                 ?? $enrollment->external_subject_units
                 ?? 0;
 
-            // Determine status
+            // Determine status strictly from published snapshot
             $published = $gradeReleases->publishedSubject($enrollment, $publishedGrades, $student);
+            $periodKey = $gradeReleases->key($enrollment->school_year, $enrollment->semester);
+            $periodRelease = $publishedGrades->get($periodKey);
+            $periodBlockedByHold = $periodRelease !== null && $hasGradeReleaseHold;
+            $periodBlocked = $periodRelease !== null
+                && ! $hasGradeReleaseHold
+                && ! $gradeReleases->canViewPeriod($student, $enrollment->school_year, $enrollment->semester);
+
+            if ($periodBlocked && filled($enrollment->school_year) && $enrollment->semester !== null) {
+                $clearanceBlockedPeriods[$periodKey] = [
+                    'school_year' => $gradeReleases->normalizeYear((string) $enrollment->school_year),
+                    'semester' => (int) $enrollment->semester,
+                ];
+            }
+
             $numericGrade = $published['grade'] ?? null;
             $grade = $published['grade_symbol'] ?? $numericGrade;
             $outcome = $published['grade_outcome'] ?? null;
-            $status = 'ongoing'; // Default if enrolled in current sem
+            $isCredited = (bool) ($published['is_credited'] ?? false);
+            $status = 'ongoing'; // Default if enrolled
 
-            if (($published['is_credited'] ?? false) || $outcome === 'pass') {
+            if ($isCredited || in_array($outcome, ['pass', 'passed'], true)) {
                 $status = 'completed';
-            } elseif (in_array($outcome, ['withdrawn', 'dropped'], true) || (is_numeric($numericGrade) && (float) $numericGrade === 0.0)) {
+            } elseif (in_array($outcome, ['withdrawn', 'dropped'], true) || ($zeroIsDropped && is_numeric($numericGrade) && (float) $numericGrade === 0.0)) {
                 $status = 'dropped';
-            } elseif ($outcome === 'fail') {
+            } elseif (in_array($outcome, ['fail', 'failed'], true)) {
                 $status = 'failed';
             } elseif ($outcome === 'incomplete') {
                 $status = 'ongoing';
             } elseif (is_numeric($numericGrade)) {
-                if ($this->gradingSystem->isPassingGrade($numericGrade)) {
+                if ($this->gradingSystem->isPassingGrade($numericGrade, $gradingConfig)) {
                     $status = 'completed';
                 } else {
                     $status = 'failed';
                 }
             }
 
-            // Calculate units earned
-            // Prevent double counting units for retakes
-            // We'll calculate total earned from the curriculum map later to be safe,
-            // but for extra subjects we might need this.
+            $releaseStatus = $published !== null
+                ? 'released'
+                : ($periodBlockedByHold ? 'blocked_by_hold' : ($periodBlocked ? 'awaiting_clearance' : 'not_released'));
 
             $data = [
                 'enrollment_id' => $enrollment->id,
                 'class_id' => $enrollment->class?->id,
                 'grade' => $grade,
+                'grade_outcome' => $outcome,
+                'classification' => $enrollment->classification ?? 'internal',
+                'is_credited' => $isCredited,
                 'status' => $status,
+                'release_status' => $releaseStatus,
                 'remarks' => $published['remarks'] ?? null,
                 'school_year' => $enrollment->school_year,
                 'semester' => $enrollment->semester,
@@ -157,9 +186,26 @@ final class StudentClassesController extends Controller
 
             $mapKey = $isShs ? mb_strtolower(mb_trim((string) $subjectCode)) : $subjectId;
 
-            // Logic to keep the "best" status in the map (e.g., if failed then passed, show passed)
-            if ($mapKey !== null && $mapKey !== '' && (! isset($enrollmentMap[$mapKey]) || $status === 'completed')) {
-                $enrollmentMap[$mapKey] = $data;
+            if ($mapKey !== null && $mapKey !== '') {
+                $enrollmentHistoryMap[$mapKey][] = [
+                    'enrollment_id' => $enrollment->id,
+                    'grade' => $grade,
+                    'grade_outcome' => $outcome,
+                    'status' => $status,
+                    'school_year' => $enrollment->school_year,
+                    'semester' => $enrollment->semester,
+                    'remarks' => $published['remarks'] ?? null,
+                ];
+
+                // Prioritize completed; otherwise keep latest graded or latest attempt (ordered by id desc)
+                $existing = $enrollmentMap[$mapKey] ?? null;
+                if ($existing === null) {
+                    $enrollmentMap[$mapKey] = $data;
+                } elseif ($status === 'completed' && $existing['status'] !== 'completed') {
+                    $enrollmentMap[$mapKey] = $data;
+                } elseif ($existing['grade'] === null && $data['grade'] !== null && $existing['status'] !== 'completed') {
+                    $enrollmentMap[$mapKey] = $data;
+                }
             }
         }
 
@@ -182,13 +228,10 @@ final class StudentClassesController extends Controller
 
             $lookupKey = $isShs ? mb_strtolower(mb_trim((string) $subject->code)) : $subject->id;
             $enrolledData = $enrollmentMap[$lookupKey] ?? null;
+            $attemptHistory = $enrollmentHistoryMap[$lookupKey] ?? [];
             $status = $enrolledData['status'] ?? 'pending';
 
-            // Check if currently taking (if school year/sem matches current)
-            // Note: Use fuzzy matching or precise based on data format
-            // If enrollment exists and no grade yet, it's likely ongoing
-            if ($enrolledData && $enrolledData['grade'] === null && ! $enrolledData['remarks']) {
-                // Double check specific semester if needed, but usually null grade implies ongoing
+            if ($enrolledData && $enrolledData['grade'] === null && ! $enrolledData['remarks'] && ! ($enrolledData['is_credited'] ?? false)) {
                 $status = 'ongoing';
             }
 
@@ -204,7 +247,12 @@ final class StudentClassesController extends Controller
                 'units' => $subject->units,
                 'status' => $status,
                 'grade' => $enrolledData['grade'] ?? null,
+                'grade_outcome' => $enrolledData['grade_outcome'] ?? null,
+                'classification' => $enrolledData['classification'] ?? 'internal',
+                'release_status' => $enrolledData['release_status'] ?? null,
                 'remarks' => $enrolledData['remarks'] ?? null,
+                'retake_count' => max(0, count($attemptHistory) - 1),
+                'history' => $attemptHistory,
             ];
 
             $totalUnits += $subject->units;
@@ -292,6 +340,8 @@ final class StudentClassesController extends Controller
             // Return curriculum as array for easier mapping in frontend if needed,
             // but preserving Year/Sem keys is better. Inertia handles objects fine.
             'curriculum' => $curriculum,
+            'clearance_blocked_periods' => array_values($clearanceBlockedPeriods),
+            'grade_release_blocked_by_hold' => $hasGradeReleaseHold,
             'faculty_data' => [
                 'classes' => $currentClasses,
                 'stats' => [], // Add stats if needed

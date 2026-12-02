@@ -14,6 +14,7 @@ use App\Enums\UserRole;
 use App\Http\Requests\Administrators\BulkDeleteStudentRequest;
 use App\Http\Requests\Administrators\BulkEmailStudentsRequest;
 use App\Http\Requests\Administrators\BulkForceDeleteStudentRequest;
+use App\Http\Requests\Administrators\BulkPublishGradesRequest;
 use App\Http\Requests\Administrators\BulkUpdateStudentClearanceRequest;
 use App\Http\Requests\Administrators\BulkUpdateStudentStatusRequest;
 use App\Jobs\CleanupDeletedStudentFilesJob;
@@ -28,6 +29,7 @@ use App\Models\DocumentLocation;
 use App\Models\Resource;
 use App\Models\ShsStrand;
 use App\Models\ShsStudent;
+use App\Models\StrandSubject;
 use App\Models\Student;
 use App\Models\StudentClearance;
 use App\Models\StudentDocumentRecord;
@@ -45,6 +47,7 @@ use App\Services\BulkActivityLogger;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
+use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
 use App\Services\IdentifierGenerator;
@@ -698,14 +701,42 @@ final class AdministratorStudentManagementController extends Controller
             ->first();
         $studentStatus = $currentStatusRecord?->status;
 
-        // Construct checklist data
+        // Construct checklist data (supports both College Course subjects and SHS StrandSubject curricula)
         $checklist = [];
         $gradingSystem = app(GradingSystemService::class);
         $gradingConfig = $gradingSystem->getConfig($student->school);
-        $groupedSubjects = $student->subjects()->orderBy('academic_year')->orderBy('semester')->get()->groupBy('academic_year');
-        $subjectEnrolled = $student->subjectEnrolled
-            ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification !== SubjectEnrolledEnum::NON_CREDITED->value)
-            ->groupBy('subject_id');
+        $gradeReleases = app(GradeReleaseService::class);
+        $studentReleases = $gradeReleases->releases($student);
+        $isShsChecklist = $student->student_type === StudentType::SeniorHighSchool
+            && $student->shs_strand_id !== null
+            && Schema::hasTable('strand_subjects');
+
+        $groupedSubjects = $isShsChecklist
+            ? StrandSubject::query()
+                ->where('strand_id', $student->shs_strand_id)
+                ->orderBy('grade_year')
+                ->orderBy('semester')
+                ->orderBy('code')
+                ->get()
+                ->map(fn (StrandSubject $strandSubject): object => (object) [
+                    'id' => (int) $strandSubject->id,
+                    'academic_year' => (int) ($strandSubject->grade_year ?? 11),
+                    'semester' => (int) ($strandSubject->semester ?? 1),
+                    'code' => (string) $strandSubject->code,
+                    'title' => (string) $strandSubject->title,
+                    'units' => 1,
+                ])
+                ->groupBy('academic_year')
+            : $student->subjects()->orderBy('academic_year')->orderBy('semester')->get()->groupBy('academic_year');
+
+        $creditedOrInternalEnrollments = $student->subjectEnrolled
+            ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification !== SubjectEnrolledEnum::NON_CREDITED->value);
+
+        $subjectEnrolled = $creditedOrInternalEnrollments
+            ->groupBy(fn (SubjectEnrollment $enrollment): ?int => $enrollment->subject_id ?? $enrollment->credited_subject_id);
+
+        $subjectEnrolledByCode = $creditedOrInternalEnrollments
+            ->groupBy(fn (SubjectEnrollment $enrollment): string => mb_strtoupper(mb_trim((string) ($enrollment->subject?->code ?? $enrollment->external_subject_code ?? ''))));
 
         $nonCreditedSubjects = $student->subjectEnrolled
             ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification === SubjectEnrolledEnum::NON_CREDITED->value)
@@ -737,7 +768,9 @@ final class AdministratorStudentManagementController extends Controller
             foreach ($semesters as $semester => $subjects) {
                 $subjectList = [];
                 foreach ($subjects as $subject) {
-                    $enrollments = $subjectEnrolled->get($subject->id, collect());
+                    $enrollments = $isShsChecklist
+                        ? $subjectEnrolledByCode->get(mb_strtoupper(mb_trim((string) $subject->code)), collect())
+                        : $subjectEnrolled->get($subject->id, collect());
 
                     $retakeStrategy = $gradingConfig['retake_strategy'] ?? 'latest';
                     $gradedEnrollments = $enrollments->filter(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null);
@@ -793,6 +826,7 @@ final class AdministratorStudentManagementController extends Controller
                         'school_year' => $e->school_year,
                         'semester' => $e->semester,
                         'created_at' => $e->created_at,
+                        'visibility' => $gradeReleases->subjectVisibility($e, $studentReleases, $student),
                     ])->sortByDesc('created_at')->values()->all();
 
                     $subjectList[] = [
@@ -817,6 +851,7 @@ final class AdministratorStudentManagementController extends Controller
                         'academic_year' => $enrolledSubject ? $enrolledSubject->academic_year : $year,
                         'school_year' => $enrolledSubject ? $enrolledSubject->school_year : $currentSchoolYear,
                         'semester' => $enrolledSubject ? $enrolledSubject->semester : $semester,
+                        'visibility' => $enrolledSubject ? $gradeReleases->subjectVisibility($enrolledSubject, $studentReleases, $student) : null,
                         'history' => $enrollmentsHistory,
                     ];
                 }
@@ -2199,8 +2234,22 @@ final class AdministratorStudentManagementController extends Controller
         return back()->with('success', 'Subject added successfully.');
     }
 
-    public function updateSubjectGrade(Request $request, Student $student, Subject $subject, GradingSystemService $gradingSystem): RedirectResponse
+    public function updateSubjectGrade(Request $request, Student $student, int $subject, GradingSystemService $gradingSystem): RedirectResponse
     {
+        $this->authorizeStudentAccess(['Update:Student']);
+        $studentSchoolId = $student->school_id ?: $student->institution_id;
+        abort_if($studentSchoolId && ! app(TenantContext::class)->canAccessOrganization((int) $studentSchoolId), 404);
+        abort_if($student->trashed(), 403);
+
+        $subjectModel = Subject::query()->find($subject);
+        $strandSubject = null;
+        if (! $subjectModel instanceof Subject && $student->student_type === StudentType::SeniorHighSchool && $student->shs_strand_id !== null && Schema::hasTable('strand_subjects')) {
+            $strandSubject = StrandSubject::query()
+                ->where('strand_id', $student->shs_strand_id)
+                ->find($subject);
+        }
+        abort_if(! $subjectModel instanceof Subject && ! $strandSubject instanceof StrandSubject, 404, 'Subject not found.');
+
         $validated = $request->validate([
             'enrollment_record_id' => ['nullable', 'integer'],
             'is_new_record' => ['nullable', 'boolean'],
@@ -2234,9 +2283,16 @@ final class AdministratorStudentManagementController extends Controller
         if ($enrollmentRecordId && ! $isNewRecord) {
             $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
                 ->where('id', $enrollmentRecordId)
-                ->where(function ($query) use ($subject): void {
-                    $query->where('subject_id', $subject->id)
-                        ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
+                ->where(function ($query) use ($subjectModel, $strandSubject): void {
+                    if ($subjectModel instanceof Subject) {
+                        $query->where('subject_id', $subjectModel->id)
+                            ->orWhere('credited_subject_id', $subjectModel->id)
+                            ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
+                    } elseif ($strandSubject instanceof StrandSubject) {
+                        $query->where('external_subject_code', $strandSubject->code)
+                            ->orWhereHas('subject', fn ($sq) => $sq->where('code', $strandSubject->code))
+                            ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
+                    }
                 })
                 ->first();
 
@@ -2244,7 +2300,11 @@ final class AdministratorStudentManagementController extends Controller
         } elseif (! $isNewRecord) {
             // Find latest existing enrollment
             $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                ->where('subject_id', $subject->id)
+                ->when(
+                    $subjectModel instanceof Subject,
+                    fn ($q) => $q->where('subject_id', $subjectModel->id),
+                    fn ($q) => $q->where('external_subject_code', $strandSubject?->code),
+                )
                 ->latest()
                 ->first();
         } else {
@@ -2324,9 +2384,9 @@ final class AdministratorStudentManagementController extends Controller
 
         if ($validated['classification'] === SubjectEnrolledEnum::INTERNAL->value) {
             $data['school_name'] = null;
-            $data['external_subject_code'] = null;
-            $data['external_subject_title'] = null;
-            $data['external_subject_units'] = null;
+            $data['external_subject_code'] = $strandSubject instanceof StrandSubject ? $strandSubject->code : null;
+            $data['external_subject_title'] = $strandSubject instanceof StrandSubject ? $strandSubject->title : null;
+            $data['external_subject_units'] = $strandSubject instanceof StrandSubject ? 1 : null;
             $data['credited_subject_id'] = null;
         } else {
             $data['school_name'] = $validated['school_name'];
@@ -2366,7 +2426,7 @@ final class AdministratorStudentManagementController extends Controller
             ]);
 
             $data['student_id'] = $student->id;
-            $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subject->id;
+            $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subjectModel?->id;
             $data['enrollment_id'] = $enrollment->id;
 
             SubjectEnrollment::create($data);
@@ -3332,6 +3392,64 @@ final class AdministratorStudentManagementController extends Controller
         return back()->with('success', "Updated grade-release clearance for {$updatedCount} student(s).");
     }
 
+    public function bulkPublishGrades(BulkPublishGradesRequest $request): RedirectResponse
+    {
+        $validated = $request->validated();
+        $actor = $request->user();
+        $settings = app(GeneralSettingsService::class)->getGlobalSettingsModel();
+        abort_unless($actor instanceof User && $settings, 403);
+
+        $gradeReleaseService = app(GradeReleaseService::class);
+        $notifications = app(GradeReleaseNotificationService::class);
+        $tenantContext = app(TenantContext::class);
+
+        $schoolYear = $validated['school_year'] ?? $settings->getSchoolYearString();
+        $semester = (int) ($validated['semester'] ?? $settings->semester);
+        $force = (bool) ($validated['force'] ?? false);
+        $correctionReason = $validated['correction_reason'] ?? 'Bulk grade release';
+
+        $publishedCount = 0;
+        $unchangedCount = 0;
+        $skippedCount = 0;
+
+        foreach (BulkChunk::of($validated['student_ids']) as $chunk) {
+            $students = Student::query()->whereIn('id', $chunk)->get();
+            foreach ($students as $student) {
+                $studentSchoolId = $student->school_id ?: $student->institution_id;
+                abort_if($studentSchoolId && ! $tenantContext->canAccessOrganization((int) $studentSchoolId), 404);
+
+                if ($student->trashed()) {
+                    $skippedCount++;
+
+                    continue;
+                }
+
+                try {
+                    $result = DB::transaction(function () use ($student, $schoolYear, $semester, $actor, $correctionReason, $force, $gradeReleaseService, $notifications): array {
+                        $result = $gradeReleaseService->publish($student, $schoolYear, $semester, $actor, $correctionReason, $force);
+                        if ($result['changed'] && $gradeReleaseService->canViewPeriod($student, $schoolYear, $semester)) {
+                            DB::afterCommit(fn () => $notifications->send($result['release'], $student));
+                        }
+
+                        return $result;
+                    });
+
+                    if ($result['changed']) {
+                        $publishedCount++;
+                    } else {
+                        $unchangedCount++;
+                    }
+                } catch (ValidationException) {
+                    $skippedCount++;
+                }
+            }
+        }
+
+        $actionLabel = $force ? 'Force-published' : 'Published';
+
+        return back()->with('success', "{$actionLabel} grades for {$publishedCount} student(s) ({$unchangedCount} already up to date, {$skippedCount} skipped).");
+    }
+
     public function bulkSendEmail(BulkEmailStudentsRequest $request): RedirectResponse
     {
         $validated = $request->validated();
@@ -4161,6 +4279,11 @@ final class AdministratorStudentManagementController extends Controller
 
     public function removeSubject(Student $student, SubjectEnrollment $subjectEnrollment): RedirectResponse
     {
+        $this->authorizeStudentAccess(['Update:Student']);
+        $studentSchoolId = $student->school_id ?: $student->institution_id;
+        abort_if($studentSchoolId && ! app(TenantContext::class)->canAccessOrganization((int) $studentSchoolId), 404);
+        abort_if($student->trashed(), 403);
+
         if ($subjectEnrollment->student_id !== $student->id) {
             abort(403);
         }

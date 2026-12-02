@@ -44,6 +44,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @method static Builder<static>|StudentHold active()
  * @method static Builder<static>|StudentHold blockingEnrollment()
  * @method static Builder<static>|StudentHold blockingAddDrop()
+ * @method static Builder<static>|StudentHold blockingGradeRelease()
  *
  * @mixin \Eloquent
  */
@@ -186,6 +187,18 @@ final class StudentHold extends Model
         return $query
             ->active()
             ->where('blocks_add_drop', true)
+            ->where('severity', self::SeverityBlocking);
+    }
+
+    /**
+     * @param  Builder<static>  $query
+     * @return Builder<static>
+     */
+    public function scopeBlockingGradeRelease(Builder $query): Builder
+    {
+        return $query
+            ->active()
+            ->where('blocks_grade_release', true)
             ->where('severity', self::SeverityBlocking);
     }
 

@@ -68,9 +68,17 @@ final class AdministratorGradeReleaseController extends Controller
             'school_year' => ['required', 'string', 'regex:/^\d{4}\s*-\s*\d{4}$/'],
             'semester' => ['required', 'integer', 'between:1,3'],
             'correction_reason' => ['nullable', 'string', 'max:2000'],
+            'force' => ['nullable', 'boolean'],
         ]);
         $result = DB::transaction(function () use ($student, $data, $service, $request, $notifications): array {
-            $result = $service->publish($student, $data['school_year'], (int) $data['semester'], $request->user(), $data['correction_reason'] ?? null);
+            $result = $service->publish(
+                $student,
+                $data['school_year'],
+                (int) $data['semester'],
+                $request->user(),
+                $data['correction_reason'] ?? null,
+                (bool) ($data['force'] ?? false),
+            );
             if ($result['changed'] && $service->canViewPeriod($student, $data['school_year'], (int) $data['semester'])) {
                 DB::afterCommit(fn () => $notifications->send($result['release'], $student));
             }
@@ -81,9 +89,30 @@ final class AdministratorGradeReleaseController extends Controller
             return back()->with('success', 'These grades are already published.');
         }
 
-        return back()->with('success', $service->canViewPeriod($student, $data['school_year'], (int) $data['semester'])
+        $canView = $service->canViewPeriod($student, $data['school_year'], (int) $data['semester']);
+        if ($result['forced']) {
+            return back()->with('success', $canView
+                ? "Grades force-published ({$result['graded_count']}/{$result['total_count']} subjects). Ungraded subjects remain hidden until graded and republished."
+                : "Grades force-posted ({$result['graded_count']}/{$result['total_count']} subjects). They will be visible after the student is cleared for this semester.");
+        }
+
+        return back()->with('success', $canView
             ? 'Grades published. Notification delivery is queued after the publication is committed.'
             : 'Grades posted. They will be visible after the student is cleared for this semester.');
+    }
+
+    public function unpublish(Request $request, Student $student, GradeReleaseService $service): RedirectResponse
+    {
+        $this->authorizeStudent($request, $student, false);
+        $data = $request->validate([
+            'school_year' => ['required', 'string', 'regex:/^\d{4}\s*-\s*\d{4}$/'],
+            'semester' => ['required', 'integer', 'between:1,3'],
+            'reason' => ['required', 'string', 'max:2000'],
+        ]);
+
+        $service->unpublish($student, $data['school_year'], (int) $data['semester'], $request->user(), $data['reason']);
+
+        return back()->with('success', 'Grade release retracted. Grades for this semester are hidden from the student again.');
     }
 
     public function retryNotifications(Request $request, Student $student, GradeReleaseNotificationService $notifications): RedirectResponse

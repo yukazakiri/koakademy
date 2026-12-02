@@ -172,7 +172,11 @@ export default function AdministratorStudentShow({ user, student, options }: Stu
                 setSelectedSubject(null);
                 setSelectedEnrollmentId(null);
                 reset();
-                toast.success("Subject updated successfully");
+                toast.success(
+                    data.grade.trim() !== ""
+                        ? "Subject grade saved as draft. Publish (or force publish) the semester for the student to see changes."
+                        : "Subject updated successfully",
+                );
             },
             onError: () => {
                 toast.error("Failed to update subject");

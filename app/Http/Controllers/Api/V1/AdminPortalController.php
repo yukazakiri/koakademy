@@ -18,7 +18,10 @@ use App\Models\StudentClearance;
 use App\Models\StudentHold;
 use App\Models\StudentTuition;
 use App\Models\StudentTuitionUpdateRequest;
+use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\GradeReleaseNotificationService;
+use App\Services\GradeReleaseService;
 use App\Services\OnlineUserPresenceService;
 use BackedEnum;
 use Illuminate\Http\JsonResponse;
@@ -28,6 +31,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Modules\Announcement\Models\Announcement;
 use Spatie\Activitylog\Models\Activity;
 use Throwable;
@@ -1410,7 +1414,7 @@ final class AdminPortalController extends Controller
         ]);
     }
 
-    public function gradeReleaseSummary(Request $request): JsonResponse
+    public function gradeReleaseSummary(Request $request, GradeReleaseService $gradeReleases): JsonResponse
     {
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
@@ -1418,16 +1422,77 @@ final class AdminPortalController extends Controller
         }
 
         $classes = Classes::query()
-            ->with(['Faculty', 'Subject', 'class_enrollments'])
+            ->with(['Faculty', 'Subject', 'class_enrollments.student'])
             ->latest('id')
             ->limit(25)
             ->get();
 
-        $items = $classes->map(static function (Classes $cls): array {
+        $items = $classes->map(static function (Classes $cls) use ($gradeReleases): array {
             $enrollments = $cls->class_enrollments;
-            $total = $enrollments->count();
-            $graded = $enrollments->filter(static fn ($e): bool => $e->total_average !== null || $e->finals_grade !== null)->count();
-            $finalized = $enrollments->filter(static fn ($e): bool => (bool) ($e->is_grades_finalized ?? false) || (bool) ($e->is_grades_verified ?? false))->count();
+            $studentIds = $enrollments->pluck('student_id')->filter()->unique()->values()->all();
+            $total = count($studentIds);
+            $graded = 0;
+            $finalized = 0;
+
+            if ($total > 0 && filled($cls->school_year) && $cls->semester !== null) {
+                $classSubjectIds = array_values(array_unique(array_filter(array_map(
+                    intval(...),
+                    array_merge(
+                        $cls->subject_id !== null ? [$cls->subject_id] : [],
+                        is_array($cls->subject_ids) ? $cls->subject_ids : [],
+                    ),
+                ), static fn (int $id): bool => $id > 0)));
+                $classCodes = collect(explode(',', (string) ($cls->subject_code ?? '')))
+                    ->map(static fn (string $code): string => mb_strtoupper(mb_trim($code)))
+                    ->filter()
+                    ->all();
+
+                $subjectEnrollments = SubjectEnrollment::withoutSchoolScope()
+                    ->whereIn('student_id', $studentIds)
+                    ->whereIn('school_year', $gradeReleases->yearVariants((string) $cls->school_year))
+                    ->where('semester', (int) $cls->semester)
+                    ->with(['subject' => static fn ($query) => $query->withoutSchoolScope()])
+                    ->orderByDesc('id')
+                    ->get()
+                    ->groupBy('student_id');
+
+                foreach ($enrollments->unique('student_id') as $ce) {
+                    $student = $ce->student;
+                    if (! $student instanceof Student) {
+                        continue;
+                    }
+
+                    $studentSubjects = $subjectEnrollments->get($student->id, collect());
+                    $matched = $studentSubjects->first(
+                        static fn (SubjectEnrollment $row): bool => $row->class_id !== null && (int) $row->class_id === (int) $cls->id,
+                    );
+                    if (! $matched && $classSubjectIds !== []) {
+                        $matched = $studentSubjects->first(
+                            static fn (SubjectEnrollment $row): bool => $row->subject_id !== null && in_array((int) $row->subject_id, $classSubjectIds, true),
+                        );
+                    }
+                    if (! $matched && $classCodes !== []) {
+                        $matched = $studentSubjects->first(static function (SubjectEnrollment $row) use ($classCodes): bool {
+                            $code = mb_strtoupper(mb_trim((string) ($row->subject?->code ?? $row->external_subject_code ?? '')));
+
+                            return $code !== '' && in_array($code, $classCodes, true);
+                        });
+                    }
+
+                    if ($matched instanceof SubjectEnrollment) {
+                        if ($matched->grade !== null || $matched->grade_symbol !== null) {
+                            $graded++;
+                        }
+                        $releases = $gradeReleases->releases($student);
+                        $release = $releases->get($gradeReleases->key($cls->school_year, $cls->semester));
+                        $snap = $release?->snapshot['subjects'][(string) $matched->id] ?? null;
+                        if (is_array($snap) && (($snap['grade'] ?? null) !== null || ($snap['grade_symbol'] ?? null) !== null)) {
+                            $finalized++;
+                        }
+                    }
+                }
+            }
+
             $isPublished = $total > 0 && $finalized >= $total;
 
             return [
@@ -1436,6 +1501,8 @@ final class AdminPortalController extends Controller
                 'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_code ?? 'Class'),
                 'section' => (string) ($cls->section ?? 'Section A'),
                 'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
+                'school_year' => $cls->school_year,
+                'semester' => $cls->semester,
                 'enrolled_count' => $total,
                 'graded_count' => $graded,
                 'finalized_count' => $finalized,
@@ -1446,40 +1513,74 @@ final class AdminPortalController extends Controller
         return response()->json(['data' => $items]);
     }
 
-    public function publishClassGrades(Request $request, int $classId): JsonResponse
-    {
+    public function publishClassGrades(
+        Request $request,
+        int $classId,
+        GradeReleaseService $gradeReleases,
+        GradeReleaseNotificationService $notifications,
+    ): JsonResponse {
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
             return $this->forbiddenResponse();
         }
 
-        $cls = Classes::query()->with('class_enrollments')->find($classId);
+        $validated = $request->validate([
+            'force' => ['nullable', 'boolean'],
+            'correction_reason' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $cls = Classes::query()->with('class_enrollments.student')->find($classId);
         if (! $cls instanceof Classes) {
             return response()->json(['error' => true, 'message' => 'Class not found.'], 404);
         }
 
-        $updates = [];
-        if (Schema::hasColumn('class_enrollments', 'is_grades_finalized')) {
-            $updates['is_grades_finalized'] = true;
-        }
-        if (Schema::hasColumn('class_enrollments', 'is_grades_verified')) {
-            $updates['is_grades_verified'] = true;
-        }
-        if (Schema::hasColumn('class_enrollments', 'verified_at')) {
-            $updates['verified_at'] = now();
-        }
+        $force = (bool) ($validated['force'] ?? true);
+        $correctionReason = $validated['correction_reason'] ?? 'Published via class grade release';
+        $schoolYear = (string) ($cls->school_year ?? '');
+        $semester = (int) ($cls->semester ?? 0);
 
-        $affected = 0;
-        if ($updates !== []) {
-            $affected = $cls->class_enrollments()->update($updates);
+        $publishedCount = 0;
+        $alreadyPublishedCount = 0;
+        $skippedCount = 0;
+
+        if ($schoolYear !== '' && $semester >= 1 && $semester <= 3) {
+            foreach ($cls->class_enrollments->unique('student_id') as $ce) {
+                $student = $ce->student;
+                if (! $student instanceof Student || $student->trashed()) {
+                    $skippedCount++;
+
+                    continue;
+                }
+
+                try {
+                    $result = DB::transaction(function () use ($student, $schoolYear, $semester, $admin, $correctionReason, $force, $gradeReleases, $notifications): array {
+                        $result = $gradeReleases->publish($student, $schoolYear, $semester, $admin, $correctionReason, $force);
+                        if ($result['changed'] && $gradeReleases->canViewPeriod($student, $schoolYear, $semester)) {
+                            DB::afterCommit(fn () => $notifications->send($result['release'], $student));
+                        }
+
+                        return $result;
+                    });
+
+                    if ($result['changed']) {
+                        $publishedCount++;
+                    } else {
+                        $alreadyPublishedCount++;
+                    }
+                } catch (ValidationException) {
+                    $skippedCount++;
+                }
+            }
         }
 
         return response()->json([
-            'message' => "Published grades for {$cls->subject_code} ({$affected} student record(s)).",
+            'message' => "Published grades for {$cls->subject_code} ({$publishedCount} newly published, {$alreadyPublishedCount} unchanged, {$skippedCount} skipped).",
             'data' => [
                 'id' => (string) $cls->id,
-                'published_count' => $affected,
-                'is_published' => true,
+                'published_count' => $publishedCount,
+                'already_published_count' => $alreadyPublishedCount,
+                'skipped_count' => $skippedCount,
+                'is_published' => $skippedCount === 0,
             ],
         ]);
     }

@@ -113,8 +113,10 @@ final class StudentClassController extends Controller
             'average' => $published['total_average'] ?? null,
             'final_status' => $published && ($published['total_average'] !== null || $published['grade_symbol'] !== null)
                 ? 'released'
-                : (! $gradeReleases->canViewPeriod($student, $class->school_year, $class->semester)
-                        ? 'clearance_required' : 'not_released'),
+                : ($gradeReleases->hasGradeReleaseHold($student)
+                    ? 'blocked_by_hold'
+                    : (! $gradeReleases->canViewPeriod($student, $class->school_year, $class->semester)
+                        ? 'clearance_required' : 'not_released')),
         ];
 
         // Student's own attendance

@@ -228,6 +228,7 @@ export function DataTable<TData extends Student, TValue>({
         "We hope this message finds you well.\n\nWe are writing to inform you of an important update to your student record. Please review this information at your earliest convenience and respond if any details require clarification.\n\nThank you for your attention and cooperation.";
     const [emailSubject, setEmailSubject] = React.useState(defaultEmailSubject);
     const [emailMessage, setEmailMessage] = React.useState(defaultEmailMessage);
+    const [bulkPublishMode, setBulkPublishMode] = React.useState<"standard" | "force" | null>(null);
 
     React.useEffect(() => {
         if (!forceDeleteDialogOpen) {
@@ -344,6 +345,36 @@ export function DataTable<TData extends Student, TValue>({
                 },
                 onError: () => {
                     toast.error("Failed to update student clearance.");
+                },
+                onFinish: () => {
+                    setIsSubmitting(false);
+                },
+            },
+        );
+    };
+
+    const handleBulkPublishGrades = (force: boolean) => {
+        if (!hasSelection || isSubmitting) {
+            return;
+        }
+
+        setIsSubmitting(true);
+        router.post(
+            route("administrators.students.bulk-publish-grades"),
+            { student_ids: selectedIds, force },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    toast.success(
+                        force
+                            ? `Force-published available grades for selected students.`
+                            : `Published complete grades for selected students.`,
+                    );
+                    setBulkPublishMode(null);
+                    resetSelection();
+                },
+                onError: () => {
+                    toast.error("Failed to publish grades for selected students.");
                 },
                 onFinish: () => {
                     setIsSubmitting(false);
@@ -607,6 +638,31 @@ export function DataTable<TData extends Student, TValue>({
                                 </DropdownMenuItem>
                             </DropdownMenuContent>
                         </DropdownMenu>
+
+                        {!isTrashedView && (
+                            <DropdownMenu>
+                                <DropdownMenuTrigger
+                                    render={
+                                        <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" disabled={isSubmitting}>
+                                            <Zap className="size-3.5" />
+                                            Publish grades
+                                        </Button>
+                                    }
+                                />
+                                <DropdownMenuContent align="end" className="w-56">
+                                    <DropdownMenuLabel className="text-xs">Current semester release</DropdownMenuLabel>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem onClick={() => setBulkPublishMode("standard")}>
+                                        <CheckCircle className="mr-2 size-3.5 text-emerald-600 dark:text-emerald-400" />
+                                        Publish complete grades
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => setBulkPublishMode("force")}>
+                                        <Zap className="mr-2 size-3.5 text-amber-600 dark:text-amber-400" />
+                                        Force publish available grades
+                                    </DropdownMenuItem>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        )}
 
                         {isTrashedView && (
                             <Button
@@ -902,6 +958,33 @@ export function DataTable<TData extends Student, TValue>({
                         >
                             {isSubmitting ? <Loader2 className="mr-2 size-4 animate-spin" /> : <Zap className="mr-2 size-4" />}
                             Permanently Delete
+                        </Button>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog open={bulkPublishMode !== null} onOpenChange={(open) => !open && !isSubmitting && setBulkPublishMode(null)}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>
+                            {bulkPublishMode === "force"
+                                ? `Force publish grades for ${selectedCount} student${selectedCount === 1 ? "" : "s"}?`
+                                : `Publish grades for ${selectedCount} student${selectedCount === 1 ? "" : "s"}?`}
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                            {bulkPublishMode === "force"
+                                ? "Releases all admin-entered grades for the current semester, even when some subjects are still missing grades. Students with zero admin grades will be skipped."
+                                : "Releases current-semester grades for selected students whose enrolled subjects all have an admin-entered grade. Students with missing grades will be skipped."}
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={isSubmitting}>Cancel</AlertDialogCancel>
+                        <Button
+                            disabled={isSubmitting}
+                            onClick={() => handleBulkPublishGrades(bulkPublishMode === "force")}
+                        >
+                            {isSubmitting && <Loader2 className="mr-2 size-4 animate-spin" />}
+                            {bulkPublishMode === "force" ? "Force publish selected" : "Publish selected"}
                         </Button>
                     </AlertDialogFooter>
                 </AlertDialogContent>

@@ -10,10 +10,12 @@ use App\Models\GradeReleaseClearance;
 use App\Models\GradeReleaseEvent;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentHold;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /** Student-visible final grades are snapshots, never live draft values. */
@@ -27,6 +29,9 @@ final class GradeReleaseService
 
     /** @var array<string, Collection<int, SubjectEnrollment>> */
     private array $subjectEnrollmentCache = [];
+
+    /** @var array<int, bool> */
+    private array $holdCache = [];
 
     public function requiresClearance(): bool
     {
@@ -115,37 +120,45 @@ final class GradeReleaseService
     public function missingCount(array $snapshot): int
     {
         return collect($snapshot['subjects'] ?? [])
-            ->filter(fn (array $grade): bool => ($grade['grade'] ?? null) === null && ($grade['grade_symbol'] ?? null) === null)
+            ->filter(fn (array $grade): bool => ! $this->hasRecordedGrade($grade))
             ->count();
     }
 
-    /** @return array{release: GradeRelease, changed: bool} */
-    public function publish(Student $student, string $year, int $semester, User $actor, ?string $correctionReason = null): array
+    /** @return array{release: GradeRelease, changed: bool, forced: bool, graded_count: int, total_count: int} */
+    public function publish(Student $student, string $year, int $semester, User $actor, ?string $correctionReason = null, bool $force = false): array
     {
         $year = $this->normalizeYear($year);
 
-        return DB::transaction(function () use ($student, $year, $semester, $actor, $correctionReason): array {
+        return DB::transaction(function () use ($student, $year, $semester, $actor, $correctionReason, $force): array {
             Student::withoutSchoolScope()->whereKey($student->id)->lockForUpdate()->firstOrFail();
             $snapshot = $this->snapshot($student, $year, $semester, true);
+            $total = count($snapshot['subjects']);
+            $missing = $this->missingCount($snapshot);
+            $graded = $total - $missing;
             $existing = GradeRelease::query()->where('student_id', $student->id)->whereIn('school_year', $this->yearVariants($year))
                 ->where('semester', $semester)->orderByDesc('updated_at')->orderByDesc('id')->lockForUpdate()->first();
 
             if ($existing && $existing->published_by !== null && $this->canonical($existing->snapshot['subjects'] ?? []) === $this->canonical($snapshot['subjects'] ?? [])) {
-                return ['release' => $existing, 'changed' => false];
+                return ['release' => $existing, 'changed' => false, 'forced' => false, 'graded_count' => $graded, 'total_count' => $total];
             }
 
-            if (count($snapshot['subjects']) === 0) {
+            if ($total === 0) {
                 throw ValidationException::withMessages(['period' => 'There are no enrolled subjects for this semester.']);
             }
 
-            if ($this->missingCount($snapshot) > 0) {
-                throw ValidationException::withMessages(['period' => 'Enter a final result for every enrolled subject before publishing.']);
+            if ($graded === 0) {
+                throw ValidationException::withMessages(['period' => 'Enter at least one final grade before publishing.']);
+            }
+
+            if ($missing > 0 && ! $force) {
+                throw ValidationException::withMessages(['period' => 'Enter a final result for every enrolled subject before publishing, or use Force Publish to release available grades.']);
             }
 
             if ($existing?->published_by !== null && blank($correctionReason)) {
                 throw ValidationException::withMessages(['correction_reason' => 'Explain why the published grades are being changed.']);
             }
 
+            $isForced = $force && $missing > 0;
             $release = $existing ?? new GradeRelease(['student_id' => $student->id, 'school_year' => $year, 'semester' => $semester]);
             $notificationState = $this->canViewPeriod($student, $year, $semester) ? 'pending' : 'deferred';
             $release->fill([
@@ -159,13 +172,65 @@ final class GradeReleaseService
             GradeReleaseEvent::query()->create([
                 'student_id' => $student->id, 'school_year' => $year, 'semester' => $semester,
                 'event' => 'published', 'actor_id' => $actor->id,
-                'details' => ['revision' => $release->revision, 'correction_reason' => $correctionReason, 'snapshot' => $snapshot],
+                'details' => [
+                    'revision' => $release->revision,
+                    'correction_reason' => $correctionReason,
+                    'forced' => $isForced,
+                    'graded_count' => $graded,
+                    'total_count' => $total,
+                    'missing_count' => $missing,
+                    'snapshot' => $snapshot,
+                ],
             ]);
 
             unset($this->releaseCache[$student->id]);
             $this->subjectEnrollmentCache = [];
 
-            return ['release' => $release, 'changed' => true];
+            return ['release' => $release, 'changed' => true, 'forced' => $isForced, 'graded_count' => $graded, 'total_count' => $total];
+        });
+    }
+
+    public function unpublish(Student $student, string $year, int $semester, User $actor, string $reason): GradeRelease
+    {
+        if (blank($reason)) {
+            throw ValidationException::withMessages(['reason' => 'Explain why this grade release is being retracted.']);
+        }
+
+        $year = $this->normalizeYear($year);
+
+        return DB::transaction(function () use ($student, $year, $semester, $actor, $reason): GradeRelease {
+            Student::withoutSchoolScope()->whereKey($student->id)->lockForUpdate()->firstOrFail();
+            $release = GradeRelease::query()->where('student_id', $student->id)
+                ->whereIn('school_year', $this->yearVariants($year))
+                ->where('semester', $semester)
+                ->orderByDesc('updated_at')
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+
+            if (! $release instanceof GradeRelease) {
+                throw ValidationException::withMessages(['period' => 'No published grade release exists for this semester.']);
+            }
+
+            GradeReleaseEvent::query()->create([
+                'student_id' => $student->id,
+                'school_year' => $year,
+                'semester' => $semester,
+                'event' => 'unpublished',
+                'actor_id' => $actor->id,
+                'details' => [
+                    'revision' => $release->revision,
+                    'reason' => mb_trim($reason),
+                    'previous_snapshot' => $release->snapshot,
+                ],
+            ]);
+
+            $release->delete();
+
+            unset($this->releaseCache[$student->id]);
+            $this->subjectEnrollmentCache = [];
+
+            return $release;
         });
     }
 
@@ -237,32 +302,66 @@ final class GradeReleaseService
             $snapshot = $this->snapshot($student, $period['school_year'], $period['semester']);
             $total = count($snapshot['subjects']);
             $missing = $this->missingCount($snapshot);
-            $missingItems = collect($snapshot['subjects'])->filter(fn (array $grade): bool => $grade['grade'] === null && $grade['grade_symbol'] === null)
+            $graded = $total - $missing;
+            $missingItems = collect($snapshot['subjects'])->filter(fn (array $grade): bool => ! $this->hasRecordedGrade($grade))
                 ->map(fn (array $grade, int|string $id): string => 'Subject: '.$subjectLabels->get($id, '#'.$id))
                 ->values()->all();
             $events = $eventsByPeriod->get($key, collect())->take(10);
+            $hasChanges = $release
+                ? $release->published_by === null || $this->canonical($release->snapshot['subjects'] ?? []) !== $this->canonical($snapshot['subjects'] ?? [])
+                : false;
+            $canViewPeriod = $this->canViewPeriod($student, $period['school_year'], $period['semester']);
+            $publishedSubjects = collect($release?->snapshot['subjects'] ?? []);
+            $publishedGradedCount = $release === null
+                ? 0
+                : $publishedSubjects->filter(function (array $entry, int|string $id) use ($release, $snapshot): bool {
+                    if (! $this->hasRecordedGrade($entry)) {
+                        return false;
+                    }
+
+                    if ($release->published_by === null) {
+                        $live = $snapshot['subjects'][(string) $id] ?? null;
+
+                        return is_array($live) && $this->hasRecordedGrade($live);
+                    }
+
+                    return true;
+                })->count();
+            $isPartialRelease = $release !== null && $publishedSubjects->isNotEmpty() && $publishedGradedCount < $publishedSubjects->count();
+            $blockedByHold = $this->hasGradeReleaseHold($student);
+            $pendingChanges = $release !== null && $hasChanges
+                ? $this->buildPendingChanges($release, $snapshot['subjects'], $subjectLabels)
+                : [];
 
             return [
                 ...$period,
                 'is_current' => $this->isCurrentPeriod($period['school_year'], $period['semester']),
                 'clearance_required' => $this->requiresClearance() && $this->clearanceApplies($period['school_year'], $period['semester']),
+                'blocked_by_hold' => $blockedByHold,
                 'clearance' => $clearance ? [
                     'is_cleared' => $clearance->is_cleared, 'remarks' => $clearance->remarks,
                     'cleared_by' => $clearance->clearedBy?->name, 'cleared_at' => $clearance->cleared_at?->toIso8601String(),
                 ] : null,
-                'total' => $total, 'missing' => $missing, 'missing_items' => $missingItems,
+                'total' => $total, 'graded' => $graded, 'missing' => $missing, 'missing_items' => $missingItems,
                 'published_at' => $release?->published_at?->toIso8601String(),
                 'revision' => $release?->revision,
                 'needs_correction_reason' => $release !== null && $release->published_by !== null,
-                'has_changes' => $release
-                    ? $release->published_by === null || $this->canonical($release->snapshot['subjects'] ?? []) !== $this->canonical($snapshot['subjects'] ?? [])
-                    : false,
+                'has_changes' => $hasChanges,
+                'pending_changes' => $pendingChanges,
+                'is_legacy_baseline' => $release !== null && $release->published_by === null,
+                'is_partial_release' => $isPartialRelease,
+                'published_graded_count' => $publishedGradedCount,
+                'student_can_view' => $release !== null && $publishedGradedCount > 0 && $canViewPeriod,
+                'can_force_publish' => $total > 0 && $missing > 0 && $graded > 0 && (! $release || $hasChanges),
                 'notification_status' => $release?->notification_status,
                 'events' => $events->map(fn (GradeReleaseEvent $event): array => [
                     'id' => $event->id, 'event' => $event->event, 'actor' => $actors->get($event->actor_id),
                     'at' => $event->created_at?->toIso8601String(),
                     'revision' => $event->details['revision'] ?? null,
-                    'reason' => $event->details['correction_reason'] ?? $event->details['remarks'] ?? null,
+                    'reason' => $event->details['correction_reason'] ?? $event->details['reason'] ?? $event->details['remarks'] ?? null,
+                    'forced' => (bool) ($event->details['forced'] ?? false),
+                    'graded_count' => $event->details['graded_count'] ?? null,
+                    'total_count' => $event->details['total_count'] ?? null,
                 ])->all(),
             ];
         })->values()->all();
@@ -283,8 +382,28 @@ final class GradeReleaseService
         return $clearance->get($this->key($normalized, $semester))?->is_cleared;
     }
 
+    public function hasGradeReleaseHold(Student $student): bool
+    {
+        if (array_key_exists($student->id, $this->holdCache)) {
+            return $this->holdCache[$student->id];
+        }
+
+        if (! Schema::hasTable('student_holds')) {
+            return $this->holdCache[$student->id] = false;
+        }
+
+        return $this->holdCache[$student->id] = StudentHold::withoutSchoolScope()
+            ->where('student_id', $student->id)
+            ->blockingGradeRelease()
+            ->exists();
+    }
+
     public function canViewPeriod(Student $student, ?string $year, int|string|null $semester): bool
     {
+        if ($this->hasGradeReleaseHold($student)) {
+            return false;
+        }
+
         if (! $this->requiresClearance()) {
             return true;
         }
@@ -301,7 +420,7 @@ final class GradeReleaseService
 
     public function canViewPeriodFresh(Student $student, ?string $year, int|string|null $semester): bool
     {
-        unset($this->clearanceCache[$student->id]);
+        unset($this->clearanceCache[$student->id], $this->holdCache[$student->id]);
 
         return $this->canViewPeriod($student, $year, $semester);
     }
@@ -326,11 +445,105 @@ final class GradeReleaseService
             return null;
         }
 
+        if (! $this->hasRecordedGrade($published) && ! ($published['is_credited'] ?? false)) {
+            return null;
+        }
+
         if ($release?->published_by === null && $enrollment->grade === null && $enrollment->grade_symbol === null) {
             return null;
         }
 
         return $published;
+    }
+
+    /**
+     * Describe exactly what the student currently sees for a subject enrollment
+     * and why a live admin-entered grade is visible, hidden, or out of date.
+     *
+     * @param  Collection<string, GradeRelease>  $releases
+     * @return array{
+     *     state: string,
+     *     is_visible_to_student: bool,
+     *     student_grade: float|string|null,
+     *     student_grade_symbol: string|null,
+     *     student_grade_outcome: string|null,
+     *     student_remarks: string|null,
+     *     reason: string,
+     *     period_school_year: string|null,
+     *     period_semester: int|null,
+     *     is_legacy_baseline: bool,
+     * }
+     */
+    public function subjectVisibility(SubjectEnrollment $enrollment, Collection $releases, Student $student): array
+    {
+        $periodYear = filled($enrollment->school_year) ? $this->normalizeYear((string) $enrollment->school_year) : null;
+        $periodSemester = $enrollment->semester !== null ? (int) $enrollment->semester : null;
+        $release = $periodYear !== null && $periodSemester !== null
+            ? $releases->get($this->key($periodYear, $periodSemester))
+            : null;
+        $isLegacyBaseline = $release !== null && $release->published_by === null;
+        $snapshotEntry = $release?->snapshot['subjects'][(string) $enrollment->id] ?? null;
+        $snapshotHasGrade = is_array($snapshotEntry) && ($this->hasRecordedGrade($snapshotEntry) || (bool) ($snapshotEntry['is_credited'] ?? false));
+        $hasLiveGrade = $enrollment->grade !== null || $enrollment->grade_symbol !== null;
+        $hasHold = $this->hasGradeReleaseHold($student);
+        $canViewPeriod = $this->canViewPeriod($student, $enrollment->school_year, $enrollment->semester);
+        $published = $this->publishedSubject($enrollment, $releases, $student);
+
+        $studentGrade = null;
+        if ($published !== null) {
+            $studentGrade = $published['grade_symbol']
+                ?? (is_numeric($published['grade'] ?? null) ? (float) $published['grade'] : ($published['grade'] ?? null));
+        }
+
+        $liveMatchesSnapshot = is_array($snapshotEntry)
+            && $this->normalizeComparableGrade($enrollment->grade) === $this->normalizeComparableGrade($snapshotEntry['grade'] ?? null)
+            && ($enrollment->grade_symbol ?? null) === ($snapshotEntry['grade_symbol'] ?? null)
+            && ($enrollment->grade_outcome ?? null) === ($snapshotEntry['grade_outcome'] ?? null);
+
+        if ($published !== null) {
+            if (! $liveMatchesSnapshot) {
+                $state = 'modified';
+                $reason = $studentGrade !== null
+                    ? "Admin edited this grade after publishing. Student still sees {$studentGrade} until republished."
+                    : 'Admin edited this record after publishing. Republish to update what the student sees.';
+            } else {
+                $state = 'visible';
+                $reason = $isLegacyBaseline
+                    ? 'Visible to student from legacy baseline release.'
+                    : 'Published and visible to student.';
+            }
+        } elseif ($snapshotHasGrade && $hasHold && (! $isLegacyBaseline || $hasLiveGrade)) {
+            $state = 'blocked_by_hold';
+            $reason = $liveMatchesSnapshot
+                ? 'Posted by admin, but hidden because the student has an active hold blocking grade release.'
+                : 'Posted (with unpublished edits), and hidden because the student has an active hold blocking grade release.';
+        } elseif ($snapshotHasGrade && ! $canViewPeriod && (! $isLegacyBaseline || $hasLiveGrade)) {
+            $state = 'awaiting_clearance';
+            $reason = $liveMatchesSnapshot
+                ? 'Posted by admin, but hidden until student clearance is granted for this semester.'
+                : 'Posted (with unpublished edits), and hidden until student clearance is granted for this semester.';
+        } elseif ($hasLiveGrade) {
+            $state = 'draft';
+            $reason = $release !== null
+                ? 'Grade entered by admin after the last publish. Republish this semester so the student can see it.'
+                : 'Grade entered by admin as draft. Publish (or force publish) this semester so the student can see it.';
+        } else {
+            $state = 'no_grade';
+            $reason = 'No admin grade recorded yet. Student sees this subject as In Progress.';
+        }
+
+        return [
+            'state' => $state,
+            'is_visible_to_student' => $published !== null,
+            'student_grade' => $studentGrade,
+            'student_grade_symbol' => $published['grade_symbol'] ?? null,
+            'student_grade_outcome' => $published['grade_outcome'] ?? null,
+            'student_remarks' => $published['remarks'] ?? null,
+            'reason' => $reason,
+            'period_school_year' => $periodYear,
+            'period_semester' => $periodSemester,
+            'is_legacy_baseline' => $isLegacyBaseline,
+        ];
     }
 
     /**
@@ -431,6 +644,88 @@ final class GradeReleaseService
             'grade_quality_points' => $published['grade_quality_points'] ?? null,
             'grading_components' => null,
         ];
+    }
+
+    /**
+     * Build a concise before/after diff between the last published snapshot
+     * and the current live admin subject grades for a semester.
+     *
+     * @param  array<string, array<string, mixed>>  $liveSubjects
+     * @param  Collection<string, string>  $subjectLabels
+     * @return list<array{subject_enrollment_id: int, label: string, old_grade: string|null, new_grade: string|null, change_type: string}>
+     */
+    private function buildPendingChanges(GradeRelease $release, array $liveSubjects, Collection $subjectLabels): array
+    {
+        $publishedSubjects = is_array($release->snapshot['subjects'] ?? null) ? $release->snapshot['subjects'] : [];
+        $allIds = array_values(array_unique(array_merge(array_keys($publishedSubjects), array_keys($liveSubjects))));
+        $changes = [];
+
+        foreach ($allIds as $id) {
+            $oldEntry = is_array($publishedSubjects[$id] ?? null) ? $publishedSubjects[$id] : null;
+            $newEntry = is_array($liveSubjects[$id] ?? null) ? $liveSubjects[$id] : null;
+
+            $oldGrade = $oldEntry ? $this->formatSnapshotGrade($oldEntry) : null;
+            $newGrade = $newEntry ? $this->formatSnapshotGrade($newEntry) : null;
+            $oldComp = $oldEntry ? $this->normalizeComparableGrade($oldEntry['grade'] ?? null) : null;
+            $newComp = $newEntry ? $this->normalizeComparableGrade($newEntry['grade'] ?? null) : null;
+            $oldSym = $oldEntry['grade_symbol'] ?? null;
+            $newSym = $newEntry['grade_symbol'] ?? null;
+            $oldRemarks = $oldEntry['remarks'] ?? null;
+            $newRemarks = $newEntry['remarks'] ?? null;
+
+            if ($oldComp === $newComp && $oldSym === $newSym && $oldRemarks === $newRemarks) {
+                continue;
+            }
+
+            $changeType = match (true) {
+                $oldGrade === null && $newGrade !== null => 'added',
+                $oldGrade !== null && $newGrade === null => 'removed',
+                default => 'changed',
+            };
+
+            $changes[] = [
+                'subject_enrollment_id' => (int) $id,
+                'label' => $subjectLabels->get((string) $id, 'Subject #'.$id),
+                'old_grade' => $oldGrade,
+                'new_grade' => $newGrade,
+                'change_type' => $changeType,
+            ];
+        }
+
+        return $changes;
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function formatSnapshotGrade(array $entry): ?string
+    {
+        if (filled($entry['grade_symbol'] ?? null)) {
+            return (string) $entry['grade_symbol'];
+        }
+
+        if (($entry['grade'] ?? null) !== null && $entry['grade'] !== '') {
+            return is_numeric($entry['grade']) ? (string) ((float) $entry['grade']) : (string) $entry['grade'];
+        }
+
+        return null;
+    }
+
+    /** @param array<string, mixed> $grade */
+    private function hasRecordedGrade(array $grade): bool
+    {
+        return ($grade['grade'] ?? null) !== null || ($grade['grade_symbol'] ?? null) !== null;
+    }
+
+    private function normalizeComparableGrade(mixed $grade): ?string
+    {
+        if ($grade === null || $grade === '') {
+            return null;
+        }
+
+        if (is_numeric($grade)) {
+            return number_format((float) $grade, 4, '.', '');
+        }
+
+        return mb_trim((string) $grade);
     }
 
     /**

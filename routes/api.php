@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\V1\ClassEnrollmentController;
 use App\Http\Controllers\Api\V1\ClassPostController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
+use App\Http\Controllers\Api\V1\HelpTicketApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
@@ -56,6 +57,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'store'])->name('tuition-update-requests.store');
         Route::delete('/tuition-update-requests/{tuitionUpdateRequest}', [StudentTuitionUpdateRequestApiController::class, 'destroy'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.destroy');
         Route::get('/tuition-update-requests/receipts/{receipt}', [StudentTuitionUpdateRequestApiController::class, 'showReceipt'])->whereNumber('receipt')->name('tuition-update-requests.receipts.show');
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('help')->name('help.')->group(function (): void {
+        Route::get('/tickets', [HelpTicketApiController::class, 'index'])->name('tickets.index');
+        Route::post('/tickets', [HelpTicketApiController::class, 'store'])->middleware('throttle:20,1')->name('tickets.store');
+        Route::get('/tickets/{ticket}', [HelpTicketApiController::class, 'show'])->whereNumber('ticket')->name('tickets.show');
+        Route::post('/tickets/{ticket}/reply', [HelpTicketApiController::class, 'reply'])->whereNumber('ticket')->middleware('throttle:30,1')->name('tickets.reply');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {

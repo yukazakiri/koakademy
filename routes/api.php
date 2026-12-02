@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\Faculty\FacultyController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
+use App\Http\Controllers\Api\V1\StudentDocumentApiController;
 use App\Http\Controllers\Api\V1\StudentPortalController;
 use App\Http\Controllers\Api\V1\StudentVerificationController;
 use Illuminate\Http\Request;
@@ -32,12 +33,18 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('profile')->name('profile.')->group(function (): void {
         Route::get('/me', [ProfileController::class, 'show'])->name('me');
         Route::match(['put', 'patch'], '/me', [ProfileController::class, 'update'])->name('me.update');
+        Route::post('/avatar', [ProfileController::class, 'uploadAvatar'])->name('avatar.store');
+        Route::delete('/avatar', [ProfileController::class, 'deleteAvatar'])->name('avatar.destroy');
         Route::match(['put', 'patch'], '/student', [ProfileController::class, 'updateStudent'])->name('student.update');
         Route::match(['put', 'patch'], '/faculty', [ProfileController::class, 'updateFaculty'])->name('faculty.update');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('student')->name('student.')->group(function (): void {
         Route::get('/portal', StudentPortalController::class)->name('portal');
+        Route::get('/documents', [StudentDocumentApiController::class, 'index'])->name('documents.index');
+        Route::post('/documents', [StudentDocumentApiController::class, 'store'])->name('documents.store');
+        Route::delete('/documents/{documentType}', [StudentDocumentApiController::class, 'destroy'])->name('documents.destroy');
+        Route::get('/documents/{documentType}/file', [StudentDocumentApiController::class, 'download'])->name('documents.file');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {

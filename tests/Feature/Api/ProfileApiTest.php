@@ -14,7 +14,9 @@ use App\Models\Student;
 use App\Models\StudentContact;
 use App\Models\StudentParentsInfo;
 use App\Models\User;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Pennant\Feature;
 use Laravel\Sanctum\Sanctum;
@@ -375,5 +377,92 @@ final class ProfileApiTest extends TestCase
         ])->assertNotFound();
 
         $this->assertNull($facultyInB->fresh()?->biography);
+    }
+
+    public function test_post_and_delete_profile_avatar_manage_storage_and_sync_faculty_photo(): void
+    {
+        Storage::fake((string) config('filesystems.default', 'public'));
+
+        $school = School::factory()->create();
+        $facultyId = (string) Str::uuid();
+        $faculty = Faculty::withoutSchoolScope()->create([
+            'id' => $facultyId,
+            'school_id' => $school->id,
+            'faculty_id_number' => 'FAC-AVATAR-01',
+            'first_name' => 'Clara',
+            'last_name' => 'Mendoza',
+            'email' => 'clara.avatar@koakademy.edu',
+            'password' => bcrypt('password'),
+            'status' => 'active',
+        ]);
+
+        $user = User::factory()->create([
+            'name' => 'Prof. Clara Mendoza',
+            'email' => 'clara.avatar@koakademy.edu',
+            'role' => UserRole::Professor,
+            'school_id' => $school->id,
+            'record_id' => $facultyId,
+            'avatar_url' => null,
+        ]);
+
+        // Read-only token must be forbidden from uploading or deleting avatar
+        Sanctum::actingAs($user, ['mobile:read']);
+        $this->postJson('/api/v1/profile/avatar', [
+            'avatar' => UploadedFile::fake()->image('blocked.jpg', 300, 300),
+        ])->assertForbidden();
+        $this->deleteJson('/api/v1/profile/avatar')->assertForbidden();
+
+        // Write token can upload an avatar
+        Sanctum::actingAs($user, ['mobile:read', 'mobile:write']);
+
+        // Non-image upload is rejected with 422
+        $this->postJson('/api/v1/profile/avatar', [
+            'avatar' => UploadedFile::fake()->create('notes.pdf', 120, 'application/pdf'),
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['avatar']);
+
+        $firstUpload = $this->postJson('/api/v1/profile/avatar', [
+            'avatar' => UploadedFile::fake()->image('portrait-1.jpg', 400, 400),
+        ]);
+
+        $firstUpload->assertOk()
+            ->assertJsonPath('message', 'Profile photo updated successfully.');
+
+        $firstUrl = (string) $firstUpload->json('avatar_url');
+        $this->assertNotSame('', $firstUrl);
+        $this->assertSame($firstUrl, $firstUpload->json('data.user.avatar_url'));
+        $this->assertSame($firstUrl, $firstUpload->json('data.faculty.photo_url'));
+        $this->assertSame($firstUrl, $faculty->fresh()?->photo_url);
+
+        $firstFiles = Storage::files('avatars');
+        $this->assertCount(1, $firstFiles);
+        $firstStoredPath = $firstFiles[0];
+
+        // Uploading a replacement cleans up the old avatar file
+        $secondUpload = $this->postJson('/api/v1/profile/avatar', [
+            'avatar' => UploadedFile::fake()->image('portrait-2.png', 512, 512),
+        ]);
+
+        $secondUpload->assertOk();
+        $secondUrl = (string) $secondUpload->json('avatar_url');
+        $this->assertNotSame($firstUrl, $secondUrl);
+
+        $secondFiles = Storage::files('avatars');
+        $this->assertCount(1, $secondFiles);
+        $this->assertNotSame($firstStoredPath, $secondFiles[0]);
+        $this->assertFalse(Storage::exists($firstStoredPath));
+
+        // Deleting removes the stored file and clears both user and faculty photo_url
+        $this->deleteJson('/api/v1/profile/avatar')
+            ->assertOk()
+            ->assertJsonPath('message', 'Profile photo removed successfully.')
+            ->assertJsonPath('avatar_url', null)
+            ->assertJsonPath('data.user.avatar_url', null)
+            ->assertJsonPath('data.faculty.photo_url', null);
+
+        $this->assertCount(0, Storage::files('avatars'));
+        $this->assertNull($user->fresh()?->avatar_url);
+        $this->assertNull($faculty->fresh()?->photo_url);
     }
 }

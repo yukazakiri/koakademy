@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\UpdateMobileFacultyProfileRequest;
 use App\Http\Requests\Api\V1\UpdateMobileProfileRequest;
 use App\Http\Requests\Api\V1\UpdateMobileStudentProfileRequest;
+use App\Http\Requests\Api\V1\UploadMobileAvatarRequest;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\User;
@@ -16,9 +17,11 @@ use App\Notifications\SecurityActivityNotification;
 use App\Services\UserSecurityActivityService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Pennant\Feature;
 use Throwable;
@@ -387,6 +390,114 @@ final class ProfileController extends Controller
         ]);
     }
 
+    public function uploadAvatar(UploadMobileAvatarRequest $request): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $file = $request->file('avatar');
+        abort_unless($file instanceof UploadedFile, 422, 'Please choose a valid photo to upload.');
+
+        $extension = mb_strtolower((string) ($file->extension() ?: $file->getClientOriginalExtension() ?: 'jpg'));
+        if (! in_array($extension, ['jpg', 'jpeg', 'png', 'webp'], true)) {
+            $extension = 'jpg';
+        }
+
+        $filename = 'avatar-'.$user->id.'-'.time().'-'.Str::lower(Str::random(8)).'.'.$extension;
+        $path = "avatars/{$filename}";
+
+        $stored = Storage::put($path, $file->getContent(), 'public');
+        if (! $stored) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Unable to store your profile photo right now. Please try again.',
+                'code' => 'AVATAR_STORE_FAILED',
+            ], 500);
+        }
+
+        $defaultDisk = (string) config('filesystems.default', 'public');
+        $r2BaseUrl = mb_rtrim((string) config('filesystems.disks.r2.url', ''), '/');
+        $rawUrl = ($defaultDisk === 'r2' && $r2BaseUrl !== '')
+            ? $r2BaseUrl.'/'.$path
+            : Storage::url($path);
+        $storedUrl = $this->resolvePublicAssetUrl($rawUrl) ?? $rawUrl;
+
+        $previousAvatarUrl = $user->avatar_url;
+        $oldManagedPath = $this->extractManagedAvatarPath($previousAvatarUrl);
+
+        try {
+            DB::transaction(function () use ($user, $storedUrl): void {
+                $user->forceFill(['avatar_url' => $storedUrl])->save();
+
+                if ($user->isFaculty()) {
+                    $faculty = $this->findFacultyForUser($user, (string) $user->email);
+                    if ($faculty instanceof Faculty) {
+                        $faculty->forceFill(['photo_url' => $storedUrl])->save();
+                    }
+                }
+            });
+        } catch (Throwable $exception) {
+            Storage::delete($path);
+
+            throw $exception;
+        }
+
+        if ($oldManagedPath !== null && $oldManagedPath !== $path) {
+            Storage::delete($oldManagedPath);
+        }
+
+        /** @var User $freshUser */
+        $freshUser = $user->fresh() ?? $user;
+
+        return response()->json([
+            'message' => 'Profile photo updated successfully.',
+            'avatar_url' => $this->resolvePublicAssetUrl($freshUser->avatar_url),
+            'data' => $this->buildProfilePayload($freshUser),
+        ]);
+    }
+
+    public function deleteAvatar(Request $request): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $previousAvatarUrl = $user->avatar_url;
+        $oldManagedPath = $this->extractManagedAvatarPath($previousAvatarUrl);
+
+        DB::transaction(function () use ($user, $previousAvatarUrl, $oldManagedPath): void {
+            $user->forceFill(['avatar_url' => null])->save();
+
+            if ($user->isFaculty()) {
+                $faculty = $this->findFacultyForUser($user, (string) $user->email);
+                if (
+                    $faculty instanceof Faculty
+                    && $faculty->photo_url !== null
+                    && (
+                        $faculty->photo_url === $previousAvatarUrl
+                        || ($oldManagedPath !== null && $this->extractManagedAvatarPath($faculty->photo_url) === $oldManagedPath)
+                    )
+                ) {
+                    $faculty->forceFill(['photo_url' => null])->save();
+                }
+            }
+        });
+
+        if ($oldManagedPath !== null) {
+            Storage::delete($oldManagedPath);
+        }
+
+        /** @var User $freshUser */
+        $freshUser = $user->fresh() ?? $user;
+
+        return response()->json([
+            'message' => 'Profile photo removed successfully.',
+            'avatar_url' => null,
+            'data' => $this->buildProfilePayload($freshUser),
+        ]);
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -418,7 +529,7 @@ final class ProfileController extends Controller
                 'name' => $user->name,
                 'email' => $user->email,
                 'role' => $user->role?->value ?? 'user',
-                'avatar_url' => $user->avatar_url,
+                'avatar_url' => $this->resolvePublicAssetUrl($user->avatar_url),
                 'phone' => $user->phone,
                 'address' => $user->address,
                 'city' => $user->city,
@@ -445,7 +556,7 @@ final class ProfileController extends Controller
                 'biography' => $faculty->biography,
                 'education' => $faculty->education,
                 'courses_taught' => $faculty->courses_taught,
-                'photo_url' => $faculty->photo_url,
+                'photo_url' => $this->resolvePublicAssetUrl($faculty->photo_url),
                 'gender' => $faculty->gender,
                 'age' => $faculty->age,
             ] : null,
@@ -703,5 +814,65 @@ final class ProfileController extends Controller
         } catch (Throwable) {
             // Do not fail a committed profile update if notification delivery is unavailable.
         }
+    }
+
+    private function resolvePublicAssetUrl(?string $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $trimmed = mb_trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (str_starts_with($trimmed, 'http://') || str_starts_with($trimmed, 'https://')) {
+            return $trimmed;
+        }
+
+        if (str_starts_with($trimmed, '/')) {
+            return url($trimmed);
+        }
+
+        $defaultDisk = (string) config('filesystems.default', 'public');
+        $r2BaseUrl = mb_rtrim((string) config('filesystems.disks.r2.url', ''), '/');
+        if ($defaultDisk === 'r2' && $r2BaseUrl !== '') {
+            return $r2BaseUrl.'/'.mb_ltrim($trimmed, '/');
+        }
+
+        $storageUrl = Storage::url($trimmed);
+        if (str_starts_with($storageUrl, 'http://') || str_starts_with($storageUrl, 'https://')) {
+            return $storageUrl;
+        }
+
+        return url($storageUrl);
+    }
+
+    private function extractManagedAvatarPath(?string $avatarUrl): ?string
+    {
+        if ($avatarUrl === null || mb_trim($avatarUrl) === '') {
+            return null;
+        }
+
+        $raw = mb_trim($avatarUrl);
+        $path = (str_starts_with($raw, 'http://') || str_starts_with($raw, 'https://'))
+            ? (string) parse_url($raw, PHP_URL_PATH)
+            : $raw;
+
+        $normalized = mb_ltrim($path, '/');
+        if (str_starts_with($normalized, 'storage/')) {
+            $normalized = mb_substr($normalized, mb_strlen('storage/'));
+        }
+
+        if (
+            ! str_starts_with($normalized, 'avatars/')
+            || str_contains($normalized, '..')
+            || preg_match('/^avatars\/[A-Za-z0-9._\/-]+$/', $normalized) !== 1
+        ) {
+            return null;
+        }
+
+        return $normalized;
     }
 }

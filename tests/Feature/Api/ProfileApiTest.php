@@ -4,9 +4,19 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Api;
 
+use App\Enums\StudentStatus;
+use App\Enums\UserRole;
+use App\Features\Toggles\StudentInformationUpdates;
 use App\Models\Department;
+use App\Models\Faculty;
 use App\Models\School;
+use App\Models\Student;
+use App\Models\StudentContact;
+use App\Models\StudentParentsInfo;
 use App\Models\User;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
+use Laravel\Pennant\Feature;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -46,5 +56,324 @@ final class ProfileApiTest extends TestCase
         $response->assertOk();
         $response->assertJsonPath('data.user.department', 'Computing Sciences Legacy');
         $this->assertIsString($response->json('data.user.department'));
+    }
+
+    public function test_put_profile_me_updates_user_and_syncs_linked_student_record(): void
+    {
+        Notification::fake();
+
+        $school = School::factory()->create();
+        $user = User::factory()->create([
+            'name' => 'Elena Santos',
+            'email' => 'elena.old@student.koakademy.edu',
+            'role' => UserRole::Student,
+            'school_id' => $school->id,
+        ]);
+
+        $student = Student::withoutSchoolScope()->create([
+            'school_id' => $school->id,
+            'institution_id' => $school->id,
+            'user_id' => $user->id,
+            'student_id' => '20261001',
+            'first_name' => 'Elena',
+            'last_name' => 'Santos',
+            'birth_date' => '2004-05-15',
+            'gender' => 'female',
+            'status' => StudentStatus::Enrolled->value,
+            'email' => 'elena.old@student.koakademy.edu',
+            'academic_year' => 2,
+        ]);
+
+        Sanctum::actingAs($user, ['mobile:read', 'mobile:write']);
+
+        $response = $this->putJson('/api/v1/profile/me', [
+            'name' => 'Elena R. Santos',
+            'email' => 'elena.new@student.koakademy.edu',
+            'phone' => '+63 917 555 1234',
+            'address' => '42 Katipunan Ave',
+            'city' => 'Quezon City',
+            'state' => 'Metro Manila',
+            'country' => 'Philippines',
+            'postal_code' => '1108',
+            'bio' => 'Computer Science sophomore.',
+            'website' => 'https://elena.example.edu',
+            'role' => UserRole::SuperAdmin->value,
+            'school_id' => 999999,
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('message', 'Profile updated successfully.')
+            ->assertJsonPath('data.user.name', 'Elena R. Santos')
+            ->assertJsonPath('data.user.email', 'elena.new@student.koakademy.edu')
+            ->assertJsonPath('data.user.phone', '+63 917 555 1234')
+            ->assertJsonPath('data.user.city', 'Quezon City')
+            ->assertJsonPath('data.user.postal_code', '1108')
+            ->assertJsonPath('data.user.bio', 'Computer Science sophomore.')
+            ->assertJsonPath('data.user.website', 'https://elena.example.edu')
+            ->assertJsonPath('data.user.role', UserRole::Student->value)
+            ->assertJsonPath('data.student.email', 'elena.new@student.koakademy.edu')
+            ->assertJsonPath('data.student.phone', '+63 917 555 1234')
+            ->assertJsonPath('data.student.address', '42 Katipunan Ave, Quezon City, Metro Manila, Philippines');
+
+        $user->refresh();
+        $student->refresh();
+
+        $this->assertSame(UserRole::Student, $user->role);
+        $this->assertSame($school->id, $user->school_id);
+        $this->assertSame('elena.new@student.koakademy.edu', $student->email);
+        $this->assertSame('+63 917 555 1234', $student->phone);
+    }
+
+    public function test_patch_profile_me_allows_partial_updates_and_enforces_write_ability_and_validation(): void
+    {
+        $existingOther = User::factory()->create([
+            'email' => 'taken@koakademy.edu',
+        ]);
+
+        $user = User::factory()->create([
+            'name' => 'Marisol Reyes',
+            'email' => 'marisol@koakademy.edu',
+            'role' => UserRole::Admin,
+            'phone' => '+63 917 000 0001',
+        ]);
+
+        // Read-only token must be rejected on PUT/PATCH
+        Sanctum::actingAs($user, ['mobile:read']);
+        $this->putJson('/api/v1/profile/me', ['bio' => 'Blocked write'])->assertForbidden();
+
+        // Write token succeeds with partial PATCH
+        Sanctum::actingAs($user, ['mobile:read', 'mobile:write']);
+        $this->patchJson('/api/v1/profile/me', [
+            'bio' => 'University Registrar',
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.user.name', 'Marisol Reyes')
+            ->assertJsonPath('data.user.email', 'marisol@koakademy.edu')
+            ->assertJsonPath('data.user.phone', '+63 917 000 0001')
+            ->assertJsonPath('data.user.bio', 'University Registrar');
+
+        // Duplicate email (case-insensitive) and unsafe website URL must return 422
+        $this->putJson('/api/v1/profile/me', [
+            'name' => 'Marisol Reyes',
+            'email' => mb_strtoupper($existingOther->email),
+            'website' => 'javascript:alert(1)',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['email', 'website']);
+
+        // Whitespace-only name must return 422
+        $this->putJson('/api/v1/profile/me', [
+            'name' => '   ',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['name']);
+    }
+
+    public function test_put_profile_student_creates_and_updates_student_details_without_wiping_untouched_fields(): void
+    {
+        Feature::activateForEveryone(StudentInformationUpdates::class);
+
+        $school = School::factory()->create();
+        $user = User::factory()->create([
+            'email' => 'student.edit@student.koakademy.edu',
+            'role' => UserRole::Student,
+            'school_id' => $school->id,
+        ]);
+
+        $existingContact = StudentContact::query()->create([
+            'twitter' => '@elena_cs',
+            'personal_contact' => '+63 917 111 2222',
+        ]);
+        $existingParent = StudentParentsInfo::query()->create([
+            'father_name' => 'Roberto Santos',
+            'father_occupation' => 'Engineer',
+        ]);
+
+        $student = Student::withoutSchoolScope()->create([
+            'school_id' => $school->id,
+            'institution_id' => $school->id,
+            'user_id' => $user->id,
+            'student_id' => '20261002',
+            'first_name' => 'Ada',
+            'last_name' => 'Santos',
+            'birth_date' => '2005-08-14',
+            'gender' => 'female',
+            'status' => StudentStatus::Enrolled->value,
+            'email' => $user->email,
+            'academic_year' => 2,
+            'student_contact_id' => $existingContact->id,
+            'student_parent_info' => $existingParent->id,
+        ]);
+
+        Sanctum::actingAs($user, ['mobile:read', 'mobile:write']);
+
+        // Exact flat JSON shape sent by KoAkademy Mobile (including capitalized Gender & numeric year)
+        $response = $this->putJson('/api/v1/profile/student', [
+            'birth_date' => '2005-08-14',
+            'gender' => 'Female',
+            'civil_status' => 'Single',
+            'nationality' => 'Filipino',
+            'religion' => 'Catholic',
+            'emergency_contact_name' => 'Elena Santos',
+            'emergency_contact_phone' => '+63 917 555 0198',
+            'emergency_contact_relationship' => 'Mother',
+            'personal_contact' => '+63 917 482 1034',
+            'facebook' => 'fb.com/ada.santos',
+            'father_name' => 'Roberto M. Santos',
+            'mother_name' => 'Elena R. Santos',
+            'senior_high_school' => 'QC Science High School',
+            'senior_high_year_graduated' => 2024,
+            'high_school' => 'QC High School',
+            'high_school_year_graduated' => '2022',
+            'elementary_school' => 'Ateneo Grade School',
+            'elementary_year_graduated' => '2018',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('message', 'Student profile updated successfully.')
+            ->assertJsonPath('data.student.gender', 'female')
+            ->assertJsonPath('data.student.civil_status', 'Single')
+            ->assertJsonPath('data.student.nationality', 'Filipino')
+            ->assertJsonPath('data.student.emergency_contact', '+63 917 555 0198')
+            ->assertJsonPath('data.student.contacts.emergency_contact_name', 'Elena Santos')
+            ->assertJsonPath('data.student.contacts.emergency_contact_phone', '+63 917 555 0198')
+            ->assertJsonPath('data.student.contacts.emergency_contact_relationship', 'Mother')
+            ->assertJsonPath('data.student.contacts.personal_contact', '+63 917 482 1034')
+            ->assertJsonPath('data.student.contacts.facebook', 'fb.com/ada.santos')
+            ->assertJsonPath('data.student.parents.father_name', 'Roberto M. Santos')
+            ->assertJsonPath('data.student.parents.mother_name', 'Elena R. Santos')
+            ->assertJsonPath('data.student.education.senior_high_school', 'QC Science High School')
+            ->assertJsonPath('data.student.education.senior_high_year_graduated', '2024')
+            ->assertJsonPath('data.student.education.high_school', 'QC High School')
+            ->assertJsonPath('data.student.education.elementary_school', 'Ateneo Grade School');
+
+        // Untouched web-only columns must remain intact
+        $this->assertSame('@elena_cs', $existingContact->fresh()?->twitter);
+        $this->assertSame('Engineer', $existingParent->fresh()?->father_occupation);
+        $this->assertNotNull($student->fresh()?->student_education_id);
+
+        // Nested payload format via PATCH also works
+        $this->patchJson('/api/v1/profile/student', [
+            'contacts' => [
+                'emergency_contact_name' => 'Roberto Santos',
+            ],
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.student.contacts.emergency_contact_name', 'Roberto Santos')
+            ->assertJsonPath('data.student.contacts.emergency_contact_phone', '+63 917 555 0198');
+    }
+
+    public function test_put_profile_student_forbids_non_students_and_respects_feature_toggle(): void
+    {
+        $facultyUser = User::factory()->create([
+            'role' => UserRole::Professor,
+        ]);
+
+        Sanctum::actingAs($facultyUser, ['mobile:read', 'mobile:write']);
+        $this->putJson('/api/v1/profile/student', ['nationality' => 'Filipino'])->assertForbidden();
+
+        $studentUser = User::factory()->create([
+            'role' => UserRole::Student,
+        ]);
+        Feature::deactivateForEveryone(StudentInformationUpdates::class);
+        Feature::for($studentUser)->deactivate(StudentInformationUpdates::class);
+
+        Sanctum::actingAs($studentUser, ['mobile:read', 'mobile:write']);
+        $this->putJson('/api/v1/profile/student', ['nationality' => 'Filipino'])->assertForbidden();
+
+        // Restricted student dossier fields cannot bypass StudentInformationUpdates via /profile/me
+        $this->putJson('/api/v1/profile/me', ['birth_date' => '2000-01-01'])->assertForbidden();
+    }
+
+    public function test_put_profile_faculty_updates_faculty_profile_and_syncs_user_email(): void
+    {
+        Notification::fake();
+
+        $school = School::factory()->create();
+        $facultyId = (string) Str::uuid();
+
+        $faculty = Faculty::withoutSchoolScope()->create([
+            'id' => $facultyId,
+            'school_id' => $school->id,
+            'faculty_id_number' => 'FAC-2026-01',
+            'first_name' => 'Ramon',
+            'last_name' => 'Bautista',
+            'email' => 'ramon.old@koakademy.edu',
+            'password' => bcrypt('password'),
+            'status' => 'active',
+        ]);
+
+        $user = User::factory()->create([
+            'name' => 'Dr. Ramon Bautista',
+            'email' => 'ramon.old@koakademy.edu',
+            'role' => UserRole::Professor,
+            'school_id' => $school->id,
+            'record_id' => $facultyId,
+        ]);
+
+        Sanctum::actingAs($user, ['mobile:read', 'mobile:write']);
+
+        $this->putJson('/api/v1/profile/faculty', [
+            'email' => 'ramon.new@koakademy.edu',
+            'phone_number' => '+63 918 320 4419',
+            'office_hours' => 'Mon & Wed 1:00 PM - 4:00 PM',
+            'biography' => 'Associate Professor of Computer Science.',
+            'education' => 'Ph.D. in Computer Science',
+            'gender' => 'Male',
+            'position' => 'Dean',
+        ])
+            ->assertOk()
+            ->assertJsonPath('message', 'Faculty profile updated successfully.')
+            ->assertJsonPath('data.user.email', 'ramon.new@koakademy.edu')
+            ->assertJsonPath('data.faculty.email', 'ramon.new@koakademy.edu')
+            ->assertJsonPath('data.faculty.phone_number', '+63 918 320 4419')
+            ->assertJsonPath('data.faculty.office_hours', 'Mon & Wed 1:00 PM - 4:00 PM')
+            ->assertJsonPath('data.faculty.biography', 'Associate Professor of Computer Science.')
+            ->assertJsonPath('data.faculty.gender', 'male');
+
+        $this->assertSame('ramon.new@koakademy.edu', $user->fresh()?->email);
+        $this->assertSame('Ph.D. in Computer Science', $faculty->fresh()?->education);
+        $this->assertNotSame('Dean', $faculty->fresh()?->position);
+
+        // Non-faculty cannot access faculty profile update
+        $studentUser = User::factory()->create(['role' => UserRole::Student]);
+        Sanctum::actingAs($studentUser, ['mobile:read', 'mobile:write']);
+        $this->putJson('/api/v1/profile/faculty', ['office_hours' => 'Never'])->assertForbidden();
+    }
+
+    public function test_faculty_profile_lookup_is_isolated_to_the_users_school(): void
+    {
+        $schoolA = School::factory()->create();
+        $schoolB = School::factory()->create();
+
+        $facultyInB = Faculty::withoutSchoolScope()->create([
+            'id' => (string) Str::uuid(),
+            'school_id' => $schoolB->id,
+            'faculty_id_number' => 'FAC-B-01',
+            'first_name' => 'Cross',
+            'last_name' => 'Tenant',
+            'email' => 'shared.faculty@koakademy.edu',
+            'password' => bcrypt('password'),
+            'status' => 'active',
+        ]);
+
+        $userInA = User::factory()->create([
+            'email' => 'shared.faculty@koakademy.edu',
+            'role' => UserRole::Professor,
+            'school_id' => $schoolA->id,
+            'record_id' => null,
+        ]);
+
+        Sanctum::actingAs($userInA, ['mobile:read', 'mobile:write']);
+
+        $this->getJson('/api/v1/profile/me')
+            ->assertOk()
+            ->assertJsonPath('data.faculty', null);
+
+        $this->putJson('/api/v1/profile/faculty', [
+            'biography' => 'Should not modify another school faculty record',
+        ])->assertNotFound();
+
+        $this->assertNull($facultyInB->fresh()?->biography);
     }
 }

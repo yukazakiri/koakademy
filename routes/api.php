@@ -31,6 +31,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('profile')->name('profile.')->group(function (): void {
         Route::get('/me', [ProfileController::class, 'show'])->name('me');
+        Route::match(['put', 'patch'], '/me', [ProfileController::class, 'update'])->name('me.update');
+        Route::match(['put', 'patch'], '/student', [ProfileController::class, 'updateStudent'])->name('student.update');
+        Route::match(['put', 'patch'], '/faculty', [ProfileController::class, 'updateFaculty'])->name('faculty.update');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('student')->name('student.')->group(function (): void {
@@ -205,7 +208,7 @@ Route::middleware(['auth:sanctum', 'api.ability'])->prefix('students')->name('ap
 // Faculty Mobile App API Routes
 Route::middleware(['auth:sanctum', 'api.ability'])->prefix('faculty')->name('api.faculty.')->group(function (): void {
     Route::get('/profile', [FacultyController::class, 'profile'])->name('profile');
-    Route::put('/profile', [FacultyController::class, 'updateProfile'])->name('update-profile');
+    Route::match(['put', 'patch'], '/profile', [FacultyController::class, 'updateProfile'])->name('update-profile');
 
     Route::get('/classes', [FacultyController::class, 'classes'])->name('classes');
     Route::get('/classes/{classId}', [FacultyController::class, 'classDetails'])->name('class-details');

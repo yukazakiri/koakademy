@@ -564,3 +564,108 @@ it('returns curriculum checklist grouped by year and semester with published gra
     expect($subjectsY2S2['CS-202']['status'])->toBe('Not Completed')
         ->and($subjectsY2S2['CS-202']['grade'])->toBeNull();
 });
+
+it('returns current and previous semester billing terms with fees and installments', function (): void {
+    $school = School::query()->firstOrCreate(
+        ['code' => 'FIN-MAIN'],
+        ['name' => 'KoAkademy Finance Campus', 'is_active' => true],
+    );
+
+    GeneralSetting::firstOrCreateGlobal([
+        'site_name' => 'KoAkademy',
+        'school_starting_date' => '2026-08-01',
+        'school_ending_date' => '2027-05-31',
+        'semester' => 1,
+    ]);
+
+    $course = Course::query()->firstOrCreate(
+        ['code' => 'BSIT-FIN'],
+        ['title' => 'BS Information Technology', 'department' => 'IT', 'school_id' => $school->id],
+    );
+
+    $user = User::factory()->create([
+        'email' => 'finance.history@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+
+    $student = Student::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'user_id' => $user->id,
+        'student_id' => '20260401',
+        'first_name' => 'Liam',
+        'last_name' => 'Navarro',
+        'birth_date' => '2004-08-12',
+        'gender' => 'Male',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'finance.history@student.koakademy.edu',
+        'course_id' => $course->id,
+        'academic_year' => 2,
+    ]);
+
+    StudentTuition::query()->create([
+        'student_id' => $student->id,
+        'semester' => 2,
+        'school_year' => '2025-2026',
+        'academic_year' => 1,
+        'total_tuition' => 25000,
+        'total_lectures' => 21000,
+        'total_laboratory' => 2000,
+        'total_miscelaneous_fees' => 2000,
+        'overall_tuition' => 25000,
+        'downpayment' => 10000,
+        'paid' => 25000,
+        'total_balance' => 0,
+        'status' => 'paid',
+    ]);
+
+    $currentTuition = StudentTuition::query()->create([
+        'student_id' => $student->id,
+        'semester' => 1,
+        'school_year' => '2026-2027',
+        'academic_year' => 2,
+        'total_tuition' => 30000,
+        'total_lectures' => 25000,
+        'total_laboratory' => 3000,
+        'total_miscelaneous_fees' => 2000,
+        'overall_tuition' => 30000,
+        'downpayment' => 10000,
+        'paid' => 18000,
+        'total_balance' => 12000,
+        'status' => 'partial',
+    ]);
+
+    StudentTuitionInstallment::query()->create([
+        'student_tuition_id' => $currentTuition->id,
+        'term' => 'prelim',
+        'sequence' => 1,
+        'percentage' => 40,
+        'amount' => 8000,
+        'source' => 'generated',
+    ]);
+    StudentTuitionInstallment::query()->create([
+        'student_tuition_id' => $currentTuition->id,
+        'term' => 'finals',
+        'sequence' => 2,
+        'percentage' => 60,
+        'amount' => 12000,
+        'source' => 'generated',
+    ]);
+
+    Sanctum::actingAs($user, ['mobile:read']);
+
+    $response = $this->getJson('/api/v1/student/portal')->assertOk();
+    $terms = $response->json('data.finance.terms');
+
+    expect($terms)->toHaveCount(2)
+        ->and($terms[0]['school_year'])->toBe('2026-2027')
+        ->and($terms[0]['is_current'])->toBeTrue()
+        ->and($terms[0]['tuition_balance'])->toBe('₱12,000.00')
+        ->and($terms[0]['installments'])->toHaveCount(2)
+        ->and($terms[0]['installments'][0]['paid'])->toBeTrue()
+        ->and($terms[0]['installments'][1]['paid'])->toBeFalse()
+        ->and($terms[1]['school_year'])->toBe('2025-2026')
+        ->and($terms[1]['status'])->toBe('Settled')
+        ->and($terms[1]['tuition_balance'])->toBe('₱0.00');
+});

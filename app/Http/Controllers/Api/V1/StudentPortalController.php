@@ -162,8 +162,8 @@ final class StudentPortalController extends Controller
                 'instructor' => (string) ($class->faculty?->full_name ?? 'TBA'),
                 'sessions' => $sessions,
                 'midterm_rating' => $this->formatGrade($enrollment->midterm_grade),
-                'final_rating' => $this->formatGrade($published['finals_grade'] ?? $enrollment->finals_grade),
-                'final_grade' => $this->formatGrade($published['total_average'] ?? $enrollment->total_average),
+                'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null),
+                'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null),
                 'attendance_percent' => $this->computeAttendancePercent($student, (int) $class->id),
             ];
         }
@@ -279,33 +279,9 @@ final class StudentPortalController extends Controller
             ? max(0.0, (float) ($tuition->paid ?? ($tuitionTotal - $tuitionBalance)))
             : 0.0;
 
-        $fees = [];
-        if ($tuition instanceof StudentTuition) {
-            if ((float) ($tuition->total_lectures ?? 0) > 0) {
-                $fees[] = [
-                    'label' => 'Tuition / Lecture fees',
-                    'amount' => $this->formatMoney($currency, (float) $tuition->total_lectures),
-                ];
-            }
-            if ((float) ($tuition->total_laboratory ?? 0) > 0) {
-                $fees[] = [
-                    'label' => 'Laboratory fees',
-                    'amount' => $this->formatMoney($currency, (float) $tuition->total_laboratory),
-                ];
-            }
-            if ((float) ($tuition->total_miscelaneous_fees ?? 0) > 0) {
-                $fees[] = [
-                    'label' => 'Miscellaneous fees',
-                    'amount' => $this->formatMoney($currency, (float) $tuition->total_miscelaneous_fees),
-                ];
-            }
-            if ((float) ($tuition->discount ?? 0) > 0) {
-                $fees[] = [
-                    'label' => 'Scholarship / Discount',
-                    'amount' => '-'.$this->formatMoney($currency, (float) $tuition->discount),
-                ];
-            }
-        }
+        $fees = $tuition instanceof StudentTuition
+            ? $this->buildTuitionFees($tuition, $currency)
+            : [];
 
         $dueLabel = $tuition instanceof StudentTuition
             ? $this->resolveTuitionDueLabel($tuition, $tuitionPaid, $tuitionBalance)
@@ -317,35 +293,13 @@ final class StudentPortalController extends Controller
             ->limit(15)
             ->get();
 
-        $payments = $transactions->map(function (StudentTransaction $row) use ($currency): ?array {
-            $tx = $row->transaction;
-            $hasTransaction = $tx instanceof Transaction && $tx->exists;
+        $payments = $transactions
+            ->map(fn (StudentTransaction $row): ?array => $this->mapStudentTransactionRow($row, $currency))
+            ->filter()
+            ->values()
+            ->all();
 
-            if (! $hasTransaction && $row->amount === null) {
-                return null;
-            }
-
-            $rowAmount = (float) ($row->amount ?? 0.0);
-            $amount = $rowAmount > 0.0
-                ? $rowAmount
-                : ($hasTransaction ? (float) $tx->raw_total_amount : 0.0);
-
-            $dateValue = $hasTransaction
-                ? ($tx->transaction_date ?? $tx->created_at ?? $row->created_at)
-                : $row->created_at;
-
-            $method = $hasTransaction ? (string) ($tx->payment_method ?: 'Cashier') : 'Cashier';
-            $reference = $hasTransaction
-                ? (string) ($tx->invoicenumber ?: $tx->transaction_number ?: 'TX-'.$tx->id)
-                : 'OR-'.$row->id;
-
-            return [
-                'date' => $this->formatDateValue($dateValue, 'Recent'),
-                'method' => $method !== '' ? $method : 'Cashier',
-                'reference' => $reference,
-                'amount' => $this->formatMoney($currency, $amount),
-            ];
-        })->filter()->values()->all();
+        $terms = $this->buildBillingTermsPayload($student, $tuition, $currency, $payments);
 
         return [
             'currency' => $currency,
@@ -355,7 +309,204 @@ final class StudentPortalController extends Controller
             'tuition_due' => $dueLabel,
             'fees' => $fees,
             'payments' => $payments,
+            'terms' => $terms,
         ];
+    }
+
+    /**
+     * @return list<array{label: string, amount: string}>
+     */
+    private function buildTuitionFees(StudentTuition $tuition, string $currency): array
+    {
+        $fees = [];
+        if ((float) ($tuition->total_lectures ?? 0) > 0) {
+            $fees[] = [
+                'label' => 'Tuition / Lecture fees',
+                'amount' => $this->formatMoney($currency, (float) $tuition->total_lectures),
+            ];
+        }
+        if ((float) ($tuition->total_laboratory ?? 0) > 0) {
+            $fees[] = [
+                'label' => 'Laboratory fees',
+                'amount' => $this->formatMoney($currency, (float) $tuition->total_laboratory),
+            ];
+        }
+        if ((float) ($tuition->total_miscelaneous_fees ?? 0) > 0) {
+            $fees[] = [
+                'label' => 'Miscellaneous fees',
+                'amount' => $this->formatMoney($currency, (float) $tuition->total_miscelaneous_fees),
+            ];
+        }
+        if ((float) ($tuition->discount ?? 0) > 0) {
+            $fees[] = [
+                'label' => 'Scholarship / Discount',
+                'amount' => '-'.$this->formatMoney($currency, (float) $tuition->discount),
+            ];
+        }
+
+        return $fees;
+    }
+
+    /**
+     * @return array{date: string, method: string, reference: string, amount: string}|null
+     */
+    private function mapStudentTransactionRow(StudentTransaction $row, string $currency): ?array
+    {
+        $tx = $row->transaction;
+        $hasTransaction = $tx instanceof Transaction && $tx->exists;
+
+        if (! $hasTransaction && $row->amount === null) {
+            return null;
+        }
+
+        $rowAmount = (float) ($row->amount ?? 0.0);
+        $amount = $rowAmount > 0.0
+            ? $rowAmount
+            : ($hasTransaction ? (float) $tx->raw_total_amount : 0.0);
+
+        $dateValue = $hasTransaction
+            ? ($tx->transaction_date ?? $tx->created_at ?? $row->created_at)
+            : $row->created_at;
+
+        $method = $hasTransaction ? (string) ($tx->payment_method ?: 'Cashier') : 'Cashier';
+        $reference = $hasTransaction
+            ? (string) ($tx->invoicenumber ?: $tx->transaction_number ?: 'TX-'.$tx->id)
+            : 'OR-'.$row->id;
+
+        return [
+            'date' => $this->formatDateValue($dateValue, 'Recent'),
+            'method' => $method !== '' ? $method : 'Cashier',
+            'reference' => $reference,
+            'amount' => $this->formatMoney($currency, $amount),
+        ];
+    }
+
+    /**
+     * @param  list<array{date: string, method: string, reference: string, amount: string}>  $fallbackCurrentPayments
+     * @return list<array<string, mixed>>
+     */
+    private function buildBillingTermsPayload(
+        Student $student,
+        ?StudentTuition $currentTuition,
+        string $currency,
+        array $fallbackCurrentPayments,
+    ): array {
+        try {
+            $allTuitions = StudentTuition::query()
+                ->where('student_id', $student->id)
+                ->with(['enrollment'])
+                ->orderByDesc('school_year')
+                ->orderByDesc('semester')
+                ->orderByDesc('id')
+                ->get();
+
+            if ($allTuitions->isEmpty()) {
+                return [];
+            }
+
+            $hasInstallmentsTable = Schema::hasTable('student_tuition_installments');
+            $terms = [];
+
+            foreach ($allTuitions as $index => $row) {
+                $total = (float) ($row->overall_tuition > 0 ? $row->overall_tuition : $row->total_tuition);
+                $balance = max(0.0, (float) ($row->total_balance ?? 0.0));
+                $paid = max(0.0, (float) ($row->paid ?? ($total - $balance)));
+                $isCurrent = $currentTuition instanceof StudentTuition
+                    ? (int) $row->id === (int) $currentTuition->id
+                    : $index === 0;
+
+                $semInt = (int) ($row->semester ?? 1);
+                $sy = mb_trim((string) ($row->school_year ?? ''));
+                $semShort = match ($semInt) {
+                    1 => '1st Sem',
+                    2 => '2nd Sem',
+                    3 => 'Summer',
+                    default => "Sem {$semInt}",
+                };
+                $semFull = match ($semInt) {
+                    1 => 'First Semester',
+                    2 => 'Second Semester',
+                    3 => 'Summer Term',
+                    default => "Semester {$semInt}",
+                };
+                $termLabel = $sy !== '' ? "{$semShort} · {$sy}" : $semShort;
+                $termFull = $sy !== '' ? "{$semFull} · A.Y. {$sy}" : $semFull;
+
+                $installments = [];
+                if ($hasInstallmentsTable) {
+                    try {
+                        $rows = $row->installments()
+                            ->orderBy('sequence')
+                            ->get(['term', 'sequence', 'amount']);
+                        $remainingPaid = max(0.0, $paid - (float) ($row->downpayment ?? 0.0));
+                        foreach ($rows as $inst) {
+                            $instAmount = (float) ($inst->amount ?? 0.0);
+                            $isPaid = $balance <= 0.0 || ($remainingPaid + 0.009 >= $instAmount && $instAmount > 0.0);
+                            $remainingPaid = max(0.0, $remainingPaid - $instAmount);
+                            $rawTerm = mb_trim((string) ($inst->term ?? ''));
+                            $installments[] = [
+                                'label' => $rawTerm !== '' ? ucfirst(str_replace('_', ' ', $rawTerm)) : 'Installment '.(int) $inst->sequence,
+                                'amount' => $this->formatMoney($currency, $instAmount),
+                                'amount_value' => $instAmount,
+                                'paid' => $isPaid,
+                            ];
+                        }
+                    } catch (Throwable) {
+                        $installments = [];
+                    }
+                }
+
+                $termPayments = [];
+                if ($row->enrollment !== null) {
+                    try {
+                        $row->enrollment->setRelation('student', $student);
+                        $termPayments = $row->enrollment->enrollmentTransactions()
+                            ->with('transaction')
+                            ->get()
+                            ->map(fn (StudentTransaction $txRow): ?array => $this->mapStudentTransactionRow($txRow, $currency))
+                            ->filter()
+                            ->values()
+                            ->all();
+                    } catch (Throwable) {
+                        $termPayments = [];
+                    }
+                }
+                if ($termPayments === [] && $isCurrent) {
+                    $termPayments = $fallbackCurrentPayments;
+                }
+
+                $rawStatus = $row->status instanceof BackedEnum
+                    ? (string) $row->status->value
+                    : (string) ($row->status ?? '');
+                $statusLabel = $balance <= 0.0
+                    ? 'Settled'
+                    : ucfirst(str_replace('_', ' ', $rawStatus !== '' ? $rawStatus : ($paid > 0.0 ? 'Partial' : 'Unpaid')));
+
+                $terms[] = [
+                    'id' => (string) $row->id,
+                    'school_year' => $sy,
+                    'semester' => $semInt,
+                    'term_label' => $termLabel,
+                    'term_full' => $termFull,
+                    'is_current' => $isCurrent,
+                    'status' => $statusLabel,
+                    'tuition_total' => $total,
+                    'tuition_paid' => $paid,
+                    'tuition_balance_amount' => $balance,
+                    'tuition_balance' => $this->formatMoney($currency, $balance),
+                    'tuition_due' => $this->resolveTuitionDueLabel($row, $paid, $balance),
+                    'downpayment' => (float) ($row->downpayment ?? 0.0),
+                    'discount' => (float) ($row->discount ?? 0.0),
+                    'fees' => $this->buildTuitionFees($row, $currency),
+                    'installments' => $installments,
+                    'payments' => $termPayments,
+                ];
+            }
+
+            return $terms;
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     private function resolveTuitionDueLabel(StudentTuition $tuition, float $tuitionPaid, float $tuitionBalance): string

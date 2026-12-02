@@ -10,6 +10,8 @@ use App\Http\Controllers\Api\V1\AdminRecordsApiController;
 use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\AdminUserManagementApiController;
 use App\Http\Controllers\Api\V1\Auth\AuthTokenController;
+use App\Http\Controllers\Api\V1\Auth\MobileMfaController;
+use App\Http\Controllers\Api\V1\Auth\MobilePasskeyAuthController;
 use App\Http\Controllers\Api\V1\Auth\MobileSocialAuthController;
 use App\Http\Controllers\Api\V1\Auth\SignupController;
 use App\Http\Controllers\Api\V1\ClassEnrollmentController;
@@ -124,6 +126,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/social/{provider}/redirect', [MobileSocialAuthController::class, 'redirect'])->middleware('throttle:30,1')->name('social.redirect');
         Route::post('/social/exchange', [MobileSocialAuthController::class, 'exchange'])->middleware('throttle:api-login')->name('social.exchange');
         Route::post('/social/google', [MobileSocialAuthController::class, 'google'])->middleware('throttle:api-login')->name('social.google');
+        Route::post('/passkeys/options', [MobilePasskeyAuthController::class, 'options'])->middleware('throttle:api-login')->name('passkeys.options');
+        Route::post('/passkeys/verify', [MobilePasskeyAuthController::class, 'verify'])->middleware('throttle:api-login')->name('passkeys.verify');
         Route::post('/login', [AuthTokenController::class, 'login'])->middleware('throttle:api-login')->name('login');
         Route::post('/challenge/email', [AuthTokenController::class, 'sendEmailChallenge'])->middleware('throttle:api-otp')->name('challenge.email');
         Route::post('/challenge/verify', [AuthTokenController::class, 'verifyChallenge'])->middleware('throttle:api-otp')->name('challenge.verify');
@@ -132,11 +136,23 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
         Route::middleware(['auth:sanctum', 'api.ability'])->group(function (): void {
             Route::get('/me', [AuthTokenController::class, 'me'])->name('me');
+            Route::post('/heartbeat', [AuthTokenController::class, 'heartbeat'])->middleware('throttle:30,1')->name('heartbeat');
             Route::get('/tokens', [AuthTokenController::class, 'tokens'])->name('tokens');
             Route::post('/logout', [AuthTokenController::class, 'logout'])->name('logout');
             Route::post('/logout-all', [AuthTokenController::class, 'logoutAll'])->name('logout-all');
             Route::delete('/tokens/{token}', [AuthTokenController::class, 'revokeToken'])->whereNumber('token')->name('tokens.destroy');
             Route::put('/password', [AuthTokenController::class, 'updatePassword'])->name('password.update');
+            Route::get('/passkeys', [MobilePasskeyAuthController::class, 'index'])->name('passkeys.index');
+            Route::post('/passkeys/register/options', [MobilePasskeyAuthController::class, 'registerOptions'])->name('passkeys.register.options');
+            Route::post('/passkeys/register', [MobilePasskeyAuthController::class, 'register'])->name('passkeys.register');
+            Route::delete('/passkeys/{passkey}', [MobilePasskeyAuthController::class, 'destroy'])->whereNumber('passkey')->name('passkeys.destroy');
+            Route::get('/mfa', [MobileMfaController::class, 'show'])->name('mfa.show');
+            Route::put('/mfa/protection', [MobileMfaController::class, 'toggleProtection'])->middleware('throttle:20,1')->name('mfa.protection.update');
+            Route::put('/mfa/email', [MobileMfaController::class, 'toggleEmail'])->middleware('throttle:20,1')->name('mfa.email.update');
+            Route::post('/mfa/app/setup', [MobileMfaController::class, 'beginAppSetup'])->middleware('throttle:20,1')->name('mfa.app.setup');
+            Route::post('/mfa/app/confirm', [MobileMfaController::class, 'confirmAppSetup'])->middleware('throttle:10,1')->name('mfa.app.confirm');
+            Route::post('/mfa/app/recovery-codes', [MobileMfaController::class, 'regenerateRecoveryCodes'])->middleware('throttle:20,1')->name('mfa.app.recovery-codes');
+            Route::delete('/mfa/app', [MobileMfaController::class, 'disableApp'])->middleware('throttle:20,1')->name('mfa.app.destroy');
         });
 
         Route::post('/signup/email-lookup', [SignupController::class, 'emailLookup'])->middleware('throttle:signup-email-lookup')->name('signup.email-lookup');

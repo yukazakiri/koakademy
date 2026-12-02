@@ -173,6 +173,12 @@ final class AuthTokenController extends Controller
         return response()->json(['data' => new UserResource(request()->user())]);
     }
 
+    /** Lightweight foreground presence heartbeat; TrackApiPresenceMiddleware records platform activity. */
+    public function heartbeat(): JsonResponse
+    {
+        return response()->json(['ok' => true, 'ts' => now()->toIso8601String()]);
+    }
+
     /**
      * Revoke the personal access token for the current authenticated device.
      */

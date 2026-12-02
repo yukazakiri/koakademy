@@ -78,7 +78,7 @@ return Application::configure(basePath: dirname(__DIR__))
             SecurityHeaders::class,
         ]);
 
-        $middleware->api(prepend: [EnsureApiEnabled::class, App\Http\Middleware\EnsureModuleEnabled::class, App\Http\Middleware\ResetFeatureAccessState::class], append: [App\Http\Middleware\EnsureUserAccountAccess::class, SetApiTenantContext::class, SecurityHeaders::class]);
+        $middleware->api(prepend: [EnsureApiEnabled::class, App\Http\Middleware\EnsureModuleEnabled::class, App\Http\Middleware\ResetFeatureAccessState::class], append: [App\Http\Middleware\EnsureUserAccountAccess::class, SetApiTenantContext::class, App\Http\Middleware\TrackApiPresenceMiddleware::class, SecurityHeaders::class]);
         $middleware->throttleApi('api');
 
         $middleware->appendToPriorityList(

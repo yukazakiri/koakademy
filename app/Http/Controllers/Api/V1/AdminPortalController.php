@@ -97,7 +97,13 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
             // Ignore optional column check failures.
         }
+        $livePresence = $presence->liveBreakdown();
+        $onlineIds = array_values(array_unique(array_merge($onlineIds, $livePresence['all_ids'])));
         $onlineIdLookup = array_fill_keys($onlineIds, true);
+        $onlineWebLookup = array_fill_keys($livePresence['web_ids'], true);
+        $onlineMobileLookup = array_fill_keys($livePresence['mobile_ids'], true);
+        $platformUsage7d = $presence->popularitySummary(7);
+        $platformUsage30d = $presence->popularitySummary(30);
 
         $onlineStudents = 0;
         $onlineFaculty = 0;
@@ -811,6 +817,9 @@ final class AdminPortalController extends Controller
                 ],
                 'server_metrics' => [
                     'online_total' => count($onlineIds),
+                    'online_web' => (int) $livePresence['web'],
+                    'online_mobile' => (int) $livePresence['mobile'],
+                    'online_both' => (int) $livePresence['both'],
                     'online_students' => $onlineStudents,
                     'online_faculty' => $onlineFaculty,
                     'online_admins' => $onlineAdmins,
@@ -826,6 +835,8 @@ final class AdminPortalController extends Controller
                     'memory_mb' => (int) round(memory_get_usage(true) / (1024 * 1024)),
                 ],
                 'activity_series' => $activitySeries,
+                'platform_usage' => $platformUsage7d,
+                'platform_usage_30d' => $platformUsage30d,
                 'analytics' => [
                     'revenue_series' => $revenueSeries,
                     'collected_today' => round($collectedToday, 2),
@@ -2140,6 +2151,8 @@ final class AdminPortalController extends Controller
             'department' => (string) $departmentName,
             'position' => (string) ($u->position ?? ''),
             'is_online' => isset($onlineIdLookup[(int) $u->id]),
+            'last_platform' => (string) ($u->last_client_platform ?? ''),
+            'last_app_version' => (string) ($u->last_app_version ?? ''),
             'is_suspended' => $u->suspended_at !== null,
             'is_deleted' => $u->trashed(),
             'email_verified' => $u->hasVerifiedEmail(),

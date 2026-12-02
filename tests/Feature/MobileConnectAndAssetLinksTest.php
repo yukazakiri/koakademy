@@ -6,7 +6,7 @@ use App\Settings\SiteSettings;
 
 it('returns an empty assetlinks manifest when no android certificate fingerprints are configured', function (): void {
     config([
-        'mobile.android.official_package' => 'com.example.myapplication',
+        'mobile.android.official_package' => 'com.koamishin.koakademy',
         'mobile.android.official_sha256' => '',
         'mobile.android.white_label_package' => '',
         'mobile.android.white_label_sha256' => '',
@@ -24,7 +24,7 @@ it('returns official and white-label android app link and passkey statements whe
     $whiteLabelFp = '11:22:33:44:55:66:77:88:99:00:aa:bb:cc:dd:ee:ff:11:22:33:44:55:66:77:88:99:00:aa:bb:cc:dd:ee:ff';
 
     config([
-        'mobile.android.official_package' => 'com.example.myapplication',
+        'mobile.android.official_package' => 'com.koamishin.koakademy',
         'mobile.android.official_sha256' => $officialFp,
         'mobile.android.white_label_package' => 'edu.stjude.mobile',
         'mobile.android.white_label_sha256' => $whiteLabelFp,
@@ -41,7 +41,7 @@ it('returns official and white-label android app link and passkey statements whe
                 ],
                 'target' => [
                     'namespace' => 'android_app',
-                    'package_name' => 'com.example.myapplication',
+                    'package_name' => 'com.koamishin.koakademy',
                     'sha256_cert_fingerprints' => [mb_strtoupper($officialFp)],
                 ],
             ],

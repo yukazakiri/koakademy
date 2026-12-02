@@ -2,23 +2,35 @@
 
 declare(strict_types=1);
 
+use App\Enums\AttendanceStatus;
+use App\Enums\ClassPostType;
 use App\Enums\StudentStatus;
 use App\Enums\SubjectEnrolledEnum;
 use App\Enums\UserRole;
+use App\Models\ClassAttendanceRecord;
+use App\Models\ClassAttendanceSession;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
+use App\Models\ClassPost;
 use App\Models\Course;
 use App\Models\GeneralSetting;
 use App\Models\Room;
 use App\Models\Schedule;
 use App\Models\School;
+use App\Models\ShsStrand;
+use App\Models\ShsTrack;
 use App\Models\Student;
+use App\Models\StudentHold;
+use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
+use App\Models\StudentTuitionInstallment;
 use App\Models\Subject;
+use App\Models\Transaction;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 
-it('returns real enrolled courses, schedule sessions, and tuition data for an authenticated student', function (): void {
+it('returns real enrolled courses, schedule sessions, and tuition data without querying non-existent installment columns', function (): void {
     $school = School::query()->firstOrCreate(
         ['code' => 'MAIN'],
         ['name' => 'KoAkademy Main Campus', 'is_active' => true],
@@ -96,7 +108,7 @@ it('returns real enrolled courses, schedule sessions, and tuition data for an au
         'end_time' => '10:30:00',
     ]);
 
-    ClassEnrollment::query()->create([
+    $classEnrollment = ClassEnrollment::query()->create([
         'class_id' => $class->id,
         'student_id' => $student->id,
         'status' => true,
@@ -107,7 +119,7 @@ it('returns real enrolled courses, schedule sessions, and tuition data for an au
         'school_id' => $school->id,
     ]);
 
-    StudentTuition::query()->create([
+    $tuition = StudentTuition::query()->create([
         'student_id' => $student->id,
         'semester' => 1,
         'school_year' => '2026-2027',
@@ -117,16 +129,121 @@ it('returns real enrolled courses, schedule sessions, and tuition data for an au
         'total_laboratory' => 2000,
         'total_miscelaneous_fees' => 2000,
         'overall_tuition' => 28000,
-        'paid' => 15000,
-        'total_balance' => 13000,
+        'downpayment' => 10000,
+        'paid' => 16000,
+        'total_balance' => 12000,
         'status' => 'partial',
+    ]);
+
+    StudentTuitionInstallment::query()->create([
+        'student_tuition_id' => $tuition->id,
+        'term' => 'prelim',
+        'sequence' => 1,
+        'percentage' => 33.33,
+        'amount' => 6000,
+        'source' => 'generated',
+    ]);
+    StudentTuitionInstallment::query()->create([
+        'student_tuition_id' => $tuition->id,
+        'term' => 'midterm',
+        'sequence' => 2,
+        'percentage' => 33.33,
+        'amount' => 6000,
+        'source' => 'generated',
+    ]);
+    StudentTuitionInstallment::query()->create([
+        'student_tuition_id' => $tuition->id,
+        'term' => 'finals',
+        'sequence' => 3,
+        'percentage' => 33.34,
+        'amount' => 6000,
+        'source' => 'generated',
+    ]);
+
+    // Verify AttendanceStatus BackedEnum values do not trigger string conversion crashes
+    $sessions = collect(['2026-08-10', '2026-08-12', '2026-08-14', '2026-08-17'])->map(
+        static fn (string $date): ClassAttendanceSession => ClassAttendanceSession::query()->create([
+            'class_id' => $class->id,
+            'session_date' => $date,
+        ]),
+    );
+    $statuses = [
+        AttendanceStatus::Present,
+        AttendanceStatus::Late,
+        AttendanceStatus::Excused,
+        AttendanceStatus::Absent,
+    ];
+    foreach ($sessions as $idx => $session) {
+        ClassAttendanceRecord::query()->create([
+            'class_attendance_session_id' => $session->id,
+            'class_enrollment_id' => $classEnrollment->id,
+            'class_id' => $class->id,
+            'student_id' => $student->id,
+            'status' => $statuses[$idx],
+        ]);
+    }
+
+    // Verify large transaction amounts (>= 10,000) are not truncated by comma formatting
+    // when falling back to Transaction settlements, and explicit row amounts are preserved.
+    $tx = Transaction::query()->create([
+        'description' => 'Tuition payment',
+        'payment_method' => 'Cashier',
+        'status' => 'paid',
+        'transaction_date' => now(),
+        'settlements' => ['tuition_fee' => 12500.50],
+        'invoicenumber' => 'OR-2026-0001',
+    ]);
+    StudentTransaction::query()->create([
+        'student_id' => $student->id,
+        'transaction_id' => $tx->id,
+        'amount' => 0,
+        'status' => 'paid',
+    ]);
+    $tx2 = Transaction::query()->create([
+        'description' => 'Lab fee payment',
+        'payment_method' => 'Online Transfer',
+        'status' => 'paid',
+        'transaction_date' => now(),
+        'settlements' => ['lab_fee' => 3500.00],
+        'invoicenumber' => 'OR-2026-0002',
+    ]);
+    StudentTransaction::query()->create([
+        'student_id' => $student->id,
+        'transaction_id' => $tx2->id,
+        'amount' => 3500.00,
+        'status' => 'paid',
+    ]);
+
+    ClassPost::query()->create([
+        'class_id' => $class->id,
+        'type' => ClassPostType::Announcement,
+        'title' => 'Lab 1 submission',
+        'content' => '<p>Submit before Friday 5 PM.</p>',
+    ]);
+
+    StudentHold::query()->create([
+        'school_id' => $school->id,
+        'student_id' => $student->id,
+        'office' => 'finance',
+        'hold_type' => 'balance',
+        'severity' => 'advisory',
+        'title' => 'Balance Reminder',
+        'reason' => 'Midterm installment pending',
+        'status' => 'active',
+        'placed_at' => now(),
     ]);
 
     Sanctum::actingAs($user, ['mobile:read']);
 
+    $executedSql = [];
+    DB::listen(static function ($query) use (&$executedSql): void {
+        $executedSql[] = $query->sql;
+    });
+
     $response = $this->getJson('/api/v1/student/portal');
 
     $response->assertOk()
+        ->assertHeader('ETag')
         ->assertJson([
             'data' => [
                 'student' => [
@@ -135,14 +252,36 @@ it('returns real enrolled courses, schedule sessions, and tuition data for an au
                 ],
                 'finance' => [
                     'tuition_total' => 28000,
-                    'tuition_balance' => '₱13,000.00',
+                    'tuition_balance' => '₱12,000.00',
+                    'tuition_due' => 'Midterm installment',
                 ],
             ],
         ]);
 
     expect($response->json('data.courses'))->toHaveCount(1)
         ->and($response->json('data.courses.0.code'))->toBe('IT-201')
-        ->and($response->json('data.courses.0.sessions.0.day'))->toBe('Mon');
+        ->and($response->json('data.courses.0.sessions.0.day'))->toBe('Mon')
+        ->and($response->json('data.courses.0.attendance_percent'))->toBe(75)
+        ->and($response->json('data.hold_note'))->toContain('Balance Reminder')
+        ->and(collect($response->json('data.finance.payments'))->pluck('amount')->all())
+        ->toContain('₱12,500.50', '₱3,500.00');
+
+    // Guard against MySQL/PostgreSQL unknown-column regressions hidden by SQLite DQS_DML.
+    $installmentQueries = array_filter(
+        $executedSql,
+        static fn (string $sql): bool => str_contains(mb_strtolower($sql), 'student_tuition_installments'),
+    );
+    expect($installmentQueries)->not->toBeEmpty();
+    foreach ($installmentQueries as $sql) {
+        expect(mb_strtolower($sql))
+            ->not->toContain('status')
+            ->not->toContain('due_date');
+    }
+
+    $etag = (string) $response->headers->get('ETag');
+    $this->withHeaders(['If-None-Match' => $etag])
+        ->getJson('/api/v1/student/portal')
+        ->assertStatus(304);
 });
 
 it('rejects non-student users on the student portal endpoint', function (): void {
@@ -153,4 +292,55 @@ it('rejects non-student users on the student portal endpoint', function (): void
     Sanctum::actingAs($facultyUser, ['mobile:read']);
 
     $this->getJson('/api/v1/student/portal')->assertForbidden();
+});
+
+it('handles students with no tuition or classes and SHS strands gracefully', function (): void {
+    $school = School::query()->firstOrCreate(
+        ['code' => 'SHS-MAIN'],
+        ['name' => 'KoAkademy SHS Campus', 'is_active' => true],
+    );
+
+    GeneralSetting::firstOrCreateGlobal([
+        'site_name' => 'KoAkademy',
+        'school_starting_date' => '2026-08-01',
+        'school_ending_date' => '2027-05-31',
+        'semester' => 1,
+    ]);
+
+    $track = ShsTrack::query()->create([
+        'track_name' => 'Academic Track',
+    ]);
+    $strand = ShsStrand::query()->create([
+        'strand_name' => 'STEM',
+        'track_id' => $track->id,
+    ]);
+
+    $user = User::factory()->create([
+        'email' => 'shs.student@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+
+    Student::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'user_id' => $user->id,
+        'student_id' => '20260155',
+        'first_name' => 'Marco',
+        'last_name' => 'Dela Cruz',
+        'birth_date' => '2009-03-20',
+        'gender' => 'Male',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'shs.student@student.koakademy.edu',
+        'shs_strand_id' => $strand->id,
+        'academic_year' => 11,
+    ]);
+
+    Sanctum::actingAs($user, ['mobile:read']);
+
+    $this->getJson('/api/v1/student/portal')
+        ->assertOk()
+        ->assertJsonPath('data.student.program', 'STEM')
+        ->assertJsonPath('data.courses', [])
+        ->assertJsonPath('data.finance.tuition_due', 'Up to date');
 });

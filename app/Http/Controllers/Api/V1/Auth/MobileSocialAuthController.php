@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\Auth\MobileTokenAuthService;
 use App\Services\SocialiteProviderService;
 use App\Services\StudentOrganizationAssignmentService;
+use App\Support\ConfiguresPasskeysForRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -61,7 +62,7 @@ final class MobileSocialAuthController extends Controller
                 'password_reset' => true,
                 'magic_link' => false,
                 'email_otp' => false,
-                'passkeys' => false,
+                'passkeys' => ConfiguresPasskeysForRequest::isMobilePasskeysEnabled(),
                 'social' => [
                     'google' => $googleClientId !== null ? [
                         'client_id' => $googleClientId,

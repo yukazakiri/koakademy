@@ -9,6 +9,7 @@ use App\Models\GeneralSetting;
 use App\Modules\ModuleAccessService;
 use App\Services\SocialiteProviderService;
 use App\Settings\SiteSettings;
+use App\Support\ConfiguresPasskeysForRequest;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Storage;
 
@@ -56,6 +57,7 @@ final class PublicMobileConfigController extends Controller
 
         $capabilities = [
             'auth.sanctum',
+            'auth.mfa',
             'student.schedule',
             'student.grades',
             'student.finance',
@@ -74,6 +76,10 @@ final class PublicMobileConfigController extends Controller
 
         if ($socialiteProviders->isEnabled('google')) {
             $capabilities[] = 'auth.social.google';
+        }
+
+        if (ConfiguresPasskeysForRequest::isMobilePasskeysEnabled()) {
+            $capabilities[] = 'auth.passkeys';
         }
 
         if ((bool) ($general?->library_module_enabled ?? false)) {

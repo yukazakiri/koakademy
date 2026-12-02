@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Features\Toggles\StudentInformationUpdates;
+use App\Http\Controllers\Api\V1\Auth\MobileMfaController;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\UpdateMobileFacultyProfileRequest;
 use App\Http\Requests\Api\V1\UpdateMobileProfileRequest;
@@ -602,6 +603,7 @@ final class ProfileController extends Controller
                     'mother_name' => $student->studentParentInfo?->mother_name,
                 ],
             ] : null,
+            'mfa' => MobileMfaController::buildMfaPayload($user),
         ];
     }
 

@@ -56,6 +56,7 @@ it('advertises only configured and enabled social providers in /api/v1/auth/meth
     $response->assertOk()
         ->assertJsonPath('data.password_reset', true)
         ->assertJsonPath('data.social.google.client_id', 'google-web-client-id.apps.googleusercontent.com')
+        ->assertJsonPath('data.social.google.native_enabled', false)
         ->assertJsonCount(2, 'data.social.providers')
         ->assertJsonPath('data.social.providers.0.key', 'google')
         ->assertJsonPath('data.social.providers.1.key', 'github');
@@ -92,12 +93,14 @@ it('completes browser Custom Tab OAuth via single-use deep link exchange code wi
         ->assertRedirect();
 
     $callback = $this->get(portalUrlForAdministrators('/auth/github/callback'))
-        ->assertRedirect();
+        ->assertOk();
 
     $this->assertGuest();
 
-    $location = (string) $callback->headers->get('Location');
-    expect($location)->toStartWith('koakademy://auth/social?');
+    $location = (string) $callback->headers->get('X-Mobile-Deep-Link');
+    expect($location)->toStartWith('koakademy://auth/social?')
+        ->and($callback->getContent())->toContain('Open KoAkademy')
+        ->and($callback->getContent())->toContain('koakademy://auth/social?');
 
     parse_str((string) parse_url($location, PHP_URL_QUERY), $params);
     $code = $params['code'] ?? '';
@@ -143,9 +146,9 @@ it('redirects to deep link with error when mobile social callback email is unver
     ], ['email_verified' => false]);
 
     $this->get(portalUrlForAdministrators('/auth/github/redirect?mobile=1'))->assertRedirect();
-    $callback = $this->get(portalUrlForAdministrators('/auth/github/callback'))->assertRedirect();
+    $callback = $this->get(portalUrlForAdministrators('/auth/github/callback'))->assertOk();
 
-    $location = (string) $callback->headers->get('Location');
+    $location = (string) $callback->headers->get('X-Mobile-Deep-Link');
     parse_str((string) parse_url($location, PHP_URL_QUERY), $params);
 
     expect($location)->toStartWith('koakademy://auth/social?')
@@ -173,9 +176,9 @@ it('enforces 2FA challenge when exchanging a mobile social code for a 2FA-enable
     ]);
 
     $this->get(portalUrlForAdministrators('/auth/google/redirect?mobile=1'))->assertRedirect();
-    $callback = $this->get(portalUrlForAdministrators('/auth/google/callback'))->assertRedirect();
+    $callback = $this->get(portalUrlForAdministrators('/auth/google/callback'))->assertOk();
 
-    parse_str((string) parse_url((string) $callback->headers->get('Location'), PHP_URL_QUERY), $params);
+    parse_str((string) parse_url((string) $callback->headers->get('X-Mobile-Deep-Link'), PHP_URL_QUERY), $params);
 
     $this->postJson('/api/v1/auth/social/exchange', [
         'code' => $params['code'],
@@ -379,8 +382,8 @@ it('rejects suspended and non-mobile-role users on social login without creating
     ]);
 
     $this->get(portalUrlForAdministrators('/auth/github/redirect?mobile=1'))->assertRedirect();
-    $callback = $this->get(portalUrlForAdministrators('/auth/github/callback'))->assertRedirect();
-    parse_str((string) parse_url((string) $callback->headers->get('Location'), PHP_URL_QUERY), $params);
+    $callback = $this->get(portalUrlForAdministrators('/auth/github/callback'))->assertOk();
+    parse_str((string) parse_url((string) $callback->headers->get('X-Mobile-Deep-Link'), PHP_URL_QUERY), $params);
 
     expect($params['code'] ?? null)->toBeNull()
         ->and($params['error'] ?? '')->toContain('Student, Faculty, and Admin accounts only');

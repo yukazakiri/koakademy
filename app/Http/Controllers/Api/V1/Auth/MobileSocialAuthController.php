@@ -43,11 +43,17 @@ final class MobileSocialAuthController extends Controller
             ->all();
 
         $googleClientId = null;
+        $googleNativeEnabled = false;
         if ($this->socialiteProviders->isEnabled('google')) {
-            $configuredId = Arr::get($this->socialiteProviders->config(), 'google_client_id');
+            $socialConfig = $this->socialiteProviders->config();
+            $configuredId = Arr::get($socialConfig, 'google_client_id');
             if (is_string($configuredId) && mb_trim($configuredId) !== '') {
                 $googleClientId = mb_trim($configuredId);
             }
+            $googleNativeEnabled = (bool) (
+                Arr::get($socialConfig, 'google_mobile_native_enabled', false)
+                || config('services.google.mobile_native_enabled', false)
+            );
         }
 
         return response()->json([
@@ -57,7 +63,10 @@ final class MobileSocialAuthController extends Controller
                 'email_otp' => false,
                 'passkeys' => false,
                 'social' => [
-                    'google' => $googleClientId !== null ? ['client_id' => $googleClientId] : null,
+                    'google' => $googleClientId !== null ? [
+                        'client_id' => $googleClientId,
+                        'native_enabled' => $googleNativeEnabled,
+                    ] : null,
                     'providers' => $enabledProviders,
                 ],
             ],

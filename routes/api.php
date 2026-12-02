@@ -6,6 +6,7 @@ use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
+use App\Http\Controllers\Api\V1\AdminRecordsApiController;
 use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\Auth\AuthTokenController;
 use App\Http\Controllers\Api\V1\Auth\SignupController;
@@ -79,6 +80,30 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/reject', [AdminTuitionUpdateRequestApiController::class, 'reject'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.reject');
+
+        // Simple Admin Records & Operations Hub
+        Route::prefix('records')->name('records.')->group(function (): void {
+            Route::get('/overview', [AdminRecordsApiController::class, 'overview'])->name('overview');
+            Route::get('/faculty', [AdminRecordsApiController::class, 'faculty'])->name('faculty.index');
+            Route::post('/faculty/{facultyId}/status', [AdminRecordsApiController::class, 'updateFacultyStatus'])->name('faculty.status');
+            Route::get('/departments', [AdminRecordsApiController::class, 'departments'])->name('departments.index');
+            Route::post('/departments', [AdminRecordsApiController::class, 'storeDepartment'])->name('departments.store');
+            Route::patch('/departments/{department}', [AdminRecordsApiController::class, 'updateDepartment'])->whereNumber('department')->name('departments.update');
+            Route::get('/courses', [AdminRecordsApiController::class, 'courses'])->name('courses.index');
+            Route::post('/rooms', [AdminRecordsApiController::class, 'storeRoom'])->name('rooms.store');
+            Route::post('/events', [AdminRecordsApiController::class, 'storeEvent'])->name('events.store');
+            Route::get('/enrollments', [AdminRecordsApiController::class, 'enrollments'])->name('enrollments.index');
+            Route::get('/documents', [AdminRecordsApiController::class, 'documents'])->name('documents.index');
+            Route::post('/documents/{documentRecord}/decide', [AdminRecordsApiController::class, 'decideDocument'])->whereNumber('documentRecord')->name('documents.decide');
+            Route::get('/holds', [AdminRecordsApiController::class, 'holds'])->name('holds.index');
+            Route::post('/holds/{hold}/release', [AdminRecordsApiController::class, 'releaseHold'])->whereNumber('hold')->name('holds.release');
+            Route::get('/payments', [AdminRecordsApiController::class, 'payments'])->name('payments.index');
+            Route::post('/payments', [AdminRecordsApiController::class, 'recordPayment'])->name('payments.store');
+            Route::get('/students/{student}', [AdminRecordsApiController::class, 'studentDetail'])->whereNumber('student')->name('students.show');
+            Route::get('/classes/{classId}', [AdminRecordsApiController::class, 'classDetail'])->whereNumber('classId')->name('classes.show');
+            Route::get('/schedules', [AdminRecordsApiController::class, 'schedules'])->name('schedules.index');
+            Route::patch('/maintenance', [AdminRecordsApiController::class, 'toggleMaintenance'])->name('maintenance.toggle');
+        });
     });
     Route::prefix('auth')->name('auth.')->group(function (): void {
         Route::post('/login', [AuthTokenController::class, 'login'])->middleware('throttle:api-login')->name('login');

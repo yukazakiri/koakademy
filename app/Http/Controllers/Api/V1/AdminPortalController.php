@@ -7,6 +7,8 @@ namespace App\Http\Controllers\Api\V1;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
+use App\Models\Course;
+use App\Models\Department;
 use App\Models\Event;
 use App\Models\Faculty;
 use App\Models\GeneralSetting;
@@ -16,7 +18,10 @@ use App\Models\PendingEnrollment;
 use App\Models\Room;
 use App\Models\Student;
 use App\Models\StudentClearance;
+use App\Models\StudentDocumentRecord;
+use App\Models\StudentEnrollment;
 use App\Models\StudentHold;
+use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\StudentTuitionUpdateRequest;
 use App\Models\StudentTuitionUpdateRequestReceipt;
@@ -300,6 +305,33 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
         }
 
+        try {
+            if (Schema::hasTable('student_document_records')) {
+                $pendingDocs = StudentDocumentRecord::query()
+                    ->with('student:id,student_id,first_name,middle_name,last_name')
+                    ->where('status', StudentDocumentRecord::StatusPendingReview)
+                    ->latest('updated_at')
+                    ->limit(15)
+                    ->get();
+                foreach ($pendingDocs as $doc) {
+                    $docLabel = Str::headline((string) $doc->document_key);
+                    $approvals[] = [
+                        'id' => 'DOC-'.$doc->id,
+                        'student_name' => (string) ($doc->student?->full_name ?? 'Student #'.$doc->student_id),
+                        'student_id' => (string) ($doc->student?->student_id ?? $doc->student_id),
+                        'program' => 'Registrar Documents',
+                        'category' => 'document',
+                        'title' => "Document Verification · {$docLabel}",
+                        'detail' => (string) ($doc->file_name ?: 'Uploaded student document awaiting verification'),
+                        'submitted_at' => ($doc->uploaded_at ?? $doc->updated_at)?->diffForHumans() ?? 'Recently',
+                        'urgent' => false,
+                        'status' => 'pending',
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
         // Managed users list
         $managedUsers = [];
         try {
@@ -510,6 +542,205 @@ final class AdminPortalController extends Controller
         $openTuitionRequestsCount = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
         $activeHoldsCount = $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count());
         $activeRoomsCount = collect($rooms)->where('is_active', true)->count();
+        $pendingDocumentsCount = $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
+            ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
+            : 0);
+        $departmentsCount = $this->safeCount(static fn (): int => Department::query()->count());
+        $coursesCount = $this->safeCount(static fn (): int => Course::query()->count());
+        $pendingApplicantsCount = $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
+            $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+        })->count());
+        $enrolledCount = $this->safeCount(static fn (): int => StudentEnrollment::query()->count());
+
+        // Pulse Analytics: 7-day revenue trend, top programs distribution, and tuition payment health
+        $revenueSeries = [];
+        for ($i = 6; $i >= 0; $i--) {
+            $day = now()->subDays($i);
+            $daySum = 0.0;
+            try {
+                $daySum = (float) StudentTransaction::query()
+                    ->whereDate('created_at', $day->toDateString())
+                    ->sum('amount');
+            } catch (Throwable) {
+                $daySum = 0.0;
+            }
+            $revenueSeries[] = [
+                'label' => $day->format('D'),
+                'value' => round($daySum, 2),
+            ];
+        }
+        $collectedToday = $revenueSeries !== [] ? (float) end($revenueSeries)['value'] : 0.0;
+
+        $programDistribution = [];
+        try {
+            $topCourses = Course::query()
+                ->withCount('students')
+                ->orderByDesc('students_count')
+                ->limit(5)
+                ->get();
+            $totalForDist = max(1, (int) $topCourses->sum('students_count'));
+            foreach ($topCourses as $course) {
+                $cnt = (int) ($course->students_count ?? 0);
+                if ($cnt <= 0 && count($programDistribution) >= 3) {
+                    continue;
+                }
+                $programDistribution[] = [
+                    'code' => (string) ($course->code ?: 'PROG'),
+                    'title' => (string) ($course->title ?: $course->code),
+                    'count' => $cnt,
+                    'percent' => (int) round(($cnt / $totalForDist) * 100),
+                ];
+            }
+        } catch (Throwable) {
+        }
+
+        $fullyPaidStudents = 0;
+        $partialStudents = 0;
+        $unpaidStudents = 0;
+        try {
+            $fullyPaidStudents = (int) StudentTuition::query()->where('total_balance', '<=', 0)->count();
+            $partialStudents = (int) StudentTuition::query()->where('total_balance', '>', 0)->where('paid', '>', 0)->count();
+            $unpaidStudents = (int) StudentTuition::query()->where('total_balance', '>', 0)->where(static function ($q): void {
+                $q->whereNull('paid')->orWhere('paid', '<=', 0);
+            })->count();
+        } catch (Throwable) {
+        }
+
+        // Payment channels mix (last 30 days or all transactions)
+        $paymentMethods = [];
+        try {
+            $methodTotals = [];
+            $methodCounts = [];
+            $txRows = StudentTransaction::query()
+                ->with('transaction:id,payment_method')
+                ->latest('id')
+                ->limit(400)
+                ->get();
+            foreach ($txRows as $txRow) {
+                $rawMethod = $txRow->transaction?->payment_method;
+                $label = $rawMethod instanceof BackedEnum
+                    ? Str::headline((string) $rawMethod->value)
+                    : (filled($rawMethod) ? Str::headline((string) $rawMethod) : 'Cash');
+                $amt = (float) ($txRow->amount ?? 0.0);
+                if ($amt <= 0) {
+                    continue;
+                }
+                $methodTotals[$label] = ($methodTotals[$label] ?? 0.0) + $amt;
+                $methodCounts[$label] = ($methodCounts[$label] ?? 0) + 1;
+            }
+            arsort($methodTotals);
+            $grandTotal = max(0.01, array_sum($methodTotals));
+            foreach (array_slice($methodTotals, 0, 5, true) as $label => $amt) {
+                $paymentMethods[] = [
+                    'label' => $label,
+                    'amount' => round($amt, 2),
+                    'count' => (int) ($methodCounts[$label] ?? 0),
+                    'percent' => (int) round(($amt / $grandTotal) * 100),
+                ];
+            }
+        } catch (Throwable) {
+        }
+
+        // Student distribution by year level
+        $yearLevels = [];
+        try {
+            $yearColumn = Schema::hasColumn('students', 'academic_year') ? 'academic_year' : null;
+            if ($yearColumn !== null) {
+                $grouped = Student::query()
+                    ->selectRaw("{$yearColumn} as yr, COUNT(*) as cnt")
+                    ->groupBy($yearColumn)
+                    ->orderBy($yearColumn)
+                    ->get();
+                $yearTotal = max(1, (int) $grouped->sum('cnt'));
+                foreach ($grouped as $row) {
+                    $cnt = (int) ($row->cnt ?? 0);
+                    if ($cnt <= 0) {
+                        continue;
+                    }
+                    $yrInt = (int) ($row->yr ?? 0);
+                    $yrLabel = match ($yrInt) {
+                        1 => '1st Yr',
+                        2 => '2nd Yr',
+                        3 => '3rd Yr',
+                        4 => '4th Yr',
+                        5 => '5th Yr',
+                        11 => 'Grade 11',
+                        12 => 'Grade 12',
+                        default => $yrInt > 0 ? "Year {$yrInt}" : 'Other',
+                    };
+                    $yearLevels[] = [
+                        'label' => $yrLabel,
+                        'count' => $cnt,
+                        'percent' => (int) round(($cnt / $yearTotal) * 100),
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        // Weekly schedule load by day (Mon–Sat) & room/class utilization
+        $scheduleLoad = [];
+        $roomUtilization = [
+            'active_rooms' => $activeRoomsCount,
+            'total_rooms' => count($rooms),
+            'scheduled_rooms' => collect($rooms)->where('classes_count', '>', 0)->count(),
+            'avg_fill_percent' => 0,
+            'full_classes_count' => 0,
+            'total_classes' => $activeClasses,
+        ];
+        try {
+            $daysOrder = ['Mon' => 'monday', 'Tue' => 'tuesday', 'Wed' => 'wednesday', 'Thu' => 'thursday', 'Fri' => 'friday', 'Sat' => 'saturday'];
+            $dayCounts = array_fill_keys(array_keys($daysOrder), 0);
+            $dayRooms = array_fill_keys(array_keys($daysOrder), []);
+            if (Schema::hasTable('schedule')) {
+                $schedRows = \App\Models\Schedule::query()
+                    ->select(['day_of_week', 'room_id'])
+                    ->limit(1500)
+                    ->get();
+                foreach ($schedRows as $sr) {
+                    $rawDay = mb_strtolower(mb_trim((string) ($sr->day_of_week ?? '')));
+                    foreach ($daysOrder as $short => $full) {
+                        if ($rawDay === $full || str_starts_with($rawDay, mb_strtolower($short))) {
+                            $dayCounts[$short]++;
+                            if ($sr->room_id) {
+                                $dayRooms[$short][(int) $sr->room_id] = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            foreach (array_keys($daysOrder) as $short) {
+                $scheduleLoad[] = [
+                    'day' => $short,
+                    'classes_count' => $dayCounts[$short],
+                    'rooms_used' => count($dayRooms[$short]),
+                ];
+            }
+
+            $clsSample = Classes::query()
+                ->withCount('class_enrollments')
+                ->limit(250)
+                ->get();
+            if ($clsSample->isNotEmpty()) {
+                $fillSum = 0.0;
+                $fillCount = 0;
+                $fullCount = 0;
+                foreach ($clsSample as $cRow) {
+                    $cap = max(1, (int) ($cRow->maximum_slots ?? 40));
+                    $enr = (int) ($cRow->class_enrollments_count ?? 0);
+                    $pct = min(100.0, ($enr / $cap) * 100.0);
+                    $fillSum += $pct;
+                    $fillCount++;
+                    if ($pct >= 90.0) {
+                        $fullCount++;
+                    }
+                }
+                $roomUtilization['avg_fill_percent'] = $fillCount > 0 ? (int) round($fillSum / $fillCount) : 0;
+                $roomUtilization['full_classes_count'] = $fullCount;
+            }
+        } catch (Throwable) {
+        }
 
         $semesterInt = (int) ($general?->semester ?? 1);
         $semesterLabel = match ($semesterInt) {
@@ -595,6 +826,36 @@ final class AdminPortalController extends Controller
                     'memory_mb' => (int) round(memory_get_usage(true) / (1024 * 1024)),
                 ],
                 'activity_series' => $activitySeries,
+                'analytics' => [
+                    'revenue_series' => $revenueSeries,
+                    'collected_today' => round($collectedToday, 2),
+                    'program_distribution' => $programDistribution,
+                    'payment_methods' => $paymentMethods,
+                    'year_levels' => $yearLevels,
+                    'schedule_load' => $scheduleLoad,
+                    'room_utilization' => $roomUtilization,
+                    'payment_health' => [
+                        'fully_paid' => $fullyPaidStudents,
+                        'partial' => $partialStudents,
+                        'unpaid' => $unpaidStudents,
+                    ],
+                    'enrollment_funnel' => [
+                        'enrolled' => $enrolledCount,
+                        'pending_applicants' => $pendingApplicantsCount,
+                        'pending_documents' => $pendingDocumentsCount,
+                        'active_holds' => $activeHoldsCount,
+                    ],
+                    'record_counts' => [
+                        'students' => $activeStudents,
+                        'faculty' => $activeFaculty,
+                        'departments' => $departmentsCount,
+                        'courses' => $coursesCount,
+                        'rooms' => count($rooms),
+                        'events' => count($upcomingEvents),
+                        'pending_documents' => $pendingDocumentsCount,
+                        'active_holds' => $activeHoldsCount,
+                    ],
+                ],
                 'approvals' => $approvals,
                 'users' => $managedUsers,
                 'tickets' => $tickets,
@@ -635,7 +896,7 @@ final class AdminPortalController extends Controller
         $paymentMethod = isset($validated['payment_method']) ? mb_trim((string) $validated['payment_method']) : null;
         $referenceNumber = isset($validated['reference_number']) ? mb_trim((string) $validated['reference_number']) : null;
 
-        if (! preg_match('/^(ENR|CLR|HOLD|TUR)-(\d+)$/i', $approvalId, $matches)) {
+        if (! preg_match('/^(ENR|CLR|HOLD|TUR|DOC)-(\d+)$/i', $approvalId, $matches)) {
             return response()->json([
                 'error' => true,
                 'message' => 'Unsupported approval identifier format.',
@@ -709,6 +970,37 @@ final class AdminPortalController extends Controller
                 'message' => $decision === 'approved' ? 'Student hold released.' : 'Student hold kept active with note.',
                 'data' => [
                     'id' => "HOLD-{$hold->id}",
+                    'status' => $decision,
+                ],
+            ]);
+        }
+
+        if ($prefix === 'DOC') {
+            $doc = StudentDocumentRecord::query()->find($recordId);
+            if (! $doc instanceof StudentDocumentRecord) {
+                return response()->json(['error' => true, 'message' => 'Student document record not found.'], 404);
+            }
+
+            if ($decision === 'approved') {
+                $doc->forceFill([
+                    'status' => StudentDocumentRecord::StatusVerified,
+                    'verified_by' => $admin->id,
+                    'verified_at' => now(),
+                    'rejection_reason' => null,
+                ])->save();
+            } else {
+                $doc->forceFill([
+                    'status' => StudentDocumentRecord::StatusRejected,
+                    'verified_by' => $admin->id,
+                    'verified_at' => now(),
+                    'rejection_reason' => $note ?? 'Returned by Registrar for resubmission.',
+                ])->save();
+            }
+
+            return response()->json([
+                'message' => $decision === 'approved' ? 'Student document verified.' : 'Student document returned.',
+                'data' => [
+                    'id' => "DOC-{$doc->id}",
                     'status' => $decision,
                 ],
             ]);
@@ -1359,7 +1651,18 @@ final class AdminPortalController extends Controller
             $like = '%'.mb_strtolower($q).'%';
             $query->where(static function ($nested) use ($like): void {
                 $nested->whereRaw('LOWER(subject_code) LIKE ?', [$like])
-                    ->orWhereRaw('LOWER(section) LIKE ?', [$like]);
+                    ->orWhereRaw('LOWER(section) LIKE ?', [$like])
+                    ->orWhereHas('Subject', static function ($sub) use ($like): void {
+                        $sub->whereRaw('LOWER(title) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(code) LIKE ?', [$like]);
+                    })
+                    ->orWhereHas('Faculty', static function ($fac) use ($like): void {
+                        $fac->whereRaw('LOWER(first_name) LIKE ?', [$like])
+                            ->orWhereRaw('LOWER(last_name) LIKE ?', [$like]);
+                    })
+                    ->orWhereHas('Room', static function ($rm) use ($like): void {
+                        $rm->whereRaw('LOWER(name) LIKE ?', [$like]);
+                    });
             });
         }
 

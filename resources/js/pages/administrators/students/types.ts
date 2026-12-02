@@ -118,10 +118,19 @@ export interface GradeReleasePendingChange {
     change_type: "added" | "changed" | "removed";
 }
 
+export interface GradeReleaseSettings {
+    require_clearance: boolean;
+    require_publish: boolean;
+    allow_partial_publish: boolean;
+    enforce_grade_holds: boolean;
+}
+
 export interface GradeReleasePeriod {
     school_year: string;
     semester: number;
     is_current: boolean;
+    direct_visibility?: boolean;
+    allow_partial_publish?: boolean;
     clearance_required: boolean;
     blocked_by_hold?: boolean;
     clearance: { is_cleared: boolean; remarks: string | null; cleared_by: string | null; cleared_at: string | null } | null;
@@ -204,6 +213,7 @@ export type StudentDetail = {
     signature_url: string | null;
     grade_release_periods: GradeReleasePeriod[];
     grade_release_clearance_required: boolean;
+    grade_release_settings?: GradeReleaseSettings;
     can_manage_grade_clearance: boolean;
     can_publish_grades: boolean;
     can_view_grade_release: boolean;

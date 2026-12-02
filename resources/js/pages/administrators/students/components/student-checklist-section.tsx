@@ -436,9 +436,17 @@ export function StudentChecklistSection({
                     <CardHeader className="py-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                                <CardTitle className="text-sm font-semibold">Student Grade Visibility &amp; Quick Publish</CardTitle>
+                                <CardTitle className="text-sm font-semibold">
+                                    {(student.grade_release_settings?.require_publish ?? true)
+                                        ? "Student Grade Visibility & Quick Publish"
+                                        : "Student Grade Visibility (Direct Mode)"}
+                                </CardTitle>
                                 <p className="text-muted-foreground text-xs">
-                                    Publish completed semesters or force publish semesters that have at least one admin-entered grade.
+                                    {(student.grade_release_settings?.require_publish ?? true)
+                                        ? (student.grade_release_settings?.allow_partial_publish ?? true)
+                                            ? "Publish completed semesters or force publish semesters that have at least one admin-entered grade."
+                                            : "Publish completed semesters once every enrolled subject has an admin-entered grade."
+                                        : "Manual publishing is turned off in System Settings — admin-entered grades are visible to the student directly once clearance is approved."}
                                 </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -455,7 +463,7 @@ export function StudentChecklistSection({
                                 {visibilityStats.awaitingClearance > 0 && (
                                     <Badge variant="outline" className="gap-1 border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
                                         <Lock className="h-3 w-3" />
-                                        {visibilityStats.awaitingClearance} awaiting clearance
+                                        {visibilityStats.awaitingClearance} blocked / clearance
                                     </Badge>
                                 )}
                                 {visibilityStats.missingGrade > 0 && (
@@ -468,13 +476,17 @@ export function StudentChecklistSection({
                     </CardHeader>
                     <CardContent className="space-y-2 pt-0 pb-3">
                         {releasePeriodsWithSubjects.map((period) => {
+                            const isDirectMode = period.direct_visibility ?? !(student.grade_release_settings?.require_publish ?? true);
+                            const allowsPartialPublish = period.allow_partial_publish ?? (student.grade_release_settings?.allow_partial_publish ?? true);
                             const graded = period.graded ?? Math.max(0, period.total - period.missing);
                             const blocked = period.clearance_required && !period.clearance?.is_cleared;
-                            const canPublish = period.total > 0 && period.missing === 0 && (!period.published_at || period.has_changes);
+                            const canPublish = !isDirectMode && period.total > 0 && period.missing === 0 && (!period.published_at || period.has_changes);
                             const canForcePublish =
-                                period.can_force_publish ??
-                                (period.total > 0 && period.missing > 0 && graded > 0 && (!period.published_at || period.has_changes));
-                            const publishedGraded = period.published_graded_count ?? (period.published_at ? graded : 0);
+                                !isDirectMode &&
+                                allowsPartialPublish &&
+                                (period.can_force_publish ??
+                                    (period.total > 0 && period.missing > 0 && graded > 0 && (!period.published_at || period.has_changes)));
+                            const publishedGraded = period.published_graded_count ?? (isDirectMode || period.published_at ? graded : 0);
 
                             return (
                                 <div
@@ -488,7 +500,35 @@ export function StudentChecklistSection({
                                         <span className="text-muted-foreground">
                                             {graded}/{period.total} admin grades
                                         </span>
-                                        {period.published_at ? (
+                                        {isDirectMode ? (
+                                            graded === 0 ? (
+                                                <Badge variant="secondary" className="gap-1 text-[11px]">
+                                                    <EyeOff className="h-3 w-3" />
+                                                    No grades yet
+                                                </Badge>
+                                            ) : period.blocked_by_hold ? (
+                                                <Badge variant="destructive" className="gap-1 text-[11px]">
+                                                    <ShieldAlert className="h-3 w-3" />
+                                                    Blocked by hold
+                                                </Badge>
+                                            ) : blocked ? (
+                                                <Badge
+                                                    variant="outline"
+                                                    className="gap-1 border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
+                                                >
+                                                    <Lock className="h-3 w-3" />
+                                                    Needs clearance ({graded}/{period.total} ready)
+                                                </Badge>
+                                            ) : (
+                                                <Badge
+                                                    variant="outline"
+                                                    className="gap-1 border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-700 dark:text-emerald-300"
+                                                >
+                                                    <Eye className="h-3 w-3" />
+                                                    Student sees {graded}/{period.total} directly
+                                                </Badge>
+                                            )
+                                        ) : period.published_at ? (
                                             period.blocked_by_hold ? (
                                                 <Badge variant="destructive" className="gap-1 text-[11px]">
                                                     <ShieldAlert className="h-3 w-3" />
@@ -517,7 +557,7 @@ export function StudentChecklistSection({
                                                 Draft
                                             </Badge>
                                         )}
-                                        {period.published_at && period.has_changes && (
+                                        {!isDirectMode && period.published_at && period.has_changes && (
                                             <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300">
                                                 Unpublished changes
                                             </Badge>

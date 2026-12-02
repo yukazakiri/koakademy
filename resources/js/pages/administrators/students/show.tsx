@@ -172,9 +172,15 @@ export default function AdministratorStudentShow({ user, student, options }: Stu
                 setSelectedSubject(null);
                 setSelectedEnrollmentId(null);
                 reset();
+                const requiresPublish = student.grade_release_settings?.require_publish ?? true;
+                const requiresClearance = student.grade_release_settings?.require_clearance ?? student.grade_release_clearance_required;
                 toast.success(
                     data.grade.trim() !== ""
-                        ? "Subject grade saved as draft. Publish (or force publish) the semester for the student to see changes."
+                        ? requiresPublish
+                            ? "Subject grade saved as draft. Publish (or force publish) the semester for the student to see changes."
+                            : requiresClearance
+                              ? "Subject grade saved. Visible to student as soon as clearance is approved."
+                              : "Subject grade saved and visible to student immediately."
                         : "Subject updated successfully",
                 );
             },

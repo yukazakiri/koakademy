@@ -125,12 +125,15 @@ final class StudentClassesController extends Controller
                 ?? $enrollment->external_subject_units
                 ?? 0;
 
-            // Determine status strictly from published snapshot
+            // Determine status strictly from published snapshot (or direct admin grade when manual publish is disabled)
             $published = $gradeReleases->publishedSubject($enrollment, $publishedGrades, $student);
             $periodKey = $gradeReleases->key($enrollment->school_year, $enrollment->semester);
             $periodRelease = $publishedGrades->get($periodKey);
-            $periodBlockedByHold = $periodRelease !== null && $hasGradeReleaseHold;
-            $periodBlocked = $periodRelease !== null
+            $hasSubjectReadyForView = $gradeReleases->requiresPublish()
+                ? $periodRelease !== null
+                : ($enrollment->grade !== null || $enrollment->grade_symbol !== null || (bool) $enrollment->is_credited);
+            $periodBlockedByHold = $hasSubjectReadyForView && $hasGradeReleaseHold;
+            $periodBlocked = $hasSubjectReadyForView
                 && ! $hasGradeReleaseHold
                 && ! $gradeReleases->canViewPeriod($student, $enrollment->school_year, $enrollment->semester);
 

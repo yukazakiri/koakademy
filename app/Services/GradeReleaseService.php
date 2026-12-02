@@ -33,9 +33,45 @@ final class GradeReleaseService
     /** @var array<int, bool> */
     private array $holdCache = [];
 
+    /**
+     * @return array{
+     *     require_clearance: bool,
+     *     require_publish: bool,
+     *     allow_partial_publish: bool,
+     *     enforce_grade_holds: bool,
+     * }
+     */
+    public function config(): array
+    {
+        $raw = data_get(app(GeneralSettingsService::class)->getGlobalSettingsModel()?->more_configs, 'grade_release', []);
+        $raw = is_array($raw) ? $raw : [];
+
+        return [
+            'require_clearance' => (bool) ($raw['require_clearance'] ?? false),
+            'require_publish' => (bool) ($raw['require_publish'] ?? true),
+            'allow_partial_publish' => (bool) ($raw['allow_partial_publish'] ?? true),
+            'enforce_grade_holds' => (bool) ($raw['enforce_grade_holds'] ?? true),
+        ];
+    }
+
     public function requiresClearance(): bool
     {
-        return (bool) data_get(app(GeneralSettingsService::class)->getGlobalSettingsModel()?->more_configs, 'grade_release.require_clearance', false);
+        return $this->config()['require_clearance'];
+    }
+
+    public function requiresPublish(): bool
+    {
+        return $this->config()['require_publish'];
+    }
+
+    public function allowsPartialPublish(): bool
+    {
+        return $this->config()['allow_partial_publish'];
+    }
+
+    public function enforcesGradeHolds(): bool
+    {
+        return $this->config()['enforce_grade_holds'];
     }
 
     public function normalizeYear(string $year): string
@@ -150,8 +186,12 @@ final class GradeReleaseService
                 throw ValidationException::withMessages(['period' => 'Enter at least one final grade before publishing.']);
             }
 
-            if ($missing > 0 && ! $force) {
-                throw ValidationException::withMessages(['period' => 'Enter a final result for every enrolled subject before publishing, or use Force Publish to release available grades.']);
+            if ($missing > 0 && (! $force || ! $this->allowsPartialPublish())) {
+                throw ValidationException::withMessages([
+                    'period' => $this->allowsPartialPublish()
+                        ? 'Enter a final result for every enrolled subject before publishing, or use Force Publish to release available grades.'
+                        : 'Enter a final result for every enrolled subject before publishing. Partial force publishing is disabled in system settings.',
+                ]);
             }
 
             if ($existing?->published_by !== null && blank($correctionReason)) {
@@ -307,35 +347,41 @@ final class GradeReleaseService
                 ->map(fn (array $grade, int|string $id): string => 'Subject: '.$subjectLabels->get($id, '#'.$id))
                 ->values()->all();
             $events = $eventsByPeriod->get($key, collect())->take(10);
-            $hasChanges = $release
+            $requiresPublish = $this->requiresPublish();
+            $allowsPartialPublish = $this->allowsPartialPublish();
+            $hasChanges = $requiresPublish && $release
                 ? $release->published_by === null || $this->canonical($release->snapshot['subjects'] ?? []) !== $this->canonical($snapshot['subjects'] ?? [])
                 : false;
             $canViewPeriod = $this->canViewPeriod($student, $period['school_year'], $period['semester']);
             $publishedSubjects = collect($release?->snapshot['subjects'] ?? []);
-            $publishedGradedCount = $release === null
-                ? 0
-                : $publishedSubjects->filter(function (array $entry, int|string $id) use ($release, $snapshot): bool {
-                    if (! $this->hasRecordedGrade($entry)) {
-                        return false;
-                    }
+            $publishedGradedCount = ! $requiresPublish
+                ? $graded
+                : ($release === null
+                    ? 0
+                    : $publishedSubjects->filter(function (array $entry, int|string $id) use ($release, $snapshot): bool {
+                        if (! $this->hasRecordedGrade($entry)) {
+                            return false;
+                        }
 
-                    if ($release->published_by === null) {
-                        $live = $snapshot['subjects'][(string) $id] ?? null;
+                        if ($release->published_by === null) {
+                            $live = $snapshot['subjects'][(string) $id] ?? null;
 
-                        return is_array($live) && $this->hasRecordedGrade($live);
-                    }
+                            return is_array($live) && $this->hasRecordedGrade($live);
+                        }
 
-                    return true;
-                })->count();
-            $isPartialRelease = $release !== null && $publishedSubjects->isNotEmpty() && $publishedGradedCount < $publishedSubjects->count();
+                        return true;
+                    })->count());
+            $isPartialRelease = $requiresPublish && $release !== null && $publishedSubjects->isNotEmpty() && $publishedGradedCount < $publishedSubjects->count();
             $blockedByHold = $this->hasGradeReleaseHold($student);
-            $pendingChanges = $release !== null && $hasChanges
+            $pendingChanges = $requiresPublish && $release !== null && $hasChanges
                 ? $this->buildPendingChanges($release, $snapshot['subjects'], $subjectLabels)
                 : [];
 
             return [
                 ...$period,
                 'is_current' => $this->isCurrentPeriod($period['school_year'], $period['semester']),
+                'direct_visibility' => ! $requiresPublish,
+                'allow_partial_publish' => $allowsPartialPublish,
                 'clearance_required' => $this->requiresClearance() && $this->clearanceApplies($period['school_year'], $period['semester']),
                 'blocked_by_hold' => $blockedByHold,
                 'clearance' => $clearance ? [
@@ -351,8 +397,8 @@ final class GradeReleaseService
                 'is_legacy_baseline' => $release !== null && $release->published_by === null,
                 'is_partial_release' => $isPartialRelease,
                 'published_graded_count' => $publishedGradedCount,
-                'student_can_view' => $release !== null && $publishedGradedCount > 0 && $canViewPeriod,
-                'can_force_publish' => $total > 0 && $missing > 0 && $graded > 0 && (! $release || $hasChanges),
+                'student_can_view' => ($requiresPublish ? $release !== null : true) && $publishedGradedCount > 0 && $canViewPeriod,
+                'can_force_publish' => $requiresPublish && $allowsPartialPublish && $total > 0 && $missing > 0 && $graded > 0 && (! $release || $hasChanges),
                 'notification_status' => $release?->notification_status,
                 'events' => $events->map(fn (GradeReleaseEvent $event): array => [
                     'id' => $event->id, 'event' => $event->event, 'actor' => $actors->get($event->actor_id),
@@ -384,6 +430,10 @@ final class GradeReleaseService
 
     public function hasGradeReleaseHold(Student $student): bool
     {
+        if (! $this->enforcesGradeHolds()) {
+            return false;
+        }
+
         if (array_key_exists($student->id, $this->holdCache)) {
             return $this->holdCache[$student->id];
         }
@@ -438,6 +488,21 @@ final class GradeReleaseService
             return null;
         }
 
+        if (! $this->requiresPublish()) {
+            if ($enrollment->grade === null && $enrollment->grade_symbol === null && ! (bool) $enrollment->is_credited) {
+                return null;
+            }
+
+            return [
+                'grade' => $enrollment->grade,
+                'grade_symbol' => $enrollment->grade_symbol,
+                'grade_outcome' => $enrollment->grade_outcome,
+                'grade_quality_points' => $enrollment->grade_quality_points,
+                'remarks' => $enrollment->remarks,
+                'is_credited' => (bool) $enrollment->is_credited,
+            ];
+        }
+
         $release = $releases->get($this->key($enrollment->school_year, $enrollment->semester));
 
         $published = $release?->snapshot['subjects'][(string) $enrollment->id] ?? null;
@@ -484,7 +549,8 @@ final class GradeReleaseService
         $isLegacyBaseline = $release !== null && $release->published_by === null;
         $snapshotEntry = $release?->snapshot['subjects'][(string) $enrollment->id] ?? null;
         $snapshotHasGrade = is_array($snapshotEntry) && ($this->hasRecordedGrade($snapshotEntry) || (bool) ($snapshotEntry['is_credited'] ?? false));
-        $hasLiveGrade = $enrollment->grade !== null || $enrollment->grade_symbol !== null;
+        $requiresPublish = $this->requiresPublish();
+        $hasLiveGrade = $enrollment->grade !== null || $enrollment->grade_symbol !== null || (bool) $enrollment->is_credited;
         $hasHold = $this->hasGradeReleaseHold($student);
         $canViewPeriod = $this->canViewPeriod($student, $enrollment->school_year, $enrollment->semester);
         $published = $this->publishedSubject($enrollment, $releases, $student);
@@ -493,6 +559,35 @@ final class GradeReleaseService
         if ($published !== null) {
             $studentGrade = $published['grade_symbol']
                 ?? (is_numeric($published['grade'] ?? null) ? (float) $published['grade'] : ($published['grade'] ?? null));
+        }
+
+        if (! $requiresPublish) {
+            if (! $hasLiveGrade) {
+                $state = 'no_grade';
+                $reason = 'No admin grade recorded yet. Student sees this subject as In Progress.';
+            } elseif ($hasHold) {
+                $state = 'blocked_by_hold';
+                $reason = 'Admin grade recorded, but hidden because the student has an active hold blocking grade release.';
+            } elseif (! $canViewPeriod) {
+                $state = 'awaiting_clearance';
+                $reason = 'Admin grade recorded, and hidden until student clearance is approved for this semester.';
+            } else {
+                $state = 'visible';
+                $reason = 'Directly visible to student once clearance is approved (manual publish is disabled in System Settings).';
+            }
+
+            return [
+                'state' => $state,
+                'is_visible_to_student' => $published !== null,
+                'student_grade' => $studentGrade,
+                'student_grade_symbol' => $published['grade_symbol'] ?? null,
+                'student_grade_outcome' => $published['grade_outcome'] ?? null,
+                'student_remarks' => $published['remarks'] ?? null,
+                'reason' => $reason,
+                'period_school_year' => $periodYear,
+                'period_semester' => $periodSemester,
+                'is_legacy_baseline' => false,
+            ];
         }
 
         $liveMatchesSnapshot = is_array($snapshotEntry)
@@ -581,12 +676,13 @@ final class GradeReleaseService
             return null;
         }
         $periodKey = $this->key($class->school_year, $class->semester);
+        $requiresPublish = $this->requiresPublish();
         $release = $releases->get($periodKey);
-        if (! $release instanceof GradeRelease) {
+        if ($requiresPublish && ! $release instanceof GradeRelease) {
             return null;
         }
 
-        $cacheKey = "{$student->id}|{$release->id}|{$release->revision}|{$periodKey}";
+        $cacheKey = "{$student->id}|".($release?->id ?? 0).'|'.($release?->revision ?? 0)."|{$periodKey}|".($requiresPublish ? '1' : '0');
         $periodSubjects = $this->subjectEnrollmentCache[$cacheKey] ??= SubjectEnrollment::withoutSchoolScope()
             ->where('student_id', $student->id)
             ->whereIn('school_year', $this->yearVariants((string) $class->school_year))

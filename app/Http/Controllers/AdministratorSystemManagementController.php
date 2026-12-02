@@ -1699,6 +1699,7 @@ final class AdministratorSystemManagementController extends Controller
                     : app(GradingSystemService::class)->getConfig())
                 : ($settings->more_configs['grading'] ?? app(GradingSystemService::class)->getConfig()),
             'grade_release_clearance_required' => app(\App\Services\GradeReleaseService::class)->requiresClearance(),
+            'grade_release_settings' => app(\App\Services\GradeReleaseService::class)->config(),
             'id_sequences' => $activeSection === 'identifiers'
                 ? app(IdentifierGenerator::class)->configuration()
                 : null,

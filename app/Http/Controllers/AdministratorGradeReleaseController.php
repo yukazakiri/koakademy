@@ -21,19 +21,29 @@ final class AdministratorGradeReleaseController extends Controller
     public function settings(Request $request): RedirectResponse
     {
         abort_unless($request->user()?->can('updateGrading', GeneralSetting::class), 403);
-        $data = $request->validate(['require_clearance' => ['required', 'boolean']]);
+        $data = $request->validate([
+            'require_clearance' => ['required', 'boolean'],
+            'require_publish' => ['sometimes', 'boolean'],
+            'allow_partial_publish' => ['sometimes', 'boolean'],
+            'enforce_grade_holds' => ['sometimes', 'boolean'],
+        ]);
 
         DB::transaction(function () use ($data): void {
             $settings = GeneralSetting::firstOrCreateGlobal();
             $locked = GeneralSetting::query()->whereKey($settings->id)->lockForUpdate()->firstOrFail();
             $config = is_array($locked->more_configs) ? $locked->more_configs : [];
             data_set($config, 'grade_release.require_clearance', (bool) $data['require_clearance']);
+            foreach (['require_publish', 'allow_partial_publish', 'enforce_grade_holds'] as $key) {
+                if (array_key_exists($key, $data)) {
+                    data_set($config, "grade_release.{$key}", (bool) $data[$key]);
+                }
+            }
             $locked->update(['more_configs' => $config]);
         });
 
         \App\Services\GeneralSettingsService::flushGlobalSetting();
 
-        return back()->with('success', 'Grade-release clearance requirement updated.');
+        return back()->with('success', 'Grade-release settings updated.');
     }
 
     public function clearance(Request $request, Student $student, GradeReleaseService $service): RedirectResponse

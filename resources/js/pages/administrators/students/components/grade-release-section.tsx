@@ -22,7 +22,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useForm } from "@inertiajs/react";
-import { AlertTriangle, ArrowRight, Eye, EyeOff, Lock, RotateCcw, ShieldAlert, Zap } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Eye, EyeOff, Lock, RotateCcw, ShieldAlert, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { GradeReleasePeriod, StudentDetail } from "../types";
@@ -193,7 +193,10 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
         reason: "",
     });
     const retryForm = useForm({ school_year: "", semester: 1 });
-    const gradeBlockingHolds = (student.active_holds ?? []).filter((hold) => hold.blocks_grade_release);
+    const requiresPublish = student.grade_release_settings?.require_publish ?? true;
+    const allowsPartialPublish = student.grade_release_settings?.allow_partial_publish ?? true;
+    const enforcesGradeHolds = student.grade_release_settings?.enforce_grade_holds ?? true;
+    const gradeBlockingHolds = enforcesGradeHolds ? (student.active_holds ?? []).filter((hold) => hold.blocks_grade_release) : [];
 
     if (!student.can_view_grade_release) {
         return (
@@ -237,12 +240,33 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
                 <CardHeader>
                     <CardTitle>Grade release and clearance</CardTitle>
                     <CardDescription>
-                        Only admin-entered subject grades are released (class results are ignored). Staff can post grades before clearance, use{" "}
-                        <strong>Force publish</strong> when some subjects are still ungraded, or retract an accidental release. Students{" "}
-                        {student.grade_release_clearance_required ? "must be cleared (and have no grade-release hold) to view" : "can view (unless a grade-release hold is active)"} current and future semester finals.
+                        Only admin-entered subject grades are visible to students (class results are ignored).{" "}
+                        {requiresPublish
+                            ? "Staff must publish (or force publish) grades before students see them. "
+                            : "Direct visibility mode is enabled — students immediately see admin-entered grades without manual publishing. "}
+                        Students{" "}
+                        {student.grade_release_clearance_required
+                            ? "must be cleared to view current and future semester finals (past semesters do not require clearance)."
+                            : "do not require clearance."}
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-4">
+                    {!requiresPublish && (
+                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200">
+                            <div className="flex items-center gap-1.5 font-semibold">
+                                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                                <span>Direct grade visibility mode is active</span>
+                            </div>
+                            <p className="mt-1 opacity-90">
+                                Manual publishing and force publishing are disabled in{" "}
+                                <a href="/administrators/system-management/grading" className="underline underline-offset-2">
+                                    System Management → Grading Policy
+                                </a>
+                                . Any grade entered by an admin on a subject enrollment is immediately visible to the student once clearance
+                                {enforcesGradeHolds ? " and holds" : ""} allow it.
+                            </p>
+                        </div>
+                    )}
                     {gradeBlockingHolds.length > 0 && (
                         <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-800 dark:text-rose-200">
                             <div className="flex items-center gap-1.5 font-semibold">
@@ -261,15 +285,18 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
 
                     {student.grade_release_periods.length === 0 && <p className="text-muted-foreground text-sm">No semesters have been recorded.</p>}
                     {student.grade_release_periods.map((period) => {
+                        const isDirectMode = period.direct_visibility ?? !requiresPublish;
                         const blockedByHold = Boolean(period.blocked_by_hold);
                         const blockedByClearance = period.clearance_required && !period.clearance?.is_cleared;
                         const blocked = blockedByHold || blockedByClearance;
                         const graded = period.graded ?? Math.max(0, period.total - period.missing);
-                        const canPublish = period.total > 0 && period.missing === 0 && (!period.published_at || period.has_changes);
+                        const canPublish = !isDirectMode && period.total > 0 && period.missing === 0 && (!period.published_at || period.has_changes);
                         const canForcePublish =
-                            period.can_force_publish ??
-                            (period.total > 0 && period.missing > 0 && graded > 0 && (!period.published_at || period.has_changes));
-                        const publishedGraded = period.published_graded_count ?? (period.published_at ? graded : 0);
+                            !isDirectMode &&
+                            allowsPartialPublish &&
+                            (period.can_force_publish ??
+                                (period.total > 0 && period.missing > 0 && graded > 0 && (!period.published_at || period.has_changes)));
+                        const publishedGraded = period.published_graded_count ?? (isDirectMode || period.published_at ? graded : 0);
 
                         return (
                             <div
@@ -284,7 +311,32 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
                                     <Badge variant={period.clearance?.is_cleared ? "default" : "secondary"}>
                                         {period.clearance ? (period.clearance.is_cleared ? "Cleared" : "Not cleared") : "No clearance record"}
                                     </Badge>
-                                    {period.published_at ? (
+                                    {isDirectMode ? (
+                                        graded === 0 ? (
+                                            <Badge variant="secondary" className="gap-1">
+                                                <EyeOff className="h-3 w-3" />
+                                                No grades yet
+                                            </Badge>
+                                        ) : blockedByHold ? (
+                                            <Badge variant="destructive" className="gap-1">
+                                                <ShieldAlert className="h-3 w-3" />
+                                                Blocked by hold
+                                            </Badge>
+                                        ) : blockedByClearance ? (
+                                            <Badge
+                                                variant="secondary"
+                                                className="gap-1 border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                            >
+                                                <Lock className="h-3 w-3" />
+                                                Awaiting clearance ({graded}/{period.total} ready)
+                                            </Badge>
+                                        ) : (
+                                            <Badge className="gap-1 bg-emerald-600 text-white hover:bg-emerald-700">
+                                                <Eye className="h-3 w-3" />
+                                                Visible directly ({graded}/{period.total})
+                                            </Badge>
+                                        )
+                                    ) : period.published_at ? (
                                         blockedByHold ? (
                                             <Badge variant="destructive" className="gap-1">
                                                 <ShieldAlert className="h-3 w-3" />
@@ -392,12 +444,12 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
                                             Manage clearance
                                         </Button>
                                     )}
-                                    {student.can_publish_grades && (
+                                    {!isDirectMode && student.can_publish_grades && (
                                         <Button type="button" size="sm" disabled={!canPublish} onClick={() => confirmPublish(period, false)}>
                                             {period.published_at ? "Publish changes" : "Publish grades"}
                                         </Button>
                                     )}
-                                    {student.can_publish_grades && canForcePublish && (
+                                    {!isDirectMode && student.can_publish_grades && canForcePublish && (
                                         <Button
                                             type="button"
                                             size="sm"
@@ -409,7 +461,7 @@ export function GradeReleaseSection({ student }: { student: StudentDetail }) {
                                             Force publish ({graded}/{period.total})
                                         </Button>
                                     )}
-                                    {student.can_publish_grades && period.published_at && (
+                                    {!isDirectMode && student.can_publish_grades && period.published_at && (
                                         <Button
                                             type="button"
                                             size="sm"

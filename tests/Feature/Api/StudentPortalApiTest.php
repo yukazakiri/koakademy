@@ -20,13 +20,16 @@ use App\Models\School;
 use App\Models\ShsStrand;
 use App\Models\ShsTrack;
 use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Models\StudentHold;
 use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\StudentTuitionInstallment;
 use App\Models\Subject;
+use App\Models\SubjectEnrollment;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Services\GradeReleaseService;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 
@@ -343,4 +346,221 @@ it('handles students with no tuition or classes and SHS strands gracefully', fun
         ->assertJsonPath('data.student.program', 'STEM')
         ->assertJsonPath('data.courses', [])
         ->assertJsonPath('data.finance.tuition_due', 'Up to date');
+});
+
+it('returns curriculum checklist grouped by year and semester with published grades, retakes, and hides drafts', function (): void {
+    $school = School::query()->firstOrCreate(
+        ['code' => 'CHK-MAIN'],
+        ['name' => 'KoAkademy Checklist Campus', 'is_active' => true],
+    );
+
+    GeneralSetting::firstOrCreateGlobal([
+        'site_name' => 'KoAkademy',
+        'school_starting_date' => '2026-08-01',
+        'school_ending_date' => '2027-05-31',
+        'semester' => 1,
+        'more_configs' => ['grade_release' => ['require_clearance' => false]],
+    ]);
+
+    $course = Course::query()->firstOrCreate(
+        ['code' => 'BSCS-CHK'],
+        ['title' => 'BS Computer Science', 'department' => 'CS', 'school_id' => $school->id],
+    );
+
+    $admin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => $school->id,
+    ]);
+
+    $user = User::factory()->create([
+        'email' => 'checklist.student@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+
+    $student = Student::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'user_id' => $user->id,
+        'student_id' => '20260301',
+        'first_name' => 'Mika',
+        'last_name' => 'Villanueva',
+        'birth_date' => '2005-03-10',
+        'gender' => 'Female',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'checklist.student@student.koakademy.edu',
+        'course_id' => $course->id,
+        'academic_year' => 2,
+    ]);
+
+    $cs101 = Subject::withoutSchoolScope()->create([
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'CS-101',
+        'title' => 'Intro to Computing',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    $math101 = Subject::withoutSchoolScope()->create([
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'MATH-101',
+        'title' => 'Calculus 1',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    $cs201 = Subject::withoutSchoolScope()->create([
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'CS-201',
+        'title' => 'Data Structures',
+        'units' => 3,
+        'lecture' => 2,
+        'laboratory' => 1,
+        'academic_year' => 2,
+        'semester' => 1,
+    ]);
+
+    $cs202 = Subject::withoutSchoolScope()->create([
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'CS-202',
+        'title' => 'Algorithms',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 2,
+        'semester' => 2,
+    ]);
+
+    $enrollmentY1S1 = StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+    ]);
+    $enrollmentY1S2 = StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+    ]);
+    $enrollmentY2S1 = StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => $course->id,
+        'school_id' => $school->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+
+    // 1st Year Sem 1: CS-101 passed; MATH-101 failed first take, passed retake in Sem 2
+    SubjectEnrollment::withoutSchoolScope()->create([
+        'enrollment_id' => $enrollmentY1S1->id,
+        'student_id' => $student->id,
+        'subject_id' => $cs101->id,
+        'school_id' => $school->id,
+        'academic_year' => 1,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'classification' => SubjectEnrolledEnum::INTERNAL->value,
+        'grade' => 92,
+        'grade_outcome' => 'pass',
+        'remarks' => 'Passed',
+    ]);
+
+    SubjectEnrollment::withoutSchoolScope()->create([
+        'enrollment_id' => $enrollmentY1S1->id,
+        'student_id' => $student->id,
+        'subject_id' => $math101->id,
+        'school_id' => $school->id,
+        'academic_year' => 1,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'classification' => SubjectEnrolledEnum::INTERNAL->value,
+        'grade' => 68,
+        'grade_outcome' => 'fail',
+        'remarks' => 'Needs retake',
+    ]);
+
+    SubjectEnrollment::withoutSchoolScope()->create([
+        'enrollment_id' => $enrollmentY1S2->id,
+        'student_id' => $student->id,
+        'subject_id' => $math101->id,
+        'school_id' => $school->id,
+        'academic_year' => 1,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'classification' => SubjectEnrolledEnum::INTERNAL->value,
+        'grade' => 86,
+        'grade_outcome' => 'pass',
+        'remarks' => 'Passed on retake',
+    ]);
+
+    // 2nd Year Sem 1: draft grade NOT yet published -> must stay hidden (In Progress)
+    SubjectEnrollment::withoutSchoolScope()->create([
+        'enrollment_id' => $enrollmentY2S1->id,
+        'student_id' => $student->id,
+        'subject_id' => $cs201->id,
+        'school_id' => $school->id,
+        'academic_year' => 2,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'classification' => SubjectEnrolledEnum::INTERNAL->value,
+        'grade' => 95,
+        'grade_outcome' => 'pass',
+    ]);
+
+    $gradeReleases = app(GradeReleaseService::class);
+    $gradeReleases->publish($student, '2025 - 2026', 1, $admin);
+    $gradeReleases->publish($student, '2025 - 2026', 2, $admin);
+
+    Sanctum::actingAs($user, ['mobile:read']);
+
+    $response = $this->getJson('/api/v1/student/portal')->assertOk();
+
+    $summary = $response->json('data.checklist.summary');
+    expect($summary['total_units'])->toBe(12)
+        ->and($summary['completed_units'])->toBe(6)
+        ->and($summary['in_progress_units'])->toBe(3)
+        ->and($summary['remaining_units'])->toBe(3)
+        ->and($summary['completed_subjects'])->toBe(2)
+        ->and($summary['in_progress_subjects'])->toBe(1)
+        ->and($summary['not_completed_subjects'])->toBe(1)
+        ->and($summary['overall_gwa'])->toBe('89.00');
+
+    $years = $response->json('data.checklist.years');
+    expect($years)->toHaveCount(2)
+        ->and($years[0]['label'])->toBe('1st Year')
+        ->and($years[0]['semesters'][0]['subjects'])->toHaveCount(2);
+
+    $subjectsY1S1 = collect($years[0]['semesters'][0]['subjects'])->keyBy('code');
+    expect($subjectsY1S1['CS-101']['status'])->toBe('Passed')
+        ->and($subjectsY1S1['CS-101']['grade'])->toBe('92.00')
+        ->and($subjectsY1S1['MATH-101']['status'])->toBe('Passed')
+        ->and($subjectsY1S1['MATH-101']['grade'])->toBe('86.00')
+        ->and($subjectsY1S1['MATH-101']['retake_count'])->toBe(1)
+        ->and($subjectsY1S1['MATH-101']['history'])->toHaveCount(2);
+
+    $subjectsY2S1 = collect($years[1]['semesters'][0]['subjects'])->keyBy('code');
+    // Draft grade must remain hidden until published
+    expect($subjectsY2S1['CS-201']['status'])->toBe('In Progress')
+        ->and($subjectsY2S1['CS-201']['grade'])->toBeNull();
+
+    $subjectsY2S2 = collect($years[1]['semesters'][1]['subjects'])->keyBy('code');
+    expect($subjectsY2S2['CS-202']['status'])->toBe('Not Completed')
+        ->and($subjectsY2S2['CS-202']['grade'])->toBeNull();
 });

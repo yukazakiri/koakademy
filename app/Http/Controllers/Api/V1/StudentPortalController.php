@@ -4,17 +4,25 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\StudentType;
+use App\Enums\SubjectEnrolledEnum;
 use App\Http\Controllers\Controller;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\ClassPost;
+use App\Models\School;
+use App\Models\StrandSubject;
 use App\Models\Student;
 use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
+use App\Models\Subject;
+use App\Models\SubjectEnrollment;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\GeneralSettingsService;
+use App\Services\GradeEvaluationService;
 use App\Services\GradeReleaseService;
+use App\Services\GradingSystemService;
 use App\Services\StudentHoldService;
 use App\Settings\SiteSettings;
 use BackedEnum;
@@ -34,6 +42,8 @@ final class StudentPortalController extends Controller
         Request $request,
         GeneralSettingsService $generalSettings,
         GradeReleaseService $gradeReleases,
+        GradingSystemService $gradingSystem,
+        GradeEvaluationService $gradeEvaluator,
     ): JsonResponse|Response {
         /** @var User|null $user */
         $user = $request->user();
@@ -162,6 +172,13 @@ final class StudentPortalController extends Controller
         $finance = $this->buildFinancePayload($student, $currencyCode);
         $announcements = $this->buildAnnouncements($enrolledClassIds);
         $holdNote = $this->resolveHoldNote($student);
+        $checklist = $this->buildChecklistPayload(
+            $student,
+            $gradeReleases,
+            $publishedGrades,
+            $gradingSystem,
+            $gradeEvaluator,
+        );
 
         $programName = (string) (
             $student->Course?->title
@@ -214,6 +231,7 @@ final class StudentPortalController extends Controller
             'school_year' => $schoolYear,
             'semester' => $semester,
             'courses' => $courses,
+            'checklist' => $checklist,
             'finance' => $finance,
             'announcements' => $announcements,
         ];
@@ -667,5 +685,620 @@ final class StudentPortalController extends Controller
     private function formatMoney(string $currency, float $amount): string
     {
         return $currency.number_format($amount, 2);
+    }
+
+    /**
+     * Build the student's full academic curriculum checklist grouped by year and semester,
+     * mirroring the web administrator `students/show.tsx` checklist while enforcing
+     * student-visible grade release snapshots.
+     *
+     * @param  Collection<string, mixed>  $publishedGrades
+     * @return array<string, mixed>
+     */
+    private function buildChecklistPayload(
+        Student $student,
+        GradeReleaseService $gradeReleases,
+        Collection $publishedGrades,
+        GradingSystemService $gradingSystem,
+        GradeEvaluationService $gradeEvaluator,
+    ): array {
+        $school = $student->school_id ? School::query()->find($student->school_id) : null;
+        $gradingConfig = $gradingSystem->getConfig($school);
+        $decimalPlaces = max(0, min(4, (int) ($gradingConfig['decimal_places'] ?? 2)));
+        $direction = (string) ($gradingConfig['direction'] ?? 'higher_is_better');
+        $numericMin = (float) ($gradingConfig['numeric_min'] ?? 0);
+        $numericMax = (float) ($gradingConfig['numeric_max'] ?? 100);
+        $scaleLabel = $direction === 'lower_is_better'
+            ? number_format($numericMin, min($decimalPlaces, 2)).'–'.number_format($numericMax, min($decimalPlaces, 2))
+            : (int) $numericMin.'–'.(int) $numericMax;
+
+        $emptyPayload = [
+            'grading' => [
+                'direction' => $direction,
+                'decimal_places' => $decimalPlaces,
+                'numeric_min' => $numericMin,
+                'numeric_max' => $numericMax,
+                'scale_label' => $scaleLabel,
+            ],
+            'summary' => [
+                'overall_gwa' => null,
+                'total_units' => 0,
+                'completed_units' => 0,
+                'in_progress_units' => 0,
+                'failed_units' => 0,
+                'remaining_units' => 0,
+                'progress_percentage' => 0.0,
+                'total_subjects' => 0,
+                'completed_subjects' => 0,
+                'in_progress_subjects' => 0,
+                'failed_subjects' => 0,
+                'dropped_subjects' => 0,
+                'not_completed_subjects' => 0,
+                'graded_subjects' => 0,
+                'graded_units' => 0,
+            ],
+            'years' => [],
+        ];
+
+        try {
+            $isShs = $student->student_type === StudentType::SeniorHighSchool && $student->shs_strand_id !== null;
+            $curriculumSubjects = collect();
+
+            if ($isShs && Schema::hasTable('strand_subjects')) {
+                $curriculumSubjects = StrandSubject::query()
+                    ->where('strand_id', $student->shs_strand_id)
+                    ->orderBy('grade_year')
+                    ->orderBy('semester')
+                    ->orderBy('code')
+                    ->get()
+                    ->map(static fn (StrandSubject $strandSubject): object => (object) [
+                        'id' => (int) $strandSubject->id,
+                        'academic_year' => (int) ($strandSubject->grade_year ?? 11),
+                        'semester' => (int) ($strandSubject->semester ?? 1),
+                        'code' => (string) $strandSubject->code,
+                        'title' => (string) $strandSubject->title,
+                        'units' => 1,
+                    ]);
+            } elseif ($student->course_id !== null && Schema::hasTable('subject')) {
+                $curriculumSubjects = Subject::withoutSchoolScope()
+                    ->where('course_id', $student->course_id)
+                    ->orderBy('academic_year')
+                    ->orderBy('semester')
+                    ->orderBy('code')
+                    ->get()
+                    ->map(static fn (Subject $subject): object => (object) [
+                        'id' => (int) $subject->id,
+                        'academic_year' => (int) ($subject->academic_year ?? 1),
+                        'semester' => (int) ($subject->semester ?? 1),
+                        'code' => (string) $subject->code,
+                        'title' => (string) $subject->title,
+                        'units' => (int) ($subject->units ?? 0),
+                    ]);
+            }
+
+            if ($curriculumSubjects->isEmpty()) {
+                return $emptyPayload;
+            }
+
+            $rawEnrollments = Schema::hasTable('subject_enrollments')
+                ? SubjectEnrollment::withoutSchoolScope()
+                    ->where('student_id', $student->id)
+                    ->with(['subject' => static fn ($query) => $query->withoutSchoolScope()])
+                    ->get()
+                : collect();
+
+            $hasReleaseTable = Schema::hasTable('grade_releases');
+            $visibleEnrollments = $hasReleaseTable
+                ? $rawEnrollments->map(
+                    static fn (SubjectEnrollment $enrollment): SubjectEnrollment => $gradeReleases->studentVisibleSubject(
+                        $enrollment,
+                        $publishedGrades,
+                        $student,
+                    ),
+                )
+                : $rawEnrollments;
+
+            $creditedOrInternal = $visibleEnrollments->filter(
+                static fn (SubjectEnrollment $enrollment): bool => $enrollment->classification !== SubjectEnrolledEnum::NON_CREDITED->value,
+            );
+
+            $enrollmentsBySubjectId = [];
+            $enrollmentsByCode = [];
+            foreach ($creditedOrInternal as $enrollment) {
+                if ($enrollment->subject_id !== null) {
+                    $enrollmentsBySubjectId[(int) $enrollment->subject_id][] = $enrollment;
+                }
+                if ($enrollment->credited_subject_id !== null && (int) $enrollment->credited_subject_id !== (int) $enrollment->subject_id) {
+                    $enrollmentsBySubjectId[(int) $enrollment->credited_subject_id][] = $enrollment;
+                }
+                $codeKey = mb_strtoupper(mb_trim((string) ($enrollment->subject?->code ?? $enrollment->external_subject_code ?? '')));
+                if ($codeKey !== '') {
+                    $enrollmentsByCode[$codeKey][] = $enrollment;
+                }
+            }
+
+            $totalUnits = 0;
+            $completedUnits = 0;
+            $inProgressUnits = 0;
+            $failedUnits = 0;
+            $remainingUnits = 0;
+
+            $totalSubjects = 0;
+            $completedSubjects = 0;
+            $inProgressSubjects = 0;
+            $failedSubjects = 0;
+            $droppedSubjects = 0;
+            $notCompletedSubjects = 0;
+
+            $allGwaEntries = [];
+            $years = [];
+
+            foreach ($curriculumSubjects->groupBy('academic_year') as $yearKey => $subjectsForYear) {
+                $yearInt = (int) $yearKey;
+                $yearGwaEntries = [];
+                $yearCompletedSubjects = 0;
+                $yearTotalSubjects = 0;
+                $yearCompletedUnits = 0;
+                $yearTotalUnits = 0;
+                $semestersPayload = [];
+
+                foreach ($subjectsForYear->groupBy('semester') as $semKey => $subjectsForSem) {
+                    $semInt = (int) $semKey;
+                    $semGwaEntries = [];
+                    $subjectRows = [];
+
+                    foreach ($subjectsForSem as $subject) {
+                        $units = max(0, (int) $subject->units);
+                        $totalSubjects++;
+                        $totalUnits += $units;
+                        $yearTotalSubjects++;
+                        $yearTotalUnits += $units;
+
+                        $matched = $isShs
+                            ? collect($enrollmentsByCode[mb_strtoupper(mb_trim((string) $subject->code))] ?? [])
+                            : collect($enrollmentsBySubjectId[(int) $subject->id] ?? []);
+
+                        $primaryEnrollment = $this->selectChecklistEnrollment($matched, $gradingConfig);
+                        $primaryEval = $this->evaluateChecklistEnrollment(
+                            $primaryEnrollment,
+                            $gradingConfig,
+                            $gradeEvaluator,
+                            $decimalPlaces,
+                        );
+
+                        if ($primaryEval['status_key'] === 'passed') {
+                            $completedSubjects++;
+                            $completedUnits += $units;
+                            $yearCompletedSubjects++;
+                            $yearCompletedUnits += $units;
+                        } elseif ($primaryEval['status_key'] === 'in_progress') {
+                            $inProgressSubjects++;
+                            $inProgressUnits += $units;
+                        } elseif ($primaryEval['status_key'] === 'failed') {
+                            $failedSubjects++;
+                            $failedUnits += $units;
+                            $remainingUnits += $units;
+                        } elseif ($primaryEval['status_key'] === 'dropped') {
+                            $droppedSubjects++;
+                            $remainingUnits += $units;
+                        } else {
+                            $notCompletedSubjects++;
+                            $remainingUnits += $units;
+                        }
+
+                        $sortedHistory = $matched
+                            ->sortByDesc(static fn (SubjectEnrollment $e): int => (int) ($e->created_at?->getTimestamp() ?? 0))
+                            ->sortByDesc('id')
+                            ->values();
+
+                        $historyCount = $sortedHistory->count();
+                        $historyPayload = [];
+                        foreach ($sortedHistory as $index => $attempt) {
+                            $attemptEval = $this->evaluateChecklistEnrollment(
+                                $attempt,
+                                $gradingConfig,
+                                $gradeEvaluator,
+                                $decimalPlaces,
+                            );
+                            $historyPayload[] = [
+                                'take_number' => $historyCount - $index,
+                                'is_primary' => $primaryEnrollment !== null && (int) $attempt->id === (int) $primaryEnrollment->id,
+                                'grade' => $attemptEval['grade'],
+                                'equivalent_grade' => $attemptEval['equivalent_grade'],
+                                'status' => $attemptEval['status'],
+                                'status_key' => $attemptEval['status_key'],
+                                'is_passed' => $attemptEval['is_passed'],
+                                'classification' => (string) ($attempt->classification ?: 'internal'),
+                                'remarks' => $attempt->remarks ? mb_trim((string) $attempt->remarks) : null,
+                                'school_year' => $attempt->school_year ? mb_trim((string) $attempt->school_year) : null,
+                                'semester' => $attempt->semester !== null ? (int) $attempt->semester : null,
+                                'school_name' => $attempt->school_name ? mb_trim((string) $attempt->school_name) : null,
+                            ];
+                        }
+
+                        if (($gradingConfig['retake_strategy'] ?? 'latest') === 'all' && $historyCount > 1) {
+                            foreach ($sortedHistory as $attempt) {
+                                $entry = [
+                                    'subject_id' => (int) $subject->id,
+                                    'code' => (string) $subject->code,
+                                    'title' => (string) $subject->title,
+                                    'units' => $units,
+                                    'enrollment' => $attempt,
+                                ];
+                                $semGwaEntries[] = $entry;
+                                $yearGwaEntries[] = $entry;
+                                $allGwaEntries[] = $entry;
+                            }
+                        } else {
+                            $entry = [
+                                'subject_id' => (int) $subject->id,
+                                'code' => (string) $subject->code,
+                                'title' => (string) $subject->title,
+                                'units' => $units,
+                                'enrollment' => $primaryEnrollment,
+                            ];
+                            $semGwaEntries[] = $entry;
+                            $yearGwaEntries[] = $entry;
+                            $allGwaEntries[] = $entry;
+                        }
+
+                        $subjectRows[] = [
+                            'id' => (int) $subject->id,
+                            'code' => (string) $subject->code,
+                            'title' => (string) $subject->title,
+                            'units' => $units,
+                            'classification' => (string) ($primaryEnrollment?->classification ?: 'internal'),
+                            'status' => $primaryEval['status'],
+                            'status_key' => $primaryEval['status_key'],
+                            'is_passed' => $primaryEval['is_passed'],
+                            'grade' => $primaryEval['grade'],
+                            'equivalent_grade' => $primaryEval['equivalent_grade'],
+                            'grade_outcome' => $primaryEval['grade_outcome'],
+                            'remarks' => $primaryEnrollment?->remarks ? mb_trim((string) $primaryEnrollment->remarks) : null,
+                            'school_year' => $primaryEnrollment?->school_year ? mb_trim((string) $primaryEnrollment->school_year) : null,
+                            'semester_taken' => $primaryEnrollment?->semester !== null ? (int) $primaryEnrollment->semester : null,
+                            'school_name' => $primaryEnrollment?->school_name ? mb_trim((string) $primaryEnrollment->school_name) : null,
+                            'external_subject_code' => $primaryEnrollment?->external_subject_code ? mb_trim((string) $primaryEnrollment->external_subject_code) : null,
+                            'external_subject_title' => $primaryEnrollment?->external_subject_title ? mb_trim((string) $primaryEnrollment->external_subject_title) : null,
+                            'retake_count' => max(0, $historyCount - 1),
+                            'history' => $historyPayload,
+                        ];
+                    }
+
+                    $semGwa = $this->computeChecklistGwa($semGwaEntries, $gradingConfig, $gradeEvaluator, $decimalPlaces);
+                    $semestersPayload[] = [
+                        'semester' => $semInt,
+                        'label' => $this->formatChecklistSemesterLabel($semInt),
+                        'gwa' => $semGwa['gwa'],
+                        'graded_subjects' => $semGwa['graded_count'],
+                        'total_subjects' => count($subjectRows),
+                        'graded_units' => $semGwa['graded_units'],
+                        'total_units' => $semGwa['total_units'],
+                        'subjects' => $subjectRows,
+                    ];
+                }
+
+                $yearGwa = $this->computeChecklistGwa($yearGwaEntries, $gradingConfig, $gradeEvaluator, $decimalPlaces);
+                $years[] = [
+                    'year' => $yearInt,
+                    'label' => $this->formatChecklistYearLabel($yearInt),
+                    'gwa' => $yearGwa['gwa'],
+                    'completed_subjects' => $yearCompletedSubjects,
+                    'total_subjects' => $yearTotalSubjects,
+                    'completed_units' => $yearCompletedUnits,
+                    'total_units' => $yearTotalUnits,
+                    'semesters' => $semestersPayload,
+                ];
+            }
+
+            $overallGwa = $this->computeChecklistGwa($allGwaEntries, $gradingConfig, $gradeEvaluator, $decimalPlaces);
+            $progressPercentage = $totalUnits > 0
+                ? round(($completedUnits / $totalUnits) * 100, 1)
+                : 0.0;
+
+            return [
+                'grading' => [
+                    'direction' => $direction,
+                    'decimal_places' => $decimalPlaces,
+                    'numeric_min' => $numericMin,
+                    'numeric_max' => $numericMax,
+                    'scale_label' => $scaleLabel,
+                ],
+                'summary' => [
+                    'overall_gwa' => $overallGwa['gwa'],
+                    'total_units' => $totalUnits,
+                    'completed_units' => $completedUnits,
+                    'in_progress_units' => $inProgressUnits,
+                    'failed_units' => $failedUnits,
+                    'remaining_units' => $remainingUnits,
+                    'progress_percentage' => $progressPercentage,
+                    'total_subjects' => $totalSubjects,
+                    'completed_subjects' => $completedSubjects,
+                    'in_progress_subjects' => $inProgressSubjects,
+                    'failed_subjects' => $failedSubjects,
+                    'dropped_subjects' => $droppedSubjects,
+                    'not_completed_subjects' => $notCompletedSubjects,
+                    'graded_subjects' => $overallGwa['graded_count'],
+                    'graded_units' => $overallGwa['graded_units'],
+                ],
+                'years' => $years,
+            ];
+        } catch (Throwable) {
+            return $emptyPayload;
+        }
+    }
+
+    /**
+     * @param  Collection<int, SubjectEnrollment>  $enrollments
+     * @param  array<string, mixed>  $gradingConfig
+     */
+    private function selectChecklistEnrollment(Collection $enrollments, array $gradingConfig): ?SubjectEnrollment
+    {
+        if ($enrollments->isEmpty()) {
+            return null;
+        }
+
+        $strategy = (string) ($gradingConfig['retake_strategy'] ?? 'latest');
+        $graded = $enrollments->filter(
+            static fn (SubjectEnrollment $e): bool => $e->grade !== null || $e->grade_symbol !== null,
+        );
+
+        if ($strategy === 'highest' && $graded->isNotEmpty()) {
+            $isLowerBetter = ($gradingConfig['direction'] ?? 'higher_is_better') === 'lower_is_better';
+
+            return $isLowerBetter
+                ? $graded->sortBy(static fn (SubjectEnrollment $e): float => is_numeric($e->grade) ? (float) $e->grade : INF)->first()
+                : $graded->sortByDesc(static fn (SubjectEnrollment $e): float => is_numeric($e->grade) ? (float) $e->grade : -INF)->first();
+        }
+
+        if ($strategy === 'first') {
+            return $graded->first() ?? $enrollments->first();
+        }
+
+        return $enrollments->sortByDesc('id')->firstWhere(
+            static fn (SubjectEnrollment $e): bool => $e->grade !== null || $e->grade_symbol !== null,
+        ) ?? $enrollments->sortByDesc('id')->first();
+    }
+
+    /**
+     * @param  array<string, mixed>  $gradingConfig
+     * @return array{status: string, status_key: string, is_passed: bool, grade: string|null, equivalent_grade: string|null, grade_outcome: string|null}
+     */
+    private function evaluateChecklistEnrollment(
+        ?SubjectEnrollment $enrollment,
+        array $gradingConfig,
+        GradeEvaluationService $gradeEvaluator,
+        int $decimalPlaces,
+    ): array {
+        if (! $enrollment instanceof SubjectEnrollment) {
+            return [
+                'status' => 'Not Completed',
+                'status_key' => 'not_completed',
+                'is_passed' => false,
+                'grade' => null,
+                'equivalent_grade' => null,
+                'grade_outcome' => null,
+            ];
+        }
+
+        $hasGrade = $enrollment->grade !== null && $enrollment->grade !== '';
+        $hasSymbol = $enrollment->grade_symbol !== null && mb_trim((string) $enrollment->grade_symbol) !== '';
+
+        if (! $hasGrade && ! $hasSymbol) {
+            if ((bool) ($enrollment->is_credited ?? false) || in_array($enrollment->grade_outcome, ['pass', 'passed'], true)) {
+                return [
+                    'status' => 'Passed',
+                    'status_key' => 'passed',
+                    'is_passed' => true,
+                    'grade' => 'Credited',
+                    'equivalent_grade' => null,
+                    'grade_outcome' => 'pass',
+                ];
+            }
+
+            return [
+                'status' => 'In Progress',
+                'status_key' => 'in_progress',
+                'is_passed' => false,
+                'grade' => null,
+                'equivalent_grade' => null,
+                'grade_outcome' => null,
+            ];
+        }
+
+        $rawValue = $hasSymbol ? (string) $enrollment->grade_symbol : $enrollment->grade;
+        $evaluation = $gradeEvaluator->evaluate($rawValue, $gradingConfig, [
+            'classification' => $enrollment->classification,
+        ]);
+
+        $outcome = $enrollment->grade_outcome ?: ($evaluation['outcome'] ?? null);
+        $zeroIsDropped = (bool) ($gradingConfig['zero_is_dropped'] ?? false);
+        $isDropped = in_array($outcome, ['withdrawn', 'dropped'], true)
+            || ($zeroIsDropped && is_numeric($enrollment->grade) && (float) $enrollment->grade === 0.0);
+
+        if ($isDropped) {
+            $status = 'Dropped';
+            $statusKey = 'dropped';
+            $isPassed = false;
+        } elseif (in_array($outcome, ['pass', 'passed'], true)) {
+            $status = 'Passed';
+            $statusKey = 'passed';
+            $isPassed = true;
+        } elseif ($outcome === 'incomplete') {
+            $status = 'Incomplete';
+            $statusKey = 'incomplete';
+            $isPassed = false;
+        } else {
+            $status = 'Failed';
+            $statusKey = 'failed';
+            $isPassed = false;
+        }
+
+        $gradeDisplay = $hasSymbol
+            ? mb_trim((string) $enrollment->grade_symbol)
+            : (is_numeric($enrollment->grade)
+                ? number_format((float) $enrollment->grade, $decimalPlaces)
+                : mb_trim((string) $enrollment->grade));
+
+        $equivalentGrade = null;
+        if (
+            ! $hasSymbol
+            && is_numeric($enrollment->grade)
+            && in_array($enrollment->classification, ['credited', 'non_credited'], true)
+            && ($gradingConfig['transferee_scale_enabled'] ?? true)
+            && (float) ($gradingConfig['numeric_max'] ?? 100) >= 50.0
+            && (float) $enrollment->grade >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
+            && (float) $enrollment->grade <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0)
+            && is_numeric($evaluation['equivalent_percentage'] ?? null)
+        ) {
+            $equivalentGrade = number_format((float) $evaluation['equivalent_percentage'], 0).'%';
+        }
+
+        return [
+            'status' => $status,
+            'status_key' => $statusKey,
+            'is_passed' => $isPassed,
+            'grade' => $gradeDisplay,
+            'equivalent_grade' => $equivalentGrade,
+            'grade_outcome' => is_string($outcome) ? $outcome : null,
+        ];
+    }
+
+    /**
+     * @param  array<int, array{subject_id: int, code: string, title: string, units: int, enrollment: ?SubjectEnrollment}>  $entries
+     * @param  array<string, mixed>  $gradingConfig
+     * @return array{gwa: string|null, graded_count: int, graded_units: int, total_units: int}
+     */
+    private function computeChecklistGwa(
+        array $entries,
+        array $gradingConfig,
+        GradeEvaluationService $gradeEvaluator,
+        int $decimalPlaces,
+    ): array {
+        $formula = (string) ($gradingConfig['gwa_formula'] ?? 'weighted_units');
+        $includeFailed = (bool) ($gradingConfig['include_failed_in_gwa'] ?? true);
+        $includeCredited = (bool) ($gradingConfig['include_credited_in_gwa'] ?? true);
+        $zeroIsDropped = (bool) ($gradingConfig['zero_is_dropped'] ?? false);
+        $excludeZeroUnits = (bool) ($gradingConfig['exclude_zero_unit_subjects'] ?? true);
+        $metric = (string) ($gradingConfig['gwa_calculation_metric'] ?? (($gradingConfig['input_type'] ?? 'numeric') === 'symbol' ? 'quality_points' : 'numeric_grade'));
+        $excludedIds = array_map('intval', (array) ($gradingConfig['excluded_subject_ids'] ?? []));
+        $excludedKeywords = array_values(array_filter(array_map(
+            static fn (mixed $kw): string => mb_strtolower(mb_trim((string) $kw)),
+            (array) ($gradingConfig['excluded_keywords'] ?? []),
+        )));
+
+        $weightedSum = 0.0;
+        $divisor = 0.0;
+        $gradedCount = 0;
+        $gradedUnits = 0;
+        $totalUnits = 0;
+
+        foreach ($entries as $entry) {
+            $subjectId = $entry['subject_id'];
+            if (in_array($subjectId, $excludedIds, true)) {
+                continue;
+            }
+            $haystack = mb_strtolower($entry['code'].' '.$entry['title']);
+            $matchesKeyword = false;
+            foreach ($excludedKeywords as $kw) {
+                if ($kw !== '' && str_contains($haystack, $kw)) {
+                    $matchesKeyword = true;
+                    break;
+                }
+            }
+            if ($matchesKeyword) {
+                continue;
+            }
+
+            $units = $entry['units'];
+            if ($excludeZeroUnits && $units <= 0) {
+                continue;
+            }
+            $totalUnits += $units;
+
+            $enrollment = $entry['enrollment'];
+            if (! $enrollment instanceof SubjectEnrollment) {
+                continue;
+            }
+            if (! $includeCredited && $enrollment->classification === SubjectEnrolledEnum::CREDITED->value) {
+                continue;
+            }
+
+            $hasGrade = $enrollment->grade !== null && $enrollment->grade !== '';
+            $hasSymbol = $enrollment->grade_symbol !== null && mb_trim((string) $enrollment->grade_symbol) !== '';
+            if (! $hasGrade && ! $hasSymbol) {
+                continue;
+            }
+
+            $rawValue = $hasSymbol ? (string) $enrollment->grade_symbol : $enrollment->grade;
+            $eval = $gradeEvaluator->evaluate($rawValue, $gradingConfig, [
+                'classification' => $enrollment->classification,
+            ]);
+            $outcome = $enrollment->grade_outcome ?: ($eval['outcome'] ?? null);
+
+            if (in_array($outcome, ['withdrawn', 'dropped', 'non_credit'], true)) {
+                continue;
+            }
+            if ($zeroIsDropped && is_numeric($enrollment->grade) && (float) $enrollment->grade === 0.0) {
+                continue;
+            }
+            if ($outcome === 'incomplete' && ($gradingConfig['treat_incomplete_as'] ?? 'exclude') !== 'fail') {
+                continue;
+            }
+            if (in_array($outcome, ['fail', 'failed'], true) && ! $includeFailed) {
+                continue;
+            }
+
+            $score = null;
+            if ($metric === 'quality_points') {
+                $score = is_numeric($enrollment->grade_quality_points)
+                    ? (float) $enrollment->grade_quality_points
+                    : (is_numeric($eval['quality_points'] ?? null) ? (float) $eval['quality_points'] : null);
+            } else {
+                $score = is_numeric($eval['equivalent_percentage'] ?? null)
+                    ? (float) $eval['equivalent_percentage']
+                    : (is_numeric($enrollment->grade) ? (float) $enrollment->grade : null);
+            }
+
+            if ($score === null) {
+                continue;
+            }
+
+            $weight = $formula === 'weighted_units' ? (float) max(1, $units) : 1.0;
+            $weightedSum += $score * $weight;
+            $divisor += $weight;
+            $gradedCount++;
+            $gradedUnits += $units;
+        }
+
+        return [
+            'gwa' => $divisor > 0.0 ? number_format(round($weightedSum / $divisor, $decimalPlaces), $decimalPlaces) : null,
+            'graded_count' => $gradedCount,
+            'graded_units' => $gradedUnits,
+            'total_units' => $totalUnits,
+        ];
+    }
+
+    private function formatChecklistYearLabel(int $year): string
+    {
+        return match ($year) {
+            1 => '1st Year',
+            2 => '2nd Year',
+            3 => '3rd Year',
+            4 => '4th Year',
+            11 => 'Grade 11',
+            12 => 'Grade 12',
+            default => "{$year}th Year",
+        };
+    }
+
+    private function formatChecklistSemesterLabel(int $semester): string
+    {
+        return match ($semester) {
+            1 => '1st Semester',
+            2 => '2nd Semester',
+            3 => 'Summer',
+            default => "Semester {$semester}",
+        };
     }
 }

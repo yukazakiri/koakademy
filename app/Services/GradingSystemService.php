@@ -152,6 +152,218 @@ final class GradingSystemService
     }
 
     /**
+     * Determine whether a subject is excluded from GWA by explicit ID or keyword match.
+     *
+     * @param  array<string, mixed>  $config
+     */
+    public function isSubjectExcluded(?int $subjectId, ?string $code, ?string $title, array $config): bool
+    {
+        $excludedIds = array_map('intval', (array) ($config['excluded_subject_ids'] ?? []));
+        if ($subjectId !== null && $subjectId > 0 && in_array($subjectId, $excludedIds, true)) {
+            return true;
+        }
+
+        $excludedKeywords = array_values(array_filter(array_map(
+            static fn (mixed $kw): string => mb_strtolower(mb_trim((string) $kw)),
+            (array) ($config['excluded_keywords'] ?? []),
+        )));
+
+        if ($excludedKeywords === []) {
+            return false;
+        }
+
+        $haystack = mb_strtolower(mb_trim(($code ?? '').' '.($title ?? '')));
+        if ($haystack === '') {
+            return false;
+        }
+
+        foreach ($excludedKeywords as $keyword) {
+            if (str_contains($haystack, $keyword)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Canonical GWA calculator shared across Mobile API, Student Checklist Service, and Registrar Documents.
+     *
+     * Mirrors `resources/js/lib/gwa.ts` (`computeGwa`) so web, mobile, AI/MCP, and PDF reports agree.
+     * Under the default `weighted_units` formula: GWA = Sum(Grade × Units) / Sum(Graded Units).
+     *
+     * @param  array<int, array{
+     *     subject_id?: int|null,
+     *     code?: string|null,
+     *     title?: string|null,
+     *     units?: int|float|string|null,
+     *     grade?: mixed,
+     *     grade_symbol?: string|null,
+     *     grade_outcome?: string|null,
+     *     grade_quality_points?: float|int|string|null,
+     *     classification?: string|null,
+     *     is_enrolled?: bool
+     * }>  $entries
+     * @param  array<string, mixed>  $config
+     * @return array{
+     *     gwa: float|null,
+     *     gwa_formatted: string|null,
+     *     graded_count: int,
+     *     graded_units: int,
+     *     total_units: int,
+     *     excluded_count: int,
+     *     divisor: float
+     * }
+     */
+    public function computeGwa(
+        array $entries,
+        array $config,
+        ?GradeEvaluationService $gradeEvaluator = null,
+    ): array {
+        $gradeEvaluator ??= app(GradeEvaluationService::class);
+        $formula = (string) ($config['gwa_formula'] ?? 'weighted_units');
+        $divisorBasis = (string) ($config['gwa_subject_divisor_basis'] ?? 'enrolled_subjects');
+        $includeFailed = (bool) ($config['include_failed_in_gwa'] ?? true);
+        $includeCredited = (bool) ($config['include_credited_in_gwa'] ?? true);
+        $zeroIsDropped = (bool) ($config['zero_is_dropped'] ?? false);
+        $treatIncompleteAs = (string) ($config['treat_incomplete_as'] ?? 'exclude');
+        $excludeZeroUnits = (bool) ($config['exclude_zero_unit_subjects'] ?? true);
+        $inputType = (string) ($config['input_type'] ?? 'numeric');
+        $metric = (string) ($config['gwa_calculation_metric'] ?? ($inputType === 'symbol' ? 'quality_points' : 'numeric_grade'));
+        $decimalPlaces = max(0, min(6, (int) ($config['decimal_places'] ?? 2)));
+
+        $weightedSum = 0.0;
+        $gradedUnits = 0.0;
+        $totalUnits = 0.0;
+        $gradedCount = 0;
+        $enrolledCount = 0;
+        $eligibleCount = 0;
+        $excludedCount = 0;
+
+        foreach ($entries as $entry) {
+            $subjectId = isset($entry['subject_id']) && is_numeric($entry['subject_id'])
+                ? (int) $entry['subject_id']
+                : null;
+            $code = isset($entry['code']) ? (string) $entry['code'] : null;
+            $title = isset($entry['title']) ? (string) $entry['title'] : null;
+
+            if ($this->isSubjectExcluded($subjectId, $code, $title, $config)) {
+                $excludedCount++;
+
+                continue;
+            }
+
+            $classification = isset($entry['classification']) ? (string) $entry['classification'] : 'internal';
+            if ($classification === 'non_credited' || ($classification === 'credited' && ! $includeCredited)) {
+                $excludedCount++;
+
+                continue;
+            }
+
+            $units = is_numeric($entry['units'] ?? null) ? max(0.0, (float) $entry['units']) : 0.0;
+            if ($excludeZeroUnits && $units <= 0.0) {
+                $excludedCount++;
+
+                continue;
+            }
+
+            $totalUnits += $units;
+            $eligibleCount++;
+
+            if ((bool) ($entry['is_enrolled'] ?? false)) {
+                $enrolledCount++;
+            }
+
+            $rawGrade = $entry['grade'] ?? null;
+            $rawSymbol = isset($entry['grade_symbol']) ? mb_trim((string) $entry['grade_symbol']) : '';
+            $hasGrade = $rawGrade !== null && $rawGrade !== '' && $rawGrade !== '-';
+            $hasSymbol = $rawSymbol !== '' && $rawSymbol !== '-';
+
+            if (! $hasGrade && ! $hasSymbol) {
+                continue;
+            }
+
+            $rawValue = $hasSymbol ? $rawSymbol : $rawGrade;
+            $eval = $gradeEvaluator->evaluate($rawValue, $config, [
+                'classification' => $classification,
+            ]);
+
+            $storedOutcome = isset($entry['grade_outcome']) && is_string($entry['grade_outcome']) && mb_trim($entry['grade_outcome']) !== ''
+                ? mb_strtolower(mb_trim($entry['grade_outcome']))
+                : null;
+            $outcome = $storedOutcome ?? ($eval['outcome'] ?? null);
+
+            $numericGrade = is_numeric($rawGrade) ? (float) $rawGrade : null;
+
+            if (in_array($outcome, ['withdrawn', 'dropped', 'non_credit'], true)) {
+                continue;
+            }
+            if ($zeroIsDropped && $numericGrade === 0.0) {
+                continue;
+            }
+            if ($outcome === 'incomplete' && $treatIncompleteAs !== 'fail') {
+                continue;
+            }
+
+            $isCreditedTransferee = in_array($classification, ['credited', 'non_credited'], true);
+            $score = null;
+            if ($metric === 'quality_points' || $inputType === 'symbol') {
+                if (is_numeric($entry['grade_quality_points'] ?? null)) {
+                    $score = (float) $entry['grade_quality_points'];
+                } elseif (is_numeric($eval['quality_points'] ?? null)) {
+                    $score = (float) $eval['quality_points'];
+                } elseif ($numericGrade !== null && ! $isCreditedTransferee) {
+                    $score = $numericGrade;
+                }
+            } elseif ($isCreditedTransferee && is_numeric($eval['equivalent_percentage'] ?? null)) {
+                $score = (float) $eval['equivalent_percentage'];
+            } else {
+                $score = $numericGrade ?? (is_numeric($entry['grade_quality_points'] ?? null) ? (float) $entry['grade_quality_points'] : null);
+            }
+
+            if ($score === null) {
+                continue;
+            }
+
+            $isPassing = in_array($outcome, ['pass', 'passed'], true);
+            if (! $includeFailed && ! $isPassing) {
+                continue;
+            }
+
+            if ($formula === 'unweighted') {
+                $weightedSum += $score;
+            } else {
+                $weightedSum += $score * $units;
+            }
+
+            $gradedUnits += $units;
+            $gradedCount++;
+        }
+
+        if ($formula === 'weighted_units') {
+            $divisor = $gradedUnits;
+        } elseif ($divisorBasis === 'graded_subjects') {
+            $divisor = (float) $gradedCount;
+        } elseif ($divisorBasis === 'curriculum_subjects') {
+            $divisor = (float) $eligibleCount;
+        } else {
+            $divisor = (float) ($enrolledCount > 0 ? $enrolledCount : $gradedCount);
+        }
+
+        $gwa = ($divisor > 0.0 && $gradedCount > 0) ? round($weightedSum / $divisor, $decimalPlaces) : null;
+
+        return [
+            'gwa' => $gwa,
+            'gwa_formatted' => $gwa !== null ? number_format($gwa, $decimalPlaces) : null,
+            'graded_count' => $gradedCount,
+            'graded_units' => (int) round($gradedUnits),
+            'total_units' => (int) round($totalUnits),
+            'excluded_count' => $excludedCount,
+            'divisor' => $divisor,
+        ];
+    }
+
+    /**
      * Persist grading configuration.
      *
      * @param  array<string, mixed>  $input

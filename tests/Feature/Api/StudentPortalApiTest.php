@@ -671,3 +671,156 @@ it('returns current and previous semester billing terms with fees and installmen
         ->and($terms[1]['status'])->toBe('Settled')
         ->and($terms[1]['tuition_balance'])->toBe('₱0.00');
 });
+
+it('computes server term_gwa using unit-weighted sum(grade * units) / total graded units and excludes exempted subjects', function (): void {
+    $school = School::query()->firstOrCreate(
+        ['code' => 'GWA-TERM'],
+        ['name' => 'KoAkademy GWA Campus', 'is_active' => true],
+    );
+
+    GeneralSetting::firstOrCreateGlobal([
+        'site_name' => 'KoAkademy',
+        'school_starting_date' => '2026-08-01',
+        'school_ending_date' => '2027-05-31',
+        'semester' => 1,
+        'more_configs' => [
+            'grade_release' => [
+                'require_publish' => false,
+                'require_clearance' => false,
+            ],
+        ],
+    ]);
+
+    app(\App\Services\GradingSystemService::class)->publishForSchool($school, [
+        ...App\Services\GradingSystemService::defaults(),
+        'excluded_keywords' => ['NSTP'],
+    ]);
+
+    $course = Course::query()->firstOrCreate(
+        ['code' => 'BSCS-GWA'],
+        ['title' => 'BS Computer Science', 'department' => 'CS', 'school_id' => $school->id],
+    );
+
+    $user = User::factory()->create([
+        'email' => 'gwa.student@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+
+    $student = Student::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'user_id' => $user->id,
+        'student_id' => '20268888',
+        'first_name' => 'Marco',
+        'last_name' => 'Reyes',
+        'birth_date' => '2004-03-10',
+        'gender' => 'Male',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'gwa.student@student.koakademy.edu',
+        'course_id' => $course->id,
+        'academic_year' => 1,
+    ]);
+
+    $subj1 = Subject::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'course_id' => $course->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'CS-101',
+        'title' => 'Programming 1',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+    $subj2 = Subject::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'course_id' => $course->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'MATH-101',
+        'title' => 'Calculus 1',
+        'units' => 5,
+        'lecture' => 5,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+    $nstp = Subject::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'course_id' => $course->id,
+        'classification' => SubjectEnrolledEnum::INTERNAL,
+        'code' => 'NSTP-1',
+        'title' => 'Civic Welfare Training',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    $admin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => $school->id,
+    ]);
+
+    $studentEnrollment = StudentEnrollment::factory()->create([
+        'student_id' => (string) $student->id,
+        'school_id' => $school->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'academic_year' => 1,
+    ]);
+
+    foreach ([[$subj1, 90.0], [$subj2, 82.0], [$nstp, 100.0]] as [$subj, $avg]) {
+        $class = Classes::query()->create([
+            'subject_code' => $subj->code,
+            'section' => 'CS-1A',
+            'school_year' => '2026 - 2027',
+            'semester' => 1,
+            'academic_year' => '1',
+            'school_id' => $school->id,
+            'subject_id' => $subj->id,
+        ]);
+
+        ClassEnrollment::query()->create([
+            'class_id' => $class->id,
+            'student_id' => $student->id,
+            'status' => true,
+            'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
+            'total_average' => $avg,
+            'school_id' => $school->id,
+        ]);
+
+        SubjectEnrollment::withoutSchoolScope()->create([
+            'enrollment_id' => $studentEnrollment->id,
+            'student_id' => $student->id,
+            'subject_id' => $subj->id,
+            'class_id' => $class->id,
+            'school_id' => $school->id,
+            'academic_year' => 1,
+            'school_year' => '2026 - 2027',
+            'semester' => 1,
+            'classification' => SubjectEnrolledEnum::INTERNAL->value,
+            'grade' => $avg,
+            'grade_outcome' => 'pass',
+        ]);
+    }
+
+    app(GradeReleaseService::class)->publish($student, '2026 - 2027', 1, $admin);
+
+    Sanctum::actingAs($user, ['mobile:read']);
+
+    // Expected: (90 * 3 + 82 * 5) / (3 + 5) = (270 + 410) / 8 = 680 / 8 = 85.00 (NSTP excluded!)
+    $response = $this->getJson('/api/v1/student/portal')->assertOk();
+    $coursesByCode = collect($response->json('data.courses'))->keyBy('code');
+
+    expect($response->json('data.term_gwa'))->toBe('85.00')
+        ->and($response->json('data.term_graded_units'))->toBe(8)
+        ->and($response->json('data.checklist.summary.overall_gwa'))->toBe('85.00')
+        ->and($response->json('data.checklist.years.0.semesters.0.gwa'))->toBe('85.00')
+        ->and($coursesByCode['CS-101']['excluded_from_gwa'])->toBeFalse()
+        ->and($coursesByCode['MATH-101']['excluded_from_gwa'])->toBeFalse()
+        ->and($coursesByCode['NSTP-1']['excluded_from_gwa'])->toBeTrue();
+});

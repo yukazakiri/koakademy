@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useGradingConfig } from "@/hooks/use-grading-config";
-import { computeGwa, formatGwa, gradeScaleLabel, gwaToneClass, isPassingGrade, isPassingOutcome, type GwaResult } from "@/lib/gwa";
+import { computeGwa, formatGwa, gradeScaleLabel, gwaToneClass, isPassingGrade, isPassingOutcome, type GradingConfig, type GwaItemLike, type GwaResult } from "@/lib/gwa";
 import { cn } from "@/lib/utils";
 import { User as UserType } from "@/types/user";
 import { Head, Link, usePage } from "@inertiajs/react";
@@ -626,6 +626,42 @@ export default function StudentClasses({
 
     // GWA computations (overall, per year, per year+semester)
     const { overallGwa, yearGwaMap, semesterGwaMap } = useMemo(() => {
+        const toGwaItem = (s: CurriculumSubject): GwaItemLike => ({
+            id: s.id,
+            subject_id: s.id,
+            code: s.code,
+            title: s.title,
+            units: s.units,
+            grade: s.grade,
+            grade_outcome: s.grade_outcome,
+            enrollment_id: s.enrollment_id,
+            is_enrolled: s.is_enrolled,
+            classification: s.classification,
+        });
+
+        const flattenForGwa = (subjects: CurriculumSubject[], config: GradingConfig): GwaItemLike[] => {
+            if (config.retake_strategy === "all") {
+                return subjects.flatMap<GwaItemLike>((s) => {
+                    if (s.history && s.history.length > 1) {
+                        return s.history.map<GwaItemLike>((h) => ({
+                            id: h.enrollment_id,
+                            subject_id: s.id,
+                            code: s.code,
+                            title: s.title,
+                            units: s.units,
+                            grade: h.grade,
+                            grade_outcome: h.grade_outcome,
+                            enrollment_id: h.enrollment_id,
+                            is_enrolled: true,
+                            classification: s.classification,
+                        }));
+                    }
+                    return [toGwaItem(s)];
+                });
+            }
+            return subjects.map(toGwaItem);
+        };
+
         const yearMap = new Map<number, GwaResult>();
         const semesterMap = new Map<string, GwaResult>();
         const all: CurriculumSubject[] = [];
@@ -640,16 +676,16 @@ export default function StudentClasses({
                     ...s,
                     is_enrolled: s.is_enrolled ?? (s.status !== "pending" && s.enrollment_id != null),
                 }));
-                semesterMap.set(`${year}-${semester}`, computeGwa(subjects, { config: gradingConfig }));
+                semesterMap.set(`${year}-${semester}`, computeGwa(flattenForGwa(subjects, gradingConfig), { config: gradingConfig }));
                 yearSubjects.push(...subjects);
             });
 
-            yearMap.set(year, computeGwa(yearSubjects, { config: gradingConfig }));
+            yearMap.set(year, computeGwa(flattenForGwa(yearSubjects, gradingConfig), { config: gradingConfig }));
             all.push(...yearSubjects);
         });
 
         return {
-            overallGwa: computeGwa(all, { config: gradingConfig }),
+            overallGwa: computeGwa(flattenForGwa(all, gradingConfig), { config: gradingConfig }),
             yearGwaMap: yearMap,
             semesterGwaMap: semesterMap,
         };

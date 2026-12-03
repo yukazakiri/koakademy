@@ -55,6 +55,7 @@ interface GradeInfo {
 
 interface ClassInfo {
     id: number;
+    subject_id?: number | null;
     subject_code: string;
     subject_title: string;
     section: string;
@@ -1124,12 +1125,11 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
         () =>
             computeGwa(
                 student_data.enrolled_classes.map((classItem) => ({
-                    // Fall back to 1 unit so unweighted averages still work when units are missing.
-                    units: classItem.units && classItem.units > 0 ? classItem.units : 1,
+                    units: classItem.units ?? 0,
                     grade: classItem.grades.average,
                     code: classItem.subject_code,
                     title: classItem.subject_title,
-                    id: classItem.id,
+                    subject_id: classItem.subject_id ?? null,
                     enrollment_id: classItem.id,
                     is_enrolled: true,
                 })),

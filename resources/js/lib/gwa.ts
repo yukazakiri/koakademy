@@ -506,11 +506,15 @@ export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}
 }
 
 export function formatGwa(result: GwaResult, config?: Partial<GradingConfig> | null): string {
-    if (result.gwa === null) {
+    if (result.gwa === null || !Number.isFinite(result.gwa)) {
         return "—";
     }
     const resolved = resolveConfig(config);
-    return result.gwa.toFixed(resolved.decimal_places);
+    const places = Math.max(0, Math.min(6, resolved.decimal_places));
+    const factor = 10 ** places;
+    const epsilon = Number.EPSILON * Math.max(1, Math.abs(result.gwa));
+    const rounded = Math.round((result.gwa + Math.sign(result.gwa) * epsilon) * factor) / factor;
+    return rounded.toFixed(places);
 }
 
 export function gwaToneClass(result: GwaResult, config?: Partial<GradingConfig> | null): string {

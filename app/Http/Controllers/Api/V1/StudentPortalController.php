@@ -116,7 +116,9 @@ final class StudentPortalController extends Controller
         }
 
         $publishedGrades = $this->resolvePublishedGrades($gradeReleases, $student);
+        $gradingConfig = $gradingSystem->getConfig($student->school);
         $courses = [];
+        $termGwaEntries = [];
         $enrolledClassIds = [];
 
         foreach ($enrollments as $enrollment) {
@@ -127,7 +129,13 @@ final class StudentPortalController extends Controller
 
             $enrolledClassIds[] = (int) $class->id;
             $subject = $class->subject ?? $class->subjectByCode ?? $class->subjectByCodeFallback ?? $class->shsSubject;
+            $subjectId = $subject?->id !== null ? (int) $subject->id : null;
+            $courseCode = (string) ($class->subject_code ?? $subject?->code ?? 'COURSE');
+            $courseTitle = (string) ($subject?->title ?? $class->subject_code ?? 'Untitled Subject');
+            $courseUnits = max(0, (int) ($subject?->units ?? 0));
             $published = $this->resolvePublishedClass($gradeReleases, $enrollment, $publishedGrades, $student);
+            $excludedFromGwa = $gradingSystem->isSubjectExcluded($subjectId, $courseCode, $courseTitle, $gradingConfig)
+                || ((bool) ($gradingConfig['exclude_zero_unit_subjects'] ?? true) && $courseUnits <= 0);
             $schedules = $class->relationLoaded('schedules')
                 ? $class->schedules
                 : $class->schedules()->with('room')->get();
@@ -154,11 +162,25 @@ final class StudentPortalController extends Controller
                 ->values()
                 ->all();
 
+            $termGwaEntries[] = [
+                'subject_id' => $subjectId,
+                'code' => $courseCode,
+                'title' => $courseTitle,
+                'units' => $courseUnits,
+                'grade' => $published['total_average'] ?? null,
+                'grade_symbol' => $published['grade_symbol'] ?? null,
+                'grade_outcome' => $published['grade_outcome'] ?? null,
+                'classification' => 'internal',
+                'is_enrolled' => true,
+            ];
+
             $courses[] = [
                 'id' => (int) $class->id,
-                'code' => (string) ($class->subject_code ?? $subject?->code ?? 'COURSE'),
-                'title' => (string) ($subject?->title ?? $class->subject_code ?? 'Untitled Subject'),
-                'units' => (int) ($subject?->units ?? 3),
+                'subject_id' => $subjectId,
+                'code' => $courseCode,
+                'title' => $courseTitle,
+                'units' => $courseUnits,
+                'excluded_from_gwa' => $excludedFromGwa,
                 'section' => (string) ($class->section ?? 'TBA'),
                 'instructor' => (string) ($class->faculty?->full_name ?? 'TBA'),
                 'sessions' => $sessions,
@@ -168,6 +190,8 @@ final class StudentPortalController extends Controller
                 'attendance_percent' => $this->computeAttendancePercent($student, (int) $class->id),
             ];
         }
+
+        $termGwa = $gradingSystem->computeGwa($termGwaEntries, $gradingConfig, $gradeEvaluator);
 
         $currencyCode = $this->resolveCurrencyCode($generalSettings);
         $finance = $this->buildFinancePayload($student, $currencyCode);
@@ -231,6 +255,8 @@ final class StudentPortalController extends Controller
             'hold_note' => $holdNote,
             'school_year' => $schoolYear,
             'semester' => $semester,
+            'term_gwa' => $termGwa['gwa_formatted'],
+            'term_graded_units' => $termGwa['graded_units'],
             'courses' => $courses,
             'checklist' => $checklist,
             'finance' => $finance,
@@ -1331,107 +1357,31 @@ final class StudentPortalController extends Controller
         GradeEvaluationService $gradeEvaluator,
         int $decimalPlaces,
     ): array {
-        $formula = (string) ($gradingConfig['gwa_formula'] ?? 'weighted_units');
-        $includeFailed = (bool) ($gradingConfig['include_failed_in_gwa'] ?? true);
-        $includeCredited = (bool) ($gradingConfig['include_credited_in_gwa'] ?? true);
-        $zeroIsDropped = (bool) ($gradingConfig['zero_is_dropped'] ?? false);
-        $excludeZeroUnits = (bool) ($gradingConfig['exclude_zero_unit_subjects'] ?? true);
-        $metric = (string) ($gradingConfig['gwa_calculation_metric'] ?? (($gradingConfig['input_type'] ?? 'numeric') === 'symbol' ? 'quality_points' : 'numeric_grade'));
-        $excludedIds = array_map('intval', (array) ($gradingConfig['excluded_subject_ids'] ?? []));
-        $excludedKeywords = array_values(array_filter(array_map(
-            static fn (mixed $kw): string => mb_strtolower(mb_trim((string) $kw)),
-            (array) ($gradingConfig['excluded_keywords'] ?? []),
-        )));
-
-        $weightedSum = 0.0;
-        $divisor = 0.0;
-        $gradedCount = 0;
-        $gradedUnits = 0;
-        $totalUnits = 0;
-
-        foreach ($entries as $entry) {
-            $subjectId = $entry['subject_id'];
-            if (in_array($subjectId, $excludedIds, true)) {
-                continue;
-            }
-            $haystack = mb_strtolower($entry['code'].' '.$entry['title']);
-            $matchesKeyword = false;
-            foreach ($excludedKeywords as $kw) {
-                if ($kw !== '' && str_contains($haystack, $kw)) {
-                    $matchesKeyword = true;
-                    break;
-                }
-            }
-            if ($matchesKeyword) {
-                continue;
-            }
-
-            $units = $entry['units'];
-            if ($excludeZeroUnits && $units <= 0) {
-                continue;
-            }
-            $totalUnits += $units;
-
+        $normalizedEntries = array_map(static function (array $entry): array {
             $enrollment = $entry['enrollment'];
-            if (! $enrollment instanceof SubjectEnrollment) {
-                continue;
-            }
-            if (! $includeCredited && $enrollment->classification === SubjectEnrolledEnum::CREDITED->value) {
-                continue;
-            }
 
-            $hasGrade = $enrollment->grade !== null && $enrollment->grade !== '';
-            $hasSymbol = $enrollment->grade_symbol !== null && mb_trim((string) $enrollment->grade_symbol) !== '';
-            if (! $hasGrade && ! $hasSymbol) {
-                continue;
-            }
+            return [
+                'subject_id' => $entry['subject_id'],
+                'code' => $entry['code'],
+                'title' => $entry['title'],
+                'units' => $entry['units'],
+                'grade' => $enrollment instanceof SubjectEnrollment ? $enrollment->grade : null,
+                'grade_symbol' => $enrollment instanceof SubjectEnrollment ? $enrollment->grade_symbol : null,
+                'grade_outcome' => $enrollment instanceof SubjectEnrollment ? $enrollment->grade_outcome : null,
+                'grade_quality_points' => $enrollment instanceof SubjectEnrollment ? $enrollment->grade_quality_points : null,
+                'classification' => $enrollment instanceof SubjectEnrollment ? ($enrollment->classification ?: 'internal') : 'internal',
+                'is_enrolled' => $enrollment instanceof SubjectEnrollment,
+            ];
+        }, $entries);
 
-            $rawValue = $hasSymbol ? (string) $enrollment->grade_symbol : $enrollment->grade;
-            $eval = $gradeEvaluator->evaluate($rawValue, $gradingConfig, [
-                'classification' => $enrollment->classification,
-            ]);
-            $outcome = $enrollment->grade_outcome ?: ($eval['outcome'] ?? null);
-
-            if (in_array($outcome, ['withdrawn', 'dropped', 'non_credit'], true)) {
-                continue;
-            }
-            if ($zeroIsDropped && is_numeric($enrollment->grade) && (float) $enrollment->grade === 0.0) {
-                continue;
-            }
-            if ($outcome === 'incomplete' && ($gradingConfig['treat_incomplete_as'] ?? 'exclude') !== 'fail') {
-                continue;
-            }
-            if (in_array($outcome, ['fail', 'failed'], true) && ! $includeFailed) {
-                continue;
-            }
-
-            $score = null;
-            if ($metric === 'quality_points') {
-                $score = is_numeric($enrollment->grade_quality_points)
-                    ? (float) $enrollment->grade_quality_points
-                    : (is_numeric($eval['quality_points'] ?? null) ? (float) $eval['quality_points'] : null);
-            } else {
-                $score = is_numeric($eval['equivalent_percentage'] ?? null)
-                    ? (float) $eval['equivalent_percentage']
-                    : (is_numeric($enrollment->grade) ? (float) $enrollment->grade : null);
-            }
-
-            if ($score === null) {
-                continue;
-            }
-
-            $weight = $formula === 'weighted_units' ? (float) max(1, $units) : 1.0;
-            $weightedSum += $score * $weight;
-            $divisor += $weight;
-            $gradedCount++;
-            $gradedUnits += $units;
-        }
+        $configWithDecimals = [...$gradingConfig, 'decimal_places' => $decimalPlaces];
+        $result = app(GradingSystemService::class)->computeGwa($normalizedEntries, $configWithDecimals, $gradeEvaluator);
 
         return [
-            'gwa' => $divisor > 0.0 ? number_format(round($weightedSum / $divisor, $decimalPlaces), $decimalPlaces) : null,
-            'graded_count' => $gradedCount,
-            'graded_units' => $gradedUnits,
-            'total_units' => $totalUnits,
+            'gwa' => $result['gwa_formatted'],
+            'graded_count' => $result['graded_count'],
+            'graded_units' => $result['graded_units'],
+            'total_units' => $result['total_units'],
         ];
     }
 

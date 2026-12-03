@@ -98,8 +98,7 @@ final class StudentChecklistService
         $failedSubjectsCount = 0;
         $deficientSubjectsCount = 0;
 
-        $gwaWeightedSum = 0.0;
-        $gwaUnitsDivisor = 0.0;
+        $gwaEntries = [];
 
         $checklistItems = [];
         $deficiencies = [];
@@ -159,17 +158,40 @@ final class StudentChecklistService
                     }
 
                     $gradeDisplay = $bestEnrollment->grade_symbol ?? (is_numeric($bestEnrollment->grade) ? (string) $bestEnrollment->grade : null);
-
-                    // Contribute to GWA if numeric grade exists
-                    if (is_numeric($bestEnrollment->grade) && ($isCompleted || ($isFailed && ($gradingConfig['include_failed_in_gwa'] ?? true)))) {
-                        $numGrade = (float) $bestEnrollment->grade;
-                        $gwaWeightedSum += $numGrade * $units;
-                        $gwaUnitsDivisor += $units;
-                    }
                 } else {
                     $status = 'In Progress';
                     $isInProgress = true;
                 }
+            }
+
+            if (($gradingConfig['retake_strategy'] ?? 'latest') === 'all' && $enrollments->count() > 1) {
+                foreach ($enrollments as $attempt) {
+                    $gwaEntries[] = [
+                        'subject_id' => (int) $subject->id,
+                        'code' => (string) $subject->code,
+                        'title' => (string) $subject->title,
+                        'units' => $units,
+                        'grade' => $attempt->grade,
+                        'grade_symbol' => $attempt->grade_symbol,
+                        'grade_outcome' => $attempt->grade_outcome,
+                        'grade_quality_points' => $attempt->grade_quality_points,
+                        'classification' => (string) ($attempt->classification ?: 'internal'),
+                        'is_enrolled' => true,
+                    ];
+                }
+            } else {
+                $gwaEntries[] = [
+                    'subject_id' => (int) $subject->id,
+                    'code' => (string) $subject->code,
+                    'title' => (string) $subject->title,
+                    'units' => $units,
+                    'grade' => $bestEnrollment?->grade,
+                    'grade_symbol' => $bestEnrollment?->grade_symbol,
+                    'grade_outcome' => $bestEnrollment?->grade_outcome,
+                    'grade_quality_points' => $bestEnrollment?->grade_quality_points,
+                    'classification' => (string) ($bestEnrollment?->classification ?: 'internal'),
+                    'is_enrolled' => $bestEnrollment instanceof SubjectEnrollment,
+                ];
             }
 
             if ($isCompleted) {
@@ -273,9 +295,8 @@ final class StudentChecklistService
             ];
         }
 
-        $cumulativeGwa = $gwaUnitsDivisor > 0
-            ? round($gwaWeightedSum / $gwaUnitsDivisor, (int) ($gradingConfig['decimal_places'] ?? 2))
-            : null;
+        $gwaResult = $this->gradingSystem->computeGwa($gwaEntries, $gradingConfig, $this->gradeEvaluator);
+        $cumulativeGwa = $gwaResult['gwa'];
 
         $progressPercentage = $totalCurriculumUnits > 0
             ? round(($completedUnits / $totalCurriculumUnits) * 100, 1)

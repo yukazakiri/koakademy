@@ -89,6 +89,7 @@ final class StudentDashboardController extends Controller
 
                 $enrolledClasses[] = [
                     'id' => $class->id,
+                    'subject_id' => $subject?->id,
                     'subject_code' => $class->subject_code ?? 'N/A',
                     'subject_title' => $subjectTitle,
                     'section' => $class->section ?? 'N/A',

@@ -9,6 +9,7 @@ use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentPipelineService;
 use App\Services\GeneralSettingsService;
+use App\Services\GradingSystemService;
 use App\Services\PdfGenerationService;
 use App\Settings\SiteSettings;
 use Illuminate\Http\JsonResponse;
@@ -245,7 +246,7 @@ final class AdministratorRegistrarDocumentController extends Controller
             ],
             'grades' => [
                 'subjects' => $grades,
-                'term_average' => $this->weightedAverage($grades),
+                'term_average' => $this->weightedAverage($grades, $student),
             ],
             'purpose' => $validated['purpose'] ?? null,
             'generated_at' => now()->format('F d, Y'),
@@ -289,12 +290,14 @@ final class AdministratorRegistrarDocumentController extends Controller
             $class = $subjectEnrollment->class;
 
             return [
+                'subject_id' => $subject?->id,
                 'code' => $subject?->code ?? $subjectEnrollment->external_subject_code ?? '—',
                 'title' => $subject?->title ?? $subjectEnrollment->external_subject_title ?? '—',
                 'units' => (int) ($subject?->units ?? $subjectEnrollment->external_subject_units ?? 0),
                 'section' => $class?->section ?? $subjectEnrollment->section ?? '—',
                 'schedule' => $class?->schedules?->map(fn ($schedule): string => sprintf('%s %s–%s', $schedule->day_of_week, $schedule->start_time, $schedule->end_time))->implode(', ') ?: 'TBA',
                 'grade' => $subjectEnrollment->grade !== null ? (float) $subjectEnrollment->grade : null,
+                'classification' => (string) ($subjectEnrollment->classification ?: 'internal'),
             ];
         })->values()->all();
     }
@@ -311,6 +314,7 @@ final class AdministratorRegistrarDocumentController extends Controller
             $subject = $class?->subject;
 
             return [
+                'subject_id' => $subject?->id,
                 'code' => $subject?->code ?? $class?->subject_code ?? '—',
                 'title' => $subject?->title ?? $class?->subject_title ?? '—',
                 'units' => (int) ($subject?->units ?? 0),
@@ -318,12 +322,16 @@ final class AdministratorRegistrarDocumentController extends Controller
                 'midterm' => $classEnrollment->midterm_grade !== null ? (float) $classEnrollment->midterm_grade : null,
                 'finals' => $classEnrollment->finals_grade !== null ? (float) $classEnrollment->finals_grade : null,
                 'average' => $classEnrollment->total_average !== null ? (float) $classEnrollment->total_average : null,
+                'grade_symbol' => $classEnrollment->grade_symbol,
+                'grade_outcome' => $classEnrollment->grade_outcome,
+                'classification' => 'internal',
                 'status' => $classEnrollment->is_grades_verified ? 'Verified' : ($classEnrollment->is_grades_finalized ? 'Finalized' : 'Pending'),
             ];
         })->values();
 
         if ($rows->isEmpty()) {
             $rows = collect($subjects)->map(fn (array $subject): array => [
+                'subject_id' => $subject['subject_id'] ?? null,
                 'code' => $subject['code'],
                 'title' => $subject['title'],
                 'units' => $subject['units'],
@@ -331,6 +339,9 @@ final class AdministratorRegistrarDocumentController extends Controller
                 'midterm' => null,
                 'finals' => null,
                 'average' => $subject['grade'] !== null ? (float) $subject['grade'] : null,
+                'grade_symbol' => null,
+                'grade_outcome' => null,
+                'classification' => $subject['classification'] ?? 'internal',
                 'status' => 'Pending',
             ]);
         }
@@ -341,15 +352,23 @@ final class AdministratorRegistrarDocumentController extends Controller
     /**
      * @param  list<array<string, mixed>>  $grades
      */
-    private function weightedAverage(array $grades): ?float
+    private function weightedAverage(array $grades, Student $student): ?float
     {
-        $graded = collect($grades)->filter(fn (array $grade): bool => is_numeric($grade['average']) && (int) $grade['units'] > 0);
-        $units = (int) $graded->sum('units');
+        $gradingSystem = app(GradingSystemService::class);
+        $gradingConfig = $gradingSystem->getConfig($student->school);
 
-        if ($units === 0) {
-            return null;
-        }
+        $entries = array_map(static fn (array $grade): array => [
+            'subject_id' => isset($grade['subject_id']) && is_numeric($grade['subject_id']) ? (int) $grade['subject_id'] : null,
+            'code' => isset($grade['code']) ? (string) $grade['code'] : null,
+            'title' => isset($grade['title']) ? (string) $grade['title'] : null,
+            'units' => (int) ($grade['units'] ?? 0),
+            'grade' => $grade['average'] ?? null,
+            'grade_symbol' => isset($grade['grade_symbol']) ? (string) $grade['grade_symbol'] : null,
+            'grade_outcome' => isset($grade['grade_outcome']) ? (string) $grade['grade_outcome'] : null,
+            'classification' => isset($grade['classification']) ? (string) $grade['classification'] : 'internal',
+            'is_enrolled' => true,
+        ], $grades);
 
-        return round((float) $graded->sum(fn (array $grade): float => (float) $grade['average'] * (int) $grade['units']) / $units, 2);
+        return $gradingSystem->computeGwa($entries, $gradingConfig)['gwa'];
     }
 }

@@ -11,6 +11,7 @@ use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
 use App\Models\Student;
+use App\Policies\ClassPostPolicy;
 use App\Services\ClassPostPayloadService;
 use App\Services\GradeReleaseService;
 use Illuminate\Http\RedirectResponse;
@@ -307,20 +308,6 @@ final class StudentClassController extends Controller
 
     private function studentCanAccessPost(ClassPost $post, ClassEnrollment $enrollment): bool
     {
-        if ($post->status === 'draft') {
-            return false;
-        }
-
-        $postType = $post->type instanceof ClassPostType ? $post->type->value : (string) $post->type;
-
-        if ($postType !== ClassPostType::Assignment->value || $post->audience_mode !== 'specific_students') {
-            return true;
-        }
-
-        $assignedEnrollmentIds = collect($post->assigned_student_ids ?? [])
-            ->map(fn ($id): int => (int) $id)
-            ->all();
-
-        return in_array((int) $enrollment->id, $assignedEnrollmentIds, true);
+        return app(ClassPostPolicy::class)->isVisibleToEnrollment($post, $enrollment);
     }
 }

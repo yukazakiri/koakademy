@@ -49,19 +49,19 @@ final class ClassPostController extends Controller
                 UserRole::AssistantRegistrar,
             ], true);
 
-        if (! $isPrivileged) {
-            $policy = app(ClassPostPolicy::class);
+        $policy = app(ClassPostPolicy::class);
+        if ($user->isStudentRole()) {
+            $student = $policy->resolveAuthenticatedStudent($user);
+            if ($student) {
+                $policy->scopeVisibleToStudent($query, $student);
+            } else {
+                $query->whereRaw('0 = 1');
+            }
+        } elseif (! $isPrivileged) {
             if ($user->isFaculty()) {
                 $faculty = $policy->resolveAuthenticatedFaculty($user);
                 if ($faculty) {
                     $query->whereHas('class', fn ($q) => $q->where('faculty_id', $faculty->id));
-                } else {
-                    $query->whereRaw('0 = 1');
-                }
-            } elseif ($user->isStudentRole()) {
-                $student = $policy->resolveAuthenticatedStudent($user);
-                if ($student) {
-                    $query->whereHas('class.class_enrollments', fn ($q) => $q->where('student_id', $student->id));
                 } else {
                     $query->whereRaw('0 = 1');
                 }
@@ -334,7 +334,7 @@ final class ClassPostController extends Controller
             ], true);
 
         abort_unless(
-            $isPrivileged
+            ($isPrivileged && ! $user->isStudentRole())
             || ($user->isFaculty() && $policy->ownsClass($user, $class))
             || ($user->isStudentRole() && $policy->isEnrolledInClass($user, $classId)),
             403
@@ -343,6 +343,15 @@ final class ClassPostController extends Controller
         $query = ClassPost::where('class_id', $classId)
             ->with(['class'])
             ->orderBy('created_at', 'desc');
+
+        if ($user->isStudentRole()) {
+            $student = $policy->resolveAuthenticatedStudent($user);
+            if ($student) {
+                $policy->scopeVisibleToStudent($query, $student);
+            } else {
+                $query->whereRaw('0 = 1');
+            }
+        }
 
         // Filter by type if provided
         if ($request->has('type')) {

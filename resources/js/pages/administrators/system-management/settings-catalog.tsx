@@ -275,10 +275,10 @@ export const systemSettingsItems: SystemSettingsItem[] = [
     {
         key: "notifications",
         group: "communications",
-        label: "Notifications",
-        description: "Choose how the platform sends email, in-app, realtime, and SMS updates.",
+        label: "Notifications & Push Studio",
+        description: "Send mobile push broadcasts (suspensions, announcements, events, reminders), manage templates, and configure delivery channels.",
         href: "/administrators/system-management/notifications",
-        keywords: ["notifications", "pusher", "sms", "broadcast", "channels"],
+        keywords: ["notifications", "push", "fcm", "suspension", "announcement", "templates", "pusher", "sms", "broadcast", "channels", "mobile"],
         icon: Bell,
     },
     {

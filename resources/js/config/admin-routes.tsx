@@ -291,6 +291,15 @@ export const ADMIN_ROUTES: AdminRoute[] = [
         link: "/administrators/notifications",
         section: "core",
     },
+    {
+        id: "admin-push-notifications",
+        title: "Push Broadcasts",
+        icon: <IconSparkles className="size-4" />,
+        link: "/administrators/system-management/notifications",
+        section: "core",
+        requiredPermission: ["View:SystemManagementNotifications", "Update:SystemManagementNotifications"],
+        allowedRoles: [...SYSTEM_ADMIN_ROLES, ...ACADEMIC_ADMIN_ROLES],
+    },
 
     // ============================================
     // ACADEMIC MANAGEMENT

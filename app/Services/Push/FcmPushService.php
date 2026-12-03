@@ -6,6 +6,8 @@ namespace App\Services\Push;
 
 use App\Models\MobileDeviceToken;
 use App\Models\User;
+use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\Response as HttpResponse;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -111,59 +113,79 @@ final class FcmPushService
             array_map(static fn (mixed $v): string => (string) $v, $data),
         );
 
-        foreach ($devices as $device) {
-            $payload = [
-                'message' => [
-                    'token' => $device->token,
-                    'notification' => [
-                        'title' => $title,
-                        'body' => $body,
-                    ],
-                    'data' => $stringData,
-                    'android' => [
-                        'priority' => 'HIGH',
-                        'notification' => [
-                            'channel_id' => $channelId,
-                            'sound' => 'default',
+        foreach ($devices->chunk(25) as $deviceBatch) {
+            $deviceList = $deviceBatch->values();
+
+            $responses = Http::pool(static function (Pool $pool) use (
+                $deviceList,
+                $accessToken,
+                $endpoint,
+                $title,
+                $body,
+                $stringData,
+                $channelId,
+            ): void {
+                foreach ($deviceList as $device) {
+                    $payload = [
+                        'message' => [
+                            'token' => $device->token,
+                            'notification' => [
+                                'title' => $title,
+                                'body' => $body,
+                            ],
+                            'data' => $stringData,
+                            'android' => [
+                                'priority' => 'HIGH',
+                                'notification' => [
+                                    'channel_id' => $channelId,
+                                    'sound' => 'default',
+                                ],
+                            ],
                         ],
-                    ],
-                ],
-            ];
+                    ];
 
-            try {
-                $response = Http::timeout(10)
-                    ->withToken($accessToken)
-                    ->acceptJson()
-                    ->post($endpoint, $payload);
-
-                if ($response->successful()) {
-                    $sent++;
-
-                    continue;
+                    $pool->as('device_'.$device->id)
+                        ->timeout(6)
+                        ->connectTimeout(4)
+                        ->withToken($accessToken)
+                        ->acceptJson()
+                        ->post($endpoint, $payload);
                 }
+            });
 
-                $failed++;
-                $errorCode = (string) ($response->json('error.details.0.errorCode')
-                    ?? $response->json('error.status')
-                    ?? '');
+            foreach ($deviceList as $device) {
+                $response = $responses['device_'.$device->id] ?? null;
 
-                if (in_array($errorCode, ['UNREGISTERED', 'INVALID_ARGUMENT', 'NOT_FOUND'], true) || $response->status() === 404) {
-                    $device->delete();
+                if ($response instanceof HttpResponse) {
+                    if ($response->successful()) {
+                        $sent++;
+
+                        continue;
+                    }
+
+                    $failed++;
+                    $errorCode = (string) ($response->json('error.details.0.errorCode')
+                        ?? $response->json('error.status')
+                        ?? '');
+
+                    if (in_array($errorCode, ['UNREGISTERED', 'INVALID_ARGUMENT', 'NOT_FOUND'], true) || $response->status() === 404) {
+                        $device->delete();
+                    } else {
+                        Log::warning('FCM push send failed.', [
+                            'user_id' => $device->user_id,
+                            'device_id' => $device->id,
+                            'status' => $response->status(),
+                            'error' => $errorCode,
+                        ]);
+                    }
                 } else {
-                    Log::warning('FCM push send failed.', [
-                        'user_id' => $user->id,
+                    $failed++;
+                    Log::warning('FCM push request exception.', [
+                        'user_id' => $device->user_id,
                         'device_id' => $device->id,
-                        'status' => $response->status(),
-                        'error' => $errorCode,
+                        'error' => $response instanceof Throwable ? $response->getMessage() : 'Unknown pool error',
                     ]);
                 }
-            } catch (Throwable $e) {
-                $failed++;
-                Log::warning('FCM push request exception.', [
-                    'user_id' => $user->id,
-                    'device_id' => $device->id,
-                    'error' => $e->getMessage(),
-                ]);
             }
         }
 

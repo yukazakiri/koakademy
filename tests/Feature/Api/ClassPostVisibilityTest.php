@@ -231,6 +231,28 @@ it('matches assigned enrollment ids across multiple classes and JSON number type
     $this->getJson("/api/class-posts/{$wrongClassAssignment->id}")->assertForbidden();
 });
 
+it('filters class posts from the mobile student portal before limiting the feed', function (): void {
+    [, $class, , , , $user] = createClassPostVisibilityContext();
+
+    for ($index = 0; $index < 7; $index++) {
+        ClassPost::create([
+            'class_id' => $class->id,
+            'title' => "Newer draft {$index}",
+            'type' => 'announcement',
+            'status' => 'draft',
+        ])->forceFill(['created_at' => now()->addMinutes($index + 1)])->save();
+    }
+
+    Sanctum::actingAs($user, ['mobile:read']);
+
+    $response = $this->getJson('/api/v1/student/portal')->assertOk();
+    $titles = collect($response->json('data.announcements'))->pluck('title')->all();
+
+    expect($titles)->toContain('Assignment for other student', 'General announcement')
+        ->not->toContain('Draft announcement', 'Assignment for recipient');
+    expect(collect($titles)->contains(fn (string $title): bool => str_starts_with($title, 'Newer draft')))->toBeFalse();
+});
+
 it('hides drafts and other students assignments from API detail and downloads', function (): void {
     [, , , , , $otherUser, , , $draft, $recipientAssignment, $otherAssignment] = createClassPostVisibilityContext();
 

@@ -61,7 +61,6 @@ use pxlrbt\FilamentEnvironmentIndicator\EnvironmentIndicatorPlugin;
 use pxlrbt\FilamentSpotlight\SpotlightPlugin;
 use Rupadana\ApiService\ApiServicePlugin;
 use ShuvroRoy\FilamentSpatieLaravelBackup\FilamentSpatieLaravelBackupPlugin;
-use Stephenjude\FilamentDebugger\DebuggerPlugin;
 
 final class AdminPanelProvider extends PanelProvider
 {
@@ -141,9 +140,6 @@ final class AdminPanelProvider extends PanelProvider
             FilamentNotificationSoundPlugin::make()
                 ->showAnimation(true),
             MailsPlugin::make(),
-            DebuggerPlugin::make()
-                ->navigationGroup(condition: true, label: 'System Tools')
-                ->authorize(condition: fn (): bool => Auth::user()?->hasRole(UserRole::SuperAdmin)),
             SpotlightPlugin::make(),
             PasskeysPlugin::make(),
             FeatureShowcasePlugin::make()
@@ -275,7 +271,7 @@ final class AdminPanelProvider extends PanelProvider
                     ->sort(3)
                     ->openUrlInNewTab()
                     ->isActiveWhen(fn (): bool => request()->is(mb_trim((string) config('telescope.path', 'telescope'), '/').'*'))
-                    ->visible(fn (): bool => (bool) config('telescope.enabled') && Gate::allows('viewTelescope')),
+                    ->visible(fn (): bool => class_exists(\Laravel\Telescope\TelescopeApplicationServiceProvider::class) && (bool) config('telescope.enabled') && Gate::allows('viewTelescope')),
                 NavigationItem::make('Horizon')
                     ->url(fn (): string => url(mb_trim((string) config('horizon.path', 'horizon'), '/')))
                     ->icon(Heroicon::OutlinedQueueList)

@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Carbon\Carbon;
-use Guava\Calendar\Contracts\Eventable;
-use Guava\Calendar\ValueObjects\CalendarEvent;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -14,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Override;
 
-final class Event extends Model implements Eventable
+final class Event extends Model
 {
     /** @use HasFactory<\Database\Factories\EventFactory> */
     use HasFactory;
@@ -194,62 +192,5 @@ final class Event extends Model implements Eventable
     public function scopePublic($query)
     {
         return $query->where('visibility', 'public');
-    }
-
-    /**
-     * Convert the Event to a CalendarEvent for Guava Calendar.
-     * This method is required by the Eventable interface.
-     */
-    public function toCalendarEvent(): CalendarEvent
-    {
-        return CalendarEvent::make()
-            ->title((string) $this->title)
-            ->start($this->start_datetime)
-            ->end($this->end_datetime)
-            ->allDay((bool) $this->is_all_day)
-            ->backgroundColor($this->getEventColor())
-            ->textColor($this->getTextColor())
-            ->url(route('filament.admin.resources.events.view', $this))
-            ->extendedProp('description', (string) ($this->description ?? ''))
-            ->extendedProp('location', (string) ($this->location ?? ''))
-            ->extendedProp('type', (string) ($this->type ?? 'other'))
-            ->extendedProp('category', (string) ($this->category ?? 'academic'))
-            ->extendedProp('status', (string) ($this->status ?? 'active'))
-            ->extendedProp('visibility', (string) ($this->visibility ?? 'public'))
-            ->extendedProp('requires_rsvp', (bool) $this->requires_rsvp)
-            ->extendedProp('max_attendees', (int) ($this->max_attendees ?? 0))
-            ->extendedProp('total_attendees', (int) $this->total_attendees)
-            ->extendedProp('creator_name', (string) ($this->creator?->name ?? 'Unknown'))
-            ->extendedProp('model_id', (int) $this->id)
-            ->extendedProp('model_type', self::class);
-    }
-
-    /**
-     * Get the background color for the event based on type and category.
-     */
-    private function getEventColor(): string
-    {
-        return match ($this->type) {
-            'academic_calendar' => '#10b981', // green
-            'resource_booking' => '#f59e0b',  // amber
-            default => match ($this->category) {
-                'academic' => '#3b82f6',      // blue
-                'administrative' => '#8b5cf6', // purple
-                'extracurricular' => '#ec4899', // pink
-                'social' => '#6366f1',        // indigo
-                'sports' => '#ef4444',        // red
-                'cultural' => '#f97316',      // orange
-                'holiday' => '#22c55e',       // green
-                default => '#6b7280',         // gray
-            }
-        };
-    }
-
-    /**
-     * Get the text color for the event (always white for good contrast).
-     */
-    private function getTextColor(): string
-    {
-        return '#ffffff';
     }
 }

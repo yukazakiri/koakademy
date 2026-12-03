@@ -15,7 +15,6 @@ $providers = [
     App\Providers\SequenzyMailServiceProvider::class,
     App\Providers\TrailServiceProvider::class,
     EragLaravelPwa\EragLaravelPwaServiceProvider::class,
-    SaaSykit\OpenGraphy\OpenGraphyServiceProvider::class,
 ];
 
 if (class_exists(Laravel\Telescope\TelescopeApplicationServiceProvider::class)) {

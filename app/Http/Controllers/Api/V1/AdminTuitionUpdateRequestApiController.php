@@ -33,6 +33,10 @@ final class AdminTuitionUpdateRequestApiController extends Controller
         }
 
         $status = mb_trim($request->string('status')->toString());
+        $q = mb_trim($request->string('q')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 30)));
+        $page = max(1, (int) $request->query('page', 1));
+
         $query = StudentTuitionUpdateRequest::query()
             ->with([
                 'student:id,student_id,first_name,middle_name,last_name,email',
@@ -47,11 +51,25 @@ final class AdminTuitionUpdateRequestApiController extends Controller
                     $builder->where('status', $status);
                 }
             })
+            ->when($q !== '', static function ($builder) use ($q): void {
+                $like = "%{$q}%";
+                $builder->where(static function ($nested) use ($like): void {
+                    $nested->where('receipt_number', 'like', $like)
+                        ->orWhere('details', 'like', $like)
+                        ->orWhere('concern_type', 'like', $like)
+                        ->orWhereHas('student', static function ($s) use ($like): void {
+                            $s->where('first_name', 'like', $like)
+                                ->orWhere('last_name', 'like', $like)
+                                ->orWhere('student_id', 'like', $like)
+                                ->orWhere('email', 'like', $like);
+                        });
+                });
+            })
             ->latest('created_at')
-            ->latest('id')
-            ->limit(50);
+            ->latest('id');
 
-        $rows = $query->get();
+        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+        $rows = $paginator->getCollection();
         $serialized = $rows->map(fn (StudentTuitionUpdateRequest $row): array => $this->serializeRequest($row))->values()->all();
 
         $currency = mb_strtoupper((string) ($this->settings->getGlobalSettingsModel()?->currency ?? 'PHP')) === 'USD' ? '$' : '₱';
@@ -68,6 +86,13 @@ final class AdminTuitionUpdateRequestApiController extends Controller
                     'rejected' => StudentTuitionUpdateRequest::query()->where('status', StudentTuitionUpdateRequest::StatusRejected)->count(),
                 ],
                 'requests' => $serialized,
+            ],
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
             ],
         ]);
     }

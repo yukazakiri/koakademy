@@ -780,16 +780,22 @@ final class AdminPortalController extends Controller
             onlineTotal: count($onlineIds),
         );
 
+        $permissions = $this->resolveAdminPermissions($user);
+        $staffRole = (string) ($user->role?->value ?? 'admin');
+
         return response()->json([
             'data' => [
                 'term' => $term,
                 'server_health' => $failedJobs > 0 ? "$failedJobs failed queue jobs" : 'All campus services healthy',
+                'staff_role' => $staffRole,
+                'permissions' => $permissions,
                 'admin' => [
                     'name' => $user->name,
                     'email' => $user->email,
-                    'role' => $user->role?->value ?? 'admin',
+                    'role' => $staffRole,
                     'role_label' => $user->role?->getLabel() ?? 'Administrator',
                     'office' => $user->department?->name ?? 'Office of Administration',
+                    'permissions' => $permissions,
                 ],
                 'desk' => $desk,
                 'term_context' => [
@@ -1199,10 +1205,20 @@ final class AdminPortalController extends Controller
             });
         }
 
-        $users = $query->latest('updated_at')->limit(60)->get();
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
+        $paginator = $query->latest('updated_at')->paginate($perPage, ['*'], 'page', $page);
+        $users = $paginator->getCollection();
 
         return response()->json([
             'data' => $users->map(fn (User $u): array => $this->serializeManagedUser($u, $onlineIdLookup, $admin))->values()->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
         ]);
     }
 
@@ -1588,7 +1604,10 @@ final class AdminPortalController extends Controller
             });
         }
 
-        $students = $query->latest('id')->limit(40)->get();
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
+        $paginator = $query->latest('id')->paginate($perPage, ['*'], 'page', $page);
+        $students = $paginator->getCollection();
         $studentIds = $students->pluck('id')->all();
 
         $holdsByStudent = [];
@@ -1659,7 +1678,16 @@ final class AdminPortalController extends Controller
             ];
         })->values()->all();
 
-        return response()->json(['data' => $results]);
+        return response()->json([
+            'data' => $results,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function placeStudentHold(Request $request, Student $student): JsonResponse
@@ -1737,7 +1765,10 @@ final class AdminPortalController extends Controller
             });
         }
 
-        $classes = $query->latest('id')->limit(30)->get();
+        $perPage = max(10, min(100, (int) $request->query('per_page', 30)));
+        $page = max(1, (int) $request->query('page', 1));
+        $paginator = $query->latest('id')->paginate($perPage, ['*'], 'page', $page);
+        $classes = $paginator->getCollection();
 
         $results = $classes->map(static function (Classes $cls): array {
             $schedules = $cls->schedules;
@@ -1767,7 +1798,16 @@ final class AdminPortalController extends Controller
             ];
         })->values()->all();
 
-        return response()->json(['data' => $results]);
+        return response()->json([
+            'data' => $results,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function createIncidentReport(Request $request): JsonResponse
@@ -2190,6 +2230,96 @@ final class AdminPortalController extends Controller
         $user = $request->user();
 
         return ($user instanceof User && ($user->role?->canAccessAdminPortal() ?? false)) ? $user : null;
+    }
+
+    /**
+     * Resolve coarse-grained mobile admin portal permissions for UI navigation & action gating.
+     *
+     * @return list<string>
+     */
+    private function resolveAdminPermissions(User $user): array
+    {
+        $role = $user->role;
+        $isSystemAdmin = in_array($role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::President,
+            UserRole::VicePresident,
+        ], true);
+        $isItSupport = $role === UserRole::ITSupport;
+        $isFinance = $this->hasFinanceAuthority($user);
+        $canViewFinance = $isFinance || $user->can('view_tuition_fees');
+        $isAcademicOrRegistrar = $this->hasAcademicOrRegistrarAuthority($user);
+        $isStudentAffairs = in_array($role, [
+            UserRole::StudentAffairsOfficer,
+            UserRole::GuidanceCounselor,
+        ], true);
+        $isHr = $role === UserRole::HRManager;
+        $isSecurityOrMaintenance = in_array($role, [
+            UserRole::SecurityGuard,
+            UserRole::MaintenanceStaff,
+        ], true);
+
+        $permissions = ['view_dashboard', 'gate_verification', 'report_field_issues'];
+
+        if (! $isSecurityOrMaintenance) {
+            $permissions[] = 'use_campus_ai';
+            $permissions[] = 'view_reports';
+        }
+        if ($isSystemAdmin || $isAcademicOrRegistrar || $isFinance || $isStudentAffairs) {
+            $permissions[] = 'manage_approvals';
+        }
+        if ($isFinance) {
+            $permissions[] = 'manage_tuition_requests';
+            $permissions[] = 'record_payments';
+        }
+        if ($canViewFinance) {
+            $permissions[] = 'view_finance';
+        }
+        if ($isAcademicOrRegistrar || $isStudentAffairs) {
+            $permissions[] = 'manage_students';
+            $permissions[] = 'manage_events';
+        }
+        if ($isAcademicOrRegistrar) {
+            $permissions[] = 'manage_classes';
+            $permissions[] = 'manage_schedules';
+            $permissions[] = 'manage_documents';
+            $permissions[] = 'manage_departments';
+            $permissions[] = 'publish_grade_releases';
+        }
+        if ($isAcademicOrRegistrar || $isFinance || $isStudentAffairs) {
+            $permissions[] = 'manage_holds';
+        }
+        if ($isAcademicOrRegistrar || $isHr) {
+            $permissions[] = 'manage_faculty';
+        }
+        if ($isAcademicOrRegistrar || $role === UserRole::MaintenanceStaff) {
+            $permissions[] = 'manage_rooms';
+        }
+        if ($isSystemAdmin || $isItSupport || ($role?->getManageableRoles() ?? []) !== []) {
+            $permissions[] = 'manage_users';
+        }
+        if ($isSystemAdmin || $isAcademicOrRegistrar || $isStudentAffairs || $isItSupport) {
+            $permissions[] = 'send_push_notifications';
+        }
+        if ($isSystemAdmin) {
+            $permissions[] = 'manage_system_operations';
+            $permissions[] = 'manage_maintenance_mode';
+            $permissions[] = 'manage_feature_toggles';
+            $permissions[] = 'manage_academic_term';
+        }
+        if ($isSystemAdmin || $isItSupport) {
+            $permissions[] = 'retry_failed_jobs';
+        }
+        if ($isSystemAdmin || $isItSupport || $isAcademicOrRegistrar || $isFinance) {
+            $permissions[] = 'view_audit_logs';
+        }
+        if ($isSystemAdmin || $isItSupport || $isStudentAffairs || $isAcademicOrRegistrar || $isFinance) {
+            $permissions[] = 'manage_tickets';
+        }
+
+        return array_values(array_unique($permissions));
     }
 
     private function requireSystemAdmin(Request $request, bool $allowItSupport = false): ?User

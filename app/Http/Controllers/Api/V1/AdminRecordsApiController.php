@@ -86,8 +86,10 @@ final class AdminRecordsApiController extends Controller
 
         $q = mb_trim($request->string('q')->toString());
         $status = mb_trim($request->string('status')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = Faculty::query()
+        $paginator = Faculty::query()
             ->withCount('classes')
             ->when($q !== '', static function ($builder) use ($q): void {
                 $like = "%{$q}%";
@@ -102,8 +104,9 @@ final class AdminRecordsApiController extends Controller
             ->when($status !== '' && $status !== 'all', static fn ($builder) => $builder->where('status', $status))
             ->orderBy('last_name')
             ->orderBy('first_name')
-            ->limit(60)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static fn (Faculty $f): array => [
                 'id' => (string) $f->id,
                 'faculty_id' => (string) ($f->faculty_id_number ?: $f->id),
@@ -118,7 +121,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function updateFacultyStatus(Request $request, string $facultyId): JsonResponse
@@ -156,8 +168,10 @@ final class AdminRecordsApiController extends Controller
         }
 
         $q = mb_trim($request->string('q')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = Department::query()
+        $paginator = Department::query()
             ->withCount(['courses', 'users'])
             ->when($q !== '', static function ($builder) use ($q): void {
                 $like = "%{$q}%";
@@ -169,8 +183,9 @@ final class AdminRecordsApiController extends Controller
                 });
             })
             ->orderBy('name')
-            ->limit(60)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static fn (Department $dept): array => [
                 'id' => (string) $dept->id,
                 'code' => (string) $dept->code,
@@ -187,7 +202,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function storeDepartment(Request $request): JsonResponse
@@ -278,8 +302,10 @@ final class AdminRecordsApiController extends Controller
         }
 
         $q = mb_trim($request->string('q')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = Course::query()
+        $paginator = Course::query()
             ->withCount(['students', 'subjects'])
             ->when($q !== '', static function ($builder) use ($q): void {
                 $like = "%{$q}%";
@@ -289,8 +315,9 @@ final class AdminRecordsApiController extends Controller
                 });
             })
             ->orderBy('code')
-            ->limit(60)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static fn (Course $course): array => [
                 'id' => (string) $course->id,
                 'code' => (string) $course->code,
@@ -304,7 +331,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function storeRoom(Request $request): JsonResponse
@@ -406,8 +442,10 @@ final class AdminRecordsApiController extends Controller
 
         $q = mb_trim($request->string('q')->toString());
         $status = mb_trim($request->string('status')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = StudentEnrollment::query()
+        $paginator = StudentEnrollment::query()
             ->with(['student:id,student_id,first_name,middle_name,last_name', 'course:id,code,title'])
             ->when($q !== '', static function ($builder) use ($q): void {
                 $like = "%{$q}%";
@@ -419,8 +457,9 @@ final class AdminRecordsApiController extends Controller
             })
             ->when($status !== '' && $status !== 'all', static fn ($builder) => $builder->where('status', $status))
             ->latest('id')
-            ->limit(50)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static fn (StudentEnrollment $enr): array => [
                 'id' => (string) $enr->id,
                 'student_name' => (string) ($enr->student?->full_name ?? 'Student #'.$enr->student_id),
@@ -435,7 +474,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function documents(Request $request): JsonResponse
@@ -451,8 +499,10 @@ final class AdminRecordsApiController extends Controller
 
         $status = mb_trim($request->string('status')->toString());
         $q = mb_trim($request->string('q')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = StudentDocumentRecord::query()
+        $paginator = StudentDocumentRecord::query()
             ->with('student:id,student_id,first_name,middle_name,last_name')
             ->when($status !== '' && $status !== 'all', static fn ($builder) => $builder->where('status', $status))
             ->when($q !== '', static function ($builder) use ($q): void {
@@ -468,8 +518,9 @@ final class AdminRecordsApiController extends Controller
                 });
             })
             ->latest('updated_at')
-            ->limit(50)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static fn (StudentDocumentRecord $doc): array => [
                 'id' => (string) $doc->id,
                 'student_name' => (string) ($doc->student?->full_name ?? 'Student #'.$doc->student_id),
@@ -485,7 +536,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function decideDocument(Request $request, StudentDocumentRecord $documentRecord): JsonResponse
@@ -537,14 +597,31 @@ final class AdminRecordsApiController extends Controller
 
         $office = mb_trim($request->string('office')->toString());
         $status = mb_trim($request->string('status', 'active')->toString());
+        $q = mb_trim($request->string('q')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = StudentHold::query()
+        $paginator = StudentHold::query()
             ->with('student:id,student_id,first_name,middle_name,last_name')
             ->when($status !== '' && $status !== 'all', static fn ($builder) => $builder->where('status', $status))
             ->when($office !== '' && $office !== 'all', static fn ($builder) => $builder->where('office', $office))
+            ->when($q !== '', static function ($builder) use ($q): void {
+                $like = "%{$q}%";
+                $builder->where(static function ($nested) use ($like): void {
+                    $nested->where('title', 'like', $like)
+                        ->orWhere('reason', 'like', $like)
+                        ->orWhere('office', 'like', $like)
+                        ->orWhereHas('student', static function ($s) use ($like): void {
+                            $s->where('first_name', 'like', $like)
+                                ->orWhere('last_name', 'like', $like)
+                                ->orWhere('student_id', 'like', $like);
+                        });
+                });
+            })
             ->latest('placed_at')
-            ->limit(60)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static fn (StudentHold $hold): array => [
                 'id' => (string) $hold->id,
                 'student_name' => (string) ($hold->student?->full_name ?? 'Student #'.$hold->student_id),
@@ -560,7 +637,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function releaseHold(Request $request, StudentHold $hold): JsonResponse
@@ -600,8 +686,10 @@ final class AdminRecordsApiController extends Controller
         }
 
         $q = mb_trim($request->string('q')->toString());
+        $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
+        $page = max(1, (int) $request->query('page', 1));
 
-        $rows = StudentTransaction::query()
+        $paginator = StudentTransaction::query()
             ->with(['student:id,student_id,first_name,middle_name,last_name', 'transaction'])
             ->when($q !== '', static function ($builder) use ($q): void {
                 $like = "%{$q}%";
@@ -617,8 +705,9 @@ final class AdminRecordsApiController extends Controller
                 });
             })
             ->latest('id')
-            ->limit(50)
-            ->get()
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $rows = $paginator->getCollection()
             ->map(static function (StudentTransaction $row): array {
                 $tx = $row->transaction;
 
@@ -636,7 +725,16 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json(['data' => $rows]);
+        return response()->json([
+            'data' => $rows,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function recordPayment(

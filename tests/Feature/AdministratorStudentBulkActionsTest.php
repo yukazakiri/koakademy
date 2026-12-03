@@ -240,3 +240,64 @@ it('keeps the audit trail of a bulk soft delete', function (): void {
         ->and($activity->subject_type)->toBe(Student::class)
         ->and($activity->subject_id)->toBe($student->id);
 });
+
+it('bulk publishes and force publishes current-semester grades for selected students', function (): void {
+    $user = User::factory()->create(['role' => UserRole::Admin]);
+    $completeStudent = Student::factory()->create();
+    $partialStudent = Student::factory()->create(['school_id' => $completeStudent->school_id, 'course_id' => $completeStudent->course_id]);
+    $subjectA = App\Models\Subject::factory()->create(['course_id' => $completeStudent->course_id, 'school_id' => $completeStudent->school_id]);
+    $subjectB = App\Models\Subject::factory()->create(['course_id' => $completeStudent->course_id, 'school_id' => $completeStudent->school_id]);
+
+    $settings = app(GeneralSettingsService::class);
+    $year = $settings->getCurrentSchoolYearString();
+    $semester = $settings->getCurrentSemester();
+
+    App\Models\SubjectEnrollment::factory()->create([
+        'student_id' => $completeStudent->id,
+        'subject_id' => $subjectA->id,
+        'school_id' => $completeStudent->school_id,
+        'school_year' => $year,
+        'semester' => $semester,
+        'grade' => 89,
+        'grade_outcome' => 'pass',
+    ]);
+    App\Models\SubjectEnrollment::factory()->create([
+        'student_id' => $partialStudent->id,
+        'subject_id' => $subjectA->id,
+        'school_id' => $partialStudent->school_id,
+        'school_year' => $year,
+        'semester' => $semester,
+        'grade' => 91,
+        'grade_outcome' => 'pass',
+    ]);
+    App\Models\SubjectEnrollment::factory()->create([
+        'student_id' => $partialStudent->id,
+        'subject_id' => $subjectB->id,
+        'school_id' => $partialStudent->school_id,
+        'school_year' => $year,
+        'semester' => $semester,
+        'grade' => null,
+        'grade_symbol' => null,
+    ]);
+
+    // Standard bulk publish releases completeStudent and skips partialStudent.
+    actingAs($user)
+        ->post(route('administrators.students.bulk-publish-grades'), [
+            'student_ids' => [$completeStudent->id, $partialStudent->id],
+            'force' => false,
+        ])
+        ->assertRedirect();
+
+    expect(App\Models\GradeRelease::query()->where('student_id', $completeStudent->id)->exists())->toBeTrue()
+        ->and(App\Models\GradeRelease::query()->where('student_id', $partialStudent->id)->exists())->toBeFalse();
+
+    // Force bulk publish releases partialStudent's available grade.
+    actingAs($user)
+        ->post(route('administrators.students.bulk-publish-grades'), [
+            'student_ids' => [$completeStudent->id, $partialStudent->id],
+            'force' => true,
+        ])
+        ->assertRedirect();
+
+    expect(App\Models\GradeRelease::query()->where('student_id', $partialStudent->id)->exists())->toBeTrue();
+});

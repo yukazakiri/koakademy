@@ -663,6 +663,12 @@ export interface SystemManagementPageProps {
     api_management: ApiManagementConfig;
     grading_config: GradingConfigPayload;
     grade_release_clearance_required: boolean;
+    grade_release_settings?: {
+        require_clearance: boolean;
+        require_publish: boolean;
+        allow_partial_publish: boolean;
+        enforce_grade_holds: boolean;
+    };
     id_sequences: {
         student: IdSequenceConfig;
         staff: IdSequenceConfig;

@@ -16,6 +16,8 @@ Artisan::command('class-schedule:retry-notifications', function (App\Services\Cl
 
 Schedule::command('class-schedule:retry-notifications')->everyMinute()->onOneServer()->withoutOverlapping();
 
+Schedule::command('students:send-class-reminders')->everyFiveMinutes()->onOneServer()->withoutOverlapping();
+
 // Horizon is not a project dependency (see bootstrap/providers.php); it is only
 // present inside the production Docker images. Guard its scheduled snapshot with
 // the same package-presence check so non-Docker installs do not invoke an

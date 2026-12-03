@@ -39,6 +39,19 @@ export interface EnrolledClass {
     schedules: EnrolledClassSchedule[];
 }
 
+export interface SubjectVisibility {
+    state: "visible" | "modified" | "blocked_by_hold" | "awaiting_clearance" | "draft" | "no_grade";
+    is_visible_to_student: boolean;
+    student_grade: number | string | null;
+    student_grade_symbol: string | null;
+    student_grade_outcome: string | null;
+    student_remarks: string | null;
+    reason: string;
+    period_school_year: string | null;
+    period_semester: number | null;
+    is_legacy_baseline: boolean;
+}
+
 export interface ChecklistHistoryRecord {
     id: number;
     enrollment_id?: number | null;
@@ -56,6 +69,7 @@ export interface ChecklistHistoryRecord {
     semester: number | string | null;
     academic_year: number | string | null;
     credited_subject_id?: number | null;
+    visibility?: SubjectVisibility | null;
 }
 
 export interface ChecklistSubject {
@@ -73,6 +87,7 @@ export interface ChecklistSubject {
     grade_outcome?: string | null;
     grade_quality_points?: number | null;
     remarks: string | null;
+    visibility?: SubjectVisibility | null;
     history: ChecklistHistoryRecord[];
     isStandaloneNonCredited?: boolean;
     academic_year?: number | string | null;
@@ -95,21 +110,56 @@ export interface ChecklistYearGroup {
     semesters: ChecklistSemesterGroup[];
 }
 
+export interface GradeReleasePendingChange {
+    subject_enrollment_id: number;
+    label: string;
+    old_grade: string | null;
+    new_grade: string | null;
+    change_type: "added" | "changed" | "removed";
+}
+
+export interface GradeReleaseSettings {
+    require_clearance: boolean;
+    require_publish: boolean;
+    allow_partial_publish: boolean;
+    enforce_grade_holds: boolean;
+}
+
 export interface GradeReleasePeriod {
     school_year: string;
     semester: number;
     is_current: boolean;
+    direct_visibility?: boolean;
+    allow_partial_publish?: boolean;
     clearance_required: boolean;
+    blocked_by_hold?: boolean;
     clearance: { is_cleared: boolean; remarks: string | null; cleared_by: string | null; cleared_at: string | null } | null;
     total: number;
+    graded?: number;
     missing: number;
     missing_items: string[];
     published_at: string | null;
     revision: number | null;
     needs_correction_reason: boolean;
     has_changes: boolean;
+    pending_changes?: GradeReleasePendingChange[];
+    is_legacy_baseline?: boolean;
+    is_partial_release?: boolean;
+    published_graded_count?: number;
+    student_can_view?: boolean;
+    can_force_publish?: boolean;
     notification_status: { mail: string; database: string; warnings: string[] } | null;
-    events: Array<{ id: number; event: string; actor: string | null; at: string | null; revision: number | null; reason: string | null }>;
+    events: Array<{
+        id: number;
+        event: string;
+        actor: string | null;
+        at: string | null;
+        revision: number | null;
+        reason: string | null;
+        forced?: boolean;
+        graded_count?: number | null;
+        total_count?: number | null;
+    }>;
 }
 
 export type StudentDetail = {
@@ -163,6 +213,7 @@ export type StudentDetail = {
     signature_url: string | null;
     grade_release_periods: GradeReleasePeriod[];
     grade_release_clearance_required: boolean;
+    grade_release_settings?: GradeReleaseSettings;
     can_manage_grade_clearance: boolean;
     can_publish_grades: boolean;
     can_view_grade_release: boolean;

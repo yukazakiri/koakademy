@@ -5,20 +5,71 @@ declare(strict_types=1);
 namespace App\Support;
 
 use Illuminate\Http\Request;
+use ParagonIE\ConstantTime\Base64UrlSafe;
 
 trait ConfiguresPasskeysForRequest
 {
-    private function configurePasskeysForRequest(Request $request): void
+    /**
+     * Derive WebAuthn `android:apk-key-hash:<base64url>` origins from configured Android
+     * signing certificate SHA-256 fingerprints so web-registered passkeys verify inside the Android app.
+     *
+     * @return list<string>
+     */
+    public static function mobileAndroidPasskeyOrigins(): array
+    {
+        $rawSources = [
+            (string) config('mobile.android.official_sha256', ''),
+            (string) config('mobile.android.white_label_sha256', ''),
+        ];
+
+        $origins = [];
+        foreach ($rawSources as $source) {
+            foreach (explode(',', $source) as $entry) {
+                $hex = preg_replace('/[^0-9a-fA-F]/', '', mb_trim($entry)) ?? '';
+                if (mb_strlen($hex) !== 64) {
+                    continue;
+                }
+                $binary = hex2bin($hex);
+                if ($binary === false) {
+                    continue;
+                }
+                $origins[] = 'android:apk-key-hash:'.Base64UrlSafe::encodeUnpadded($binary);
+            }
+        }
+
+        return array_values(array_unique($origins));
+    }
+
+    /**
+     * Whether mobile native passkeys should be advertised by this campus server.
+     */
+    public static function isMobilePasskeysEnabled(): bool
+    {
+        $explicit = config('mobile.passkeys_enabled');
+        if (is_bool($explicit)) {
+            return $explicit;
+        }
+
+        return self::mobileAndroidPasskeyOrigins() !== [];
+    }
+
+    private function configurePasskeysForRequest(Request $request, bool $includeMobileOrigins = false): void
     {
         $appOrigin = $this->configuredAppOrigin();
         $appHost = $this->configuredAppHost();
 
+        $allowedOrigins = [
+            $request->getSchemeAndHttpHost(),
+            $appOrigin,
+        ];
+
+        if ($includeMobileOrigins) {
+            $allowedOrigins = array_merge($allowedOrigins, self::mobileAndroidPasskeyOrigins());
+        }
+
         config([
             'passkeys.relying_party_id' => $appHost ?? $request->getHost(),
-            'passkeys.allowed_origins' => array_values(array_unique(array_filter([
-                $request->getSchemeAndHttpHost(),
-                $appOrigin,
-            ]))),
+            'passkeys.allowed_origins' => array_values(array_unique(array_filter($allowedOrigins))),
         ]);
     }
 

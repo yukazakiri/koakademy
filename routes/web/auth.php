@@ -94,8 +94,8 @@ Route::middleware('guest')->group(function (): void {
 Route::get('/magic-link/verify/{user}', [App\Http\Controllers\MagicLinkAuthController::class, 'verify'])->middleware('throttle:10,1')->name('magic-link.verify');
 Route::post('/magic-link/verify/{user}', [App\Http\Controllers\MagicLinkAuthController::class, 'consume'])->middleware('throttle:10,1')->name('magic-link.consume');
 
-Route::get('/auth/{provider}/redirect', [SocialAuthController::class, 'redirect'])->name('social.auth.redirect');
-Route::get('/auth/{provider}/callback', [SocialAuthController::class, 'callback'])->name('social.auth.callback');
+Route::get('/auth/{provider}/redirect', [SocialAuthController::class, 'redirect'])->middleware('throttle:30,1')->name('social.auth.redirect');
+Route::get('/auth/{provider}/callback', [SocialAuthController::class, 'callback'])->middleware('throttle:30,1')->name('social.auth.callback');
 Route::post('/demo-login/{role}', [AuthController::class, 'demoLogin'])->name('demo.login');
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
 Route::post('/onboarding/dismiss', [App\Http\Controllers\OnboardingDismissalController::class, 'store'])

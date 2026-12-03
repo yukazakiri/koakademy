@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\PaymentMethod;
 use App\Finance\RecordFinancePayment;
 use App\Models\AdminTransaction;
 use App\Models\PaymentAllocation;
@@ -70,12 +71,22 @@ final class StudentTuitionUpdateRequestService
                 ];
             }
 
-            $amount = filled($data['amount'] ?? null) ? round((float) $data['amount'], 2) : null;
-            if ($amount === null && ! empty($receiptEntries)) {
-                $amounts = array_filter(array_column($receiptEntries, 'amount'));
-                if (! empty($amounts)) {
-                    $amount = round(array_sum($amounts), 2);
-                }
+            $receiptAmounts = array_values(array_filter(
+                array_column($receiptEntries, 'amount'),
+                static fn (mixed $value): bool => is_numeric($value) && (float) $value > 0.0,
+            ));
+            $receiptSum = $receiptAmounts !== [] ? round(array_sum($receiptAmounts), 2) : null;
+            $explicitAmount = filled($data['amount'] ?? null) ? round((float) $data['amount'], 2) : null;
+            $amount = $receiptSum ?? $explicitAmount;
+
+            if ($isPayment && ($amount === null || $amount <= 0.0)) {
+                throw ValidationException::withMessages([
+                    'amount' => 'Enter the amount paid shown on your receipt so Finance can deduct it from your overall tuition fee.',
+                ]);
+            }
+
+            if ($isPayment && count($receiptEntries) === 1 && $receiptEntries[0]['amount'] === null && $amount !== null) {
+                $receiptEntries[0]['amount'] = $amount;
             }
 
             $primaryReceiptNumber = null;
@@ -658,6 +669,312 @@ final class StudentTuitionUpdateRequestService
 
             return $locked->refresh();
         });
+    }
+
+    /**
+     * One-step Finance/Admin approval that verifies the receipt/payment amount,
+     * deducts it from the student's overall tuition fee balance (recording an official payment
+     * transaction for payment requests or an assessment deduction for non-payment adjustments),
+     * logs the full before/after audit trail, and notifies the student.
+     *
+     * @return array{
+     *   request: StudentTuitionUpdateRequest,
+     *   deducted_amount: float,
+     *   overall_tuition: float,
+     *   paid_before: float,
+     *   paid_after: float,
+     *   balance_before: float,
+     *   balance_after: float,
+     *   transaction_number: string|null
+     * }
+     */
+    public function approveAndDeduct(
+        StudentTuitionUpdateRequest $request,
+        User $actor,
+        ?float $approvedAmount,
+        ?string $paymentMethod,
+        ?string $referenceNumber,
+        ?string $note,
+        RecordFinancePayment $payments,
+        EnrollmentBillingService $billing,
+    ): array {
+        return DB::transaction(function () use ($request, $actor, $approvedAmount, $paymentMethod, $referenceNumber, $note, $payments, $billing): array {
+            $locked = $this->lock($request);
+            if (! in_array($locked->status, StudentTuitionUpdateRequest::openStatuses(), true)) {
+                throw ValidationException::withMessages(['status' => 'This tuition update request has already been finalized.']);
+            }
+
+            if ($locked->status === StudentTuitionUpdateRequest::StatusPending) {
+                $locked->forceFill([
+                    'status' => StudentTuitionUpdateRequest::StatusInReview,
+                    'reviewed_by_user_id' => $actor->id,
+                    'reviewed_at' => now(),
+                ])->save();
+                $this->event($locked, $actor, 'claimed', StudentTuitionUpdateRequest::StatusPending, StudentTuitionUpdateRequest::StatusInReview, null);
+            } elseif ($locked->reviewed_by_user_id === null) {
+                $locked->forceFill([
+                    'reviewed_by_user_id' => $actor->id,
+                    'reviewed_at' => $locked->reviewed_at ?? now(),
+                ])->save();
+            }
+
+            $tuition = $locked->tuition;
+            if (! $tuition instanceof StudentTuition && $locked->student instanceof Student) {
+                [, $periodTuition] = $this->periodRecords($locked->student, $locked->school_year, (int) $locked->semester);
+                $tuition = $periodTuition;
+                if ($tuition instanceof StudentTuition) {
+                    $locked->student_tuition_id = $tuition->id;
+                }
+            }
+            if ($tuition instanceof StudentTuition) {
+                $tuition = StudentTuition::query()->whereKey($tuition->id)->lockForUpdate()->firstOrFail();
+            }
+
+            $deductAmount = $approvedAmount !== null
+                ? round($approvedAmount, 2)
+                : ($locked->amount !== null ? round((float) $locked->amount, 2) : 0.0);
+
+            $overallBefore = $tuition instanceof StudentTuition
+                ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
+                : 0.0;
+            $paidBefore = $tuition instanceof StudentTuition ? $billing->totalPaid($tuition) : 0.0;
+            $balanceBefore = $tuition instanceof StudentTuition ? $billing->balanceDue($tuition) : 0.0;
+
+            $isPayment = $locked->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment;
+            $trimmedRef = mb_trim((string) ($referenceNumber ?? $locked->receipt_number ?? ''));
+            $trimmedNote = mb_trim((string) ($note ?? ''));
+            $transactionNumber = null;
+
+            if ($isPayment) {
+                if (! $tuition instanceof StudentTuition) {
+                    throw ValidationException::withMessages(['amount' => 'No active tuition assessment found for this student and academic period.']);
+                }
+                if ($deductAmount <= 0.0) {
+                    throw ValidationException::withMessages(['approved_amount' => 'Enter a verified payment amount greater than zero to deduct from the tuition fee.']);
+                }
+                if ($deductAmount > $balanceBefore + 0.00001) {
+                    throw ValidationException::withMessages([
+                        'approved_amount' => 'Approved payment amount ('.number_format($deductAmount, 2).') exceeds the remaining tuition balance ('.number_format($balanceBefore, 2).').',
+                    ]);
+                }
+
+                $resolvedMethod = $this->resolvePaymentMethod($paymentMethod);
+                $finalNote = $trimmedNote !== ''
+                    ? $trimmedNote
+                    : ($trimmedRef !== ''
+                        ? "Verified receipt #{$trimmedRef} and deducted ".number_format($deductAmount, 2).' from overall tuition balance.'
+                        : 'Verified payment of '.number_format($deductAmount, 2).' and deducted from overall tuition balance.');
+
+                $recorded = $payments->record($actor, [
+                    'student_id' => $locked->student_id,
+                    'payment_method' => $resolvedMethod->value,
+                    'reference_number' => $trimmedRef !== '' ? $trimmedRef : null,
+                    'remarks' => Str::limit("Tuition request #{$locked->id}: {$finalNote}", 2000),
+                    'items' => [
+                        [
+                            'type' => 'tuition',
+                            'tuition_id' => $tuition->id,
+                            'amount' => $deductAmount,
+                        ],
+                    ],
+                ]);
+                $transaction = $recorded->transaction;
+                $transactionNumber = $transaction->transaction_number;
+
+                $tuition = $tuition->refresh();
+                $paidAfter = $billing->totalPaid($tuition);
+                $balanceAfter = $billing->balanceDue($tuition);
+                $overallAfter = (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition);
+
+                $from = $locked->status;
+                $locked->forceFill([
+                    'status' => StudentTuitionUpdateRequest::StatusResolved,
+                    'amount' => $deductAmount,
+                    'receipt_number' => $trimmedRef !== '' ? $trimmedRef : $locked->receipt_number,
+                    'resolution_note' => $finalNote,
+                    'resolved_transaction_id' => $transaction->id,
+                    'tuition_adjustment_id' => null,
+                    'reviewed_by_user_id' => $actor->id,
+                    'reviewed_at' => $locked->reviewed_at ?? now(),
+                    'resolved_at' => now(),
+                    'open_key' => null,
+                ])->save();
+
+                $this->event(
+                    $locked,
+                    $actor,
+                    'resolved_with_recorded_payment',
+                    $from,
+                    StudentTuitionUpdateRequest::StatusResolved,
+                    $finalNote,
+                    [
+                        'transaction_id' => $transaction->id,
+                        'transaction_number' => $transaction->transaction_number,
+                        'invoicenumber' => $transaction->invoicenumber,
+                        'payment_method' => $resolvedMethod->value,
+                        'deducted_amount' => $deductAmount,
+                        'overall_tuition' => $overallAfter,
+                        'paid_before' => $paidBefore,
+                        'paid_after' => $paidAfter,
+                        'balance_before' => $balanceBefore,
+                        'balance_after' => $balanceAfter,
+                    ],
+                );
+                $this->notifyAfterCommit($locked);
+
+                return [
+                    'request' => $locked->refresh(),
+                    'deducted_amount' => $deductAmount,
+                    'overall_tuition' => $overallAfter,
+                    'paid_before' => $paidBefore,
+                    'paid_after' => $paidAfter,
+                    'balance_before' => $balanceBefore,
+                    'balance_after' => $balanceAfter,
+                    'transaction_number' => $transactionNumber,
+                ];
+            }
+
+            // Non-payment concerns (discount, subject_change, other): optionally deduct from overall tuition fee if amount > 0
+            $overallAfter = $overallBefore;
+            $paidAfter = $paidBefore;
+            $balanceAfter = $balanceBefore;
+
+            if ($tuition instanceof StudentTuition && $deductAmount > 0.0) {
+                if ($deductAmount > $overallBefore + 0.00001) {
+                    throw ValidationException::withMessages([
+                        'approved_amount' => 'Deduction amount ('.number_format($deductAmount, 2).') exceeds overall tuition ('.number_format($overallBefore, 2).').',
+                    ]);
+                }
+
+                $newOverall = max(0.0, round($overallBefore - $deductAmount, 2));
+                $tuition->forceFill([
+                    'overall_tuition' => $newOverall,
+                    'assessment_adjustment' => round((float) ($tuition->assessment_adjustment ?? 0) - $deductAmount, 2),
+                    'adjustment_note' => Str::limit($trimmedNote !== '' ? $trimmedNote : "Tuition update request #{$locked->id} approved", 500),
+                    'adjusted_by_user_id' => $actor->id,
+                    'adjusted_at' => now(),
+                ])->save();
+                $tuition = $billing->syncTuitionBalance($tuition);
+                $overallAfter = (float) $tuition->overall_tuition;
+                $paidAfter = $billing->totalPaid($tuition);
+                $balanceAfter = $billing->balanceDue($tuition);
+            }
+
+            $finalNote = $trimmedNote !== ''
+                ? $trimmedNote
+                : ($deductAmount > 0.0
+                    ? 'Verified and deducted '.number_format($deductAmount, 2).' from overall tuition fee.'
+                    : 'Tuition update request reviewed and resolved by Finance.');
+
+            $from = $locked->status;
+            $locked->forceFill([
+                'status' => StudentTuitionUpdateRequest::StatusResolved,
+                'amount' => $deductAmount > 0.0 ? $deductAmount : $locked->amount,
+                'resolution_note' => $finalNote,
+                'reviewed_by_user_id' => $actor->id,
+                'reviewed_at' => $locked->reviewed_at ?? now(),
+                'resolved_at' => now(),
+                'open_key' => null,
+            ])->save();
+
+            $this->event(
+                $locked,
+                $actor,
+                $deductAmount > 0.0 ? 'resolved_with_tuition_deduction' : 'resolved',
+                $from,
+                StudentTuitionUpdateRequest::StatusResolved,
+                $finalNote,
+                [
+                    'deducted_amount' => $deductAmount,
+                    'overall_before' => $overallBefore,
+                    'overall_after' => $overallAfter,
+                    'balance_before' => $balanceBefore,
+                    'balance_after' => $balanceAfter,
+                ],
+            );
+            $this->notifyAfterCommit($locked);
+
+            return [
+                'request' => $locked->refresh(),
+                'deducted_amount' => $deductAmount,
+                'overall_tuition' => $overallAfter,
+                'paid_before' => $paidBefore,
+                'paid_after' => $paidAfter,
+                'balance_before' => $balanceBefore,
+                'balance_after' => $balanceAfter,
+                'transaction_number' => null,
+            ];
+        });
+    }
+
+    /**
+     * One-step reject/return that safely claims pending requests first for mobile & quick-review workflows.
+     */
+    public function rejectDirect(StudentTuitionUpdateRequest $request, User $actor, string $note): StudentTuitionUpdateRequest
+    {
+        return DB::transaction(function () use ($request, $actor, $note): StudentTuitionUpdateRequest {
+            $locked = $this->lock($request);
+            if (! in_array($locked->status, StudentTuitionUpdateRequest::openStatuses(), true)) {
+                throw ValidationException::withMessages(['status' => 'This tuition update request has already been finalized.']);
+            }
+
+            if ($locked->status === StudentTuitionUpdateRequest::StatusPending) {
+                $locked->forceFill([
+                    'status' => StudentTuitionUpdateRequest::StatusInReview,
+                    'reviewed_by_user_id' => $actor->id,
+                    'reviewed_at' => now(),
+                ])->save();
+                $this->event($locked, $actor, 'claimed', StudentTuitionUpdateRequest::StatusPending, StudentTuitionUpdateRequest::StatusInReview, null);
+            }
+
+            $from = $locked->status;
+            $locked->forceFill([
+                'status' => StudentTuitionUpdateRequest::StatusRejected,
+                'reviewed_by_user_id' => $actor->id,
+                'reviewed_at' => $locked->reviewed_at ?? now(),
+                'resolution_note' => mb_trim($note),
+                'resolved_at' => now(),
+                'open_key' => null,
+            ])->save();
+            $this->event($locked, $actor, 'rejected', $from, StudentTuitionUpdateRequest::StatusRejected, $locked->resolution_note);
+            $this->notifyAfterCommit($locked);
+
+            return $locked->refresh();
+        });
+    }
+
+    private function resolvePaymentMethod(?string $raw): PaymentMethod
+    {
+        $normalized = mb_trim((string) $raw);
+        if ($normalized !== '') {
+            $direct = PaymentMethod::tryFrom($normalized);
+            if ($direct instanceof PaymentMethod) {
+                return $direct;
+            }
+            $lower = mb_strtolower($normalized);
+            foreach (PaymentMethod::cases() as $case) {
+                if (mb_strtolower($case->value) === $lower || mb_strtolower($case->name) === $lower) {
+                    return $case;
+                }
+            }
+            if (str_contains($lower, 'gcash')) {
+                return PaymentMethod::GCash;
+            }
+            if (str_contains($lower, 'maya') || str_contains($lower, 'paymaya')) {
+                return PaymentMethod::Maya;
+            }
+            if (str_contains($lower, 'bank')) {
+                return PaymentMethod::BankTransfer;
+            }
+            if (str_contains($lower, 'cash')) {
+                return PaymentMethod::Cash;
+            }
+            if (str_contains($lower, 'check') || str_contains($lower, 'cheque')) {
+                return PaymentMethod::Check;
+            }
+        }
+
+        return PaymentMethod::OnlinePayment;
     }
 
     public function studentFor(User $user): ?Student

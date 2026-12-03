@@ -360,6 +360,7 @@ Route::middleware(['auth', 'administrators.only'])
         Route::patch('/students/bulk/promote', [AdministratorStudentManagementController::class, 'bulkPromote'])->name('students.bulk-promote');
         Route::post('/students/bulk/restore', [AdministratorStudentManagementController::class, 'bulkRestore'])->name('students.bulk-restore');
         Route::post('/students/bulk/manage-clearance', [AdministratorStudentManagementController::class, 'bulkManageClearance'])->name('students.bulk-manage-clearance');
+        Route::post('/students/bulk/publish-grades', [AdministratorStudentManagementController::class, 'bulkPublishGrades'])->name('students.bulk-publish-grades');
         Route::post('/students/bulk/email', [AdministratorStudentManagementController::class, 'bulkSendEmail'])->name('students.bulk-email');
         Route::post('/students/bulk/portal-accounts', [AdministratorStudentManagementController::class, 'bulkProvisionPortalAccounts'])->name('students.bulk-portal-accounts');
         Route::delete('/students/bulk', [AdministratorStudentManagementController::class, 'bulkDestroy'])->name('students.bulk-destroy');
@@ -374,6 +375,7 @@ Route::middleware(['auth', 'administrators.only'])
         Route::patch('/students/{student}/quick-update', [AdministratorStudentManagementController::class, 'quickUpdate'])->name('students.quick-update')->withTrashed();
         Route::post('/students/{student}/grade-release-clearance', [AdministratorGradeReleaseController::class, 'clearance'])->name('students.grade-release-clearance');
         Route::post('/students/{student}/grade-releases', [AdministratorGradeReleaseController::class, 'publish'])->name('students.grade-releases.publish');
+        Route::post('/students/{student}/grade-releases/unpublish', [AdministratorGradeReleaseController::class, 'unpublish'])->name('students.grade-releases.unpublish');
         Route::post('/students/{student}/grade-releases/retry-notifications', [AdministratorGradeReleaseController::class, 'retryNotifications'])->middleware('throttle:12,1')->name('students.grade-releases.retry-notifications');
         Route::get('/students/{student}', [AdministratorStudentManagementController::class, 'show'])->name('students.show')->withTrashed();
         Route::get('/students/{student}/current-enrollment', [AdministratorStudentManagementController::class, 'currentEnrollment'])->name('students.current-enrollment')->withTrashed();

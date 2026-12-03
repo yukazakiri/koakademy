@@ -60,6 +60,7 @@ export default function SystemManagementGradingPage({
     user,
     grading_config,
     grade_release_clearance_required,
+    grade_release_settings,
     courses_with_subjects,
     active_school,
     access,
@@ -67,7 +68,12 @@ export default function SystemManagementGradingPage({
     const courses: CourseWithSubjects[] = courses_with_subjects ?? [];
     const [keywordDraft, setKeywordDraft] = useState("");
     const [courseSearch, setCourseSearch] = useState("");
-    const releaseForm = useForm({ require_clearance: grade_release_clearance_required });
+    const releaseForm = useForm({
+        require_clearance: grade_release_settings?.require_clearance ?? grade_release_clearance_required,
+        require_publish: grade_release_settings?.require_publish ?? true,
+        allow_partial_publish: grade_release_settings?.allow_partial_publish ?? true,
+        enforce_grade_holds: grade_release_settings?.enforce_grade_holds ?? true,
+    });
 
     const gradingForm = useForm<GradingFormData>({
         name: grading_config.name,
@@ -176,40 +182,126 @@ export default function SystemManagementGradingPage({
 
             <Card>
                 <CardHeader>
-                    <CardTitle>Final grade release</CardTitle>
+                    <CardTitle>Final grade release &amp; student visibility</CardTitle>
                     <CardDescription>
-                        When enabled, students must be cleared to view posted final grades for current and future semesters. Staff can post grades
-                        before clearance; past semesters do not require it.
+                        Configure globally how admin-entered subject grades become visible to students. Class results are always ignored — only grades
+                        entered by administrators on subject enrollments are shown.
                     </CardDescription>
                 </CardHeader>
                 <CardContent>
                     <form
-                        className="flex flex-wrap items-center justify-between gap-4"
+                        className="space-y-5"
                         onSubmit={(event) => {
                             event.preventDefault();
                             releaseForm.put(updateGradeReleaseSettings.url(), { preserveScroll: true });
                         }}
                     >
-                        <div className="flex flex-col gap-1">
-                            <div className="flex items-center gap-3">
+                        <div className="bg-muted/40 rounded-lg border px-4 py-3 text-xs leading-relaxed">
+                            <p className="text-foreground font-semibold">Active student visibility rule</p>
+                            <p className="text-muted-foreground mt-1">
+                                {!releaseForm.data.require_publish
+                                    ? releaseForm.data.require_clearance
+                                        ? "Direct mode: Students immediately see any admin-entered subject grade as soon as their clearance is approved — no manual publishing, force-publishing, or waiting for all subjects is required."
+                                        : "Direct mode: Students immediately see any admin-entered subject grade as soon as it is saved — no publishing or clearance required."
+                                    : releaseForm.data.require_clearance
+                                      ? "Publish + Clearance mode: Admin-entered grades remain Draft until published, and students must also be cleared to view current/future semester finals."
+                                      : "Publish mode: Admin-entered grades remain Draft until published by an administrator; clearance is not required."}
+                                {releaseForm.data.enforce_grade_holds
+                                    ? " Active blocking holds flagged for grade release will also hide grades until resolved."
+                                    : ""}
+                            </p>
+                        </div>
+
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            <div className="flex items-start justify-between gap-3 rounded-lg border p-3.5">
+                                <div className="space-y-1">
+                                    <Label htmlFor="grade-release-require-publish" className="font-medium">
+                                        Require manual publish
+                                    </Label>
+                                    <p className="text-muted-foreground text-xs">
+                                        Turn <strong>OFF</strong> to let students directly see admin-entered grades without publishing, force
+                                        publishing, or waiting for all subjects to be completed.
+                                    </p>
+                                </div>
+                                <Switch
+                                    id="grade-release-require-publish"
+                                    checked={releaseForm.data.require_publish}
+                                    disabled={releaseForm.processing}
+                                    onCheckedChange={(value) => releaseForm.setData("require_publish", value)}
+                                />
+                            </div>
+
+                            <div className="flex items-start justify-between gap-3 rounded-lg border p-3.5">
+                                <div className="space-y-1">
+                                    <Label htmlFor="grade-release-clearance" className="font-medium">
+                                        Require grade-release clearance
+                                    </Label>
+                                    <p className="text-muted-foreground text-xs">
+                                        Students must have approved clearance for current and future semesters before viewing grades. Past semesters do
+                                        not require clearance.
+                                    </p>
+                                    {releaseForm.errors.require_clearance && (
+                                        <p className="text-destructive text-xs" role="alert">
+                                            {releaseForm.errors.require_clearance}
+                                        </p>
+                                    )}
+                                </div>
                                 <Switch
                                     id="grade-release-clearance"
                                     checked={releaseForm.data.require_clearance}
                                     disabled={releaseForm.processing}
                                     onCheckedChange={(value) => releaseForm.setData("require_clearance", value)}
                                 />
-                                <Label htmlFor="grade-release-clearance">Require grade-release clearance</Label>
                             </div>
-                            {releaseForm.errors.require_clearance && (
-                                <p className="text-destructive text-xs" role="alert">
-                                    {releaseForm.errors.require_clearance}
-                                </p>
-                            )}
+
+                            <div
+                                className={`flex items-start justify-between gap-3 rounded-lg border p-3.5 ${
+                                    !releaseForm.data.require_publish ? "opacity-60" : ""
+                                }`}
+                            >
+                                <div className="space-y-1">
+                                    <Label htmlFor="grade-release-partial-publish" className="font-medium">
+                                        Allow force publish with missing grades
+                                    </Label>
+                                    <p className="text-muted-foreground text-xs">
+                                        {releaseForm.data.require_publish
+                                            ? "Allow staff to force publish available admin grades even when other enrolled subjects are still ungraded."
+                                            : "Not needed when manual publish is OFF — available admin grades are already visible directly."}
+                                    </p>
+                                </div>
+                                <Switch
+                                    id="grade-release-partial-publish"
+                                    checked={releaseForm.data.allow_partial_publish}
+                                    disabled={releaseForm.processing || !releaseForm.data.require_publish}
+                                    onCheckedChange={(value) => releaseForm.setData("allow_partial_publish", value)}
+                                />
+                            </div>
+
+                            <div className="flex items-start justify-between gap-3 rounded-lg border p-3.5">
+                                <div className="space-y-1">
+                                    <Label htmlFor="grade-release-enforce-holds" className="font-medium">
+                                        Enforce grade-release holds
+                                    </Label>
+                                    <p className="text-muted-foreground text-xs">
+                                        Active blocking holds flagged &ldquo;Blocks grade release&rdquo; hide student grades until the hold is
+                                        released.
+                                    </p>
+                                </div>
+                                <Switch
+                                    id="grade-release-enforce-holds"
+                                    checked={releaseForm.data.enforce_grade_holds}
+                                    disabled={releaseForm.processing}
+                                    onCheckedChange={(value) => releaseForm.setData("enforce_grade_holds", value)}
+                                />
+                            </div>
                         </div>
-                        <Button type="submit" disabled={releaseForm.processing || !releaseForm.isDirty} className="gap-2">
-                            {releaseForm.processing && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
-                            Save release setting
-                        </Button>
+
+                        <div className="flex justify-end">
+                            <Button type="submit" disabled={releaseForm.processing || !releaseForm.isDirty} className="gap-2">
+                                {releaseForm.processing && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                                Save release settings
+                            </Button>
+                        </div>
                     </form>
                 </CardContent>
             </Card>

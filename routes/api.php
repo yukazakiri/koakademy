@@ -5,13 +5,26 @@ declare(strict_types=1);
 use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
+use App\Http\Controllers\Api\V1\AdminPortalController;
+use App\Http\Controllers\Api\V1\AdminRecordsApiController;
+use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
+use App\Http\Controllers\Api\V1\AdminUserManagementApiController;
 use App\Http\Controllers\Api\V1\Auth\AuthTokenController;
+use App\Http\Controllers\Api\V1\Auth\MobileMfaController;
+use App\Http\Controllers\Api\V1\Auth\MobilePasskeyAuthController;
+use App\Http\Controllers\Api\V1\Auth\MobileSocialAuthController;
 use App\Http\Controllers\Api\V1\Auth\SignupController;
 use App\Http\Controllers\Api\V1\ClassEnrollmentController;
 use App\Http\Controllers\Api\V1\ClassPostController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
+use App\Http\Controllers\Api\V1\HelpTicketApiController;
+use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
+use App\Http\Controllers\Api\V1\PublicMobileConfigController;
+use App\Http\Controllers\Api\V1\StudentDocumentApiController;
+use App\Http\Controllers\Api\V1\StudentPortalController;
+use App\Http\Controllers\Api\V1\StudentTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\StudentVerificationController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -22,13 +35,122 @@ Route::get('/user', function (Request $request) {
 
 Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::prefix('public')->name('public.')->group(function (): void {
+        Route::get('/mobile-config', PublicMobileConfigController::class)->middleware('throttle:60,1')->name('mobile-config');
         Route::get('/settings', [GeneralSettingController::class, 'publicWebsiteSettings'])->name('settings');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('profile')->name('profile.')->group(function (): void {
         Route::get('/me', [ProfileController::class, 'show'])->name('me');
+        Route::match(['put', 'patch'], '/me', [ProfileController::class, 'update'])->name('me.update');
+        Route::post('/avatar', [ProfileController::class, 'uploadAvatar'])->name('avatar.store');
+        Route::delete('/avatar', [ProfileController::class, 'deleteAvatar'])->name('avatar.destroy');
+        Route::match(['put', 'patch'], '/student', [ProfileController::class, 'updateStudent'])->name('student.update');
+        Route::match(['put', 'patch'], '/faculty', [ProfileController::class, 'updateFaculty'])->name('faculty.update');
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('student')->name('student.')->group(function (): void {
+        Route::get('/portal', StudentPortalController::class)->name('portal');
+        Route::get('/documents', [StudentDocumentApiController::class, 'index'])->name('documents.index');
+        Route::post('/documents', [StudentDocumentApiController::class, 'store'])->name('documents.store');
+        Route::delete('/documents/{documentType}', [StudentDocumentApiController::class, 'destroy'])->name('documents.destroy');
+        Route::get('/documents/{documentType}/file', [StudentDocumentApiController::class, 'download'])->name('documents.file');
+        Route::get('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
+        Route::post('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'store'])->name('tuition-update-requests.store');
+        Route::delete('/tuition-update-requests/{tuitionUpdateRequest}', [StudentTuitionUpdateRequestApiController::class, 'destroy'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.destroy');
+        Route::get('/tuition-update-requests/receipts/{receipt}', [StudentTuitionUpdateRequestApiController::class, 'showReceipt'])->whereNumber('receipt')->name('tuition-update-requests.receipts.show');
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('help')->name('help.')->group(function (): void {
+        Route::get('/tickets', [HelpTicketApiController::class, 'index'])->name('tickets.index');
+        Route::post('/tickets', [HelpTicketApiController::class, 'store'])->middleware('throttle:20,1')->name('tickets.store');
+        Route::get('/tickets/{ticket}', [HelpTicketApiController::class, 'show'])->whereNumber('ticket')->name('tickets.show');
+        Route::post('/tickets/{ticket}/reply', [HelpTicketApiController::class, 'reply'])->whereNumber('ticket')->middleware('throttle:30,1')->name('tickets.reply');
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('notifications')->name('notifications.')->group(function (): void {
+        Route::get('/', [NotificationApiController::class, 'index'])->name('index');
+        Route::post('/read-all', [NotificationApiController::class, 'markAllAsRead'])->name('read-all');
+        Route::post('/devices', [NotificationApiController::class, 'registerDevice'])->middleware('throttle:30,1')->name('devices.store');
+        Route::delete('/devices', [NotificationApiController::class, 'unregisterDevice'])->middleware('throttle:30,1')->name('devices.destroy');
+        Route::post('/devices/test', [NotificationApiController::class, 'sendTestPush'])->middleware('throttle:10,1')->name('devices.test');
+        Route::post('/{id}/read', [NotificationApiController::class, 'markAsRead'])->name('read');
+        Route::delete('/{id}', [NotificationApiController::class, 'destroy'])->name('destroy');
+    });
+
+    Route::post('/broadcasting/auth', [NotificationApiController::class, 'broadcastAuth'])
+        ->middleware(['auth:sanctum', 'api.ability:mobile:read', 'throttle:60,1'])
+        ->name('broadcasting.auth');
+
+    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {
+        Route::get('/portal', AdminPortalController::class)->name('portal');
+        Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
+        Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->name('broadcasts.store');
+        Route::get('/users', [AdminPortalController::class, 'searchUsers'])->name('users.index');
+        Route::get('/users/options', [AdminUserManagementApiController::class, 'options'])->name('users.options');
+        Route::post('/users', [AdminUserManagementApiController::class, 'store'])->name('users.store');
+        Route::get('/users/{userId}', [AdminUserManagementApiController::class, 'show'])->whereNumber('userId')->name('users.show');
+        Route::match(['put', 'patch'], '/users/{targetUser}', [AdminUserManagementApiController::class, 'update'])->whereNumber('targetUser')->name('users.update');
+        Route::delete('/users/{targetUser}', [AdminUserManagementApiController::class, 'destroy'])->whereNumber('targetUser')->name('users.destroy');
+        Route::post('/users/{userId}/restore', [AdminUserManagementApiController::class, 'restore'])->whereNumber('userId')->name('users.restore');
+        Route::post('/users/{targetUser}/reset-2fa', [AdminUserManagementApiController::class, 'resetTwoFactor'])->whereNumber('targetUser')->name('users.reset-2fa');
+        Route::post('/users/{targetUser}/toggle-suspend', [AdminPortalController::class, 'toggleSuspendUser'])->whereNumber('targetUser')->name('users.toggle-suspend');
+        Route::post('/users/{targetUser}/revoke-sessions', [AdminPortalController::class, 'revokeUserSessions'])->whereNumber('targetUser')->name('users.revoke-sessions');
+        Route::post('/users/{targetUser}/send-password-reset', [AdminPortalController::class, 'sendPasswordReset'])->whereNumber('targetUser')->name('users.password-reset');
+        Route::post('/users/{targetUser}/verify-email', [AdminPortalController::class, 'verifyUserEmail'])->whereNumber('targetUser')->name('users.verify-email');
+        Route::post('/tickets/{ticket}/reply', [AdminPortalController::class, 'replyTicket'])->whereNumber('ticket')->name('tickets.reply');
+        Route::patch('/tickets/{ticket}/status', [AdminPortalController::class, 'updateTicketStatus'])->whereNumber('ticket')->name('tickets.status');
+        Route::patch('/feature-toggles', [AdminPortalController::class, 'updateFeatureToggle'])->name('feature-toggles.update');
+        Route::patch('/term', [AdminPortalController::class, 'updateAcademicTerm'])->name('term.update');
+        Route::post('/rooms/{room}/toggle-active', [AdminPortalController::class, 'toggleRoomActive'])->whereNumber('room')->name('rooms.toggle-active');
+        Route::get('/students', [AdminPortalController::class, 'searchStudents'])->name('students.index');
+        Route::post('/students/{student}/holds', [AdminPortalController::class, 'placeStudentHold'])->whereNumber('student')->name('students.holds.store');
+        Route::get('/classes', [AdminPortalController::class, 'searchClasses'])->name('classes.index');
+        Route::post('/incidents', [AdminPortalController::class, 'createIncidentReport'])->name('incidents.store');
+        Route::post('/ai/ask', [AdminPortalController::class, 'askAssistant'])->name('ai.ask');
+        Route::get('/grade-releases', [AdminPortalController::class, 'gradeReleaseSummary'])->name('grade-releases.index');
+        Route::post('/grade-releases/{classId}/publish', [AdminPortalController::class, 'publishClassGrades'])->whereNumber('classId')->name('grade-releases.publish');
+        Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
+        Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
+        Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
+        Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
+        Route::post('/tuition-update-requests/{tuitionUpdateRequest}/reject', [AdminTuitionUpdateRequestApiController::class, 'reject'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.reject');
+
+        // Simple Admin Records & Operations Hub
+        Route::prefix('records')->name('records.')->group(function (): void {
+            Route::get('/overview', [AdminRecordsApiController::class, 'overview'])->name('overview');
+            Route::get('/faculty', [AdminRecordsApiController::class, 'faculty'])->name('faculty.index');
+            Route::post('/faculty/{facultyId}/status', [AdminRecordsApiController::class, 'updateFacultyStatus'])->name('faculty.status');
+            Route::get('/departments', [AdminRecordsApiController::class, 'departments'])->name('departments.index');
+            Route::post('/departments', [AdminRecordsApiController::class, 'storeDepartment'])->name('departments.store');
+            Route::patch('/departments/{department}', [AdminRecordsApiController::class, 'updateDepartment'])->whereNumber('department')->name('departments.update');
+            Route::get('/courses', [AdminRecordsApiController::class, 'courses'])->name('courses.index');
+            Route::post('/rooms', [AdminRecordsApiController::class, 'storeRoom'])->name('rooms.store');
+            Route::post('/events', [AdminRecordsApiController::class, 'storeEvent'])->name('events.store');
+            Route::get('/enrollments', [AdminRecordsApiController::class, 'enrollments'])->name('enrollments.index');
+            Route::get('/documents', [AdminRecordsApiController::class, 'documents'])->name('documents.index');
+            Route::post('/documents/{documentRecord}/decide', [AdminRecordsApiController::class, 'decideDocument'])->whereNumber('documentRecord')->name('documents.decide');
+            Route::get('/holds', [AdminRecordsApiController::class, 'holds'])->name('holds.index');
+            Route::post('/holds/{hold}/release', [AdminRecordsApiController::class, 'releaseHold'])->whereNumber('hold')->name('holds.release');
+            Route::get('/payments', [AdminRecordsApiController::class, 'payments'])->name('payments.index');
+            Route::post('/payments', [AdminRecordsApiController::class, 'recordPayment'])->name('payments.store');
+            Route::get('/students/{student}', [AdminRecordsApiController::class, 'studentDetail'])->whereNumber('student')->name('students.show');
+            Route::match(['put', 'patch'], '/students/{student}', [AdminRecordsApiController::class, 'updateStudent'])->whereNumber('student')->name('students.update');
+            Route::get('/classes/{classId}', [AdminRecordsApiController::class, 'classDetail'])->whereNumber('classId')->name('classes.show');
+            Route::get('/schedules', [AdminRecordsApiController::class, 'schedules'])->name('schedules.index');
+            Route::post('/schedules', [AdminRecordsApiController::class, 'storeSchedule'])->name('schedules.store');
+            Route::get('/room-schedules', [AdminRecordsApiController::class, 'roomSchedules'])->name('room-schedules.index');
+            Route::match(['put', 'patch'], '/schedules/{schedule}', [AdminRecordsApiController::class, 'updateSchedule'])->whereNumber('schedule')->name('schedules.update');
+            Route::delete('/schedules/{schedule}', [AdminRecordsApiController::class, 'destroySchedule'])->whereNumber('schedule')->name('schedules.destroy');
+            Route::patch('/maintenance', [AdminRecordsApiController::class, 'toggleMaintenance'])->name('maintenance.toggle');
+        });
     });
     Route::prefix('auth')->name('auth.')->group(function (): void {
+        Route::get('/methods', [MobileSocialAuthController::class, 'methods'])->middleware('throttle:60,1')->name('methods');
+        Route::get('/social/{provider}/redirect', [MobileSocialAuthController::class, 'redirect'])->middleware('throttle:30,1')->name('social.redirect');
+        Route::post('/social/exchange', [MobileSocialAuthController::class, 'exchange'])->middleware('throttle:api-login')->name('social.exchange');
+        Route::post('/social/google', [MobileSocialAuthController::class, 'google'])->middleware('throttle:api-login')->name('social.google');
+        Route::post('/passkeys/options', [MobilePasskeyAuthController::class, 'options'])->middleware('throttle:api-login')->name('passkeys.options');
+        Route::post('/passkeys/verify', [MobilePasskeyAuthController::class, 'verify'])->middleware('throttle:api-login')->name('passkeys.verify');
         Route::post('/login', [AuthTokenController::class, 'login'])->middleware('throttle:api-login')->name('login');
         Route::post('/challenge/email', [AuthTokenController::class, 'sendEmailChallenge'])->middleware('throttle:api-otp')->name('challenge.email');
         Route::post('/challenge/verify', [AuthTokenController::class, 'verifyChallenge'])->middleware('throttle:api-otp')->name('challenge.verify');
@@ -37,11 +159,23 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
         Route::middleware(['auth:sanctum', 'api.ability'])->group(function (): void {
             Route::get('/me', [AuthTokenController::class, 'me'])->name('me');
+            Route::post('/heartbeat', [AuthTokenController::class, 'heartbeat'])->middleware('throttle:30,1')->name('heartbeat');
             Route::get('/tokens', [AuthTokenController::class, 'tokens'])->name('tokens');
             Route::post('/logout', [AuthTokenController::class, 'logout'])->name('logout');
             Route::post('/logout-all', [AuthTokenController::class, 'logoutAll'])->name('logout-all');
             Route::delete('/tokens/{token}', [AuthTokenController::class, 'revokeToken'])->whereNumber('token')->name('tokens.destroy');
             Route::put('/password', [AuthTokenController::class, 'updatePassword'])->name('password.update');
+            Route::get('/passkeys', [MobilePasskeyAuthController::class, 'index'])->name('passkeys.index');
+            Route::post('/passkeys/register/options', [MobilePasskeyAuthController::class, 'registerOptions'])->name('passkeys.register.options');
+            Route::post('/passkeys/register', [MobilePasskeyAuthController::class, 'register'])->name('passkeys.register');
+            Route::delete('/passkeys/{passkey}', [MobilePasskeyAuthController::class, 'destroy'])->whereNumber('passkey')->name('passkeys.destroy');
+            Route::get('/mfa', [MobileMfaController::class, 'show'])->name('mfa.show');
+            Route::put('/mfa/protection', [MobileMfaController::class, 'toggleProtection'])->middleware('throttle:20,1')->name('mfa.protection.update');
+            Route::put('/mfa/email', [MobileMfaController::class, 'toggleEmail'])->middleware('throttle:20,1')->name('mfa.email.update');
+            Route::post('/mfa/app/setup', [MobileMfaController::class, 'beginAppSetup'])->middleware('throttle:20,1')->name('mfa.app.setup');
+            Route::post('/mfa/app/confirm', [MobileMfaController::class, 'confirmAppSetup'])->middleware('throttle:10,1')->name('mfa.app.confirm');
+            Route::post('/mfa/app/recovery-codes', [MobileMfaController::class, 'regenerateRecoveryCodes'])->middleware('throttle:20,1')->name('mfa.app.recovery-codes');
+            Route::delete('/mfa/app', [MobileMfaController::class, 'disableApp'])->middleware('throttle:20,1')->name('mfa.app.destroy');
         });
 
         Route::post('/signup/email-lookup', [SignupController::class, 'emailLookup'])->middleware('throttle:signup-email-lookup')->name('signup.email-lookup');
@@ -172,7 +306,7 @@ Route::middleware(['auth:sanctum', 'api.ability'])->prefix('students')->name('ap
 // Faculty Mobile App API Routes
 Route::middleware(['auth:sanctum', 'api.ability'])->prefix('faculty')->name('api.faculty.')->group(function (): void {
     Route::get('/profile', [FacultyController::class, 'profile'])->name('profile');
-    Route::put('/profile', [FacultyController::class, 'updateProfile'])->name('update-profile');
+    Route::match(['put', 'patch'], '/profile', [FacultyController::class, 'updateProfile'])->name('update-profile');
 
     Route::get('/classes', [FacultyController::class, 'classes'])->name('classes');
     Route::get('/classes/{classId}', [FacultyController::class, 'classDetails'])->name('class-details');

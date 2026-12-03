@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Contracts\AssessmentFormPdfRenderer;
+use App\Contracts\GoogleIdTokenVerifier as GoogleIdTokenVerifierContract;
 use App\Enums\UserRole;
 use App\Filament\Handlers\ExportFailureHandler;
 use App\Filament\Plugins\Widgets\PennantFeatureAdoptionWidget;
@@ -77,6 +78,7 @@ final class AppServiceProvider extends ServiceProvider
     {
         $this->app->bind(AuthorizationController::class, McpAuthorizationController::class);
         $this->app->bind(ApproveAuthorizationController::class, ApproveMcpAuthorizationController::class);
+        $this->app->bind(GoogleIdTokenVerifierContract::class, \App\Services\Auth\GoogleIdTokenVerifier::class);
         $this->app->when(McpAuthorizationController::class)
             ->needs(StatefulGuard::class)
             ->give(fn () => Auth::guard(config('passport.guard', 'web')));

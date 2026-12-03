@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useGradingConfig } from "@/hooks/use-grading-config";
-import { computeGwa, formatGwa, gradeScaleLabel, gwaToneClass, type GwaResult } from "@/lib/gwa";
+import { computeGwa, formatGwa, gradeScaleLabel, gwaToneClass, isPassingGrade, isPassingOutcome, type GwaResult } from "@/lib/gwa";
 import { cn } from "@/lib/utils";
 import { User as UserType } from "@/types/user";
 import { Head, Link, usePage } from "@inertiajs/react";
@@ -31,6 +31,16 @@ import { useReactToPrint } from "react-to-print";
 
 // --- Types ---
 
+interface CurriculumSubjectAttempt {
+    enrollment_id: number;
+    grade: number | string | null;
+    grade_outcome?: string | null;
+    status: "pending" | "ongoing" | "completed" | "failed" | "dropped";
+    school_year: string | null;
+    semester: number | null;
+    remarks: string | null;
+}
+
 interface CurriculumSubject {
     id: number;
     enrollment_id?: number | null;
@@ -39,8 +49,13 @@ interface CurriculumSubject {
     title: string;
     units: number;
     status: "pending" | "ongoing" | "completed" | "failed" | "dropped";
-    grade: number | null;
+    grade: number | string | null;
+    grade_outcome?: string | null;
+    classification?: string | null;
+    release_status?: "released" | "blocked_by_hold" | "awaiting_clearance" | "not_released" | null;
     remarks: string | null;
+    retake_count?: number;
+    history?: CurriculumSubjectAttempt[];
 }
 
 interface Curriculum {
@@ -72,6 +87,8 @@ interface StudentClassesProps {
     school: SchoolBranding;
     progress: ProgressSummary;
     curriculum: Curriculum;
+    clearance_blocked_periods?: Array<{ school_year: string; semester: number }>;
+    grade_release_blocked_by_hold?: boolean;
     faculty_data: {
         classes: ClassData[];
         stats: unknown[];
@@ -115,10 +132,11 @@ const yearLabel = (year: number): string => {
     if (year === 2) return "2nd Year";
     if (year === 3) return "3rd Year";
     if (year === 4) return "4th Year";
+    if (year === 11 || year === 12) return `Grade ${year}`;
     return `Year ${year}`;
 };
 
-const StatusBadge = ({ status, grade }: { status: CurriculumSubject["status"]; grade: number | null }) => {
+const StatusBadge = ({ status, grade }: { status: CurriculumSubject["status"]; grade: number | string | null }) => {
     switch (status) {
         case "completed":
             return (
@@ -172,7 +190,15 @@ const StatusBadge = ({ status, grade }: { status: CurriculumSubject["status"]; g
 
 // New Component: InteractiveSubjectRow
 const InteractiveSubjectRow = ({ subject, activeClass }: { subject: CurriculumSubject & { class_id?: number | string | null }; activeClass?: ClassData }) => {
+    const gradingConfig = useGradingConfig();
     const targetClassId = activeClass?.id ?? subject.class_id ?? null;
+    const rawGrade = subject.grade;
+    const hasGrade = rawGrade !== null && rawGrade !== undefined && rawGrade !== "" && rawGrade !== "-";
+    const gradeIsPassing = hasGrade
+        ? subject.grade_outcome
+            ? isPassingOutcome(subject.grade_outcome)
+            : isPassingGrade(rawGrade, gradingConfig, subject.classification)
+        : false;
 
     return (
         <TableRow
@@ -212,14 +238,35 @@ const InteractiveSubjectRow = ({ subject, activeClass }: { subject: CurriculumSu
                             <span>{activeClass.room}</span>
                         </div>
                     )}
+                    {subject.history && subject.history.length > 1 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {subject.history.map((attempt, index) => (
+                                <span
+                                    key={attempt.enrollment_id}
+                                    className="bg-muted/60 text-muted-foreground rounded border px-1.5 py-0.5 text-[10px]"
+                                >
+                                    Take {subject.history!.length - index}
+                                    {attempt.school_year ? ` · ${attempt.school_year}` : ""}
+                                    {attempt.semester ? ` S${attempt.semester}` : ""}
+                                    {attempt.grade !== null && attempt.grade !== "" ? ` · ${attempt.grade}` : " · In Progress"}
+                                </span>
+                            ))}
+                        </div>
+                    )}
                 </div>
             </TableCell>
             <TableCell className="w-[80px] py-3 text-center">{subject.units}.0</TableCell>
             <TableCell className="w-[100px] py-3 text-center">
-                {subject.grade ? (
-                    <span className={cn("font-bold", subject.grade <= 3.0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")}>
+                {hasGrade ? (
+                    <span className={cn("font-mono font-bold", gradeIsPassing ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")}>
                         {subject.grade}
                     </span>
+                ) : subject.release_status === "blocked_by_hold" ? (
+                    <span className="text-destructive text-xs font-medium">Hold</span>
+                ) : subject.release_status === "awaiting_clearance" ? (
+                    <span className="text-xs font-medium text-amber-600 dark:text-amber-400">Clearance</span>
+                ) : subject.is_enrolled ? (
+                    <span className="text-muted-foreground text-xs">Pending</span>
                 ) : (
                     <span className="text-muted-foreground/30">—</span>
                 )}
@@ -361,6 +408,7 @@ const CurriculumPrintView = ({
         if (status === "completed") return "C";
         if (status === "ongoing") return "IP";
         if (status === "failed") return "F";
+        if (status === "dropped") return "DRP";
         return "P";
     };
 
@@ -544,6 +592,8 @@ export default function StudentClasses({
     school,
     progress,
     curriculum,
+    clearance_blocked_periods = [],
+    grade_release_blocked_by_hold = false,
     faculty_data,
 }: StudentClassesProps) {
     const { url } = usePage();
@@ -805,6 +855,29 @@ export default function StudentClasses({
                         )}
                     </CardContent>
                 </Card>
+
+                {/* Hold & Clearance Notices */}
+                {grade_release_blocked_by_hold && (
+                    <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-900 dark:text-rose-200">
+                        <p className="font-semibold">Grades held due to an active account hold</p>
+                        <p className="mt-0.5 text-xs opacity-90">
+                            One or more offices have placed a hold on your account that blocks grade visibility. Please contact the registrar or
+                            accounting office to resolve your hold.
+                        </p>
+                    </div>
+                )}
+                {!grade_release_blocked_by_hold && clearance_blocked_periods.length > 0 && (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+                        <p className="font-semibold">Grade clearance required</p>
+                        <p className="mt-0.5 text-xs opacity-90">
+                            Posted grades for{" "}
+                            {clearance_blocked_periods
+                                .map((period) => `${period.school_year} (Semester ${period.semester})`)
+                                .join(", ")}{" "}
+                            are hidden until your clearance is approved by the registrar or finance office.
+                        </p>
+                    </div>
+                )}
 
                 {/* Main Content Area */}
                 <div>

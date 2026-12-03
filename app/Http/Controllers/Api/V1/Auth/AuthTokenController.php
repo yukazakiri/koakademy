@@ -16,8 +16,8 @@ use App\Models\User;
 use App\Notifications\FilamentEmailAuthenticationCode;
 use App\Notifications\SecurityActivityNotification;
 use App\Services\Auth\LoginAttemptService;
+use App\Services\Auth\MobileTokenAuthService;
 use App\Services\Auth\TwoFactorAttemptService;
-use App\Services\OnlineUserPresenceService;
 use App\Services\UserSecurityActivityService;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
@@ -29,12 +29,13 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 final class AuthTokenController extends Controller
 {
-    private const string CHALLENGE_PREFIX = 'mobile-api-auth-challenge:';
+    private const string CHALLENGE_PREFIX = MobileTokenAuthService::CHALLENGE_PREFIX;
 
     public function __construct(
         private readonly SecurityAwareAppAuthentication $appAuthentication,
         private readonly LoginAttemptService $loginAttempts,
         private readonly TwoFactorAttemptService $twoFactorAttempts,
+        private readonly MobileTokenAuthService $mobileAuth,
     ) {}
 
     public function login(MobileLoginRequest $request): JsonResponse
@@ -68,43 +69,7 @@ final class AuthTokenController extends Controller
 
         $this->loginAttempts->recordSuccess($email, $ip);
 
-        abort_if($user->suspended_at !== null, 403, 'Account access is unavailable.');
-
-        if (! $user->isStudentRole() && ! $user->isFaculty()) {
-            return response()->json([
-                'error' => true,
-                'message' => 'This mobile application is available to Student and Faculty accounts only.',
-                'code' => 'MOBILE_ROLE_UNSUPPORTED',
-            ], 403);
-        }
-
-        if ($user->requiresTwoFactorChallenge()) {
-            $challengeId = Str::random(64);
-            Cache::put(self::CHALLENGE_PREFIX.$challengeId, [
-                'user_id' => $user->id,
-                'device_name' => $request->validated('device_name'),
-            ], now()->addMinutes(5));
-
-            $methods = [];
-            if ($this->appAuthentication->isEnabled($user)) {
-                $methods[] = 'authenticator';
-                $methods[] = 'recovery_code';
-            }
-            if ($user->hasEmailAuthentication()) {
-                $methods[] = 'email';
-            }
-
-            return response()->json([
-                'message' => 'Additional authentication is required.',
-                'data' => [
-                    'challenge_id' => $challengeId,
-                    'methods' => array_values(array_unique($methods)),
-                    'expires_at' => now()->addMinutes(5)->toIso8601String(),
-                ],
-            ], 202);
-        }
-
-        return $this->tokenResponse($user, (string) $request->validated('device_name'));
+        return $this->mobileAuth->issueMobileResponse($user, (string) $request->validated('device_name'));
     }
 
     public function sendEmailChallenge(MobileChallengeRequest $request): JsonResponse
@@ -206,6 +171,12 @@ final class AuthTokenController extends Controller
     public function me(): JsonResponse
     {
         return response()->json(['data' => new UserResource(request()->user())]);
+    }
+
+    /** Lightweight foreground presence heartbeat; TrackApiPresenceMiddleware records platform activity. */
+    public function heartbeat(): JsonResponse
+    {
+        return response()->json(['ok' => true, 'ts' => now()->toIso8601String()]);
     }
 
     /**
@@ -327,24 +298,6 @@ final class AuthTokenController extends Controller
      */
     private function tokenResponse(User $user, string $deviceName): JsonResponse
     {
-        abort_if($user->fresh()->suspended_at !== null, 403, 'Account access is unavailable.');
-        $token = $user->createToken(
-            $deviceName !== '' ? $deviceName : 'Flutter mobile app',
-            [config('api.abilities.read'), config('api.abilities.write')],
-            now()->addMinutes((int) config('sanctum.expiration')),
-        );
-
-        app(UserSecurityActivityService::class)->signedIn($user, 'sanctum');
-        app(OnlineUserPresenceService::class)->recordActivity($user->id);
-
-        return response()->json([
-            'message' => 'Authenticated successfully.',
-            'data' => [
-                'token' => $token->plainTextToken,
-                'token_type' => 'Bearer',
-                'expires_at' => $token->accessToken->expires_at?->toIso8601String(),
-                'user' => new UserResource($user),
-            ],
-        ]);
+        return $this->mobileAuth->tokenResponse($user, $deviceName);
     }
 }

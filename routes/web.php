@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 use App\Http\Controllers\AppBuildVersionController;
 use App\Http\Controllers\AppManifestController;
+use App\Http\Controllers\AssetLinksController;
 use App\Http\Controllers\DigitalIdCardController;
 use App\Http\Controllers\FinancialDocumentVerificationController;
+use App\Http\Controllers\MobileConnectController;
 use App\Http\Controllers\StatementOfAccountVerificationController;
 use App\Models\Faculty;
 use Carbon\Carbon;
@@ -330,6 +332,22 @@ if ($isLocalPortalHost || $isSingleDomainDeployment || empty($portalHosts)) {
 require __DIR__.'/web/setup.php';
 
 Route::get('/app.webmanifest', AppManifestController::class)->name('app.manifest');
+Route::get('/.well-known/assetlinks.json', AssetLinksController::class)
+    ->middleware('throttle:60,1')
+    ->name('well-known.assetlinks');
+Route::get('/mobile/connect', MobileConnectController::class)
+    ->middleware('throttle:60,1')
+    ->name('mobile.connect');
+Route::get('/mobile/social-callback', function (Illuminate\Http\Request $request) {
+    $query = array_filter([
+        'code' => is_string($request->query('code')) ? $request->query('code') : null,
+        'error' => is_string($request->query('error')) ? $request->query('error') : null,
+        'provider' => is_string($request->query('provider')) ? $request->query('provider') : null,
+        'server' => mb_rtrim($request->getSchemeAndHttpHost() ?: (string) config('app.url'), '/'),
+    ], fn (?string $value): bool => $value !== null && $value !== '');
+
+    return redirect()->away('koakademy://auth/social?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986));
+})->middleware('throttle:60,1')->name('mobile.social-callback');
 Route::get('/build-version', AppBuildVersionController::class)
     ->middleware('throttle:60,1')
     ->name('app.build-version');

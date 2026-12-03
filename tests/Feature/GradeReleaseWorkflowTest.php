@@ -323,15 +323,65 @@ it('blocks student data transfers that would strand grade-release records', func
     expect(fn () => $service->transfer($this->student, $target, $this->admin))->toThrow(InvalidArgumentException::class, 'grade-release');
 });
 
-it('uses a class result for its linked subject without overwriting the administrative grade record', function (): void {
+it('ignores class results when admin has not uploaded the subject grade and ignores missing class results when publishing', function (): void {
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
     $this->subjectEnrollment->update(['class_id' => $class->id, 'grade' => null]);
-    ClassEnrollment::factory()->create(['school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id, 'total_average' => 89, 'grade_symbol' => null]);
+    $classEnrollment = ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id,
+        'finals_grade' => 92, 'total_average' => 89, 'grade_symbol' => null,
+    ]);
     GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
     $service = app(GradeReleaseService::class);
+
+    $period = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($period['total'])->toBe(1)
+        ->and($period['missing'])->toBe(1)
+        ->and($period['missing_items'])->toHaveCount(1)
+        ->and($period['missing_items'][0])->toStartWith('Subject:');
+
+    $this->actingAs($this->admin)->post(portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases"), [
+        'school_year' => '2025 - 2026', 'semester' => 2,
+    ])->assertSessionHasErrors('period');
+
+    // Baseline snapshot with a legacy class-copied grade must still be hidden when admin has not uploaded a subject grade.
+    GradeRelease::query()->create([
+        'student_id' => $this->student->id, 'school_year' => '2025 - 2026', 'semester' => 2,
+        'snapshot' => [
+            'subjects' => [(string) $this->subjectEnrollment->id => ['grade' => '89.00', 'grade_symbol' => null, 'grade_outcome' => 'pass', 'grade_quality_points' => null, 'remarks' => null, 'is_credited' => false]],
+            'classes' => [(string) $classEnrollment->id => ['finals_grade' => '92.00', 'total_average' => '89.00', 'grade_symbol' => null, 'grade_outcome' => 'pass', 'grade_quality_points' => null, 'grading_components' => null]],
+        ],
+        'revision' => 1, 'published_at' => now(), 'published_by' => null,
+    ]);
+    expect($service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student)))->toBeNull()
+        ->and($service->publishedClass($classEnrollment->fresh(), $service->releases($this->student)))->toBeNull();
+
+    // Once admin uploads the subject grade, publishing succeeds even if class results are blank.
+    $this->subjectEnrollment->update(['grade' => 87]);
+    $classEnrollment->update(['finals_grade' => null, 'total_average' => null, 'grade_symbol' => null]);
+    $periodAfterUpload = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($periodAfterUpload['total'])->toBe(1)
+        ->and($periodAfterUpload['missing'])->toBe(0)
+        ->and($periodAfterUpload['missing_items'])->toBe([]);
+
     $release = $service->publish($this->student, '2025 - 2026', 2, $this->admin)['release'];
-    expect((float) $release->snapshot['subjects'][$this->subjectEnrollment->id]['grade'])->toBe(89.0)
-        ->and($this->subjectEnrollment->fresh()->grade)->toBeNull();
+    expect((float) $release->snapshot['subjects'][$this->subjectEnrollment->id]['grade'])->toBe(87.0)
+        ->and($release->snapshot['classes'])->toBe([])
+        ->and((float) $service->publishedClass($classEnrollment->fresh(), $service->releases($this->student))['total_average'])->toBe(87.0);
+
+    // Multi-subject classes (using subject_ids without class_id link) also resolve the admin-uploaded subject grade.
+    $multiSubjectClass = Classes::factory()->create([
+        'school_id' => $this->student->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'subject_id' => null,
+        'subject_ids' => [$this->subjectEnrollment->subject_id],
+        'subject_code' => null,
+    ]);
+    $multiClassEnrollment = ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $multiSubjectClass->id,
+        'finals_grade' => 95, 'total_average' => 94, 'grade_symbol' => null,
+    ]);
+    expect((float) $service->publishedClass($multiClassEnrollment->fresh(), $service->releases($this->student))['total_average'])->toBe(87.0);
 });
 
 it('enforces the publication and clearance permissions for administrative staff', function (): void {
@@ -371,15 +421,20 @@ it('does not republish an unchanged numeric class snapshot', function (): void {
         ->and($service->publish($this->student, '2025 - 2026', 2, $this->admin)['changed'])->toBeFalse();
 });
 
-it('masks finals in the student API until published and never exposes later drafts', function (): void {
+it('masks finals in the student API until published and exposes only admin-uploaded subject grades', function (): void {
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $unlinkedClass = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
     $classEnrollment = ClassEnrollment::factory()->create(['school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id, 'prelim_grade' => 80, 'finals_grade' => 90, 'total_average' => 85, 'grade_symbol' => null]);
+    $unlinkedEnrollment = ClassEnrollment::factory()->create(['school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $unlinkedClass->id, 'prelim_grade' => 80, 'finals_grade' => 90, 'total_average' => 85, 'grade_symbol' => null]);
     $url = "/api/class-enrollments/{$classEnrollment->id}";
     $this->actingAs($this->studentUser, 'sanctum')->getJson($url)->assertOk()->assertJsonPath('data.finals_grade', null)->assertJsonPath('data.total_average', null);
     GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
     app(GradeReleaseService::class)->publish($this->student, '2025 - 2026', 2, $this->admin);
+    $this->subjectEnrollment->update(['grade' => 92]);
     $classEnrollment->update(['finals_grade' => 95, 'total_average' => 92]);
-    $this->actingAs($this->studentUser, 'sanctum')->getJson($url)->assertOk()->assertJsonPath('data.finals_grade', '90.00')->assertJsonPath('data.total_average', '85.00');
+    $this->actingAs($this->studentUser, 'sanctum')->getJson($url)->assertOk()->assertJsonPath('data.finals_grade', '87.00')->assertJsonPath('data.total_average', '87.00');
+    $this->actingAs($this->studentUser, 'sanctum')->getJson("/api/class-enrollments/{$unlinkedEnrollment->id}")->assertOk()->assertJsonPath('data.finals_grade', null)->assertJsonPath('data.total_average', null);
     $this->actingAs($this->studentUser, 'sanctum')->getJson('/api/class-enrollments?has_grades=1')->assertForbidden();
 });
 
@@ -411,6 +466,7 @@ it('masks finals on the student dashboard and class page', function (): void {
 it('keeps prelim and midterm visible while hiding posted finals on portal and api until clearance', function (): void {
     config(['inertia.testing.ensure_pages_exist' => false]);
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
     $classEnrollment = ClassEnrollment::factory()->create([
         'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id,
         'prelim_grade' => 80, 'midterm_grade' => 82, 'finals_grade' => 90, 'total_average' => 85,
@@ -428,7 +484,7 @@ it('keeps prelim and midterm visible while hiding posted finals on portal and ap
 
     $service->updateClearance($this->student, '2025 - 2026', 2, true, null, $this->admin);
     $this->actingAs($this->studentUser, 'sanctum')->getJson('/api/class-enrollments/'.$classEnrollment->id)
-        ->assertOk()->assertJsonPath('data.finals_grade', '90.00')->assertJsonPath('data.total_average', '85.00');
+        ->assertOk()->assertJsonPath('data.finals_grade', '87.00')->assertJsonPath('data.total_average', '87.00');
     $service->updateClearance($this->student, '2025 - 2026', 2, false, null, $this->admin);
     $this->actingAs($this->studentUser, 'sanctum')->getJson('/api/class-enrollments/'.$classEnrollment->id)
         ->assertOk()->assertJsonPath('data.finals_grade', null)->assertJsonPath('data.total_average', null);
@@ -436,6 +492,7 @@ it('keeps prelim and midterm visible while hiding posted finals on portal and ap
 
 it('masks student api fields and transformers while keeping staff results intact', function (): void {
     $class = Classes::factory()->create(['school_id' => $this->student->school_id, 'school_year' => '2025 - 2026', 'semester' => 2]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
     $enrollment = ClassEnrollment::factory()->create([
         'school_id' => $this->student->school_id, 'student_id' => $this->student->id, 'class_id' => $class->id,
         'prelim_grade' => 80, 'midterm_grade' => 82, 'finals_grade' => 90, 'total_average' => 85, 'grade_symbol' => 'B',
@@ -461,7 +518,7 @@ it('masks student api fields and transformers while keeping staff results intact
 
     $service->updateClearance($this->student, '2025 - 2026', 2, true, null, $this->admin);
     $visible = (new App\Http\Resources\Api\V1\ClassEnrollmentResource($enrollment))->toArray($studentRequest);
-    expect($visible['grades']['finals'])->toEqual(90)->and($visible['grades']['average'])->toEqual(85);
+    expect($visible['grades']['finals'])->toEqual(87)->and($visible['grades']['average'])->toEqual(87);
     $visibleStudent = (new App\Filament\Resources\Students\Api\Transformers\StudentTransformer($this->student))->toArray($studentRequest);
     expect($visibleStudent['current_enrolled_subjects'][0]['grade'])->toEqual(87);
     $service->updateClearance($this->student, '2025 - 2026', 2, false, null, $this->admin);
@@ -566,4 +623,456 @@ it('does not copy a class grade from another academic period into the baseline',
     expect($release->snapshot['subjects'][(string) $this->subjectEnrollment->id]['grade'])->toBeNull()
         ->and($release->snapshot['classes'])->not->toHaveKey((string) $classEnrollment->id)
         ->and((float) $laterRelease->snapshot['classes'][(string) $classEnrollment->id]['total_average'])->toBe(95.0);
+});
+
+it('supports force publishing when some subjects are missing grades as long as at least one admin grade exists', function (): void {
+    GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
+    $secondSubject = Subject::factory()->create([
+        'course_id' => $this->student->course_id,
+        'school_id' => $this->student->school_id,
+        'academic_year' => $this->subject->academic_year,
+        'semester' => $this->subject->semester,
+    ]);
+    $missingEnrollment = SubjectEnrollment::factory()->create([
+        'student_id' => $this->student->id,
+        'subject_id' => $secondSubject->id,
+        'enrollment_id' => $this->enrollment->id,
+        'school_id' => $this->student->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'grade' => null,
+        'grade_symbol' => null,
+        'grade_outcome' => null,
+        'remarks' => 'Draft note',
+    ]);
+
+    $url = portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases");
+    $payload = ['school_year' => '2025 - 2026', 'semester' => 2];
+
+    // Standard publish without force still fails when a subject is missing a grade.
+    $this->actingAs($this->admin)->post($url, $payload)->assertSessionHasErrors('period');
+
+    $service = app(GradeReleaseService::class);
+    $periodBefore = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($periodBefore['graded'])->toBe(1)
+        ->and($periodBefore['missing'])->toBe(1)
+        ->and($periodBefore['can_force_publish'])->toBeTrue();
+
+    // Force publish succeeds and releases only the admin-graded subject; ungraded subject stays hidden.
+    $this->actingAs($this->admin)->post($url, [...$payload, 'force' => true])->assertSessionHasNoErrors();
+
+    $releases = $service->releases($this->student);
+    expect((float) $service->publishedSubject($this->subjectEnrollment->fresh(), $releases, $this->student)['grade'])->toBe(87.0)
+        ->and($service->publishedSubject($missingEnrollment->fresh(), $releases, $this->student))->toBeNull();
+
+    $periodAfter = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($periodAfter['is_partial_release'])->toBeTrue()
+        ->and($periodAfter['published_graded_count'])->toBe(1)
+        ->and($periodAfter['can_force_publish'])->toBeFalse()
+        ->and($periodAfter['events'][0]['forced'])->toBeTrue()
+        ->and($periodAfter['events'][0]['graded_count'])->toBe(1)
+        ->and($periodAfter['events'][0]['total_count'])->toBe(2);
+
+    // Entering the second subject's grade keeps it hidden until republished.
+    $missingEnrollment->update(['grade' => 92, 'grade_outcome' => 'pass']);
+    $releasesFresh = $service->releases($this->student);
+    expect($service->publishedSubject($missingEnrollment->fresh(), $releasesFresh, $this->student))->toBeNull()
+        ->and($service->subjectVisibility($this->subjectEnrollment->fresh(), $releasesFresh, $this->student)['state'])->toBe('visible')
+        ->and($service->subjectVisibility($missingEnrollment->fresh(), $releasesFresh, $this->student)['state'])->toBe('draft');
+
+    // Republishing with a reason releases both subjects.
+    $this->actingAs($this->admin)->post($url, [...$payload, 'correction_reason' => 'Added remaining subject grade'])->assertSessionHasNoErrors();
+    $releasesUpdated = $service->releases($this->student);
+    expect((float) $service->publishedSubject($missingEnrollment->fresh(), $releasesUpdated, $this->student)['grade'])->toBe(92.0)
+        ->and(collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026')['is_partial_release'])->toBeFalse();
+});
+
+it('rejects force publish when no subject has an admin-entered grade', function (): void {
+    GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
+    $this->subjectEnrollment->update(['grade' => null, 'grade_symbol' => null, 'grade_outcome' => null]);
+
+    $url = portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases");
+    $this->actingAs($this->admin)->post($url, [
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'force' => true,
+    ])->assertSessionHasErrors('period');
+
+    expect(GradeRelease::query()->count())->toBe(0);
+});
+
+it('reports accurate per-subject student visibility states on the administrator student checklist', function (): void {
+    config(['inertia.testing.ensure_pages_exist' => false]);
+    $service = app(GradeReleaseService::class);
+
+    // Before publishing: admin-entered grade is draft (hidden from student).
+    $this->actingAs($this->admin)->get(portalUrlForAdministrators("/administrators/students/{$this->student->id}"))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('student.checklist.0.semesters.0.subjects.0.visibility.state', 'draft')
+            ->where('student.checklist.0.semesters.0.subjects.0.visibility.is_visible_to_student', false));
+
+    // After publishing while clearance is required and not cleared: awaiting_clearance.
+    $service->publish($this->student, '2025 - 2026', 2, $this->admin);
+    expect($service->subjectVisibility($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['state'])
+        ->toBe('awaiting_clearance');
+
+    // Student checklist also reports clearance_blocked_periods without leaking grades.
+    $this->withoutMiddleware();
+    $this->actingAs($this->studentUser)->get('/student/classes')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.grade', null)
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.release_status', 'awaiting_clearance')
+        ->where('clearance_blocked_periods.0.school_year', '2025 - 2026'));
+
+    // After granting clearance: visible.
+    $service->updateClearance($this->student, '2025 - 2026', 2, true, null, $this->admin);
+    expect($service->subjectVisibility($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['state'])
+        ->toBe('visible');
+
+    // After editing live grade without republishing: modified, showing old student-visible grade.
+    $this->subjectEnrollment->update(['grade' => 95]);
+    $modifiedVis = $service->subjectVisibility($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student);
+    expect($modifiedVis['state'])->toBe('modified')
+        ->and((float) $modifiedVis['student_grade'])->toBe(87.0);
+});
+
+it('enforces active blocking grade-release holds and surfaces blocked_by_hold visibility', function (): void {
+    config(['inertia.testing.ensure_pages_exist' => false]);
+    GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
+    $service = app(GradeReleaseService::class);
+    $service->publish($this->student, '2025 - 2026', 2, $this->admin);
+    expect((float) $service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['grade'])->toBe(87.0);
+
+    $hold = App\Models\StudentHold::query()->create([
+        'school_id' => $this->student->school_id,
+        'student_id' => $this->student->id,
+        'office' => 'accounting',
+        'severity' => App\Models\StudentHold::SeverityBlocking,
+        'title' => 'Unpaid Balance',
+        'reason' => 'Outstanding tuition',
+        'blocks_grade_release' => true,
+        'status' => App\Models\StudentHold::StatusActive,
+        'placed_by' => $this->admin->id,
+        'placed_at' => now(),
+    ]);
+
+    expect($service->canViewPeriodFresh($this->student, '2025 - 2026', 2))->toBeFalse()
+        ->and($service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student))->toBeNull()
+        ->and($service->subjectVisibility($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['state'])->toBe('blocked_by_hold');
+
+    $this->withoutMiddleware();
+    $this->actingAs($this->studentUser)->get('/student/classes')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('grade_release_blocked_by_hold', true)
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.grade', null)
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.release_status', 'blocked_by_hold'));
+
+    // Releasing the hold restores student visibility immediately.
+    $hold->update(['status' => App\Models\StudentHold::StatusReleased, 'released_at' => now()]);
+    expect($service->canViewPeriodFresh($this->student, '2025 - 2026', 2))->toBeTrue()
+        ->and((float) $service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['grade'])->toBe(87.0);
+});
+
+it('retracts a published grade release with an audit reason and exposes pending_changes diffs before republishing', function (): void {
+    GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
+    $service = app(GradeReleaseService::class);
+    $service->publish($this->student, '2025 - 2026', 2, $this->admin);
+
+    // Edit grade without republishing -> pending_changes shows 87 -> 94 diff.
+    $this->subjectEnrollment->update(['grade' => 94]);
+    $period = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($period['has_changes'])->toBeTrue()
+        ->and($period['pending_changes'])->toHaveCount(1)
+        ->and($period['pending_changes'][0]['old_grade'])->toBe('87')
+        ->and($period['pending_changes'][0]['new_grade'])->toBe('94')
+        ->and($period['pending_changes'][0]['change_type'])->toBe('changed');
+
+    // Retract / unpublish requires a reason and hides grades again.
+    $unpublishUrl = portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases/unpublish");
+    $this->actingAs($this->admin)->post($unpublishUrl, ['school_year' => '2025 - 2026', 'semester' => 2, 'reason' => ''])
+        ->assertSessionHasErrors('reason');
+
+    $this->actingAs($this->admin)->post($unpublishUrl, [
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'reason' => 'Released prematurely',
+    ])->assertSessionHasNoErrors();
+
+    expect(GradeRelease::query()->where('student_id', $this->student->id)->count())->toBe(0)
+        ->and($service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student))->toBeNull();
+
+    $periodAfter = collect($service->periods($this->student))->firstWhere('school_year', '2025 - 2026');
+    expect($periodAfter['published_at'])->toBeNull()
+        ->and($periodAfter['events'][0]['event'])->toBe('unpublished')
+        ->and($periodAfter['events'][0]['reason'])->toBe('Released prematurely');
+});
+
+it('wires admin portal API grade-release endpoints to GradeReleaseService', function (): void {
+    GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
+    $class = Classes::factory()->create([
+        'school_id' => $this->student->school_id,
+        'subject_id' => $this->subject->id,
+        'subject_code' => $this->subject->code,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+    ]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
+    ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id,
+        'student_id' => $this->student->id,
+        'class_id' => $class->id,
+    ]);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson('/api/v1/admin/grade-releases')
+        ->assertOk()
+        ->assertJsonPath('data.0.graded_count', 1)
+        ->assertJsonPath('data.0.finalized_count', 0)
+        ->assertJsonPath('data.0.is_published', false);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/grade-releases/{$class->id}/publish")
+        ->assertOk()
+        ->assertJsonPath('data.published_count', 1)
+        ->assertJsonPath('data.is_published', true);
+
+    expect(GradeRelease::query()->where('student_id', $this->student->id)->exists())->toBeTrue();
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson('/api/v1/admin/grade-releases')
+        ->assertOk()
+        ->assertJsonPath('data.0.finalized_count', 1)
+        ->assertJsonPath('data.0.is_published', true);
+});
+
+it('enforces authorization and tenant isolation on checklist grade update and remove routes', function (): void {
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $this->student->school_id]);
+    $payload = [
+        'enrollment_record_id' => $this->subjectEnrollment->id,
+        'grade' => '90',
+        'classification' => 'internal',
+        'academic_year' => 1,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+    ];
+
+    $this->actingAs($cashier)
+        ->patch(portalUrlForAdministrators("/administrators/students/{$this->student->id}/subjects/{$this->subject->id}"), $payload)
+        ->assertForbidden();
+
+    $this->actingAs($cashier)
+        ->delete(portalUrlForAdministrators("/administrators/students/{$this->student->id}/subjects/{$this->subjectEnrollment->id}"))
+        ->assertForbidden();
+
+    $otherSchool = School::factory()->create();
+    $otherRegistrar = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $otherSchool->id]);
+    Permission::findOrCreate('Update:Student', 'web');
+    $otherRegistrar->givePermissionTo('Update:Student');
+
+    $this->actingAs($otherRegistrar)
+        ->patch(portalUrlForAdministrators("/administrators/students/{$this->student->id}/subjects/{$this->subject->id}"), $payload)
+        ->assertNotFound();
+});
+
+it('supports SHS strand subjects on the administrator student checklist and exposes published retake history on student web checklist', function (): void {
+    config(['inertia.testing.ensure_pages_exist' => false]);
+    GeneralSetting::query()->first()->update(['more_configs' => ['grade_release' => ['require_clearance' => false]]]);
+
+    $track = App\Models\ShsTrack::query()->create([
+        'track_name' => 'Academic Track',
+        'description' => 'Academic Track',
+    ]);
+    $strand = App\Models\ShsStrand::query()->create([
+        'track_id' => $track->id,
+        'strand_name' => 'STEM',
+        'description' => 'Science, Technology, Engineering, and Mathematics',
+    ]);
+    $strandSubject = App\Models\StrandSubject::query()->create([
+        'strand_id' => $strand->id,
+        'code' => 'SHS-MATH11',
+        'title' => 'General Mathematics',
+        'grade_year' => 11,
+        'semester' => 1,
+    ]);
+    $shsStudent = Student::factory()->create([
+        'school_id' => $this->student->school_id,
+        'institution_id' => $this->student->institution_id,
+        'student_type' => App\Enums\StudentType::SeniorHighSchool,
+        'shs_strand_id' => $strand->id,
+        'course_id' => null,
+    ]);
+    $shsEnrollment = StudentEnrollment::factory()->create([
+        'student_id' => $shsStudent->id,
+        'school_id' => $shsStudent->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+    ]);
+    SubjectEnrollment::factory()->create([
+        'student_id' => $shsStudent->id,
+        'subject_id' => null,
+        'enrollment_id' => $shsEnrollment->id,
+        'school_id' => $shsStudent->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'external_subject_code' => 'SHS-MATH11',
+        'external_subject_title' => 'General Mathematics',
+        'grade' => 91,
+        'grade_outcome' => 'pass',
+    ]);
+
+    $this->actingAs($this->admin)->get(portalUrlForAdministrators("/administrators/students/{$shsStudent->id}"))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('student.checklist.0.year', 11)
+            ->where('student.checklist.0.semesters.0.subjects.0.code', 'SHS-MATH11')
+            ->where('student.checklist.0.semesters.0.subjects.0.visibility.state', 'draft'));
+
+    // Also verify published retake history appears on /student/classes for college student.
+    $retake = SubjectEnrollment::factory()->create([
+        'student_id' => $this->student->id,
+        'subject_id' => $this->subject->id,
+        'enrollment_id' => $this->enrollment->id,
+        'school_id' => $this->student->school_id,
+        'school_year' => '2024 - 2025',
+        'semester' => 2,
+        'grade' => 70,
+        'grade_outcome' => 'fail',
+    ]);
+    $service = app(GradeReleaseService::class);
+    $service->publish($this->student, '2024 - 2025', 2, $this->admin);
+    $service->publish($this->student, '2025 - 2026', 2, $this->admin);
+
+    $this->withoutMiddleware();
+    $this->actingAs($this->studentUser)->get('/student/classes')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.retake_count', 1)
+        ->has('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.history', 2));
+});
+
+it('allows direct student grade visibility gated only by clearance when require_publish is disabled in global settings', function (): void {
+    config(['inertia.testing.ensure_pages_exist' => false]);
+    $superAdmin = User::factory()->create(['role' => UserRole::SuperAdmin]);
+
+    $this->actingAs($superAdmin)
+        ->put(portalUrlForAdministrators('/administrators/system-management/grade-release'), [
+            'require_clearance' => true,
+            'require_publish' => false,
+            'allow_partial_publish' => true,
+            'enforce_grade_holds' => true,
+        ])
+        ->assertSessionHasNoErrors();
+
+    $service = app(GradeReleaseService::class);
+    expect($service->config())->toBe([
+        'require_clearance' => true,
+        'require_publish' => false,
+        'allow_partial_publish' => true,
+        'enforce_grade_holds' => true,
+    ]);
+
+    // Add a second subject with NO admin grade, plus a linked class with a different raw class result.
+    $secondSubject = Subject::factory()->create([
+        'course_id' => $this->student->course_id,
+        'school_id' => $this->student->school_id,
+        'academic_year' => $this->subject->academic_year,
+        'semester' => $this->subject->semester,
+    ]);
+    $ungradedEnrollment = SubjectEnrollment::factory()->create([
+        'student_id' => $this->student->id,
+        'subject_id' => $secondSubject->id,
+        'enrollment_id' => $this->enrollment->id,
+        'school_id' => $this->student->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'grade' => null,
+        'grade_symbol' => null,
+    ]);
+    $class = Classes::factory()->create([
+        'school_id' => $this->student->school_id,
+        'subject_id' => $this->subject->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+    ]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
+    $classEnrollment = ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id,
+        'student_id' => $this->student->id,
+        'class_id' => $class->id,
+        'finals_grade' => 99,
+        'total_average' => 98,
+    ]);
+
+    // No GradeRelease row exists at all; before clearance, grade is hidden and marked awaiting_clearance.
+    expect(GradeRelease::query()->count())->toBe(0)
+        ->and($service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student))->toBeNull()
+        ->and($service->publishedClass($classEnrollment->fresh(), $service->releases($this->student), $this->student))->toBeNull()
+        ->and($service->subjectVisibility($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['state'])->toBe('awaiting_clearance');
+
+    $this->withoutMiddleware();
+    $this->actingAs($this->studentUser)->get('/student/classes')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('clearance_blocked_periods.0.school_year', '2025 - 2026')
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.grade', null)
+        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.release_status', 'awaiting_clearance'));
+
+    // Once clearance is approved, admin-entered grade is IMMEDIATELY visible without publishing or completing the second subject!
+    $service->updateClearance($this->student, '2025 - 2026', 2, true, 'Cleared', $this->admin);
+    $releases = $service->releases($this->student);
+    expect(GradeRelease::query()->count())->toBe(0)
+        ->and((float) $service->publishedSubject($this->subjectEnrollment->fresh(), $releases, $this->student)['grade'])->toBe(87.0)
+        ->and((float) $service->publishedClass($classEnrollment->fresh(), $releases, $this->student)['total_average'])->toBe(87.0)
+        ->and($service->publishedSubject($ungradedEnrollment->fresh(), $releases, $this->student))->toBeNull()
+        ->and($service->subjectVisibility($this->subjectEnrollment->fresh(), $releases, $this->student)['state'])->toBe('visible')
+        ->and($service->subjectVisibility($ungradedEnrollment->fresh(), $releases, $this->student)['state'])->toBe('no_grade');
+});
+
+it('respects allow_partial_publish and enforce_grade_holds global settings', function (): void {
+    $superAdmin = User::factory()->create(['role' => UserRole::SuperAdmin]);
+
+    // Disable partial force publishing and disable hold enforcement.
+    $this->actingAs($superAdmin)
+        ->put(portalUrlForAdministrators('/administrators/system-management/grade-release'), [
+            'require_clearance' => false,
+            'require_publish' => true,
+            'allow_partial_publish' => false,
+            'enforce_grade_holds' => false,
+        ])
+        ->assertSessionHasNoErrors();
+
+    $secondSubject = Subject::factory()->create(['course_id' => $this->student->course_id, 'school_id' => $this->student->school_id]);
+    $missing = SubjectEnrollment::factory()->create([
+        'student_id' => $this->student->id,
+        'subject_id' => $secondSubject->id,
+        'enrollment_id' => $this->enrollment->id,
+        'school_id' => $this->student->school_id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'grade' => null,
+        'grade_symbol' => null,
+    ]);
+
+    // Force publish is rejected when allow_partial_publish is false.
+    $url = portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases");
+    $this->actingAs($this->admin)->post($url, [
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'force' => true,
+    ])->assertSessionHasErrors('period');
+
+    // Fill missing grade, publish, and place a blocking grade-release hold -> student STILL sees grade when enforce_grade_holds is false.
+    $missing->update(['grade' => 88, 'grade_outcome' => 'pass']);
+    $service = app(GradeReleaseService::class);
+    $service->publish($this->student, '2025 - 2026', 2, $this->admin);
+    App\Models\StudentHold::query()->create([
+        'school_id' => $this->student->school_id,
+        'student_id' => $this->student->id,
+        'office' => 'accounting',
+        'severity' => App\Models\StudentHold::SeverityBlocking,
+        'title' => 'Balance Hold',
+        'reason' => 'Unpaid balance',
+        'blocks_grade_release' => true,
+        'status' => App\Models\StudentHold::StatusActive,
+        'placed_by' => $this->admin->id,
+        'placed_at' => now(),
+    ]);
+
+    expect($service->canViewPeriodFresh($this->student, '2025 - 2026', 2))->toBeTrue()
+        ->and((float) $service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['grade'])->toBe(87.0);
 });

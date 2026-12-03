@@ -6,6 +6,7 @@ use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
+use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
 use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\AdminUserManagementApiController;
@@ -85,6 +86,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/portal', AdminPortalController::class)->name('portal');
         Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
         Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->name('broadcasts.store');
+        Route::prefix('push-notifications')->name('push-notifications.')->group(function (): void {
+            Route::get('/', [AdminPushNotificationApiController::class, 'index'])->name('index');
+            Route::post('/send', [AdminPushNotificationApiController::class, 'send'])->middleware('throttle:20,1')->name('send');
+            Route::post('/templates', [AdminPushNotificationApiController::class, 'storeTemplate'])->name('templates.store');
+            Route::match(['put', 'patch'], '/templates/{template}', [AdminPushNotificationApiController::class, 'updateTemplate'])->whereNumber('template')->name('templates.update');
+            Route::delete('/templates/{template}', [AdminPushNotificationApiController::class, 'destroyTemplate'])->whereNumber('template')->name('templates.destroy');
+        });
         Route::get('/users', [AdminPortalController::class, 'searchUsers'])->name('users.index');
         Route::get('/users/options', [AdminUserManagementApiController::class, 'options'])->name('users.options');
         Route::post('/users', [AdminUserManagementApiController::class, 'store'])->name('users.store');

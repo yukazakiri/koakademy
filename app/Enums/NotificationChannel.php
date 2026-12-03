@@ -13,6 +13,7 @@ enum NotificationChannel: string implements HasLabel
     case Broadcast = 'broadcast';
     case Sms = 'sms';
     case Pusher = 'pusher';
+    case Push = 'push';
 
     /**
      * Get the default enabled channels for new installations.
@@ -42,6 +43,7 @@ enum NotificationChannel: string implements HasLabel
             self::Broadcast => 'Realtime (Broadcast)',
             self::Sms => 'SMS',
             self::Pusher => 'Pusher',
+            self::Push => 'Push Notifications (FCM)',
         };
     }
 
@@ -53,6 +55,7 @@ enum NotificationChannel: string implements HasLabel
             self::Broadcast => 'Push realtime notifications via WebSocket broadcasting.',
             self::Sms => 'Deliver notifications as SMS text messages.',
             self::Pusher => 'Pusher Channels for realtime event broadcasting.',
+            self::Push => 'Send realtime mobile push alerts via Firebase Cloud Messaging (FCM).',
         };
     }
 
@@ -64,6 +67,7 @@ enum NotificationChannel: string implements HasLabel
             self::Broadcast => 'heroicon-o-signal',
             self::Sms => 'heroicon-o-device-phone-mobile',
             self::Pusher => 'heroicon-o-bolt',
+            self::Push => 'heroicon-o-bell-alert',
         };
     }
 
@@ -72,7 +76,7 @@ enum NotificationChannel: string implements HasLabel
      */
     public function isRealtime(): bool
     {
-        return in_array($this, [self::Broadcast, self::Pusher]);
+        return in_array($this, [self::Broadcast, self::Pusher, self::Push]);
     }
 
     /**
@@ -86,6 +90,7 @@ enum NotificationChannel: string implements HasLabel
             self::Broadcast => 'broadcast',
             self::Sms => 'vonage',
             self::Pusher => 'broadcast',
+            self::Push => 'fcm',
         };
     }
 }

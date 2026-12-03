@@ -671,6 +671,17 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/system-management/newsletter/test', [App\Http\Controllers\AdministratorSystemManagementController::class, 'testNewsletterConnection'])->name('system-management.newsletter.test');
         Route::get('/system-management/notifications', [App\Http\Controllers\AdministratorSystemManagementController::class, 'notifications'])->name('system-management.notifications.index');
         Route::put('/system-management/notifications', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateNotificationChannels'])->name('system-management.notifications.update');
+        Route::post('/system-management/notifications/push/send', [App\Http\Controllers\AdministratorPushNotificationController::class, 'send'])
+            ->middleware('throttle:20,1')
+            ->name('system-management.notifications.push.send');
+        Route::post('/system-management/notifications/push/templates', [App\Http\Controllers\AdministratorPushNotificationController::class, 'storeTemplate'])
+            ->name('system-management.notifications.push.templates.store');
+        Route::put('/system-management/notifications/push/templates/{template}', [App\Http\Controllers\AdministratorPushNotificationController::class, 'updateTemplate'])
+            ->whereNumber('template')
+            ->name('system-management.notifications.push.templates.update');
+        Route::delete('/system-management/notifications/push/templates/{template}', [App\Http\Controllers\AdministratorPushNotificationController::class, 'destroyTemplate'])
+            ->whereNumber('template')
+            ->name('system-management.notifications.push.templates.destroy');
         Route::get('/system-management/finance-documents', [App\Http\Controllers\AdministratorSystemManagementController::class, 'financeDocuments'])->name('system-management.finance_documents.index');
         Route::put('/system-management/finance-documents', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateFinanceDocuments'])->name('system-management.finance_documents.update');
         Route::get('/system-management/tuition-payment-schedule', [App\Http\Controllers\AdministratorSystemManagementController::class, 'tuitionPaymentSchedule'])->name('system-management.tuition_payment_schedule.index');

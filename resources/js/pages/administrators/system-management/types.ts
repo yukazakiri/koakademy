@@ -636,6 +636,72 @@ export interface SystemManagementAccess {
 
 export type SanityConfig = Record<string, unknown>;
 
+export type PushNotificationCategoryKey = "suspension" | "announcement" | "event" | "reminder" | "emergency" | "custom";
+export type PushNotificationAudienceKey = "all" | "students" | "faculty" | "admins";
+
+export interface PushNotificationCategoryDefinition {
+    key: PushNotificationCategoryKey;
+    label: string;
+    description: string;
+    default_channel: "ko_announcements" | "ko_classes";
+    default_urgent: boolean;
+}
+
+export interface PushNotificationAudienceStat {
+    label: string;
+    users: number;
+    devices: number;
+}
+
+export interface PushNotificationTemplateItem {
+    id: number;
+    slug: string;
+    name: string;
+    category: PushNotificationCategoryKey;
+    title: string;
+    body: string;
+    default_audience: PushNotificationAudienceKey;
+    channel: "ko_announcements" | "ko_classes";
+    is_urgent: boolean;
+    is_system: boolean;
+    updated_at: string | null;
+}
+
+export interface PushNotificationCampaignItem {
+    id: number;
+    template_id: number | null;
+    category: PushNotificationCategoryKey;
+    title: string;
+    body: string;
+    audience: PushNotificationAudienceKey;
+    audience_label: string;
+    channel: string;
+    is_urgent: boolean;
+    publish_announcement: boolean;
+    announcement_id: number | null;
+    target_users_count: number;
+    in_app_sent_count: number;
+    push_devices_targeted: number;
+    push_sent_count: number;
+    push_failed_count: number;
+    status: string;
+    sent_by_name: string;
+    sent_at: string | null;
+    sent_at_human: string;
+}
+
+export interface PushNotificationOverview {
+    fcm_configured: boolean;
+    fcm_enabled: boolean;
+    fcm_project_id: string;
+    daily_briefing_hour: number;
+    default_lead_minutes: number;
+    audience_stats: Record<PushNotificationAudienceKey, PushNotificationAudienceStat>;
+    categories: PushNotificationCategoryDefinition[];
+    templates: PushNotificationTemplateItem[];
+    recent_campaigns: PushNotificationCampaignItem[];
+}
+
 export interface SystemManagementPageProps {
     student_configuration: StudentConfiguration;
     user: User;
@@ -680,6 +746,7 @@ export interface SystemManagementPageProps {
     public_api_fields: Record<string, PublicApiFieldDefinition>;
     available_roles: string[];
     notification_channels: NotificationChannelConfig;
+    push_notifications?: PushNotificationOverview;
     finance_document_settings: FinanceDocumentSettings;
     tuition_payment_schedule_settings: TuitionPaymentScheduleSettings;
     application_integrations?: ApplicationIntegrationsConfig;

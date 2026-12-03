@@ -741,9 +741,17 @@ final class AdministratorSystemManagementController extends Controller
         return Redirect::back()->with('success', 'A new grading policy version has been published successfully.');
     }
 
-    public function notifications(): Response
+    public function notifications(Request $request): Response
     {
-        return $this->renderSystemManagementPage('administrators/system-management/notifications', 'notifications', 'viewNotifications');
+        $pushOverview = app(\App\Services\Push\AdminPushBroadcastService::class)
+            ->buildOverview($request->user()?->school_id);
+
+        return $this->renderSystemManagementPage(
+            'administrators/system-management/notifications',
+            'notifications',
+            'viewNotifications',
+            ['push_notifications' => $pushOverview],
+        );
     }
 
     public function financeDocuments(): Response

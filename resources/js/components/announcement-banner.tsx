@@ -69,6 +69,38 @@ const priorityConfig = {
     },
 };
 
+const priorityOrder: Record<AnnouncementPriority, number> = {
+    urgent: 0,
+    high: 1,
+    medium: 2,
+    low: 3,
+};
+
+function resolvePriorityKey(priority?: string | null): AnnouncementPriority {
+    if (priority && priority in priorityConfig) {
+        return priority as AnnouncementPriority;
+    }
+
+    return "medium";
+}
+
+function readStoredAnnouncementIds(key: string): number[] {
+    if (typeof window === "undefined") {
+        return [];
+    }
+
+    try {
+        const saved = localStorage.getItem(key);
+        if (!saved) {
+            return [];
+        }
+        const parsed = JSON.parse(saved);
+        return Array.isArray(parsed) ? parsed.filter((id): id is number => typeof id === "number") : [];
+    } catch {
+        return [];
+    }
+}
+
 const typeConfig = {
     info: {
         icon: IconInfoCircle,
@@ -142,9 +174,10 @@ function AnnouncementItem({
     const [isExpanded, setIsExpanded] = useState(false);
     const [timeRemaining, setTimeRemaining] = useState<string | null>(null);
     const config = typeConfig[announcement.type] || typeConfig.info;
-    const priority = priorityConfig[announcement.priority || "medium"];
+    const priority = priorityConfig[resolvePriorityKey(announcement.priority)];
     const Icon = config.icon;
-    const isLongContent = announcement.content.length > 150;
+    const content = announcement.content ?? "";
+    const isLongContent = content.length > 150;
 
     useEffect(() => {
         if (announcement.ends_at) {
@@ -182,7 +215,7 @@ function AnnouncementItem({
             initial={{ opacity: 0, y: -10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            className={cn("relative overflow-hidden rounded-lg border border-border border-l-4 shadow-sm", priority.borderColor, config.lightBg)}
+            className={cn("border-border relative overflow-hidden rounded-lg border border-l-4 shadow-sm", priority.borderColor, config.lightBg)}
         >
             <div className="flex items-start gap-3 p-4">
                 <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-lg", config.iconBg)}>
@@ -211,7 +244,7 @@ function AnnouncementItem({
                     <div className="mt-1">
                         {isLongContent && !isExpanded ? (
                             <p className="text-muted-foreground text-sm">
-                                {announcement.content.slice(0, 150)}...
+                                {content.slice(0, 150)}...
                                 <button
                                     onClick={() => setIsExpanded(true)}
                                     className="text-primary ml-1 inline-flex items-center text-xs font-medium hover:underline"
@@ -220,7 +253,7 @@ function AnnouncementItem({
                                 </button>
                             </p>
                         ) : (
-                            <p className="text-muted-foreground text-sm">{announcement.content}</p>
+                            <p className="text-muted-foreground text-sm">{content}</p>
                         )}
                         {isLongContent && isExpanded && (
                             <button
@@ -233,10 +266,7 @@ function AnnouncementItem({
                     </div>
 
                     {announcement.link && (
-                        <a
-                            href={announcement.link}
-                            className="text-primary mt-2 inline-flex items-center gap-1 text-sm font-medium hover:underline"
-                        >
+                        <a href={announcement.link} className="text-primary mt-2 inline-flex items-center gap-1 text-sm font-medium hover:underline">
                             <IconLink className="h-3 w-3" />
                             {getActionLabel(announcement)}
                         </a>
@@ -278,14 +308,14 @@ function ToastNotification({
 }) {
     const config = typeConfig[announcement.type] || typeConfig.info;
     const Icon = config.icon;
-    const priority = priorityConfig[announcement.priority || "medium"];
+    const priority = priorityConfig[resolvePriorityKey(announcement.priority)];
 
     return (
         <motion.div
             initial={{ opacity: 0, x: 100, scale: 0.9 }}
             animate={{ opacity: 1, x: 0, scale: 1 }}
             exit={{ opacity: 0, x: 100, scale: 0.9 }}
-            className={cn("bg-card relative overflow-hidden rounded-lg border border-border border-l-4 shadow-lg", priority.borderColor)}
+            className={cn("bg-card border-border relative overflow-hidden rounded-lg border border-l-4 shadow-lg", priority.borderColor)}
         >
             <div className="flex items-start gap-3 p-4">
                 <div className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full", config.iconBg)}>
@@ -296,10 +326,7 @@ function ToastNotification({
                     <h4 className="text-foreground text-sm font-semibold">{announcement.title}</h4>
                     <p className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">{announcement.content}</p>
                     {announcement.link && (
-                        <a
-                            href={announcement.link}
-                            className="text-primary mt-1 inline-flex items-center gap-1 text-xs font-medium hover:underline"
-                        >
+                        <a href={announcement.link} className="text-primary mt-1 inline-flex items-center gap-1 text-xs font-medium hover:underline">
                             <IconLink className="h-3 w-3" />
                             {getActionLabel(announcement)}
                         </a>
@@ -332,7 +359,7 @@ function ModalPopup({
 }) {
     const config = typeConfig[announcement.type] || typeConfig.info;
     const Icon = config.icon;
-    const priority = priorityConfig[announcement.priority || "medium"];
+    const priority = priorityConfig[resolvePriorityKey(announcement.priority)];
 
     return (
         <motion.div
@@ -348,7 +375,7 @@ function ModalPopup({
                 exit={{ opacity: 0, scale: 0.9, y: 20 }}
                 onClick={(e) => e.stopPropagation()}
                 className={cn(
-                    "bg-card w-full max-w-md overflow-hidden rounded-2xl border border-border border-l-8 shadow-2xl",
+                    "bg-card border-border w-full max-w-md overflow-hidden rounded-2xl border border-l-8 shadow-2xl",
                     priority.borderColor.replace("border-l", "border-l-8"),
                 )}
             >
@@ -368,10 +395,7 @@ function ModalPopup({
                     <p className="text-muted-foreground leading-relaxed">{announcement.content}</p>
 
                     {announcement.link && (
-                        <a
-                            href={announcement.link}
-                            className="text-primary mt-4 inline-flex items-center gap-1 font-medium hover:underline"
-                        >
+                        <a href={announcement.link} className="text-primary mt-4 inline-flex items-center gap-1 font-medium hover:underline">
                             <IconLink className="h-4 w-4" />
                             {getActionLabel(announcement)}
                         </a>
@@ -403,21 +427,9 @@ function ModalPopup({
 }
 
 export function AnnouncementBanner({ announcements, displayMode: defaultDisplayMode }: AnnouncementBannerProps) {
-    const [dismissedIds, setDismissedIds] = useState<number[]>(() => {
-        if (typeof window !== "undefined") {
-            const saved = localStorage.getItem("dismissed_announcements");
-            return saved ? JSON.parse(saved) : [];
-        }
-        return [];
-    });
+    const [dismissedIds, setDismissedIds] = useState<number[]>(() => readStoredAnnouncementIds("dismissed_announcements"));
 
-    const [acknowledgedIds, setAcknowledgedIds] = useState<number[]>(() => {
-        if (typeof window !== "undefined") {
-            const saved = localStorage.getItem("acknowledged_announcements");
-            return saved ? JSON.parse(saved) : [];
-        }
-        return [];
-    });
+    const [acknowledgedIds, setAcknowledgedIds] = useState<number[]>(() => readStoredAnnouncementIds("acknowledged_announcements"));
 
     const announcementsArray = Array.isArray(announcements) ? announcements : announcements?.data || [];
 
@@ -460,13 +472,7 @@ export function AnnouncementBanner({ announcements, displayMode: defaultDisplayM
         const displayMode = urgentAnnouncement.display_mode || defaultDisplayMode || "modal";
 
         if (displayMode === "modal" || urgentAnnouncement.requires_acknowledgment) {
-            return (
-                <ModalPopup
-                    announcement={urgentAnnouncement}
-                    onDismiss={handleDismiss}
-                    onAcknowledge={handleAcknowledge}
-                />
-            );
+            return <ModalPopup announcement={urgentAnnouncement} onDismiss={handleDismiss} onAcknowledge={handleAcknowledge} />;
         }
 
         if (displayMode === "toast") {
@@ -497,8 +503,7 @@ export function AnnouncementBanner({ announcements, displayMode: defaultDisplayM
     }
 
     const sortedAnnouncements = [...activeAnnouncements].sort((a: Announcement, b: Announcement) => {
-        const priorityOrder = { urgent: 0, high: 1, medium: 2, low: 3 };
-        return (priorityOrder[a.priority || "medium"] || 2) - (priorityOrder[b.priority || "medium"] || 2);
+        return priorityOrder[resolvePriorityKey(a.priority)] - priorityOrder[resolvePriorityKey(b.priority)];
     });
 
     return (

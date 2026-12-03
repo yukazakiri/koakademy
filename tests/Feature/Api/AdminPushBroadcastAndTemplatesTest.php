@@ -220,7 +220,9 @@ it('lets admins create/update/delete push templates and dispatch targeted FCM br
         ->and($faculty->notifications()->count())->toBe(0);
 
     if (class_exists(Announcement::class) && Schema::hasTable('announcements')) {
-        expect(Announcement::query()->where('title', 'URGENT: Classes Suspended (Signal #3)')->exists())->toBeTrue();
+        $urgentAnnouncement = Announcement::query()->where('title', 'URGENT: Classes Suspended (Signal #3)')->first();
+        expect($urgentAnnouncement)->not->toBeNull()
+            ->and($urgentAnnouncement->priority)->toBe('high');
     }
 
     // 5. Execute School-Wide broadcast from Web Admin Panel
@@ -234,6 +236,12 @@ it('lets admins create/update/delete push templates and dispatch targeted FCM br
             'publish_announcement' => true,
         ])
         ->assertRedirect();
+
+    if (class_exists(Announcement::class) && Schema::hasTable('announcements')) {
+        $regularAnnouncement = Announcement::query()->where('title', 'Foundation Day Assembly Tomorrow')->first();
+        expect($regularAnnouncement)->not->toBeNull()
+            ->and($regularAnnouncement->priority)->toBe('medium');
+    }
 
     expect(PushNotificationCampaign::query()->count())->toBe(2)
         ->and($student->notifications()->count())->toBe(2)

@@ -422,7 +422,7 @@ final class AdminPushBroadcastService
                     'slug' => Str::slug(Str::limit($title, 60, '')).'-'.Str::lower(Str::random(6)),
                     'status' => 'published',
                     'type' => $announcementType,
-                    'priority' => $urgent ? 'high' : 'normal',
+                    'priority' => $urgent ? 'high' : 'medium',
                     'is_global' => true,
                     'visibility_scope' => 'global',
                     'audience_roles' => $audienceRoles,

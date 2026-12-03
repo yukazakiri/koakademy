@@ -30,7 +30,7 @@ load_secret_file_fallbacks() {
         AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
         R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY \
         LIBRARY_R2_ACCESS_KEY_ID LIBRARY_R2_SECRET_ACCESS_KEY \
-        MAIL_PASSWORD SEQUENZY_API_KEY MEILISEARCH_KEY; do
+        MAIL_PASSWORD SEQUENZY_API_KEY MEILISEARCH_KEY FCM_SERVICE_ACCOUNT_JSON; do
         eval "current_value=\${${variable_name}:-}"
         eval "file_path=\${${variable_name}_FILE:-}"
         file_path=$(strip_optional_quotes "${file_path}")
@@ -86,7 +86,9 @@ for variable_name in DB_CONNECTION DB_HOST DB_PORT DB_DATABASE DB_USERNAME DB_PA
     INERTIA_SOFT_VERSION_UPDATES INERTIA_FORCE_RELOAD_VERSION APP_UPDATE_POLL_INTERVAL \
     INERTIA_SSR_ENABLED INERTIA_SSR_RUNTIME INERTIA_SSR_URL \
     INERTIA_SSR_ENSURE_RUNTIME_EXISTS INERTIA_SSR_ENSURE_BUNDLE_EXISTS \
-    INERTIA_SSR_THROW_ON_ERROR; do
+    INERTIA_SSR_THROW_ON_ERROR \
+    FCM_ENABLED FCM_PROJECT_ID FCM_SERVICE_ACCOUNT_PATH FCM_SERVICE_ACCOUNT_JSON \
+    MOBILE_CLASS_REMINDER_MORNING_HOUR MOBILE_CLASS_REMINDER_LEAD_MINUTES; do
     eval "variable_value=\${${variable_name}:-}"
     [ -n "${variable_value}" ] && normalize_environment_value "${variable_name}" "${variable_value}"
 done

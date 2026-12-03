@@ -14,4 +14,12 @@ return [
         'white_label_package' => (string) env('MOBILE_WHITE_LABEL_PACKAGE', ''),
         'white_label_sha256' => (string) env('MOBILE_WHITE_LABEL_SHA256', ''),
     ],
+    'fcm' => [
+        'enabled' => filter_var(env('FCM_ENABLED', false), FILTER_VALIDATE_BOOL),
+        'project_id' => (string) env('FCM_PROJECT_ID', ''),
+        'service_account_path' => (string) env('FCM_SERVICE_ACCOUNT_PATH', ''),
+        'service_account_json' => (string) env('FCM_SERVICE_ACCOUNT_JSON', ''),
+        'daily_briefing_hour' => (int) env('MOBILE_CLASS_REMINDER_MORNING_HOUR', 7),
+        'default_lead_minutes' => (int) env('MOBILE_CLASS_REMINDER_LEAD_MINUTES', 15),
+    ],
 ];

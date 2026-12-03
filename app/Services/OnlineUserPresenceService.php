@@ -350,8 +350,14 @@ final class OnlineUserPresenceService
                 $updateCols['app_variant'] = $cleanVariant;
             }
 
-            DB::table('user_platform_daily')->upsert(
-                [[
+            $affected = DB::table('user_platform_daily')
+                ->where('user_id', $userId)
+                ->where('activity_date', $date)
+                ->where('platform', $platform)
+                ->update($updateCols);
+
+            if ($affected === 0) {
+                DB::table('user_platform_daily')->insert([
                     'user_id' => $userId,
                     'activity_date' => $date,
                     'platform' => $platform,
@@ -361,10 +367,8 @@ final class OnlineUserPresenceService
                     'last_seen_at' => $now,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]],
-                ['user_id', 'activity_date', 'platform'],
-                $updateCols,
-            );
+                ]);
+            }
         } catch (Throwable) {
             // Never fail a user request due to presence analytics write races.
         }

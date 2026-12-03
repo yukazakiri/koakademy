@@ -48,7 +48,7 @@ final class GoogleIdTokenVerifier implements GoogleIdTokenVerifierContract
             $rawNonce = mb_trim($expectedNonce);
             $tokenNonce = isset($payload['nonce']) && is_string($payload['nonce']) ? mb_trim($payload['nonce']) : '';
             $sha256Hex = hash('sha256', $rawNonce);
-            $sha256B64Url = rtrim(strtr(base64_encode(hash('sha256', $rawNonce, true)), '+/', '-_'), '=');
+            $sha256B64Url = mb_rtrim(strtr(base64_encode(hash('sha256', $rawNonce, true)), '+/', '-_'), '=');
 
             if (
                 $tokenNonce === ''

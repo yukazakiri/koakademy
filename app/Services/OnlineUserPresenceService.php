@@ -6,6 +6,7 @@ namespace App\Services;
 
 use Illuminate\Database\Connection;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Schema;
@@ -58,28 +59,32 @@ final class OnlineUserPresenceService
         $normalizedPlatform = $this->normalizePlatform($platform);
         $isMobile = $normalizedPlatform !== self::PLATFORM_WEB;
         $now = now();
-        $cutoff = $now->copy()->subMinute();
 
-        $platformCol = $isMobile ? 'last_mobile_active_at' : 'last_web_active_at';
-        $hasPlatformCols = false;
+        // Throttle durable writes to once per minute per user+platform (and skip duplicate
+        // invocations within the same request when multiple middleware stacks apply).
+        $cacheKey = sprintf('presence:touch:%d:%s', $userId, $normalizedPlatform);
         try {
-            $hasPlatformCols = Schema::hasColumn('users', $platformCol);
+            if (! Cache::add($cacheKey, 1, 60)) {
+                return;
+            }
         } catch (Throwable) {
-            $hasPlatformCols = false;
+            // Fall through to DB-level throttle when cache store is unavailable.
+        }
+
+        $cutoff = $now->copy()->subMinute();
+        $platformCol = $isMobile ? 'last_mobile_active_at' : 'last_web_active_at';
+
+        $payload = [
+            'last_active_at' => $now,
+            $platformCol => $now,
+            'last_client_platform' => $normalizedPlatform,
+        ];
+        if ($isMobile && $appVersion !== null && $appVersion !== '') {
+            $payload['last_app_version'] = mb_substr($appVersion, 0, 32);
         }
 
         $updated = 0;
-        if ($hasPlatformCols) {
-            $payload = [
-                'last_active_at' => $now,
-                $platformCol => $now,
-                'last_client_platform' => $normalizedPlatform,
-            ];
-            if ($isMobile && $appVersion !== null && $appVersion !== '') {
-                $payload['last_app_version'] = mb_substr($appVersion, 0, 32);
-            }
-
-            // Throttle durable writes to once per minute per user+platform.
+        try {
             $updated = DB::table('users')
                 ->where('id', $userId)
                 ->where(function ($query) use ($platformCol, $cutoff): void {
@@ -87,14 +92,18 @@ final class OnlineUserPresenceService
                         ->orWhere($platformCol, '<=', $cutoff);
                 })
                 ->update($payload);
-        } else {
-            $updated = DB::table('users')
-                ->where('id', $userId)
-                ->where(function ($query) use ($cutoff): void {
-                    $query->whereNull('last_active_at')
-                        ->orWhere('last_active_at', '<=', $cutoff);
-                })
-                ->update(['last_active_at' => $now]);
+        } catch (Throwable) {
+            try {
+                $updated = DB::table('users')
+                    ->where('id', $userId)
+                    ->where(function ($query) use ($cutoff): void {
+                        $query->whereNull('last_active_at')
+                            ->orWhere('last_active_at', '<=', $cutoff);
+                    })
+                    ->update(['last_active_at' => $now]);
+            } catch (Throwable) {
+                $updated = 0;
+            }
         }
 
         if ($updated > 0) {
@@ -248,11 +257,11 @@ final class OnlineUserPresenceService
             if ($isMobile) {
                 $mobileSet[$uid] = true;
                 $dailyMobile[$date][$uid] = true;
-                $ver = trim((string) ($row->app_version ?? ''));
+                $ver = mb_trim((string) ($row->app_version ?? ''));
                 if ($ver !== '') {
                     $versionUsers[$ver][$uid] = true;
                 }
-                $variant = trim((string) ($row->app_variant ?? 'official')) ?: 'official';
+                $variant = mb_trim((string) ($row->app_variant ?? 'official')) ?: 'official';
                 $variantUsers[$variant][$uid] = true;
             } else {
                 $webSet[$uid] = true;
@@ -310,7 +319,7 @@ final class OnlineUserPresenceService
 
     private function normalizePlatform(string $platform): string
     {
-        return match (mb_strtolower(trim($platform))) {
+        return match (mb_strtolower(mb_trim($platform))) {
             'android', 'mobile_android', 'mobile' => self::PLATFORM_MOBILE_ANDROID,
             'ios', 'mobile_ios' => self::PLATFORM_MOBILE_IOS,
             default => self::PLATFORM_WEB,
@@ -325,36 +334,35 @@ final class OnlineUserPresenceService
         Carbon $now,
     ): void {
         try {
-            if (! Schema::hasTable('user_platform_daily')) {
-                return;
-            }
             $date = $now->toDateString();
-            $existing = DB::table('user_platform_daily')
+            $cleanVariant = mb_substr($appVariant, 0, 24);
+            $cleanVersion = $appVersion !== null && $appVersion !== '' ? mb_substr($appVersion, 0, 32) : null;
+
+            $updateCols = [
+                'hit_count' => DB::raw('hit_count + 1'),
+                'last_seen_at' => $now,
+                'updated_at' => $now,
+            ];
+            if ($cleanVersion !== null) {
+                $updateCols['app_version'] = $cleanVersion;
+            }
+            if ($cleanVariant !== '') {
+                $updateCols['app_variant'] = $cleanVariant;
+            }
+
+            $affected = DB::table('user_platform_daily')
                 ->where('user_id', $userId)
                 ->where('activity_date', $date)
                 ->where('platform', $platform)
-                ->first(['id']);
+                ->update($updateCols);
 
-            if ($existing !== null) {
-                $update = [
-                    'hit_count' => DB::raw('hit_count + 1'),
-                    'last_seen_at' => $now,
-                    'updated_at' => $now,
-                ];
-                if ($appVersion !== null && $appVersion !== '') {
-                    $update['app_version'] = mb_substr($appVersion, 0, 32);
-                }
-                if ($appVariant !== '') {
-                    $update['app_variant'] = mb_substr($appVariant, 0, 24);
-                }
-                DB::table('user_platform_daily')->where('id', $existing->id)->update($update);
-            } else {
+            if ($affected === 0) {
                 DB::table('user_platform_daily')->insert([
                     'user_id' => $userId,
                     'activity_date' => $date,
                     'platform' => $platform,
-                    'app_variant' => mb_substr($appVariant, 0, 24),
-                    'app_version' => $appVersion !== null && $appVersion !== '' ? mb_substr($appVersion, 0, 32) : null,
+                    'app_variant' => $cleanVariant,
+                    'app_version' => $cleanVersion,
                     'hit_count' => 1,
                     'last_seen_at' => $now,
                     'created_at' => $now,

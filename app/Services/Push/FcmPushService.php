@@ -47,11 +47,36 @@ final class FcmPushService
         array $data = [],
         bool $onlyClassReminderDevices = false,
     ): array {
-        if (! $this->isConfigured()) {
+        return $this->sendToUsers(
+            userIds: [$user->id],
+            title: $title,
+            body: $body,
+            data: $data,
+            channelId: $channelId,
+            onlyClassReminderDevices: $onlyClassReminderDevices,
+        );
+    }
+
+    /**
+     * Send a push notification to all registered mobile devices belonging to the given user IDs.
+     *
+     * @param  array<int, int>  $userIds
+     * @param  array<string, string>  $data
+     * @return array{sent: int, failed: int, skipped: bool}
+     */
+    public function sendToUsers(
+        array $userIds,
+        string $title,
+        string $body,
+        array $data = [],
+        string $channelId = 'ko_announcements',
+        bool $onlyClassReminderDevices = false,
+    ): array {
+        if (! $this->isConfigured() || $userIds === []) {
             return ['sent' => 0, 'failed' => 0, 'skipped' => true];
         }
 
-        $query = MobileDeviceToken::query()->where('user_id', $user->id);
+        $query = MobileDeviceToken::query()->whereIn('user_id', array_values(array_unique($userIds)));
         if ($onlyClassReminderDevices) {
             $query->where('class_reminders_enabled', true);
         }
@@ -274,6 +299,6 @@ final class FcmPushService
 
     private function base64UrlEncode(string $raw): string
     {
-        return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+        return mb_rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
     }
 }

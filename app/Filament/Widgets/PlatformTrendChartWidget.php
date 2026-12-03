@@ -10,6 +10,8 @@ use Override;
 
 final class PlatformTrendChartWidget extends ChartWidget
 {
+    public ?string $filter = '7';
+
     #[Override]
     protected static ?int $sort = 3;
 
@@ -18,8 +20,6 @@ final class PlatformTrendChartWidget extends ChartWidget
 
     #[Override]
     protected ?string $pollingInterval = '60s';
-
-    public ?string $filter = '7';
 
     #[Override]
     protected function getFilters(): array

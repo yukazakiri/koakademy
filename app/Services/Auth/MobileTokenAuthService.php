@@ -157,7 +157,7 @@ final class MobileTokenAuthService
                 return null;
             }
 
-            $computedChallenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+            $computedChallenge = mb_rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
             if (! hash_equals($expectedChallenge, $computedChallenge)) {
                 return null;
             }

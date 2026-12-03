@@ -5,12 +5,9 @@ declare(strict_types=1);
 use App\Contracts\GoogleIdTokenVerifier;
 use App\Enums\StudentStatus;
 use App\Enums\UserRole;
-use App\Models\Classes;
 use App\Models\ConnectedAccount;
 use App\Models\Course;
 use App\Models\GeneralSetting;
-use App\Models\Room;
-use App\Models\Schedule;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentTuition;
@@ -179,7 +176,7 @@ it('enforces PKCE S256 verification on mobile Custom Tab OAuth code exchange and
     ]);
 
     $verifier = str_repeat('a', 64);
-    $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+    $challenge = mb_rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
 
     // Attempt 1: wrong verifier rejects and burns the single-use code
     $this->get(portalUrlForAdministrators("/auth/github/redirect?mobile=1&code_challenge={$challenge}&code_challenge_method=S256"))

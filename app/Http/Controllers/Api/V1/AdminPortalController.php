@@ -1080,7 +1080,7 @@ final class AdminPortalController extends Controller
         ]);
     }
 
-    public function createBroadcast(Request $request): JsonResponse
+    public function createBroadcast(Request $request, \App\Services\Push\AdminPushBroadcastService $broadcastService): JsonResponse
     {
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
@@ -1091,47 +1091,40 @@ final class AdminPortalController extends Controller
             'title' => ['required', 'string', 'min:2', 'max:200'],
             'message' => ['required', 'string', 'min:2', 'max:4000'],
             'audience' => ['nullable', 'string', 'max:80'],
+            'category' => ['nullable', 'string', 'max:40'],
             'urgent' => ['nullable', 'boolean'],
+            'publish_announcement' => ['nullable', 'boolean'],
+            'template_id' => ['nullable', 'integer'],
         ]);
 
-        $title = mb_trim((string) $validated['title']);
-        $message = mb_trim((string) $validated['message']);
-        $audience = mb_trim((string) ($validated['audience'] ?? 'All Students & Faculty'));
-        $urgent = (bool) ($validated['urgent'] ?? false);
-
-        $audienceLower = mb_strtolower($audience);
-        $audienceRoles = match (true) {
-            str_contains($audienceLower, 'student') && ! str_contains($audienceLower, 'faculty') => ['student'],
-            str_contains($audienceLower, 'faculty') && ! str_contains($audienceLower, 'student') => ['faculty'],
-            default => ['student', 'faculty'],
-        };
-
-        $announcement = Announcement::query()->create([
-            'title' => $title,
-            'content' => $message,
-            'slug' => Str::slug(Str::limit($title, 60, '')).'-'.Str::lower(Str::random(6)),
-            'status' => 'published',
-            'type' => $urgent ? 'warning' : 'info',
-            'priority' => $urgent ? 'high' : 'normal',
-            'is_global' => true,
-            'visibility_scope' => 'global',
-            'audience_roles' => $audienceRoles,
-            'display_locations' => ['all'],
-            'is_active' => true,
-            'published_at' => now(),
-            'created_by' => $admin->id,
-            'school_id' => $admin->school_id,
+        $campaign = $broadcastService->dispatch($admin, [
+            'title' => (string) $validated['title'],
+            'body' => (string) $validated['message'],
+            'audience' => (string) ($validated['audience'] ?? 'all'),
+            'category' => (string) ($validated['category'] ?? 'announcement'),
+            'is_urgent' => (bool) ($validated['urgent'] ?? false),
+            'publish_announcement' => array_key_exists('publish_announcement', $validated)
+                ? (bool) $validated['publish_announcement']
+                : true,
+            'template_id' => $validated['template_id'] ?? null,
         ]);
 
         return response()->json([
-            'message' => 'Campus alert published.',
+            'message' => sprintf(
+                'Campus alert published and sent to %d users (%d mobile devices).',
+                $campaign->in_app_sent_count,
+                $campaign->push_sent_count,
+            ),
             'data' => [
-                'id' => 'ANN-'.$announcement->id,
-                'title' => $announcement->title,
-                'message' => $message,
-                'audience' => $audience,
-                'urgent' => $urgent,
+                'id' => $campaign->announcement_id ? 'ANN-'.$campaign->announcement_id : 'PUSH-'.$campaign->id,
+                'campaign_id' => $campaign->id,
+                'title' => $campaign->title,
+                'message' => $campaign->body,
+                'audience' => $campaign->toApiArray()['audience_label'],
+                'urgent' => (bool) $campaign->is_urgent,
                 'sent_at' => 'Just now',
+                'in_app_sent_count' => $campaign->in_app_sent_count,
+                'push_sent_count' => $campaign->push_sent_count,
             ],
         ], 201);
     }

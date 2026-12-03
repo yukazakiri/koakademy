@@ -125,3 +125,102 @@ it('authorizes own private user channel via pusher broadcast auth and rejects ot
         ])
         ->assertForbidden();
 });
+
+it('marks notifications unread, clears read or all notifications, and isolates other users', function (): void {
+    $school = School::factory()->create();
+    $student = User::factory()->create([
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+    $other = User::factory()->create([
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+
+    $id1 = (string) Str::uuid();
+    $id2 = (string) Str::uuid();
+    $otherId = (string) Str::uuid();
+
+    $student->notifications()->create([
+        'id' => $id1,
+        'type' => 'App\\Notifications\\GradePostedNotification',
+        'data' => ['title' => 'First', 'message' => 'Body 1'],
+    ]);
+    $student->notifications()->create([
+        'id' => $id2,
+        'type' => 'App\\Notifications\\TuitionPaymentApproved',
+        'data' => ['title' => 'Second', 'message' => 'Body 2'],
+    ]);
+    $other->notifications()->create([
+        'id' => $otherId,
+        'type' => 'App\\Notifications\\GradePostedNotification',
+        'data' => ['title' => 'Other User', 'message' => 'Should stay'],
+    ]);
+
+    $token = $student->createToken('KoAkademy Android', ['mobile:read', 'mobile:write'])->plainTextToken;
+
+    $this->withToken($token)
+        ->postJson("/api/v1/notifications/{$id1}/read")
+        ->assertOk()
+        ->assertJsonPath('unread_count', 1)
+        ->assertJsonPath('total', 2);
+
+    $this->withToken($token)
+        ->postJson("/api/v1/notifications/{$id1}/unread")
+        ->assertOk()
+        ->assertJsonPath('unread_count', 2)
+        ->assertJsonPath('total', 2)
+        ->assertJsonPath('read_at', null);
+
+    // Mark id1 read again, then clear only read notifications
+    $this->withToken($token)
+        ->postJson("/api/v1/notifications/{$id1}/read")
+        ->assertOk();
+
+    $this->withToken($token)
+        ->deleteJson('/api/v1/notifications?scope=read')
+        ->assertOk()
+        ->assertJsonPath('deleted_count', 1)
+        ->assertJsonPath('unread_count', 1)
+        ->assertJsonPath('total', 1);
+
+    // Clear remaining notifications
+    $this->withToken($token)
+        ->deleteJson('/api/v1/notifications?scope=all')
+        ->assertOk()
+        ->assertJsonPath('deleted_count', 1)
+        ->assertJsonPath('unread_count', 0)
+        ->assertJsonPath('total', 0);
+
+    // Other user's notification must remain untouched
+    expect($other->notifications()->count())->toBe(1);
+});
+
+it('rejects malformed non-uuid notification ids cleanly and deletes idempotently', function (): void {
+    $school = School::factory()->create();
+    $student = User::factory()->create([
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+    ]);
+    $token = $student->createToken('KoAkademy Android', ['mobile:read', 'mobile:write'])->plainTextToken;
+
+    $this->withToken($token)
+        ->postJson('/api/v1/notifications/rt-123456/read')
+        ->assertNotFound();
+
+    $this->withToken($token)
+        ->postJson('/api/v1/notifications/rt-123456/unread')
+        ->assertNotFound();
+
+    $this->withToken($token)
+        ->deleteJson('/api/v1/notifications/rt-123456')
+        ->assertNotFound();
+
+    $missingUuid = (string) Str::uuid();
+    $this->withToken($token)
+        ->deleteJson("/api/v1/notifications/{$missingUuid}")
+        ->assertOk()
+        ->assertJsonPath('deleted', false)
+        ->assertJsonPath('unread_count', 0)
+        ->assertJsonPath('total', 0);
+});

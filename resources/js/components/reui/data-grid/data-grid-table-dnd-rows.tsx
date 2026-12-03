@@ -67,7 +67,7 @@ import {
 import { CSS } from "@dnd-kit/utilities"
 import { flexRender } from "@tanstack/react-table-v9"
 import type { Cell, Header, Row, Table } from "@tanstack/react-table-v9"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 import { createPortal } from "react-dom"
 
 import { Button } from "@/components/ui/button"

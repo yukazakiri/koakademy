@@ -15,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 
 final class NotificationApiController extends Controller
@@ -162,20 +163,46 @@ final class NotificationApiController extends Controller
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
+        abort_unless(Str::isUuid($id), 404, 'Notification not found.');
 
-        $notification = DatabaseNotification::query()
-            ->where('id', $id)
-            ->where('notifiable_id', $user->id)
-            ->where('notifiable_type', $user::class)
-            ->firstOrFail();
+        $notification = $user->notifications()
+            ->whereKey($id)
+            ->first();
+        abort_unless($notification instanceof DatabaseNotification, 404, 'Notification not found.');
 
         if ($notification->read_at === null) {
             $notification->markAsRead();
+            $notification->refresh();
         }
 
         return response()->json([
             'message' => 'Notification marked as read.',
             'unread_count' => $notificationService->getUnreadCount($user),
+            'total' => $user->notifications()->count(),
+            'read_at' => format_timestamp($notification->read_at),
+        ]);
+    }
+
+    public function markAsUnread(Request $request, string $id, NotificationShareService $notificationService): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+        abort_unless(Str::isUuid($id), 404, 'Notification not found.');
+
+        $notification = $user->notifications()
+            ->whereKey($id)
+            ->first();
+        abort_unless($notification instanceof DatabaseNotification, 404, 'Notification not found.');
+
+        if ($notification->read_at !== null) {
+            $notification->markAsUnread();
+        }
+
+        return response()->json([
+            'message' => 'Notification marked as unread.',
+            'unread_count' => $notificationService->getUnreadCount($user),
+            'total' => $user->notifications()->count(),
+            'read_at' => null,
         ]);
     }
 
@@ -184,11 +211,13 @@ final class NotificationApiController extends Controller
         $user = $request->user();
         abort_unless($user instanceof User, 401);
 
-        $user->unreadNotifications()->update(['read_at' => now()]);
+        $updatedCount = $user->unreadNotifications()->update(['read_at' => now()]);
 
         return response()->json([
             'message' => 'All notifications marked as read.',
+            'updated_count' => $updatedCount,
             'unread_count' => 0,
+            'total' => $user->notifications()->count(),
         ]);
     }
 
@@ -196,18 +225,51 @@ final class NotificationApiController extends Controller
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
+        abort_unless(Str::isUuid($id), 404, 'Notification not found.');
 
-        $notification = DatabaseNotification::query()
-            ->where('id', $id)
-            ->where('notifiable_id', $user->id)
-            ->where('notifiable_type', $user::class)
-            ->firstOrFail();
+        $notification = $user->notifications()
+            ->whereKey($id)
+            ->first();
 
-        $notification->delete();
+        $deleted = false;
+        if ($notification instanceof DatabaseNotification) {
+            $notification->delete();
+            $deleted = true;
+        }
 
         return response()->json([
-            'message' => 'Notification removed.',
+            'message' => $deleted ? 'Notification removed.' : 'Notification already removed.',
+            'deleted' => $deleted,
             'unread_count' => $notificationService->getUnreadCount($user),
+            'total' => $user->notifications()->count(),
+        ]);
+    }
+
+    public function clear(Request $request, NotificationShareService $notificationService): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $validated = $request->validate([
+            'scope' => ['nullable', 'string', 'in:all,read'],
+        ]);
+
+        $scope = (string) ($validated['scope'] ?? 'all');
+
+        $query = $user->notifications();
+        if ($scope === 'read') {
+            $query->whereNotNull('read_at');
+        }
+
+        $deletedCount = $query->delete();
+
+        return response()->json([
+            'message' => $scope === 'read'
+                ? ($deletedCount > 0 ? 'Read notifications cleared.' : 'No read notifications to clear.')
+                : ($deletedCount > 0 ? 'All notifications cleared.' : 'Notification inbox is already empty.'),
+            'deleted_count' => $deletedCount,
+            'unread_count' => $notificationService->getUnreadCount($user),
+            'total' => $user->notifications()->count(),
         ]);
     }
 

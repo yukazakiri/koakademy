@@ -5,7 +5,7 @@ import { LayoutProps } from "@/types/Types";
 import ThemeWrapper from "@/wrappers/ThemeWrapper";
 import { Head } from "@inertiajs/react";
 import { FC } from "react";
-import { Bounce, ToastContainer } from "react-toastify";
+import { Toaster } from "sonner";
 
 const FrontWrapper: FC<LayoutProps> = (props) => {
     const { children, title } = props;
@@ -13,19 +13,7 @@ const FrontWrapper: FC<LayoutProps> = (props) => {
     return (
         <ThemeWrapper>
             <Head title={title} />
-            <ToastContainer
-                position="bottom-center"
-                autoClose={2000}
-                hideProgressBar={false}
-                newestOnTop={false}
-                closeOnClick
-                rtl={false}
-                pauseOnFocusLoss={false}
-                draggable={false}
-                pauseOnHover
-                theme="dark"
-                transition={Bounce}
-            />
+            <Toaster position="bottom-center" theme="dark" />
             <Navbar />
             <div
                 className={cn(

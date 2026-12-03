@@ -2,7 +2,7 @@ import Button from "@/components/Inputs/Button";
 import Input from "@/components/Inputs/Input";
 import { useForm } from "@inertiajs/react";
 import { FormEvent, useState } from "react";
-import { toast } from "react-toastify";
+import { toast } from "sonner";
 
 type ResponseStatus = "not-initiated" | "loading" | "success" | "error";
 

@@ -70,11 +70,14 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('notifications')->name('notifications.')->group(function (): void {
         Route::get('/', [NotificationApiController::class, 'index'])->name('index');
+        Route::delete('/', [NotificationApiController::class, 'clear'])->name('clear');
         Route::post('/read-all', [NotificationApiController::class, 'markAllAsRead'])->name('read-all');
+        Route::post('/clear', [NotificationApiController::class, 'clear'])->name('clear.post');
         Route::post('/devices', [NotificationApiController::class, 'registerDevice'])->middleware('throttle:30,1')->name('devices.store');
         Route::delete('/devices', [NotificationApiController::class, 'unregisterDevice'])->middleware('throttle:30,1')->name('devices.destroy');
         Route::post('/devices/test', [NotificationApiController::class, 'sendTestPush'])->middleware('throttle:10,1')->name('devices.test');
         Route::post('/{id}/read', [NotificationApiController::class, 'markAsRead'])->name('read');
+        Route::post('/{id}/unread', [NotificationApiController::class, 'markAsUnread'])->name('unread');
         Route::delete('/{id}', [NotificationApiController::class, 'destroy'])->name('destroy');
     });
 

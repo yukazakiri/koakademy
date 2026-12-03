@@ -174,12 +174,8 @@ export default defineConfig(({ isSsrBuild }) => ({
                                       test: /[\\/]node_modules[\\/](recharts|@visx|d3-[^\\/]+)[\\/]/,
                                   },
                                   {
-                                      name: "vendor-editor",
-                                      test: /[\\/]node_modules[\\/](@tiptap|prosemirror-[^\\/]+)[\\/]/,
-                                  },
-                                  {
                                       name: "vendor-flow",
-                                      test: /[\\/]node_modules[\\/](@xyflow|reactflow|@dagrejs)[\\/]/,
+                                      test: /[\\/]node_modules[\\/](@xyflow|@dagrejs)[\\/]/,
                                   },
                                   {
                                       name: "vendor-radix",

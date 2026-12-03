@@ -34,23 +34,6 @@ final class PushNotificationCampaign extends Model
         'sent_at',
     ];
 
-    protected function casts(): array
-    {
-        return [
-            'school_id' => 'integer',
-            'template_id' => 'integer',
-            'announcement_id' => 'integer',
-            'is_urgent' => 'boolean',
-            'publish_announcement' => 'boolean',
-            'target_users_count' => 'integer',
-            'in_app_sent_count' => 'integer',
-            'push_devices_targeted' => 'integer',
-            'push_sent_count' => 'integer',
-            'push_failed_count' => 'integer',
-            'sent_at' => 'datetime',
-        ];
-    }
-
     public function template(): BelongsTo
     {
         return $this->belongsTo(PushNotificationTemplate::class, 'template_id');
@@ -94,6 +77,23 @@ final class PushNotificationCampaign extends Model
             'sent_by_name' => $this->sender?->name ?? 'Administrator',
             'sent_at' => $this->sent_at?->toIso8601String() ?? $this->created_at?->toIso8601String(),
             'sent_at_human' => ($this->sent_at ?? $this->created_at)?->diffForHumans() ?? 'Just now',
+        ];
+    }
+
+    protected function casts(): array
+    {
+        return [
+            'school_id' => 'integer',
+            'template_id' => 'integer',
+            'announcement_id' => 'integer',
+            'is_urgent' => 'boolean',
+            'publish_announcement' => 'boolean',
+            'target_users_count' => 'integer',
+            'in_app_sent_count' => 'integer',
+            'push_devices_targeted' => 'integer',
+            'push_sent_count' => 'integer',
+            'push_failed_count' => 'integer',
+            'sent_at' => 'datetime',
         ];
     }
 }

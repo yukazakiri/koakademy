@@ -14,15 +14,23 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 final class PushNotificationTemplate extends Model
 {
     public const CATEGORY_SUSPENSION = 'suspension';
+
     public const CATEGORY_ANNOUNCEMENT = 'announcement';
+
     public const CATEGORY_EVENT = 'event';
+
     public const CATEGORY_REMINDER = 'reminder';
+
     public const CATEGORY_EMERGENCY = 'emergency';
+
     public const CATEGORY_CUSTOM = 'custom';
 
     public const AUDIENCE_ALL = 'all';
+
     public const AUDIENCE_STUDENTS = 'students';
+
     public const AUDIENCE_FACULTY = 'faculty';
+
     public const AUDIENCE_ADMINS = 'admins';
 
     protected $fillable = [
@@ -39,25 +47,6 @@ final class PushNotificationTemplate extends Model
         'created_by',
         'updated_by',
     ];
-
-    protected function casts(): array
-    {
-        return [
-            'school_id' => 'integer',
-            'is_urgent' => 'boolean',
-            'is_system' => 'boolean',
-        ];
-    }
-
-    public function creator(): BelongsTo
-    {
-        return $this->belongsTo(User::class, 'created_by');
-    }
-
-    public function updater(): BelongsTo
-    {
-        return $this->belongsTo(User::class, 'updated_by');
-    }
 
     /**
      * @return array<int, string>
@@ -87,6 +76,16 @@ final class PushNotificationTemplate extends Model
         ];
     }
 
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function updater(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -104,6 +103,15 @@ final class PushNotificationTemplate extends Model
             'is_urgent' => (bool) $this->is_urgent,
             'is_system' => (bool) $this->is_system,
             'updated_at' => $this->updated_at?->toIso8601String(),
+        ];
+    }
+
+    protected function casts(): array
+    {
+        return [
+            'school_id' => 'integer',
+            'is_urgent' => 'boolean',
+            'is_system' => 'boolean',
         ];
     }
 }

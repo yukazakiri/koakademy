@@ -299,6 +299,6 @@ final class FcmPushService
 
     private function base64UrlEncode(string $raw): string
     {
-        return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+        return mb_rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
     }
 }

@@ -12,11 +12,9 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge as ReUiBadge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Frame, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame";
 import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { NewsletterSettingsCard } from "@/pages/administrators/settings/newsletter-settings-card";
 import { SiFacebook, SiGithub, SiGoogle, SiX } from "@icons-pack/react-simple-icons";
 import { router, usePage } from "@inertiajs/react";
@@ -29,9 +27,7 @@ import {
     Cloud,
     Copy,
     Download,
-    ExternalLink,
     GraduationCap,
-    Info,
     Link2,
     Mail,
     Plus,
@@ -220,7 +216,7 @@ export function IntegrationsTab({
             })
             .catch((error) => {
                 toast.dismiss(toastId);
-                toast.error("Failed to unsync calendar.");
+                toast.error("Could not finish removing events. Some may have been removed; please try again.");
                 console.error(error);
                 setConfirmingUnsync(false);
             });
@@ -696,9 +692,10 @@ export function IntegrationsTab({
             <Dialog open={confirmingUnsync} onOpenChange={setConfirmingUnsync}>
                 <DialogContent className="rounded-2xl sm:max-w-md">
                     <DialogHeader>
-                        <DialogTitle>Unsync Google Calendar Events</DialogTitle>
+                        <DialogTitle>Unsync Calendar</DialogTitle>
                         <DialogDescription className="text-xs sm:text-sm">
-                            This will remove all synchronized KoAkademy events and class schedules from your connected Google Calendar.
+                            This removes events that can be verified as synchronized by this installation and account.
+                            Older events that cannot be verified will remain in Google Calendar and can be removed there manually.
                             Your timetable inside KoAkademy will remain intact.
                         </DialogDescription>
                     </DialogHeader>
@@ -706,7 +703,7 @@ export function IntegrationsTab({
                         <Button variant="ghost" className="rounded-xl text-xs" onClick={() => setConfirmingUnsync(false)}>
                             Cancel
                         </Button>
-                        <Button variant="destructive" className="rounded-xl text-xs font-semibold" onClick={executeUnsyncGoogleCalendar}>
+                        <Button variant="outline" className="rounded-xl text-xs font-semibold" onClick={executeUnsyncGoogleCalendar}>
                             Confirm & Remove Events
                         </Button>
                     </DialogFooter>
@@ -733,4 +730,3 @@ export function IntegrationsTab({
         </div>
     );
 }
-

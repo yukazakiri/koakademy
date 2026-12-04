@@ -7,6 +7,7 @@ namespace App\Support;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Console\ConfigCacheCommand;
 use Throwable;
 
 /**
@@ -60,10 +61,49 @@ final class ObservabilityRuntimeOverrides
         $app ??= app();
 
         if ($app->environment('testing')) {
-            return $app->storagePath('framework/testing/observability-overrides.json');
+            return self::testingSnapshotPath($app->storagePath());
         }
 
         return $app->storagePath('framework/observability-overrides.json');
+    }
+
+    /**
+     * Resolve the testing snapshot path isolated per parallel test worker.
+     * Serial runs (no TEST_TOKEN) stay isolated from parallel worker files.
+     */
+    public static function testingSnapshotPath(string $storagePath): string
+    {
+        $token = self::testingWorkerToken();
+        $filename = $token !== ''
+            ? "observability-overrides-worker-{$token}.json"
+            : 'observability-overrides.json';
+
+        return mb_rtrim($storagePath, '/\\').DIRECTORY_SEPARATOR.'framework'.DIRECTORY_SEPARATOR.'testing'.DIRECTORY_SEPARATOR.$filename;
+    }
+
+    /**
+     * Detect whether Laravel is currently booting a fresh application inside
+     * `config:cache` (or `optimize`), so runtime observability overrides and
+     * decrypted secrets are never serialized into `bootstrap/cache/config.php`.
+     */
+    public static function isGeneratingConfigCache(): bool
+    {
+        if (! class_exists(ConfigCacheCommand::class, false)) {
+            return false;
+        }
+
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            $class = $frame['class'] ?? null;
+            $function = $frame['function'];
+
+            if (is_string($class)
+                && $function === 'getFreshConfiguration'
+                && is_a($class, ConfigCacheCommand::class, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static function hasSnapshot(?Application $app = null): bool
@@ -71,12 +111,22 @@ final class ObservabilityRuntimeOverrides
         return is_file(self::snapshotPath($app));
     }
 
+    public static function snapshotRevision(?Application $app = null): int
+    {
+        $decoded = self::readSnapshotArray(self::snapshotPath($app));
+
+        return is_int($decoded['_revision'] ?? null) ? $decoded['_revision'] : 0;
+    }
+
     /**
      * Atomically write the encrypted overrides snapshot to disk.
      *
+     * Serialized with an advisory lock and monotonic `_revision` guard so
+     * older writes cannot replace newer snapshots.
+     *
      * @param  array<string, mixed>  $overrides
      */
-    public static function writeSnapshot(array $overrides, ?Application $app = null): bool
+    public static function writeSnapshot(array $overrides, ?Application $app = null, bool $force = false): bool
     {
         try {
             $path = self::snapshotPath($app);
@@ -86,35 +136,46 @@ final class ObservabilityRuntimeOverrides
                 return false;
             }
 
-            $encoded = json_encode(
-                $overrides,
-                JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
-            );
+            return self::withSnapshotLock($path, static function () use ($path, $overrides, $force): bool {
+                if (! $force && is_int($overrides['_revision'] ?? null)) {
+                    $existing = self::readSnapshotArray($path);
+                    $existingRevision = is_int($existing['_revision'] ?? null) ? $existing['_revision'] : null;
 
-            $tmp = $path.'.'.bin2hex(random_bytes(6)).'.tmp';
-            if (@file_put_contents($tmp, $encoded, LOCK_EX) === false) {
-                @unlink($tmp);
-
-                return false;
-            }
-
-            @chmod($tmp, 0600);
-
-            if (! @rename($tmp, $path)) {
-                // Windows rename fails if destination already exists on older PHP/FS setups.
-                if (@copy($tmp, $path)) {
-                    @chmod($path, 0600);
-                    @unlink($tmp);
-
-                    return true;
+                    if ($existingRevision !== null && $overrides['_revision'] < $existingRevision) {
+                        return true;
+                    }
                 }
 
-                @unlink($tmp);
+                $encoded = json_encode(
+                    $overrides,
+                    JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+                );
 
-                return false;
-            }
+                $tmp = $path.'.'.bin2hex(random_bytes(6)).'.tmp';
+                if (@file_put_contents($tmp, $encoded, LOCK_EX) === false) {
+                    @unlink($tmp);
 
-            return true;
+                    return false;
+                }
+
+                @chmod($tmp, 0600);
+
+                if (! @rename($tmp, $path)) {
+                    // Windows rename fails if destination already exists on older PHP/FS setups.
+                    if (@copy($tmp, $path)) {
+                        @chmod($path, 0600);
+                        @unlink($tmp);
+
+                        return true;
+                    }
+
+                    @unlink($tmp);
+
+                    return false;
+                }
+
+                return true;
+            });
         } catch (Throwable) {
             return false;
         }
@@ -123,12 +184,21 @@ final class ObservabilityRuntimeOverrides
     public static function clearSnapshot(?Application $app = null): bool
     {
         $path = self::snapshotPath($app);
+        $dir = dirname($path);
 
-        if (! is_file($path)) {
-            return true;
+        if (! is_dir($dir)) {
+            return ! file_exists($path) && ! is_link($path);
         }
 
-        return @unlink($path);
+        return self::withSnapshotLock($path, static function () use ($path): bool {
+            if (! file_exists($path) && ! is_link($path)) {
+                return true;
+            }
+
+            $unlinked = @unlink($path);
+
+            return $unlinked && ! file_exists($path) && ! is_link($path);
+        });
     }
 
     /**
@@ -137,6 +207,10 @@ final class ObservabilityRuntimeOverrides
      */
     public static function bootstrap(Application $app): void
     {
+        if (self::isGeneratingConfigCache()) {
+            return;
+        }
+
         try {
             $path = self::snapshotPath($app);
 
@@ -144,13 +218,8 @@ final class ObservabilityRuntimeOverrides
                 return;
             }
 
-            $contents = @file_get_contents($path);
-            if (! is_string($contents) || $contents === '') {
-                return;
-            }
-
-            $decoded = json_decode($contents, true);
-            if (! is_array($decoded) || $decoded === []) {
+            $decoded = self::readSnapshotArray($path);
+            if ($decoded === []) {
                 return;
             }
 
@@ -534,6 +603,62 @@ final class ObservabilityRuntimeOverrides
             return mb_trim($encrypter->decryptString(mb_substr($trimmed, mb_strlen(self::ENCRYPTED_PREFIX))));
         } catch (Throwable) {
             return '';
+        }
+    }
+
+    private static function testingWorkerToken(): string
+    {
+        $raw = $_SERVER['TEST_TOKEN'] ?? $_ENV['TEST_TOKEN'] ?? getenv('TEST_TOKEN');
+        if (! is_string($raw) && ! is_int($raw)) {
+            return '';
+        }
+
+        return preg_replace('/[^A-Za-z0-9_-]/', '', (string) $raw) ?? '';
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function readSnapshotArray(string $path): array
+    {
+        if (! is_file($path)) {
+            return [];
+        }
+
+        $contents = @file_get_contents($path);
+        if (! is_string($contents) || $contents === '') {
+            return [];
+        }
+
+        $decoded = json_decode($contents, true);
+
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * @param  callable(): bool  $callback
+     */
+    private static function withSnapshotLock(string $snapshotPath, callable $callback): bool
+    {
+        $lockPath = $snapshotPath.'.lock';
+        $handle = @fopen($lockPath, 'c+');
+
+        if ($handle === false) {
+            return false;
+        }
+
+        try {
+            if (! @flock($handle, LOCK_EX)) {
+                return false;
+            }
+
+            try {
+                return $callback();
+            } finally {
+                @flock($handle, LOCK_UN);
+            }
+        } finally {
+            @fclose($handle);
         }
     }
 }

@@ -408,7 +408,15 @@ final class AdministratorSystemManagementController extends Controller
         UpdateObservabilityToolsRequest $request,
         ObservabilityToolsSettingsService $observabilityTools,
     ): RedirectResponse {
-        $observabilityTools->save($request->validated(), $request->user());
+        try {
+            $observabilityTools->save($request->validated(), $request->user());
+        } catch (RuntimeException $e) {
+            report($e);
+
+            return Redirect::back()->withErrors([
+                'observability_tools' => $e->getMessage(),
+            ]);
+        }
 
         return Redirect::back()->with('success', 'Observability tools configuration updated successfully.');
     }
@@ -419,7 +427,15 @@ final class AdministratorSystemManagementController extends Controller
     ): RedirectResponse {
         $this->authorize('updateObservability', GeneralSetting::class);
 
-        $observabilityTools->resetToDefaults($request->user());
+        try {
+            $observabilityTools->resetToDefaults($request->user());
+        } catch (RuntimeException $e) {
+            report($e);
+
+            return Redirect::back()->withErrors([
+                'observability_tools' => $e->getMessage(),
+            ]);
+        }
 
         return Redirect::back()->with('success', 'Observability tools reset to deployment (.env) defaults.');
     }

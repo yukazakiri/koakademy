@@ -548,10 +548,12 @@ final class AppServiceProvider extends ServiceProvider
             Log::debug('Skipping error reporting settings sync', ['error' => $e->getMessage()]);
         }
 
-        try {
-            app(\App\Services\ObservabilityToolsSettingsService::class)->applyToConfig();
-        } catch (Throwable $e) {
-            Log::debug('Skipping observability tools settings sync', ['error' => $e->getMessage()]);
+        if (! \App\Support\ObservabilityRuntimeOverrides::isGeneratingConfigCache()) {
+            try {
+                app(\App\Services\ObservabilityToolsSettingsService::class)->applyToConfig();
+            } catch (Throwable $e) {
+                Log::debug('Skipping observability tools settings sync', ['error' => $e->getMessage()]);
+            }
         }
     }
 

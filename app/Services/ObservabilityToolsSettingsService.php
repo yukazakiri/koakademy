@@ -56,7 +56,7 @@ final class ObservabilityToolsSettingsService
 
     public function hasSavedOverrides(): bool
     {
-        return $this->savedConfig() !== [];
+        return $this->savedConfig() !== [] || ObservabilityRuntimeOverrides::hasSnapshot();
     }
 
     /**
@@ -64,18 +64,7 @@ final class ObservabilityToolsSettingsService
      */
     public function get(): array
     {
-        $saved = $this->savedConfig();
-
-        return [
-            'laralyze' => $this->resolveLaralyze($this->row($saved, 'laralyze')),
-            'pulse' => $this->resolvePulse($this->row($saved, 'pulse')),
-            'trail' => $this->resolveTrail($this->row($saved, 'trail')),
-            'horizon' => $this->resolveHorizon(),
-            'telescope' => $this->resolveTelescope($this->row($saved, 'telescope')),
-            'nightwatch' => $this->resolveNightwatch($this->row($saved, 'nightwatch')),
-            'laraowl' => $this->resolveLaraowl($this->row($saved, 'laraowl')),
-            'simplestats' => $this->resolveSimpleStats($this->row($saved, 'simplestats')),
-        ];
+        return $this->resolveAllFromSaved($this->savedConfig());
     }
 
     /**
@@ -429,14 +418,16 @@ final class ObservabilityToolsSettingsService
 
     public function hasStoredOrEnvToken(string $toolKey): bool
     {
-        $resolved = $this->get();
+        return $this->existingTokenForTool($toolKey) !== '';
+    }
 
-        return match ($toolKey) {
-            'nightwatch' => (string) ($resolved['nightwatch']['token'] ?? '') !== '',
-            'laraowl' => (string) ($resolved['laraowl']['token'] ?? '') !== '',
-            'simplestats' => (string) ($resolved['simplestats']['api_token'] ?? '') !== '',
-            default => false,
-        };
+    /**
+     * Evaluate whether an external tool will have a usable token after persistence,
+     * using the exact same precedence as `resolveUpdatedSecret()`.
+     */
+    public function hasEffectiveTokenForUpdate(string $toolKey, mixed $incoming, bool $clear): bool
+    {
+        return $this->resolveUpdatedSecret($incoming, $clear, $this->existingTokenForTool($toolKey)) !== '';
     }
 
     /**
@@ -445,45 +436,89 @@ final class ObservabilityToolsSettingsService
      */
     public function save(array $attributes, ?User $actor = null): array
     {
-        $settings = GeneralSetting::firstOrCreateGlobal([
-            'site_name' => (string) config('app.name', 'KoAkademy'),
-        ]);
-
-        $existingResolved = $this->get();
         $toolsInput = is_array($attributes['tools'] ?? null) ? $attributes['tools'] : [];
 
-        $sanitized = [
-            'laralyze' => $this->sanitizeLaralyze(
-                $this->row($toolsInput, 'laralyze'),
-                $existingResolved['laralyze'],
-            ),
-            'pulse' => $this->sanitizePulse($this->row($toolsInput, 'pulse')),
-            'trail' => $this->sanitizeTrail($this->row($toolsInput, 'trail')),
-            'telescope' => $this->sanitizeTelescope($this->row($toolsInput, 'telescope')),
-            'nightwatch' => $this->sanitizeNightwatch(
-                $this->row($toolsInput, 'nightwatch'),
-                (string) ($existingResolved['nightwatch']['token'] ?? ''),
-            ),
-            'laraowl' => $this->sanitizeLaraowl(
-                $this->row($toolsInput, 'laraowl'),
-                (string) ($existingResolved['laraowl']['token'] ?? ''),
-            ),
-            'simplestats' => $this->sanitizeSimpleStats(
-                $this->row($toolsInput, 'simplestats'),
-                (string) ($existingResolved['simplestats']['api_token'] ?? ''),
-            ),
-        ];
+        $dashboardToggled = false;
+        $sanitized = [];
+        $previousSaved = [];
+        $snapshotPublished = false;
 
-        $dashboardToggled = $this->dashboardActivationChanged($existingResolved, $sanitized);
+        try {
+            DB::transaction(function () use (
+                $toolsInput,
+                &$dashboardToggled,
+                &$sanitized,
+                &$previousSaved,
+                &$snapshotPublished,
+            ): void {
+                $settings = GeneralSetting::query()->lockForUpdate()->first();
+                if (! $settings instanceof GeneralSetting) {
+                    $created = GeneralSetting::firstOrCreateGlobal([
+                        'site_name' => (string) config('app.name', 'KoAkademy'),
+                    ]);
+                    $settings = GeneralSetting::query()->whereKey($created->getKey())->lockForUpdate()->firstOrFail();
+                }
 
-        $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
-        $moreConfigs[self::CONFIG_KEY] = $sanitized;
+                $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
+                $previousSaved = is_array($moreConfigs[self::CONFIG_KEY] ?? null) ? $moreConfigs[self::CONFIG_KEY] : [];
+                $existingResolved = $this->resolveAllFromSaved($previousSaved);
 
-        $settings->update(['more_configs' => $moreConfigs]);
+                $sanitized = [
+                    'laralyze' => $this->sanitizeLaralyze(
+                        $this->row($toolsInput, 'laralyze'),
+                        $existingResolved['laralyze'],
+                    ),
+                    'pulse' => $this->sanitizePulse($this->row($toolsInput, 'pulse')),
+                    'trail' => $this->sanitizeTrail($this->row($toolsInput, 'trail')),
+                    'telescope' => $this->sanitizeTelescope($this->row($toolsInput, 'telescope')),
+                    'nightwatch' => $this->sanitizeNightwatch(
+                        $this->row($toolsInput, 'nightwatch'),
+                        $existingResolved['nightwatch'],
+                    ),
+                    'laraowl' => $this->sanitizeLaraowl(
+                        $this->row($toolsInput, 'laraowl'),
+                        $existingResolved['laraowl'],
+                    ),
+                    'simplestats' => $this->sanitizeSimpleStats(
+                        $this->row($toolsInput, 'simplestats'),
+                        $existingResolved['simplestats'],
+                    ),
+                    '_revision' => (is_int($previousSaved['_revision'] ?? null) ? $previousSaved['_revision'] : 0) + 1,
+                ];
+
+                $dashboardToggled = $this->dashboardActivationChanged($existingResolved, $sanitized);
+
+                $moreConfigs[self::CONFIG_KEY] = $sanitized;
+                $settings->update(['more_configs' => $moreConfigs]);
+
+                // Publish while holding the row lock so snapshot revisions stay strictly
+                // ordered with database writes and a failed publication rolls back the DB.
+                if (! ObservabilityRuntimeOverrides::writeSnapshot($sanitized)) {
+                    throw new RuntimeException(
+                        'Failed to publish observability runtime snapshot. Changes were not saved; verify storage permissions and try again.'
+                    );
+                }
+
+                $snapshotPublished = true;
+            });
+        } catch (Throwable $e) {
+            if ($snapshotPublished) {
+                if ($previousSaved !== []) {
+                    ObservabilityRuntimeOverrides::writeSnapshot($previousSaved, force: true);
+                } else {
+                    ObservabilityRuntimeOverrides::clearSnapshot();
+                }
+            }
+
+            GeneralSetting::clearCache();
+            $this->resetCache();
+
+            throw $e;
+        }
+
         GeneralSetting::clearCache();
         $this->resetCache();
 
-        ObservabilityRuntimeOverrides::writeSnapshot($sanitized);
         $this->applyToConfig();
 
         if ($dashboardToggled) {
@@ -496,7 +531,7 @@ final class ObservabilityToolsSettingsService
                 ->withProperties([
                     'enabled_tools' => array_values(array_filter(
                         array_keys($sanitized),
-                        static fn (string $key): bool => (bool) ($sanitized[$key]['enabled'] ?? false),
+                        static fn (string $key): bool => is_array($sanitized[$key] ?? null) && (bool) ($sanitized[$key]['enabled'] ?? false),
                     )),
                 ])
                 ->log('Updated observability tools settings');
@@ -511,19 +546,45 @@ final class ObservabilityToolsSettingsService
      */
     public function resetToDefaults(?User $actor = null): void
     {
-        $settings = GeneralSetting::query()->first();
+        $previousSaved = [];
+        $snapshotCleared = false;
 
-        if ($settings instanceof GeneralSetting) {
-            $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
-            if (array_key_exists(self::CONFIG_KEY, $moreConfigs)) {
-                unset($moreConfigs[self::CONFIG_KEY]);
-                $settings->update(['more_configs' => $moreConfigs]);
+        try {
+            DB::transaction(function () use (&$previousSaved, &$snapshotCleared): void {
+                $settings = GeneralSetting::query()->lockForUpdate()->first();
+
+                if ($settings instanceof GeneralSetting) {
+                    $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
+                    if (array_key_exists(self::CONFIG_KEY, $moreConfigs)) {
+                        $previousSaved = is_array($moreConfigs[self::CONFIG_KEY]) ? $moreConfigs[self::CONFIG_KEY] : [];
+                        unset($moreConfigs[self::CONFIG_KEY]);
+                        $settings->update(['more_configs' => $moreConfigs]);
+                    }
+                }
+
+                // Always attempt snapshot deletion (even if DB overrides are already absent)
+                // so a failed deletion remains retryable and never reports false success.
+                if (! ObservabilityRuntimeOverrides::clearSnapshot()) {
+                    throw new RuntimeException(
+                        'Failed to remove the observability runtime snapshot file. Verify storage permissions and retry reset.'
+                    );
+                }
+
+                $snapshotCleared = true;
+            });
+        } catch (Throwable $e) {
+            if ($snapshotCleared && $previousSaved !== []) {
+                ObservabilityRuntimeOverrides::writeSnapshot($previousSaved, force: true);
             }
+
+            GeneralSetting::clearCache();
+            $this->resetCache();
+
+            throw $e;
         }
 
         GeneralSetting::clearCache();
         $this->resetCache();
-        ObservabilityRuntimeOverrides::clearSnapshot();
         $this->clearRouteCacheIfNeeded();
 
         if ($actor !== null && function_exists('activity')) {
@@ -598,6 +659,10 @@ final class ObservabilityToolsSettingsService
      */
     public function applyToConfig(): void
     {
+        if (ObservabilityRuntimeOverrides::isGeneratingConfigCache()) {
+            return;
+        }
+
         try {
             $saved = $this->savedConfig();
 
@@ -605,7 +670,9 @@ final class ObservabilityToolsSettingsService
                 return;
             }
 
-            if (! ObservabilityRuntimeOverrides::hasSnapshot()) {
+            $savedRevision = is_int($saved['_revision'] ?? null) ? $saved['_revision'] : 0;
+            if (! ObservabilityRuntimeOverrides::hasSnapshot()
+                || ($savedRevision > 0 && ObservabilityRuntimeOverrides::snapshotRevision() < $savedRevision)) {
                 ObservabilityRuntimeOverrides::writeSnapshot($saved);
             }
 
@@ -619,6 +686,24 @@ final class ObservabilityToolsSettingsService
         } catch (Throwable) {
             // Best-effort only; observability overrides must never break application boot.
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $saved
+     * @return array<string, array<string, mixed>>
+     */
+    private function resolveAllFromSaved(array $saved): array
+    {
+        return [
+            'laralyze' => $this->resolveLaralyze($this->row($saved, 'laralyze')),
+            'pulse' => $this->resolvePulse($this->row($saved, 'pulse')),
+            'trail' => $this->resolveTrail($this->row($saved, 'trail')),
+            'horizon' => $this->resolveHorizon(),
+            'telescope' => $this->resolveTelescope($this->row($saved, 'telescope')),
+            'nightwatch' => $this->resolveNightwatch($this->row($saved, 'nightwatch')),
+            'laraowl' => $this->resolveLaraowl($this->row($saved, 'laraowl')),
+            'simplestats' => $this->resolveSimpleStats($this->row($saved, 'simplestats')),
+        ];
     }
 
     /**
@@ -761,6 +846,7 @@ final class ObservabilityToolsSettingsService
 
         try {
             $response = Http::timeout(5)
+                ->withoutRedirecting()
                 ->acceptJson()
                 ->withToken($token)
                 ->post(mb_rtrim($serverUrl, '/').'/api/records', [
@@ -772,6 +858,9 @@ final class ObservabilityToolsSettingsService
         }
 
         return match (true) {
+            $response->redirect() => throw new RuntimeException(
+                "LaraOwl server returned a redirect (HTTP {$response->status()}), which is blocked for security. Configure the direct endpoint URL."
+            ),
             $response->successful() => [
                 'ok' => true,
                 'message' => "Connected to LaraOwl server (HTTP {$response->status()}).",
@@ -824,6 +913,7 @@ final class ObservabilityToolsSettingsService
         // an empty batch returns 422 after authentication without booking events.
         try {
             $response = Http::baseUrl(mb_rtrim($apiUrl, '/').'/')
+                ->withoutRedirecting()
                 ->timeout(5)
                 ->acceptJson()
                 ->withToken($token)
@@ -836,6 +926,9 @@ final class ObservabilityToolsSettingsService
         }
 
         return match (true) {
+            $response->redirect() => throw new RuntimeException(
+                "SimpleStats API returned a redirect (HTTP {$response->status()}), which is blocked for security. Configure the direct API URL."
+            ),
             $response->status() === 422 => [
                 'ok' => true,
                 'message' => 'SimpleStats API reachable and API token is valid.',
@@ -1137,11 +1230,16 @@ final class ObservabilityToolsSettingsService
 
     /**
      * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $existing
      * @return array<string, mixed>
      */
-    private function sanitizeNightwatch(array $input, string $existingToken): array
+    private function sanitizeNightwatch(array $input, array $existing): array
     {
-        $token = $this->resolveUpdatedSecret($input['token'] ?? '', (bool) ($input['clear_token'] ?? false), $existingToken);
+        $token = $this->resolveUpdatedSecret(
+            $input['token'] ?? '',
+            (bool) ($input['clear_token'] ?? false),
+            (string) ($existing['token'] ?? ''),
+        );
 
         return [
             'enabled' => (bool) ($input['enabled'] ?? false),
@@ -1152,21 +1250,38 @@ final class ObservabilityToolsSettingsService
             'scheduled_tasks_sample_rate' => $this->clampFloat($input['scheduled_tasks_sample_rate'] ?? 0.0, 0.0, 1.0),
             'capture_request_payload' => (bool) ($input['capture_request_payload'] ?? false),
             'capture_exception_source_code' => (bool) ($input['capture_exception_source_code'] ?? true),
-            'ingest_uri' => mb_substr($this->normalizeString($input['ingest_uri'] ?? '127.0.0.1:2407') ?: '127.0.0.1:2407', 0, 255),
+            'ingest_uri' => $this->resolveDestination(
+                $input,
+                'ingest_uri',
+                (string) ($existing['ingest_uri'] ?? ''),
+                '127.0.0.1:2407',
+                255,
+            ),
         ];
     }
 
     /**
      * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $existing
      * @return array<string, mixed>
      */
-    private function sanitizeLaraowl(array $input, string $existingToken): array
+    private function sanitizeLaraowl(array $input, array $existing): array
     {
-        $token = $this->resolveUpdatedSecret($input['token'] ?? '', (bool) ($input['clear_token'] ?? false), $existingToken);
+        $token = $this->resolveUpdatedSecret(
+            $input['token'] ?? '',
+            (bool) ($input['clear_token'] ?? false),
+            (string) ($existing['token'] ?? ''),
+        );
 
         return [
             'enabled' => (bool) ($input['enabled'] ?? false),
-            'server_url' => mb_substr($this->normalizeString($input['server_url'] ?? 'https://laraowl.test') ?: 'https://laraowl.test', 0, 512),
+            'server_url' => $this->resolveDestination(
+                $input,
+                'server_url',
+                (string) ($existing['server_url'] ?? ''),
+                'https://laraowl.test',
+                512,
+            ),
             'token' => $this->encryptSecret(mb_substr($token, 0, 2048)),
             'requests_sample_rate' => $this->clampFloat($input['requests_sample_rate'] ?? 1.0, 0.0, 1.0),
             'commands_sample_rate' => $this->clampFloat($input['commands_sample_rate'] ?? 1.0, 0.0, 1.0),
@@ -1178,15 +1293,26 @@ final class ObservabilityToolsSettingsService
 
     /**
      * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $existing
      * @return array<string, mixed>
      */
-    private function sanitizeSimpleStats(array $input, string $existingToken): array
+    private function sanitizeSimpleStats(array $input, array $existing): array
     {
-        $token = $this->resolveUpdatedSecret($input['api_token'] ?? '', (bool) ($input['clear_token'] ?? false), $existingToken);
+        $token = $this->resolveUpdatedSecret(
+            $input['api_token'] ?? '',
+            (bool) ($input['clear_token'] ?? false),
+            (string) ($existing['api_token'] ?? ''),
+        );
 
         return [
             'enabled' => (bool) ($input['enabled'] ?? false),
-            'api_url' => mb_substr($this->normalizeString($input['api_url'] ?? 'https://simplestats.io/api/v1/') ?: 'https://simplestats.io/api/v1/', 0, 512),
+            'api_url' => $this->resolveDestination(
+                $input,
+                'api_url',
+                (string) ($existing['api_url'] ?? ''),
+                'https://simplestats.io/api/v1/',
+                512,
+            ),
             'api_token' => $this->encryptSecret(mb_substr($token, 0, 2048)),
             'beacon_enabled' => (bool) ($input['beacon_enabled'] ?? false),
             'log_errors' => (bool) ($input['log_errors'] ?? false),
@@ -1194,8 +1320,46 @@ final class ObservabilityToolsSettingsService
     }
 
     /**
-     * @param  array<string, array<string, mixed>>  $before
-     * @param  array<string, array<string, mixed>>  $after
+     * Resolve an optional destination URL or host:port field:
+     * - Omitted key: preserve the resolved configured destination (saved override or env/config).
+     * - Explicitly blank value ('' or null): restore the package default fallback.
+     * - Explicit non-blank value: apply the submitted replacement authoritatively.
+     *
+     * @param  array<string, mixed>  $input
+     */
+    private function resolveDestination(
+        array $input,
+        string $field,
+        string $existingResolved,
+        string $defaultFallback,
+        int $maxLength,
+    ): string {
+        if (! array_key_exists($field, $input)) {
+            $preserved = $this->normalizeString($existingResolved);
+
+            return mb_substr($preserved !== '' ? $preserved : $defaultFallback, 0, $maxLength);
+        }
+
+        $submitted = $this->normalizeString($input[$field]);
+
+        return mb_substr($submitted !== '' ? $submitted : $defaultFallback, 0, $maxLength);
+    }
+
+    private function existingTokenForTool(string $toolKey): string
+    {
+        $resolved = $this->get();
+
+        return match ($toolKey) {
+            'nightwatch' => (string) ($resolved['nightwatch']['token'] ?? ''),
+            'laraowl' => (string) ($resolved['laraowl']['token'] ?? ''),
+            'simplestats' => (string) ($resolved['simplestats']['api_token'] ?? ''),
+            default => '',
+        };
+    }
+
+    /**
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
      */
     private function dashboardActivationChanged(array $before, array $after): bool
     {
@@ -1224,10 +1388,6 @@ final class ObservabilityToolsSettingsService
         $trimmed = $this->normalizeString($plaintext);
         if ($trimmed === '') {
             return '';
-        }
-
-        if (str_starts_with($trimmed, ObservabilityRuntimeOverrides::ENCRYPTED_PREFIX)) {
-            return $trimmed;
         }
 
         return ObservabilityRuntimeOverrides::ENCRYPTED_PREFIX.Crypt::encryptString($trimmed);

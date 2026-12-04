@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.33.0](https://github.com/yukazakiri/koakademy/compare/v1.32.0...v1.33.0) (2026-12-04)
+
+
+### Features
+
+* **admin-api:** return mobile permissions and paginate records and tuition queue ([b0221b1](https://github.com/yukazakiri/koakademy/commit/b0221b10ecea92a6e0fdde0cdea44172708d39a9))
+* **api:** add admin pulse analytics, records hub, and student/class/schedule detail endpoints ([6fc6e02](https://github.com/yukazakiri/koakademy/commit/6fc6e02aee991622b42ee9ccf3a4ab55e87f8f3b))
+* **api:** add mobile Admin portal endpoints, online presence, users, tickets & toggles ([39d34ec](https://github.com/yukazakiri/koakademy/commit/39d34ecc1f26f97e09ddeb366e0160e18d274b0d))
+* **api:** add mobile Help Desk support ticket endpoints ([405407b](https://github.com/yukazakiri/koakademy/commit/405407b72e29231b2443e78de8cd548338e82981))
+* **api:** add mobile MFA management and passkey authentication endpoints ([8c02f84](https://github.com/yukazakiri/koakademy/commit/8c02f84112e9b3b1699636d5fc11df74305af5d5))
+* **api:** add mobile notification inbox and Pusher broadcast auth endpoints ([3f2f282](https://github.com/yukazakiri/koakademy/commit/3f2f282d1c43739a6e27e3107243ccc39798b18a))
+* **api:** add mobile profile avatar upload and student document vault endpoints ([53d9883](https://github.com/yukazakiri/koakademy/commit/53d988324e136d8826b1db93297556b88565697b))
+* **api:** add phase 3 mobile admin endpoints for role desks, finance pulse, rooms, events, and term switching ([40c25d2](https://github.com/yukazakiri/koakademy/commit/40c25d2ace3bc9296e2a16fe6754b7514750113e))
+* **api:** add phase 4 mobile admin endpoints for student dossiers, holds, class schedules, and incident reports ([150d29f](https://github.com/yukazakiri/koakademy/commit/150d29f3ff2c602d22450a7b19035d2a070797f2))
+* **api:** add PUT and PATCH profile update endpoints ([7d6e087](https://github.com/yukazakiri/koakademy/commit/7d6e087651825908817abcd1a7ff80ebd1243fd8))
+* **api:** add student record editing, full user management, mobile social login, and room schedule CRUD ([8e9a06f](https://github.com/yukazakiri/koakademy/commit/8e9a06f4149a0d134def2c8b62cdc358de7cd810))
+* **api:** auto-dispatch email MFA on mobile login and add phase 5 admin AI assistant and grade release endpoints ([3202927](https://github.com/yukazakiri/koakademy/commit/3202927f27408fabe7197583bf5eee93920d6df5))
+* **api:** expand mobile admin v1 endpoints for approvals, broadcasts, user actions, gate verify, and job retries ([eb46be2](https://github.com/yukazakiri/koakademy/commit/eb46be2bcae88f9a6dc6ede4e0fad8385bb21690))
+* **api:** expose curriculum checklist in student portal endpoint ([b983400](https://github.com/yukazakiri/koakademy/commit/b98340060acf7f789b66ee8d017d2220023f8414))
+* **api:** expose multi-semester billing terms and installments in student portal ([723ceac](https://github.com/yukazakiri/koakademy/commit/723ceac320a616f73554c52d6c8be82af0263731))
+* **finance:** require receipt payment amounts and deduct verified tuition update requests on admin approval ([dff0d9f](https://github.com/yukazakiri/koakademy/commit/dff0d9f213c92a7e8627db4272e06cbb16c20078))
+* **grades:** add force publish, checklist visibility controls, hold enforcement, unpublish, and bulk release ([27fa243](https://github.com/yukazakiri/koakademy/commit/27fa2431dec7a5151c275bb977dc47345c18a46e))
+* **grades:** add global system settings for direct clearance-based grade visibility ([8f43ac3](https://github.com/yukazakiri/koakademy/commit/8f43ac3fce0a45bfb97745759876cd0420ebcae7))
+* **mobile:** add FCM push notifications and automatic student class reminders ([20ef715](https://github.com/yukazakiri/koakademy/commit/20ef715bd90796e8b6236ccc8a3b9e701bf85949))
+* **mobile:** add mobile bootstrap config, app links, and QR connect page ([#620](https://github.com/yukazakiri/koakademy/issues/620)) ([0f44b2e](https://github.com/yukazakiri/koakademy/commit/0f44b2ecdde2dc7ec0c324e14d2cbe228ff6d8ec))
+* **notifications:** add Admin Push Notification Studio, reusable templates, and campaign history ([#706](https://github.com/yukazakiri/koakademy/issues/706)) ([d85e785](https://github.com/yukazakiri/koakademy/commit/d85e785b9ee29f657abf9110f77acec802540b2e))
+* **observability:** add unified Observability & Monitoring Hub with early boot overrides, probes, and log retention parity ([#708](https://github.com/yukazakiri/koakademy/issues/708)) ([78affdb](https://github.com/yukazakiri/koakademy/commit/78affdb471376bb3d7ab199ae7de172a7ea5fee6))
+* **presence:** track live & historical Mobile vs. Web platform usage and add Filament widgets ([e356e2c](https://github.com/yukazakiri/koakademy/commit/e356e2c71edacfb37e56d3c437f545eb62b2d695))
+
+
+### Bug Fixes
+
+* **announcements:** use medium priority for push broadcasts and guard banner priority lookup ([eadde5a](https://github.com/yukazakiri/koakademy/commit/eadde5a4d4be8a806e396666fa20953c8202d1d2))
+* **api:** prevent student portal 500 on missing installment columns ([5281f98](https://github.com/yukazakiri/koakademy/commit/5281f980d826c4c6508c8637e661774d6ce6f301))
+* **api:** revert accidental tuition-request WIP hunks in AdminPortalController ([ace3c3f](https://github.com/yukazakiri/koakademy/commit/ace3c3ff444d00a01c6bb83c271946cd6b460853))
+* **api:** track StudentPortalController and format AdminPortalController ([4baadfb](https://github.com/yukazakiri/koakademy/commit/4baadfb3a407099018682e939551eb182e865119))
+* **auth:** harden mobile Google social login handoff and gate native Credential Manager ([97a4f3a](https://github.com/yukazakiri/koakademy/commit/97a4f3ae76f2d143bf761e6a52bdaa850b31084a))
+* **calendar:** restrict unsync to owned events ([#707](https://github.com/yukazakiri/koakademy/issues/707)) ([b4a3ad6](https://github.com/yukazakiri/koakademy/commit/b4a3ad614a2abd6e8e579cda808916901cd596be))
+* **enrollment,assessment,scheduling:** enforce workflow policies, unify assessment documents/emails, and isolate scheduling ([#711](https://github.com/yukazakiri/koakademy/issues/711)) ([9dbda98](https://github.com/yukazakiri/koakademy/commit/9dbda981de12000052ceb66a3806ff14dcb84d48))
+* **grades:** restrict student grade release to admin-uploaded subject grades ([bdbdea8](https://github.com/yukazakiri/koakademy/commit/bdbdea8586b542d38dd1f1c5f4887b1ee958a6fe))
+* **grades:** unify GWA calculation across web, mobile API, AI checklist, and registrar PDFs ([5be80f7](https://github.com/yukazakiri/koakademy/commit/5be80f78f61cbf115bd8e101daef509528825fd2))
+* **notifications:** bulk-insert broadcast notifications, parallelize FCM delivery, and add Push Broadcasts sidebar link ([c42c220](https://github.com/yukazakiri/koakademy/commit/c42c220d8f0dcbd6de2b7a6f6d5d04d4e5fb0339))
+* **observability:** resolve PR [#708](https://github.com/yukazakiri/koakademy/issues/708) review findings across runtime snapshots, SSRF, log retention, and UI ([#709](https://github.com/yukazakiri/koakademy/issues/709)) ([37fb45f](https://github.com/yukazakiri/koakademy/commit/37fb45f18b7bd75ffbcc7f450b4e013330d42c89))
+* **students:** restore missing PostgreSQL ID sequence ([#710](https://github.com/yukazakiri/koakademy/issues/710)) ([44a21d7](https://github.com/yukazakiri/koakademy/commit/44a21d707b22077f6142754885b3eb4af3425082))
+
+
+### Build System
+
+* **deps:** bump the github-actions group with 2 updates ([#689](https://github.com/yukazakiri/koakademy/issues/689)) ([90ea137](https://github.com/yukazakiri/koakademy/commit/90ea1373df1b326bed8194b6ddfead4fa9db350f))
+
+
+### Maintenance
+
+* **composer:** remove unused PHP dependencies and pin wildcard constraints ([ea298c6](https://github.com/yukazakiri/koakademy/commit/ea298c681bb38876cfa54d3c27e6e1ec91188cd0))
+* **deps:** upgrade Filament to 5.12.3 to resolve security advisories ([5a3f6df](https://github.com/yukazakiri/koakademy/commit/5a3f6dffac55f5fdfd88b60ba55e775536a7b62d))
+* **mobile:** set default official Android package to com.koamishin.koakademy ([21e4a0c](https://github.com/yukazakiri/koakademy/commit/21e4a0cdf19fc130178eb74cd944403a4ccec873))
+* **npm:** remove unused JS dependencies and consolidate cn and toast libraries ([72af686](https://github.com/yukazakiri/koakademy/commit/72af6861e103beec0c2d5fb8f6e5b22787719ceb))
+
 ## [1.32.0](https://github.com/yukazakiri/koakademy/compare/v1.31.0...v1.32.0) (2026-11-29)
 
 

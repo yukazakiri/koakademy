@@ -339,10 +339,30 @@ export const systemSettingsItems: SystemSettingsItem[] = [
     {
         key: "observability",
         group: "system",
-        label: "Error Reporting",
-        description: "Configure Sentry, Flare, Bugsnag, and Honeybadger error reporting providers.",
+        label: "Observability & Monitoring",
+        description: "Access dashboards and enable or configure Laralyze, Pulse, Trail, Horizon, Telescope, Nightwatch, LaraOwl, SimpleStats, and error reporting.",
         href: "/administrators/system-management/observability",
-        keywords: ["sentry", "flare", "bugsnag", "honeybadger", "error", "exception", "observability", "tracing", "monitoring", "dsn"],
+        keywords: [
+            "observability",
+            "monitoring",
+            "apm",
+            "laralyze",
+            "pulse",
+            "trail",
+            "horizon",
+            "telescope",
+            "nightwatch",
+            "laraowl",
+            "simplestats",
+            "sentry",
+            "flare",
+            "bugsnag",
+            "honeybadger",
+            "error",
+            "exception",
+            "tracing",
+            "dsn",
+        ],
         icon: Siren,
     },
     {
@@ -351,7 +371,7 @@ export const systemSettingsItems: SystemSettingsItem[] = [
         label: "Logs & Retention",
         description: "Purge diagnostic logs and manage automatic cleanup schedules.",
         href: logRetentionIndex.url(),
-        keywords: ["logs", "purge", "retention", "schedule", "pulse", "telescope", "mail", "activity"],
+        keywords: ["logs", "purge", "retention", "schedule", "pulse", "telescope", "mail", "activity", "laralyze", "trail"],
         icon: CalendarClock,
     },
 ];
@@ -575,6 +595,10 @@ function SettingsNavigationList({
 
 export function SystemSettingsNavigation({ access, activeSection, mobile = false, collapsed = false }: SystemSettingsNavigationProps) {
     const [filterQuery, setFilterQuery] = useState("");
+    const visibleSectionCount = useMemo(
+        () => getVisibleSystemSettingsGroups(access).reduce((total, group) => total + group.items.length, 0),
+        [access],
+    );
 
     if (mobile) {
         return (
@@ -639,8 +663,8 @@ export function SystemSettingsNavigation({ access, activeSection, mobile = false
                                 </span>
                                 <span className="text-foreground text-xs font-semibold tracking-tight">Navigation</span>
                             </div>
-                            <Badge variant="outline" className="text-muted-foreground h-5 px-1.5 font-mono text-[10px]">
-                                16 sections
+                            <Badge variant="outline" className="text-muted-foreground h-5 px-1.5 font-mono text-[10px] tabular-nums">
+                                {visibleSectionCount} {visibleSectionCount === 1 ? "section" : "sections"}
                             </Badge>
                         </div>
 

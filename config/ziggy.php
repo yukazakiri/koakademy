@@ -204,6 +204,7 @@ return [
         'administrators.library.research-papers.destroy',
         'administrators.library.research-papers.edit',
         'administrators.library.research-papers.index',
+        'administrators.library.research-papers.review',
         'administrators.library.research-papers.store',
         'administrators.library.research-papers.update',
         'administrators.notifications.preview',

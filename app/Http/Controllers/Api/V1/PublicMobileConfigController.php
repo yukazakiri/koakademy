@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Models\GeneralSetting;
 use App\Modules\ModuleAccessService;
 use App\Services\SocialiteProviderService;
+use App\Services\StudentFinanceAccessService;
 use App\Settings\SiteSettings;
 use App\Support\ConfiguresPasskeysForRequest;
 use Illuminate\Http\JsonResponse;
@@ -19,6 +20,7 @@ final class PublicMobileConfigController extends Controller
         SiteSettings $siteSettings,
         ModuleAccessService $modules,
         SocialiteProviderService $socialiteProviders,
+        StudentFinanceAccessService $studentFinanceAccess,
     ): JsonResponse {
         $general = GeneralSetting::query()->first();
 
@@ -60,11 +62,14 @@ final class PublicMobileConfigController extends Controller
             'auth.mfa',
             'student.schedule',
             'student.grades',
-            'student.finance',
             'faculty.attendance',
             'faculty.grading',
             'admin.portal',
         ];
+
+        if ($studentFinanceAccess->isAvailableForInstallation()) {
+            $capabilities[] = 'student.finance';
+        }
 
         if ($modules->isAvailable('Announcement')) {
             $capabilities[] = 'module.announcements';

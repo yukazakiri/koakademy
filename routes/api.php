@@ -25,6 +25,7 @@ use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
+use App\Http\Controllers\Api\V1\StudentFinanceDocumentApiController;
 use App\Http\Controllers\Api\V1\StudentPortalController;
 use App\Http\Controllers\Api\V1\StudentTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\StudentVerificationController;
@@ -60,6 +61,12 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'store'])->name('tuition-update-requests.store');
         Route::delete('/tuition-update-requests/{tuitionUpdateRequest}', [StudentTuitionUpdateRequestApiController::class, 'destroy'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.destroy');
         Route::get('/tuition-update-requests/receipts/{receipt}', [StudentTuitionUpdateRequestApiController::class, 'showReceipt'])->whereNumber('receipt')->name('tuition-update-requests.receipts.show');
+        Route::prefix('finance')->name('finance.')->group(function (): void {
+            Route::post('/soa/issue', [StudentFinanceDocumentApiController::class, 'issueSoa'])->middleware('throttle:15,1')->name('soa.issue');
+            Route::get('/soa/{issuance}/download', [StudentFinanceDocumentApiController::class, 'downloadSoa'])->name('soa.download');
+            Route::get('/assessment/download', [StudentFinanceDocumentApiController::class, 'downloadAssessment'])->name('assessment.download');
+            Route::get('/receipts/{transaction}/download', [StudentFinanceDocumentApiController::class, 'downloadReceipt'])->whereNumber('transaction')->name('receipts.download');
+        });
     });
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('help')->name('help.')->group(function (): void {

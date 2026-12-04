@@ -15,6 +15,7 @@ use App\Models\StudentTuitionUpdateRequestReceipt;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
+use App\Services\StudentFinanceAccessService;
 use App\Services\StudentTuitionUpdateRequestService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,6 +29,7 @@ final class StudentTuitionUpdateRequestApiController extends Controller
         private readonly StudentTuitionUpdateRequestService $requestService,
         private readonly GeneralSettingsService $settings,
         private readonly EnrollmentBillingService $billing,
+        private readonly StudentFinanceAccessService $studentFinanceAccess,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -35,6 +37,10 @@ final class StudentTuitionUpdateRequestApiController extends Controller
         /** @var User|null $user */
         $user = $request->user();
         abort_unless($user instanceof User && $user->isStudentRole(), 403, 'Student access is required.');
+
+        if (! $this->studentFinanceAccess->isEnabledForUser($user)) {
+            return $this->studentFinanceAccess->disabledResponse();
+        }
 
         $student = $this->resolveStudent($user);
         if (! $student instanceof Student) {
@@ -55,6 +61,10 @@ final class StudentTuitionUpdateRequestApiController extends Controller
         /** @var User|null $user */
         $user = $request->user();
         abort_unless($user instanceof User && $user->isStudentRole(), 403, 'Student access is required.');
+
+        if (! $this->studentFinanceAccess->isEnabledForUser($user)) {
+            return $this->studentFinanceAccess->disabledResponse();
+        }
 
         $student = $this->resolveStudent($user);
         if (! $student instanceof Student) {
@@ -80,6 +90,10 @@ final class StudentTuitionUpdateRequestApiController extends Controller
         /** @var User|null $user */
         $user = $request->user();
         abort_unless($user instanceof User && $user->isStudentRole(), 403, 'Student access is required.');
+
+        if (! $this->studentFinanceAccess->isEnabledForUser($user)) {
+            return $this->studentFinanceAccess->disabledResponse();
+        }
 
         $student = $this->resolveStudent($user);
         if (! $student instanceof Student) {
@@ -134,6 +148,9 @@ final class StudentTuitionUpdateRequestApiController extends Controller
         $canViewAsStaff = $user->can('view_tuition_fees')
             || $user->can('manage_tuition_fees')
             || (bool) $user->role?->canAccessAdminPortal();
+        if (! $canViewAsStaff && ! $this->studentFinanceAccess->isEnabledForUser($user)) {
+            abort(403, 'Student Finance is currently disabled by your institution.');
+        }
         $student = $canViewAsStaff ? null : $this->resolveStudent($user);
         $isOwner = (int) $tuitionRequest->submitted_by_user_id === (int) $user->id
             || ($student instanceof Student && (int) $tuitionRequest->student_id === (int) $student->id);

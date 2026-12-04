@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\FinancialDocumentStatus;
+use App\Enums\FinancialDocumentType;
 use App\Enums\StudentType;
 use App\Enums\SubjectEnrolledEnum;
 use App\Http\Controllers\Controller;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\ClassPost;
+use App\Models\FinancialDocumentIssuance;
 use App\Models\School;
 use App\Models\StrandSubject;
 use App\Models\Student;
@@ -24,7 +27,9 @@ use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
 use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
+use App\Services\StudentFinanceAccessService;
 use App\Services\StudentHoldService;
+use App\Services\TransactionOriginResolver;
 use App\Settings\SiteSettings;
 use BackedEnum;
 use DateTimeInterface;
@@ -45,6 +50,8 @@ final class StudentPortalController extends Controller
         GradeReleaseService $gradeReleases,
         GradingSystemService $gradingSystem,
         GradeEvaluationService $gradeEvaluator,
+        StudentFinanceAccessService $studentFinanceAccess,
+        TransactionOriginResolver $originResolver,
     ): JsonResponse|Response {
         /** @var User|null $user */
         $user = $request->user();
@@ -194,7 +201,10 @@ final class StudentPortalController extends Controller
         $termGwa = $gradingSystem->computeGwa($termGwaEntries, $gradingConfig, $gradeEvaluator);
 
         $currencyCode = $this->resolveCurrencyCode($generalSettings);
-        $finance = $this->buildFinancePayload($student, $currencyCode);
+        $financeEnabled = $studentFinanceAccess->isEnabledForUser($user);
+        $finance = $financeEnabled
+            ? $this->buildFinancePayload($student, $currencyCode, $originResolver)
+            : $this->buildDisabledFinancePayload($currencyCode);
         $announcements = $this->buildAnnouncements($enrolledClassIds);
         $holdNote = $this->resolveHoldNote($student);
         $checklist = $this->buildChecklistPayload(
@@ -259,6 +269,7 @@ final class StudentPortalController extends Controller
             'term_graded_units' => $termGwa['graded_units'],
             'courses' => $courses,
             'checklist' => $checklist,
+            'finance_enabled' => $financeEnabled,
             'finance' => $finance,
             'announcements' => $announcements,
         ];
@@ -281,8 +292,40 @@ final class StudentPortalController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function buildFinancePayload(Student $student, string $currencyCode): array
+    private function buildDisabledFinancePayload(string $currencyCode): array
     {
+        $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
+
+        return [
+            'enabled' => false,
+            'currency' => $currency,
+            'tuition_total' => 0.0,
+            'tuition_paid' => 0.0,
+            'tuition_balance' => $this->formatMoney($currency, 0.0),
+            'tuition_due' => 'Unavailable',
+            'credit_amount' => 0.0,
+            'credit' => $this->formatMoney($currency, 0.0),
+            'discount_percent' => 0,
+            'discount_amount' => 0.0,
+            'discount_name' => null,
+            'assessment_adjustment' => 0.0,
+            'adjustment_note' => null,
+            'enrollment_id' => null,
+            'has_assessment_pdf' => false,
+            'fees' => [],
+            'payments' => [],
+            'terms' => [],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildFinancePayload(
+        Student $student,
+        string $currencyCode,
+        TransactionOriginResolver $originResolver,
+    ): array {
         $tuition = null;
         try {
             $tuition = $student->getCurrentTuitionModel();
@@ -297,6 +340,13 @@ final class StudentPortalController extends Controller
                 ->first();
         }
 
+        if ($tuition instanceof StudentTuition) {
+            $tuition->loadMissing([
+                'enrollmentDiscount',
+                'enrollment' => static fn ($query) => $query->withoutSchoolScope()->with('resources'),
+            ]);
+        }
+
         $billing = app(EnrollmentBillingService::class);
         $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
         $tuitionTotal = $tuition instanceof StudentTuition
@@ -305,38 +355,69 @@ final class StudentPortalController extends Controller
         $tuitionPaid = $tuition instanceof StudentTuition
             ? max(0.0, $billing->totalPaid($tuition))
             : 0.0;
-        $tuitionBalance = $tuition instanceof StudentTuition
-            ? max(0.0, $billing->balanceDue($tuition, $tuitionPaid))
+        $position = $tuition instanceof StudentTuition
+            ? $billing->accountPosition($tuition, $tuitionPaid)
+            : ['balance_due' => 0.0, 'credit' => 0.0];
+        $tuitionBalance = max(0.0, (float) $position['balance_due']);
+        $creditAmount = max(0.0, (float) $position['credit']);
+
+        $discountSummary = $tuition instanceof StudentTuition
+            ? $this->resolveDiscountSummary($tuition)
+            : ['percent' => 0, 'amount' => 0.0, 'name' => null, 'gross_lecture' => 0.0];
+        $assessmentAdjustment = $tuition instanceof StudentTuition
+            ? round((float) ($tuition->assessment_adjustment ?? 0.0), 2)
             : 0.0;
+        $adjustmentNote = $tuition instanceof StudentTuition
+            ? (mb_trim((string) ($tuition->adjustment_note ?? '')) ?: null)
+            : null;
+        $hasAssessmentPdf = $tuition instanceof StudentTuition
+            && $this->hasAssessmentResource($tuition);
 
         $fees = $tuition instanceof StudentTuition
-            ? $this->buildTuitionFees($tuition, $currency)
+            ? $this->buildTuitionFees($tuition, $currency, $discountSummary)
             : [];
 
         $dueLabel = $tuition instanceof StudentTuition
             ? $this->resolveTuitionDueLabel($tuition, $tuitionPaid, $tuitionBalance)
             : 'Up to date';
 
+        $receiptMap = $this->loadStudentReceiptIssuanceMap($student);
+
         $transactions = $student->transactions()
-            ->with('transaction')
+            ->with([
+                'transaction.user',
+                'transaction.studentTransactions',
+                'transaction.adminTransactions',
+                'transaction.paymentAllocations',
+            ])
             ->latest('id')
-            ->limit(15)
+            ->limit(50)
             ->get();
 
         $payments = $transactions
-            ->map(fn (StudentTransaction $row): ?array => $this->mapStudentTransactionRow($row, $currency))
+            ->map(fn (StudentTransaction $row): ?array => $this->mapStudentTransactionRow($row, $currency, $originResolver, $receiptMap))
             ->filter()
             ->values()
             ->all();
 
-        $terms = $this->buildBillingTermsPayload($student, $tuition, $currency, $payments);
+        $terms = $this->buildBillingTermsPayload($student, $tuition, $currency, $payments, $originResolver, $receiptMap);
 
         return [
+            'enabled' => true,
             'currency' => $currency,
             'tuition_total' => $tuitionTotal,
             'tuition_paid' => $tuitionPaid,
             'tuition_balance' => $this->formatMoney($currency, $tuitionBalance),
             'tuition_due' => $dueLabel,
+            'credit_amount' => $creditAmount,
+            'credit' => $this->formatMoney($currency, $creditAmount),
+            'discount_percent' => $discountSummary['percent'],
+            'discount_amount' => $discountSummary['amount'],
+            'discount_name' => $discountSummary['name'],
+            'assessment_adjustment' => $assessmentAdjustment,
+            'adjustment_note' => $adjustmentNote,
+            'enrollment_id' => $tuition?->enrollment_id ? (int) $tuition->enrollment_id : null,
+            'has_assessment_pdf' => $hasAssessmentPdf,
             'fees' => $fees,
             'payments' => $payments,
             'terms' => $terms,
@@ -344,15 +425,124 @@ final class StudentPortalController extends Controller
     }
 
     /**
+     * @return array{percent: int, amount: float, name: string|null, gross_lecture: float}
+     */
+    private function resolveDiscountSummary(StudentTuition $tuition): array
+    {
+        $percent = max(0, min(100, (int) ($tuition->discount ?? 0)));
+        $netLecture = (float) ($tuition->total_lectures ?? 0.0);
+        $grossLecture = (float) ($tuition->gross_lecture ?? 0.0);
+        $name = $tuition->relationLoaded('enrollmentDiscount')
+            ? $tuition->enrollmentDiscount?->name
+            : null;
+        if ($name === null && $tuition->discount_id !== null) {
+            try {
+                $name = $tuition->enrollmentDiscount()->value('name');
+            } catch (Throwable) {
+                $name = null;
+            }
+        }
+        $name = is_string($name) && mb_trim($name) !== '' ? mb_trim($name) : null;
+
+        if ($percent <= 0) {
+            return [
+                'percent' => 0,
+                'amount' => 0.0,
+                'name' => $name,
+                'gross_lecture' => $grossLecture > 0.0 ? $grossLecture : $netLecture,
+            ];
+        }
+
+        if ($grossLecture <= 0.0 && $netLecture > 0.0 && $percent < 100) {
+            $grossLecture = round($netLecture / (1.0 - ($percent / 100.0)), 2);
+        }
+
+        $discountAmount = $grossLecture > $netLecture
+            ? round($grossLecture - $netLecture, 2)
+            : 0.0;
+
+        if ($discountAmount <= 0.0 && $percent < 100 && (float) ($tuition->total_tuition ?? 0.0) > 0.0) {
+            $grossTuition = round((float) $tuition->total_tuition / (1.0 - ($percent / 100.0)), 2);
+            $discountAmount = max(0.0, round($grossTuition - (float) $tuition->total_tuition, 2));
+        }
+
+        return [
+            'percent' => $percent,
+            'amount' => $discountAmount,
+            'name' => $name,
+            'gross_lecture' => $grossLecture > 0.0 ? $grossLecture : $netLecture,
+        ];
+    }
+
+    private function hasAssessmentResource(StudentTuition $tuition): bool
+    {
+        $enrollment = $tuition->enrollment;
+        if ($enrollment === null) {
+            return false;
+        }
+
+        try {
+            if ($enrollment->relationLoaded('resources')) {
+                return $enrollment->resources->contains(
+                    static fn ($resource): bool => ($resource->type ?? null) === 'assessment'
+                        && is_string($resource->file_path ?? null)
+                        && $resource->file_path !== '',
+                );
+            }
+
+            return $enrollment->resources()
+                ->where('type', 'assessment')
+                ->whereNotNull('file_path')
+                ->where('file_path', '!=', '')
+                ->exists();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function loadStudentReceiptIssuanceMap(Student $student): array
+    {
+        try {
+            if (! Schema::hasTable('financial_document_issuances')) {
+                return [];
+            }
+
+            return FinancialDocumentIssuance::query()
+                ->where('student_id', $student->id)
+                ->where('type', FinancialDocumentType::Receipt->value)
+                ->where('status', '!=', FinancialDocumentStatus::Revoked->value)
+                ->whereNotNull('transaction_id')
+                ->pluck('document_number', 'transaction_id')
+                ->mapWithKeys(static fn (mixed $docNum, mixed $txId): array => [(int) $txId => (string) $docNum])
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @param  array{percent: int, amount: float, name: string|null, gross_lecture: float}|null  $discountSummary
      * @return list<array{label: string, amount: string}>
      */
-    private function buildTuitionFees(StudentTuition $tuition, string $currency): array
-    {
+    private function buildTuitionFees(
+        StudentTuition $tuition,
+        string $currency,
+        ?array $discountSummary = null,
+    ): array {
+        $discountSummary ??= $this->resolveDiscountSummary($tuition);
         $fees = [];
-        if ((float) ($tuition->total_lectures ?? 0) > 0) {
+
+        $lectureDisplay = $discountSummary['percent'] > 0 && $discountSummary['amount'] > 0.0 && $discountSummary['gross_lecture'] > (float) ($tuition->total_lectures ?? 0.0)
+            ? $discountSummary['gross_lecture']
+            : (float) ($tuition->total_lectures ?? 0.0);
+
+        if ($lectureDisplay > 0) {
             $fees[] = [
                 'label' => 'Tuition / Lecture fees',
-                'amount' => $this->formatMoney($currency, (float) $tuition->total_lectures),
+                'amount' => $this->formatMoney($currency, $lectureDisplay),
             ];
         }
         if ((float) ($tuition->total_laboratory ?? 0) > 0) {
@@ -367,10 +557,22 @@ final class StudentPortalController extends Controller
                 'amount' => $this->formatMoney($currency, (float) $tuition->total_miscelaneous_fees),
             ];
         }
-        if ((float) ($tuition->discount ?? 0) > 0) {
+        if ($discountSummary['percent'] > 0) {
+            $labelBase = $discountSummary['name'] ?? 'Scholarship / Discount';
             $fees[] = [
-                'label' => 'Scholarship / Discount',
-                'amount' => '-'.$this->formatMoney($currency, (float) $tuition->discount),
+                'label' => "{$labelBase} ({$discountSummary['percent']}%)",
+                'amount' => $discountSummary['amount'] > 0.0
+                    ? '-'.$this->formatMoney($currency, $discountSummary['amount'])
+                    : ($discountSummary['percent'] >= 100 ? '100% Waived' : "-{$discountSummary['percent']}%"),
+            ];
+        }
+
+        $adjustment = round((float) ($tuition->assessment_adjustment ?? 0.0), 2);
+        if (abs($adjustment) >= 0.01) {
+            $note = mb_trim((string) ($tuition->adjustment_note ?? ''));
+            $fees[] = [
+                'label' => $note !== '' ? "Assessment adjustment · {$note}" : 'Assessment adjustment',
+                'amount' => ($adjustment < 0 ? '-' : '+').$this->formatMoney($currency, abs($adjustment)),
             ];
         }
 
@@ -378,10 +580,15 @@ final class StudentPortalController extends Controller
     }
 
     /**
-     * @return array{date: string, method: string, reference: string, amount: string}|null
+     * @param  array<int, string>  $receiptMap
+     * @return array<string, mixed>|null
      */
-    private function mapStudentTransactionRow(StudentTransaction $row, string $currency): ?array
-    {
+    private function mapStudentTransactionRow(
+        StudentTransaction $row,
+        string $currency,
+        TransactionOriginResolver $originResolver,
+        array $receiptMap = [],
+    ): ?array {
         $tx = $row->transaction;
         $hasTransaction = $tx instanceof Transaction && $tx->exists;
 
@@ -402,17 +609,61 @@ final class StudentPortalController extends Controller
         $reference = $hasTransaction
             ? (string) ($tx->invoicenumber ?: $tx->transaction_number ?: 'TX-'.$tx->id)
             : 'OR-'.$row->id;
+        $description = $hasTransaction
+            ? mb_trim((string) ($tx->description ?? ''))
+            : '';
+        $rawStatus = (string) ($row->status ?: ($hasTransaction ? ($tx->status ?? '') : ''));
+        $normalizedStatus = mb_strtolower(mb_trim($rawStatus));
+        $statusLabel = match ($normalizedStatus) {
+            'paid', 'completed', 'verified' => 'Verified',
+            'pending' => 'Pending',
+            'voided', 'reversed', 'cancelled', 'canceled' => 'Reversed',
+            '' => 'Posted',
+            default => ucfirst(str_replace('_', ' ', $normalizedStatus)),
+        };
+
+        $originChannel = null;
+        $originLabel = null;
+        $cashierName = null;
+        $officialReceiptAvailable = false;
+        $officialReceiptDocNumber = null;
+
+        if ($hasTransaction) {
+            try {
+                $origin = $originResolver->resolveOrigin($tx);
+                $originChannel = $origin['channel'];
+                $originLabel = $origin['label'];
+            } catch (Throwable) {
+                $originChannel = null;
+                $originLabel = null;
+            }
+            $cashierName = $tx->relationLoaded('user') ? $tx->user?->name : null;
+            $officialReceiptDocNumber = $receiptMap[(int) $tx->id] ?? null;
+            $officialReceiptAvailable = $amount > 0.0
+                && in_array($normalizedStatus, ['paid', 'completed', 'verified'], true)
+                && in_array(mb_strtolower(mb_trim((string) ($tx->status ?? ''))), ['paid', 'completed', 'verified'], true);
+        }
 
         return [
+            'id' => $hasTransaction ? (int) $tx->id : (int) $row->id,
+            'transaction_id' => $hasTransaction ? (int) $tx->id : null,
             'date' => $this->formatDateValue($dateValue, 'Recent'),
             'method' => $method !== '' ? $method : 'Cashier',
             'reference' => $reference,
             'amount' => $this->formatMoney($currency, $amount),
+            'description' => $description !== '' ? $description : 'Tuition Payment',
+            'status' => $statusLabel,
+            'origin_channel' => $originChannel,
+            'origin_label' => $originLabel,
+            'cashier_name' => $cashierName,
+            'official_receipt_available' => $officialReceiptAvailable,
+            'official_receipt_document_number' => $officialReceiptDocNumber,
         ];
     }
 
     /**
-     * @param  list<array{date: string, method: string, reference: string, amount: string}>  $fallbackCurrentPayments
+     * @param  list<array<string, mixed>>  $fallbackCurrentPayments
+     * @param  array<int, string>  $receiptMap
      * @return list<array<string, mixed>>
      */
     private function buildBillingTermsPayload(
@@ -420,11 +671,16 @@ final class StudentPortalController extends Controller
         ?StudentTuition $currentTuition,
         string $currency,
         array $fallbackCurrentPayments,
+        TransactionOriginResolver $originResolver,
+        array $receiptMap = [],
     ): array {
         try {
             $allTuitions = StudentTuition::query()
                 ->where('student_id', $student->id)
-                ->with(['enrollment'])
+                ->with([
+                    'enrollment' => static fn ($query) => $query->withoutSchoolScope()->with('resources'),
+                    'enrollmentDiscount',
+                ])
                 ->orderByDesc('school_year')
                 ->orderByDesc('semester')
                 ->orderByDesc('id')
@@ -441,7 +697,12 @@ final class StudentPortalController extends Controller
             foreach ($allTuitions as $index => $row) {
                 $total = (float) ($row->overall_tuition > 0 ? $row->overall_tuition : $row->total_tuition);
                 $paid = max(0.0, $billing->totalPaid($row));
-                $balance = max(0.0, $billing->balanceDue($row, $paid));
+                $position = $billing->accountPosition($row, $paid);
+                $balance = max(0.0, (float) $position['balance_due']);
+                $creditAmount = max(0.0, (float) $position['credit']);
+                $discountSummary = $this->resolveDiscountSummary($row);
+                $assessmentAdjustment = round((float) ($row->assessment_adjustment ?? 0.0), 2);
+                $adjustmentNote = mb_trim((string) ($row->adjustment_note ?? '')) ?: null;
                 $isCurrent = $currentTuition instanceof StudentTuition
                     ? (int) $row->id === (int) $currentTuition->id
                     : $index === 0;
@@ -492,9 +753,14 @@ final class StudentPortalController extends Controller
                     try {
                         $row->enrollment->setRelation('student', $student);
                         $termPayments = $row->enrollment->enrollmentTransactions()
-                            ->with('transaction')
+                            ->with([
+                                'transaction.user',
+                                'transaction.studentTransactions',
+                                'transaction.adminTransactions',
+                                'transaction.paymentAllocations',
+                            ])
                             ->get()
-                            ->map(fn (StudentTransaction $txRow): ?array => $this->mapStudentTransactionRow($txRow, $currency))
+                            ->map(fn (StudentTransaction $txRow): ?array => $this->mapStudentTransactionRow($txRow, $currency, $originResolver, $receiptMap))
                             ->filter()
                             ->values()
                             ->all();
@@ -515,20 +781,30 @@ final class StudentPortalController extends Controller
 
                 $terms[] = [
                     'id' => (string) $row->id,
+                    'enrollment_id' => $row->enrollment_id ? (int) $row->enrollment_id : null,
+                    'has_assessment_pdf' => $this->hasAssessmentResource($row),
                     'school_year' => $sy,
                     'semester' => $semInt,
                     'term_label' => $termLabel,
                     'term_full' => $termFull,
                     'is_current' => $isCurrent,
                     'status' => $statusLabel,
+                    'currency' => $currency,
                     'tuition_total' => $total,
                     'tuition_paid' => $paid,
                     'tuition_balance_amount' => $balance,
                     'tuition_balance' => $this->formatMoney($currency, $balance),
                     'tuition_due' => $this->resolveTuitionDueLabel($row, $paid, $balance),
+                    'credit_amount' => $creditAmount,
+                    'credit' => $this->formatMoney($currency, $creditAmount),
                     'downpayment' => (float) ($row->downpayment ?? 0.0),
-                    'discount' => (float) ($row->discount ?? 0.0),
-                    'fees' => $this->buildTuitionFees($row, $currency),
+                    'discount' => (float) $discountSummary['percent'],
+                    'discount_percent' => $discountSummary['percent'],
+                    'discount_amount' => $discountSummary['amount'],
+                    'discount_name' => $discountSummary['name'],
+                    'assessment_adjustment' => $assessmentAdjustment,
+                    'adjustment_note' => $adjustmentNote,
+                    'fees' => $this->buildTuitionFees($row, $currency, $discountSummary),
                     'installments' => $installments,
                     'payments' => $termPayments,
                 ];

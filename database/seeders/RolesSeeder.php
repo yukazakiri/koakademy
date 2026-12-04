@@ -63,9 +63,6 @@ final class RolesSeeder extends Seeder
         'BorrowInventory' => ['borrow_inventory'],
         'ViewIdCard' => ['view_id_card'],
         'VerifyIdCard' => ['verify_id_card'],
-        // No ResearchPaperPolicy exists in Modules/LibrarySystem, so no permission is
-        // generated for it. Borrow records are the enforceable library-research grant.
-        'ResearchPaper' => ['ViewAny:BorrowRecord'],
     ];
 
     /**
@@ -675,7 +672,8 @@ final class RolesSeeder extends Seeder
     private function getLibrarianPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'User', 'Student',
+            'ViewAny:User', 'View:User',
+            'ViewAny:Student', 'View:Student',
             'Book', 'Author', 'Category', 'BorrowRecord', 'ResearchPaper',
             'View:Inventory',
             'BorrowInventory', 'ViewInventory',

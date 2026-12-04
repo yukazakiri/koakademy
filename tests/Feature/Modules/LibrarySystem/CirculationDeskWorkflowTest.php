@@ -179,3 +179,26 @@ it('blocks reference-only titles from being checked out without override', funct
         ])
         ->assertUnprocessable();
 });
+
+it('renders the Circulation Desk and Loan Policies Inertia pages for authorized librarians', function (): void {
+    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+
+    actingAs($librarian)
+        ->get(route('administrators.library.circulation.index'))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('administrators/library/circulation/index')
+            ->has('stats')
+            ->has('recent_activity')
+            ->has('conditions'));
+
+    actingAs($librarian)
+        ->get(route('administrators.library.policies.index'))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('administrators/library/policies/index')
+            ->has('policies')
+            ->has('defaults')
+            ->has('options.patron_groups')
+            ->has('options.material_types'));
+});

@@ -506,6 +506,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 icon: <IconDashboard className="size-4" />,
             },
             {
+                title: "Circulation Desk",
+                link: "/administrators/library/circulation",
+                icon: <IconQrcode className="size-4" />,
+            },
+            {
                 title: "Books",
                 link: "/administrators/library/books",
                 icon: <IconBook className="size-4" />,
@@ -524,6 +529,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 title: "Loans",
                 link: "/administrators/library/borrow-records",
                 icon: <IconClipboardCheck className="size-4" />,
+            },
+            {
+                title: "Policies",
+                link: "/administrators/library/policies",
+                icon: <IconGavel className="size-4" />,
             },
             {
                 title: "Research",

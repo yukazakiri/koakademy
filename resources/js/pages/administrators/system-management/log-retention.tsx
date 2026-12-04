@@ -20,7 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { router, useForm, usePoll } from "@inertiajs/react";
-import { Activity, ChartNoAxesCombined, Clock, Loader2, Mail, RefreshCw, Save, ShieldAlert, Telescope, Trash2 } from "lucide-react";
+import { Activity, BarChart3, ChartNoAxesCombined, Clock, Loader2, Mail, RefreshCw, Save, ShieldAlert, Sparkles, Telescope, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -28,7 +28,7 @@ import SystemManagementLayout from "./layout";
 import { LogRetentionPolicyFields, type LogRetentionPolicy } from "./log-retention-policy-fields";
 import type { SystemManagementPageProps } from "./types";
 
-type SourceKey = "pulse" | "telescope" | "mail" | "activity";
+type SourceKey = "pulse" | "telescope" | "mail" | "activity" | "laralyze" | "trail";
 type CleanupMode = "prune" | "purge";
 
 interface CleanupRun {
@@ -91,6 +91,18 @@ const sourceDetails = {
         icon: Activity,
         description: "Audit history across all schools on this instance.",
         note: "Cleanup audit records stay protected. Export required audit history before deletion.",
+    },
+    laralyze: {
+        label: "Laralyze",
+        icon: BarChart3,
+        description: "Aggregated APM metrics, request executions, stored logs, and ingest backlog.",
+        note: "Configured alert rules, alert states, and setup metadata stay protected even during a full purge.",
+    },
+    trail: {
+        label: "Trail (AI Traces)",
+        icon: Sparkles,
+        description: "Recorded AI agent runs, spans, model summaries, tool calls, and bookmarks.",
+        note: "Child spans, model/tool summaries, and bookmarks are removed atomically alongside their parent traces.",
     },
 };
 
@@ -306,8 +318,13 @@ function LogControls({ overview, canUpdate }: { overview: RetentionOverview; can
                                         <p className="text-muted-foreground text-sm">No stored logs. Refresh after new activity.</p>
                                     )}
                                     {Boolean(source.protected_records) && (
-                                        <p className="text-muted-foreground text-xs">
-                                            {source.protected_records?.toLocaleString()} protected mail records stay intact.
+                                        <p className="text-muted-foreground text-xs tabular-nums">
+                                            {source.protected_records?.toLocaleString()}{" "}
+                                            {source.key === "mail"
+                                                ? "protected mail records stay intact."
+                                                : source.key === "laralyze"
+                                                  ? "protected Laralyze alert state records stay intact."
+                                                  : "protected records stay intact."}
                                         </p>
                                     )}
                                     <Separator />
@@ -429,7 +446,7 @@ export default function LogRetention({ user, access, log_retention }: Props) {
                 <LogControls overview={log_retention} canUpdate={access.sections.log_retention?.can_update ?? false} />
             ) : (
                 <div className="grid gap-6 xl:grid-cols-2" aria-label="Loading log controls">
-                    {Array.from({ length: 4 }, (_, index) => (
+                    {Array.from({ length: 6 }, (_, index) => (
                         <Card size="sm" key={index}>
                             <CardHeader>
                                 <Skeleton className="h-5 w-28" />

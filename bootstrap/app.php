@@ -38,12 +38,14 @@ use App\Http\Middleware\SetApiTenantContext;
 use App\Http\Middleware\SetTenantContext;
 use App\Http\Middleware\TrustCloudflareProxy;
 use App\Support\HostingSecurity;
+use App\Support\ObservabilityRuntimeOverrides;
 use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Bootstrap\LoadConfiguration;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Sentry\Laravel\Integration;
 
-return Application::configure(basePath: dirname(__DIR__))
+$app = Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         api: __DIR__.'/../routes/api.php',
@@ -170,3 +172,15 @@ return Application::configure(basePath: dirname(__DIR__))
         // decides whether anything is sent.
         Integration::handles($exceptions);
     })->create();
+
+// Load admin-saved observability overrides right after LoadConfiguration so
+// vendor providers (Laralyze, Pulse, Trail, Nightwatch, LaraOwl, SimpleStats)
+// see the active state before their register() and boot() hooks run.
+$app->afterBootstrapping(
+    LoadConfiguration::class,
+    static function (Application $app): void {
+        ObservabilityRuntimeOverrides::bootstrap($app);
+    },
+);
+
+return $app;

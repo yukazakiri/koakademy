@@ -641,6 +641,10 @@ Route::middleware(['auth', 'administrators.only'])
         Route::put('/system-management/seo', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateSeo'])->name('system-management.seo.update');
         Route::put('/system-management/analytics', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateAnalytics'])->name('system-management.analytics.update');
         Route::put('/system-management/observability', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateObservability'])->name('system-management.observability.update');
+        Route::put('/system-management/observability/tools', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateObservabilityTools'])->name('system-management.observability.tools.update');
+        Route::delete('/system-management/observability/tools', [App\Http\Controllers\AdministratorSystemManagementController::class, 'resetObservabilityTools'])->name('system-management.observability.tools.reset');
+        Route::post('/system-management/observability/tools/test', [App\Http\Controllers\AdministratorSystemManagementController::class, 'testObservabilityTool'])->middleware('throttle:10,1')->name('system-management.observability.tools.test');
+        Route::post('/system-management/observability/tools/trail-recording', [App\Http\Controllers\AdministratorSystemManagementController::class, 'toggleTrailRecording'])->middleware('throttle:20,1')->name('system-management.observability.tools.trail-recording');
         Route::post('/system-management/observability/test', [App\Http\Controllers\AdministratorSystemManagementController::class, 'testObservability'])->name('system-management.observability.test');
         Route::put('/system-management/brand', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateBrand'])->name('system-management.brand.update');
         Route::put('/system-management/socialite', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateSocialite'])->name('system-management.socialite.update');

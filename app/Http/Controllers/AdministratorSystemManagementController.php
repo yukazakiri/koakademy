@@ -18,6 +18,8 @@ use App\Http\Requests\Administrators\FetchAiModelsRequest;
 use App\Http\Requests\Administrators\PreviewEnrollmentEmailTemplateRequest;
 use App\Http\Requests\Administrators\StoreSchoolRequest;
 use App\Http\Requests\Administrators\TestAiConnectionRequest;
+use App\Http\Requests\Administrators\TestObservabilityToolRequest;
+use App\Http\Requests\Administrators\ToggleTrailRecordingRequest;
 use App\Http\Requests\Administrators\UpdateAiSettingsRequest;
 use App\Http\Requests\Administrators\UpdateApiManagementRequest;
 use App\Http\Requests\Administrators\UpdateEnrollmentEmailTemplateRequest;
@@ -26,6 +28,7 @@ use App\Http\Requests\Administrators\UpdateFinanceDocumentSettingsRequest;
 use App\Http\Requests\Administrators\UpdateGradingPolicyRequest;
 use App\Http\Requests\Administrators\UpdateLogRetentionRequest;
 use App\Http\Requests\Administrators\UpdateNewsletterSettingsRequest;
+use App\Http\Requests\Administrators\UpdateObservabilityToolsRequest;
 use App\Http\Requests\Administrators\UpdateSchoolCurriculumCapabilitiesRequest;
 use App\Http\Requests\Administrators\UpdateSchoolLevelRequest;
 use App\Http\Requests\Administrators\UpdateSchoolRequest;
@@ -61,6 +64,7 @@ use App\Services\LogoConversionService;
 use App\Services\LogRetentionService;
 use App\Services\Newsletter\NewsletterProviderManager;
 use App\Services\Newsletter\NewsletterSettingsService;
+use App\Services\ObservabilityToolsSettingsService;
 use App\Services\RegistrarReportingSettingsService;
 use App\Services\SocialiteProviderService;
 use App\Services\TuitionPaymentScheduleSettingsService;
@@ -375,8 +379,10 @@ final class AdministratorSystemManagementController extends Controller
         return $this->renderSystemManagementPage('administrators/system-management/pulse', 'pulse', 'viewPulse');
     }
 
-    public function observability(ErrorReportingService $errorReporting): Response
-    {
+    public function observability(
+        ErrorReportingService $errorReporting,
+        ObservabilityToolsSettingsService $observabilityTools,
+    ): Response {
         return $this->renderSystemManagementPage(
             'administrators/system-management/observability',
             'observability',
@@ -384,6 +390,7 @@ final class AdministratorSystemManagementController extends Controller
             [
                 'sentry' => $errorReporting->get()['providers']['sentry'],
                 'error_reporting' => $errorReporting->forAdministration(),
+                'observability_tools' => $observabilityTools->forAdministration(request()->user()),
             ],
         );
     }
@@ -395,6 +402,68 @@ final class AdministratorSystemManagementController extends Controller
         $errorReporting->save($request->validated());
 
         return Redirect::back()->with('success', 'Error reporting settings updated successfully.');
+    }
+
+    public function updateObservabilityTools(
+        UpdateObservabilityToolsRequest $request,
+        ObservabilityToolsSettingsService $observabilityTools,
+    ): RedirectResponse {
+        $observabilityTools->save($request->validated(), $request->user());
+
+        return Redirect::back()->with('success', 'Observability tools configuration updated successfully.');
+    }
+
+    public function resetObservabilityTools(
+        Request $request,
+        ObservabilityToolsSettingsService $observabilityTools,
+    ): RedirectResponse {
+        $this->authorize('updateObservability', GeneralSetting::class);
+
+        $observabilityTools->resetToDefaults($request->user());
+
+        return Redirect::back()->with('success', 'Observability tools reset to deployment (.env) defaults.');
+    }
+
+    public function testObservabilityTool(
+        TestObservabilityToolRequest $request,
+        ObservabilityToolsSettingsService $observabilityTools,
+    ): JsonResponse {
+        $validated = $request->validated();
+        $tool = (string) $validated['tool'];
+        $candidate = is_array($validated['candidate'] ?? null) ? $validated['candidate'] : [];
+
+        try {
+            $result = $observabilityTools->testConnection($tool, $candidate);
+
+            return response()->json($result);
+        } catch (Throwable $e) {
+            if (! $e instanceof RuntimeException) {
+                report($e);
+            }
+
+            return response()->json([
+                'ok' => false,
+                'message' => $e->getMessage(),
+            ], $e instanceof RuntimeException ? 422 : 500);
+        }
+    }
+
+    public function toggleTrailRecording(
+        ToggleTrailRecordingRequest $request,
+        ObservabilityToolsSettingsService $observabilityTools,
+    ): JsonResponse {
+        try {
+            $result = $observabilityTools->toggleTrailRecording(
+                (string) $request->validated('action'),
+                $request->user(),
+            );
+
+            return response()->json($result);
+        } catch (Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 422);
+        }
     }
 
     public function logRetention(LogRetentionService $retention): Response

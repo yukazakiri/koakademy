@@ -7,14 +7,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useForm } from "@inertiajs/react";
 import axios from "axios";
-import { ExternalLink, FlaskConical, Globe, Loader2, PackageCheck, PackageX, Save, Send, Server, Siren, Terminal } from "lucide-react";
+import { ExternalLink, FlaskConical, Gauge, Globe, Loader2, PackageCheck, PackageX, Save, Send, Server, Siren, Terminal } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { route } from "ziggy-js";
 
+import { ObservabilityToolsPanel } from "./components/observability-tools-panel";
 import { submitSystemForm } from "./form-submit";
 import SystemManagementLayout from "./layout";
 import type {
@@ -278,7 +280,13 @@ const defaultSimple = (row?: SimpleErrorReportingProviderConfig | null): SimpleE
     release: row?.release ?? "",
 });
 
-export default function SystemManagementObservabilityPage({ user, sentry, error_reporting, access }: SystemManagementPageProps) {
+export default function SystemManagementObservabilityPage({
+    user,
+    sentry,
+    error_reporting,
+    observability_tools,
+    access,
+}: SystemManagementPageProps) {
     const providers = error_reporting?.providers;
     const meta = error_reporting?.meta;
     const [testingProvider, setTestingProvider] = useState<ErrorReportingProviderKey | null>(null);
@@ -327,10 +335,29 @@ export default function SystemManagementObservabilityPage({ user, sentry, error_
             user={user}
             access={access}
             activeSection="observability"
-            heading="Error Reporting"
-            description="Configure one or more error reporting providers. Each enabled provider receives captured events independently."
+            heading="Observability & Monitoring"
+            description="Access monitoring dashboards, enable or disable APM & tracing tools, and configure error reporting providers."
+            allowReadOnlyInteractions
         >
-            <div className="bg-card/70 flex flex-col gap-4 rounded-2xl border p-4 shadow-sm backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between">
+            <Tabs defaultValue="tools" className="space-y-6">
+                <TabsList>
+                    <TabsTrigger value="tools">
+                        <Gauge className="size-4" />
+                        Monitoring & APM Tools
+                    </TabsTrigger>
+                    <TabsTrigger value="error-reporting">
+                        <Siren className="size-4" />
+                        Error Reporting
+                    </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="tools">
+                    <ObservabilityToolsPanel observabilityTools={observability_tools} canUpdate={canUpdate} />
+                </TabsContent>
+
+                <TabsContent value="error-reporting" className="space-y-6">
+                    <fieldset disabled={!canUpdate} className="min-w-0 space-y-6 border-0 p-0 disabled:cursor-not-allowed">
+                    <div className="bg-card/70 flex flex-col gap-4 rounded-2xl border p-4 shadow-sm backdrop-blur-sm sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-center gap-3">
                     <div className="bg-primary/10 text-primary rounded-xl p-2.5">
                         <Siren className="h-5 w-5" />
@@ -628,6 +655,9 @@ export default function SystemManagementObservabilityPage({ user, sentry, error_
                     {canUpdate ? "" : " Your role has read-only access to this section."}
                 </AlertDescription>
             </Alert>
+                    </fieldset>
+                </TabsContent>
+            </Tabs>
         </SystemManagementLayout>
     );
 }

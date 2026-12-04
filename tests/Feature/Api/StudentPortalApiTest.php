@@ -691,7 +691,7 @@ it('computes server term_gwa using unit-weighted sum(grade * units) / total grad
         ],
     ]);
 
-    app(\App\Services\GradingSystemService::class)->publishForSchool($school, [
+    app(App\Services\GradingSystemService::class)->publishForSchool($school, [
         ...App\Services\GradingSystemService::defaults(),
         'excluded_keywords' => ['NSTP'],
     ]);

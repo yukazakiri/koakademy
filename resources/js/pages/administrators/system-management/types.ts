@@ -367,6 +367,187 @@ export interface ErrorReportingConfig {
     meta: Record<ErrorReportingProviderKey, ErrorReportingProviderMeta>;
 }
 
+export type ObservabilityToolKey = "laralyze" | "pulse" | "trail" | "horizon" | "telescope" | "nightwatch" | "laraowl" | "simplestats";
+
+export interface ObservabilityToolMeta {
+    key: ObservabilityToolKey;
+    label: string;
+    category: "self_hosted" | "external" | "dev_only";
+    description: string;
+    package: string;
+    installed: boolean;
+    configurable: boolean;
+    requires_token: boolean;
+    dashboard_url: string | null;
+    in_app_url: string | null;
+    can_access_dashboard: boolean;
+    restart_note: string | null;
+}
+
+export interface LaralyzeRecordersConfig {
+    requests: boolean;
+    queries: boolean;
+    database: boolean;
+    exceptions: boolean;
+    jobs: boolean;
+    scheduled_tasks: boolean;
+    commands: boolean;
+    cache: boolean;
+    outgoing_requests: boolean;
+    mail: boolean;
+    notifications: boolean;
+    logs: boolean;
+    users: boolean;
+    servers: boolean;
+    visits: boolean;
+}
+
+export interface LaralyzeAlertsConfig {
+    mail: string;
+    has_slack_webhook: boolean;
+    slack_webhook_masked: string;
+    slack_webhook: string;
+    clear_slack_webhook: boolean;
+    has_discord_webhook: boolean;
+    discord_webhook_masked: string;
+    discord_webhook: string;
+    clear_discord_webhook: boolean;
+    every: number;
+    rules_exceptions: boolean;
+    rules_error_rate: number;
+    rules_failed_jobs: number;
+}
+
+export interface LaralyzeToolConfig {
+    enabled: boolean;
+    retention: number;
+    requests_sample_rate: number;
+    slow_request_threshold: number;
+    traces_enabled: boolean;
+    traces_sample_rate: number;
+    ai_recorder_enabled: boolean;
+    assistant_enabled: boolean;
+    recorders: LaralyzeRecordersConfig;
+    alerts: LaralyzeAlertsConfig;
+}
+
+export interface PulseToolConfig {
+    enabled: boolean;
+    user_requests_sample_rate: number;
+    slow_requests_sample_rate: number;
+    slow_queries_sample_rate: number;
+    cache_interactions_sample_rate: number;
+}
+
+export interface TrailToolConfig {
+    enabled: boolean;
+    dashboard_enabled: boolean;
+    sampling: number;
+    retention: number;
+    capture_enabled: boolean;
+    capture_system_prompt: boolean;
+}
+
+export interface TelescopeToolConfig {
+    enabled: boolean;
+}
+
+export interface HorizonToolConfig {
+    enabled: boolean;
+}
+
+export interface NightwatchToolConfig {
+    enabled: boolean;
+    has_token: boolean;
+    token_masked: string;
+    token: string;
+    clear_token: boolean;
+    requests_sample_rate: number;
+    commands_sample_rate: number;
+    exceptions_sample_rate: number;
+    scheduled_tasks_sample_rate: number;
+    capture_request_payload: boolean;
+    capture_exception_source_code: boolean;
+    ingest_uri: string;
+}
+
+export interface LaraowlToolConfig {
+    enabled: boolean;
+    server_url: string;
+    has_token: boolean;
+    token_masked: string;
+    token: string;
+    clear_token: boolean;
+    requests_sample_rate: number;
+    commands_sample_rate: number;
+    exceptions_sample_rate: number;
+    tasks_sample_rate: number;
+    capture_payload: boolean;
+}
+
+export interface SimpleStatsToolConfig {
+    enabled: boolean;
+    api_url: string;
+    has_token: boolean;
+    token_masked: string;
+    api_token: string;
+    clear_token: boolean;
+    beacon_enabled: boolean;
+    log_errors: boolean;
+}
+
+export interface ObservabilityDiagnostics {
+    runtime: {
+        app_env: string;
+        routes_cached: boolean;
+        config_cached: boolean;
+        snapshot_active: boolean;
+    };
+    laralyze: {
+        storage_driver: string;
+        tables_ready: boolean;
+        row_count: number | null;
+        ingest_backlog: number | null;
+    };
+    pulse: {
+        storage_driver: string;
+        ingest_driver: string;
+        tables_ready: boolean;
+        row_count: number | null;
+        redis_reachable: boolean | null;
+    };
+    trail: {
+        tables_ready: boolean;
+        row_count: number | null;
+        paused: boolean;
+        local_cache_warning: string | null;
+    };
+    horizon: {
+        installed: boolean;
+        redis_reachable: boolean | null;
+    };
+    nightwatch: {
+        ingest_uri: string;
+        agent_reachable: boolean | null;
+    };
+}
+
+export interface ObservabilityToolsPayload {
+    tools: {
+        laralyze: LaralyzeToolConfig;
+        pulse: PulseToolConfig;
+        trail: TrailToolConfig;
+        horizon: HorizonToolConfig;
+        telescope: TelescopeToolConfig;
+        nightwatch: NightwatchToolConfig;
+        laraowl: LaraowlToolConfig;
+        simplestats: SimpleStatsToolConfig;
+    };
+    meta: Record<ObservabilityToolKey, ObservabilityToolMeta>;
+    diagnostics?: ObservabilityDiagnostics;
+    has_saved_overrides?: boolean;
+}
+
 export type NewsletterProviderName = "sequenzy" | "brevo" | "mailchimp";
 
 export interface NewsletterConfig {
@@ -723,6 +904,7 @@ export interface SystemManagementPageProps {
     analytics_providers: AnalyticsProviderInstance[];
     sentry: SentryConfig;
     error_reporting: ErrorReportingConfig;
+    observability_tools?: ObservabilityToolsPayload;
     branding: BrandingSettings;
     enrollment_pipeline: EnrollmentPipelineSettings;
     enrollment_stats: EnrollmentStatsSettings;

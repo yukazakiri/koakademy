@@ -116,6 +116,7 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Services\Ai\AiModelFetchService::class);
         $this->app->scoped(\App\Services\SentrySettingsService::class);
         $this->app->scoped(\App\Services\ErrorReportingService::class);
+        $this->app->scoped(\App\Services\ObservabilityToolsSettingsService::class);
         $this->app->scoped(\App\Services\TenantContext::class);
         $this->app->scoped(\App\Services\StudentConfigurationService::class);
         $this->app->scoped(\App\Services\FeatureAccessService::class);
@@ -545,6 +546,12 @@ final class AppServiceProvider extends ServiceProvider
             app(\App\Services\ErrorReportingService::class)->applyToConfig();
         } catch (Throwable $e) {
             Log::debug('Skipping error reporting settings sync', ['error' => $e->getMessage()]);
+        }
+
+        try {
+            app(\App\Services\ObservabilityToolsSettingsService::class)->applyToConfig();
+        } catch (Throwable $e) {
+            Log::debug('Skipping observability tools settings sync', ['error' => $e->getMessage()]);
         }
     }
 

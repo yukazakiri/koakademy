@@ -22,7 +22,26 @@ use Throwable;
 
 final class LogRetentionService
 {
-    public const array SOURCES = ['pulse', 'telescope', 'mail', 'activity'];
+    public const array SOURCES = ['pulse', 'telescope', 'mail', 'activity', 'laralyze', 'trail'];
+
+    /**
+     * Laralyze value types that store alert rules & UI state rather than ephemeral metrics.
+     *
+     * @var list<string>
+     */
+    private const array LARALYZE_KEPT_VALUES = ['alert_rule', 'alert_state', 'alert_seen', 'alert_setup'];
+
+    /**
+     * Child tables linked by trace_id when removing Trail traces.
+     *
+     * @var list<string>
+     */
+    private const array TRAIL_CHILD_TABLES = [
+        'trail_spans',
+        'trail_trace_models',
+        'trail_trace_tools',
+        'trail_bookmarks',
+    ];
 
     private const string CONFIG_KEY = 'log_retention';
 
@@ -36,6 +55,8 @@ final class LogRetentionService
             'telescope' => ['enabled' => app()->environment('production'), 'retention_days' => 1, 'frequency' => 'daily', 'time' => '00:00'],
             'mail' => ['enabled' => false, 'retention_days' => (int) config('mails.database.pruning.after', 30), 'frequency' => 'daily', 'time' => '02:00'],
             'activity' => ['enabled' => false, 'retention_days' => (int) config('activitylog.delete_records_older_than_days', 365), 'frequency' => 'weekly', 'time' => '02:00'],
+            'laralyze' => ['enabled' => false, 'retention_days' => (int) config('laralyze.retention', 30), 'frequency' => 'daily', 'time' => '02:00'],
+            'trail' => ['enabled' => false, 'retention_days' => (int) config('trail.retention', 14), 'frequency' => 'daily', 'time' => '02:00'],
         ];
 
         foreach (self::SOURCES as $source) {
@@ -71,8 +92,12 @@ final class LogRetentionService
             $state = [
                 'key' => $source,
                 'collecting' => (bool) config(match ($source) {
-                    'pulse' => 'pulse.enabled', 'telescope' => 'telescope.enabled',
-                    'mail' => 'mails.logging.enabled', 'activity' => 'activitylog.enabled',
+                    'pulse' => 'pulse.enabled',
+                    'telescope' => 'telescope.enabled',
+                    'mail' => 'mails.logging.enabled',
+                    'activity' => 'activitylog.enabled',
+                    'laralyze' => 'laralyze.enabled',
+                    'trail' => 'trail.enabled',
                 }),
                 'available' => false,
                 'error' => null,
@@ -94,9 +119,14 @@ final class LogRetentionService
                     $tables = $this->tables($source);
                     $state['records'] = array_sum(array_map(fn (array $table): int => $this->connection($source)->table($table['name'])->count(), $tables));
                     $state['eligible_records'] = array_sum(array_map(fn (array $table): int => $this->eligibleQuery($source, $table, $cutoff)->count(), $tables));
-                    $state['protected_records'] = $source === 'mail'
-                        ? $state['records'] - $this->eligibleQuery($source, $tables[0])->count()
-                        : 0;
+                    $state['protected_records'] = match ($source) {
+                        'mail' => $state['records'] - $this->eligibleQuery($source, $tables[0])->count(),
+                        'laralyze' => $this->connection('laralyze')
+                            ->table('laralyze_values')
+                            ->whereIn('type', self::LARALYZE_KEPT_VALUES)
+                            ->count(),
+                        default => 0,
+                    };
                 }
             } catch (Throwable $exception) {
                 report($exception);
@@ -132,8 +162,13 @@ final class LogRetentionService
 
             $now = CarbonImmutable::now();
             $upperIds = [];
-            foreach ($this->tables($source) as $table) {
-                $upperIds[$table['name']] = $this->connection($source)->table($table['name'])->max($table['id']) ?? 0;
+            if ($source === 'trail') {
+                // Trail uses string UUIDv7 primary keys; bound purge by request timestamp instead of integer ID.
+                $upperIds['trail_traces_before'] = $now->format('Y-m-d H:i:s').'.999';
+            } else {
+                foreach ($this->tables($source) as $table) {
+                    $upperIds[$table['name']] = $this->connection($source)->table($table['name'])->max($table['id']) ?? 0;
+                }
             }
 
             $run = LogCleanupRun::query()->create([
@@ -165,6 +200,10 @@ final class LogRetentionService
         $source = $run->source;
         if (! $this->available($source)) {
             throw new RuntimeException('Log storage is unavailable.');
+        }
+
+        if ($source === 'trail') {
+            return $this->processTrailBatch($run);
         }
 
         $deleted = 0;
@@ -219,6 +258,47 @@ final class LogRetentionService
         return $queued;
     }
 
+    private function processTrailBatch(LogCleanupRun $run): bool
+    {
+        $connection = $this->connection('trail');
+        $query = $connection->table('trail_traces');
+
+        if ($run->mode === 'purge') {
+            $before = is_string($run->upper_ids['trail_traces_before'] ?? null)
+                ? $run->upper_ids['trail_traces_before']
+                : $run->cutoff_at->format('Y-m-d H:i:s').'.999';
+            $query->where('created_at', '<=', $before);
+        } else {
+            $query->where('created_at', '<', $run->cutoff_at);
+        }
+
+        $ids = $query->orderBy('created_at')->orderBy('id')->limit(500)->pluck('id')->all();
+        if ($ids === []) {
+            return true;
+        }
+
+        $schema = $connection->getSchemaBuilder();
+        $childTables = array_values(array_filter(
+            self::TRAIL_CHILD_TABLES,
+            static fn (string $table): bool => $schema->hasTable($table),
+        ));
+
+        /** @var int $deleted */
+        $deleted = $connection->transaction(static function () use ($connection, $childTables, $ids): int {
+            foreach ($childTables as $childTable) {
+                $connection->table($childTable)->whereIn('trace_id', $ids)->delete();
+            }
+
+            return $connection->table('trail_traces')->whereIn('id', $ids)->delete();
+        });
+
+        if ($deleted > 0) {
+            $run->increment('deleted_records', $deleted);
+        }
+
+        return $deleted === 0;
+    }
+
     /** @param array<string, mixed> $policy */
     private function cron(array $policy): CronExpression
     {
@@ -230,7 +310,8 @@ final class LogRetentionService
     private function available(string $source): bool
     {
         if (($source === 'pulse' && config('pulse.storage.driver') !== 'database')
-            || ($source === 'telescope' && config('telescope.driver') !== 'database')) {
+            || ($source === 'telescope' && config('telescope.driver') !== 'database')
+            || ($source === 'laralyze' && config('laralyze.storage.driver', 'database') !== 'database')) {
             return false;
         }
 
@@ -247,22 +328,48 @@ final class LogRetentionService
                 && $schema->hasTable((string) config('mails.database.tables.attachments', 'mail_attachments'));
         }
 
+        if ($source === 'trail') {
+            return $schema->hasTable('trail_spans');
+        }
+
         return true;
     }
 
     private function connection(string $source): Connection
     {
+        $trailConnection = config('trail.storage.connection');
+
         return DB::connection(match ($source) {
             'pulse' => config('pulse.storage.database.connection'),
             'telescope' => config('telescope.storage.database.connection'),
             'activity' => (new (config('activitylog.activity_model')))->getConnectionName(),
             'mail' => (new (config('mails.models.mail')))->getConnectionName(),
+            'laralyze' => config('laralyze.storage.connection'),
+            'trail' => is_string($trailConnection) && $trailConnection !== '' ? $trailConnection : null,
         });
     }
 
     /** @return list<array{name: string, id: string, date: string}> */
     private function tables(string $source): array
     {
+        if ($source === 'laralyze') {
+            $tables = [
+                ['name' => 'laralyze_aggregates', 'id' => 'id', 'date' => 'bucket'],
+                ['name' => 'laralyze_values', 'id' => 'id', 'date' => 'timestamp'],
+                ['name' => 'laralyze_executions', 'id' => 'id', 'date' => 'started_at'],
+            ];
+
+            $schema = $this->connection('laralyze')->getSchemaBuilder();
+            if ($schema->hasTable('laralyze_logs')) {
+                $tables[] = ['name' => 'laralyze_logs', 'id' => 'id', 'date' => 'logged_at'];
+            }
+            if ($schema->hasTable('laralyze_ingest')) {
+                $tables[] = ['name' => 'laralyze_ingest', 'id' => 'id', 'date' => 'created_at'];
+            }
+
+            return $tables;
+        }
+
         return match ($source) {
             'pulse' => [
                 ['name' => 'pulse_entries', 'id' => 'id', 'date' => 'timestamp'],
@@ -272,6 +379,7 @@ final class LogRetentionService
             'telescope' => [['name' => 'telescope_entries', 'id' => 'sequence', 'date' => 'created_at']],
             'mail' => [['name' => (new (config('mails.models.mail')))->getTable(), 'id' => 'id', 'date' => 'created_at']],
             'activity' => [['name' => (new (config('activitylog.activity_model')))->getTable(), 'id' => 'id', 'date' => 'created_at']],
+            'trail' => [['name' => 'trail_traces', 'id' => 'id', 'date' => 'created_at']],
         };
     }
 
@@ -280,11 +388,19 @@ final class LogRetentionService
     {
         $query = $this->connection($source)->table($table['name']);
         if ($cutoff !== null) {
-            $query->where($table['date'], '<', $source === 'pulse' ? $cutoff->getTimestamp() : $cutoff);
+            $query->where(
+                $table['date'],
+                '<',
+                in_array($source, ['pulse', 'laralyze'], true) ? $cutoff->getTimestamp() : $cutoff,
+            );
         }
 
         if ($source === 'activity') {
             $query->where(fn (Builder $query) => $query->whereNull('log_name')->orWhere('log_name', '!=', 'system-log-maintenance'));
+        }
+
+        if ($source === 'laralyze' && $table['name'] === 'laralyze_values') {
+            $query->whereNotIn('type', self::LARALYZE_KEPT_VALUES);
         }
 
         if ($source === 'mail') {

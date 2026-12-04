@@ -23,6 +23,8 @@ function logRetentionPolicies(array $overrides = []): array
         'telescope' => ['enabled' => false, 'retention_days' => 1, 'frequency' => 'daily', 'time' => '00:00'],
         'mail' => ['enabled' => false, 'retention_days' => 30, 'frequency' => 'daily', 'time' => '02:00'],
         'activity' => ['enabled' => false, 'retention_days' => 365, 'frequency' => 'weekly', 'time' => '02:00'],
+        'laralyze' => ['enabled' => false, 'retention_days' => 30, 'frequency' => 'daily', 'time' => '02:00'],
+        'trail' => ['enabled' => false, 'retention_days' => 14, 'frequency' => 'daily', 'time' => '02:00'],
     ];
 
     foreach ($overrides as $source => $policy) {
@@ -61,7 +63,7 @@ it('renders the logs and retention page for an authorized administrator', functi
         ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
             ->component('administrators/system-management/log-retention', false)
             ->where('access.sections.log_retention.can_update', true)
-            ->has('log_retention.sources', 4)
+            ->has('log_retention.sources', 6)
             ->has('log_retention.timezone')
             ->has('log_retention.recent_runs')
             ->where('log_retention.history_available', true));
@@ -278,4 +280,85 @@ it('refuses to queue a cleanup for unavailable storage', function (): void {
         ->assertSessionHasErrors('source');
 
     expect(LogCleanupRun::query()->count())->toBe(0);
+});
+
+it('prunes and purges Laralyze records while protecting alert rules and states', function (): void {
+    $user = logRetentionAdministrator();
+    app(LogRetentionService::class)->save(logRetentionPolicies(['laralyze' => ['retention_days' => 7]]), $user);
+
+    $oldTs = now()->subDays(15)->getTimestamp();
+    $freshTs = now()->getTimestamp();
+
+    DB::table('laralyze_aggregates')->insert([
+        ['bucket' => $oldTs, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/old', 'key_hash' => hash('xxh128', '/old'), 'value' => 10],
+        ['bucket' => $freshTs, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/new', 'key_hash' => hash('xxh128', '/new'), 'value' => 5],
+    ]);
+    DB::table('laralyze_values')->insert([
+        ['timestamp' => $oldTs, 'type' => 'visitor_seen', 'key' => 'v1', 'key_hash' => hash('xxh128', 'v1'), 'value' => '1'],
+        ['timestamp' => $oldTs, 'type' => 'alert_rule', 'key' => 'rule-1', 'key_hash' => hash('xxh128', 'rule-1'), 'value' => '{}'],
+    ]);
+    DB::table('laralyze_logs')->insert([
+        ['uuid' => '01JOLDLOG00000000000000001', 'logged_at' => $oldTs, 'level' => 'error', 'message' => 'old error', 'server' => 'web-1'],
+        ['uuid' => '01JNEWLOG00000000000000002', 'logged_at' => $freshTs, 'level' => 'error', 'message' => 'new error', 'server' => 'web-1'],
+    ]);
+
+    $retention = app(LogRetentionService::class);
+    $overviewByKey = collect($retention->overview()['sources'])->keyBy('key');
+    expect($overviewByKey['laralyze']['available'])->toBeTrue()
+        ->and($overviewByKey['laralyze']['protected_records'])->toBe(1);
+
+    $pruneRun = runLogCleanup($retention, 'laralyze', 'prune');
+    expect($pruneRun->status)->toBe('completed')
+        ->and($pruneRun->deleted_records)->toBe(3)
+        ->and(DB::table('laralyze_aggregates')->pluck('key')->all())->toBe(['/new'])
+        ->and(DB::table('laralyze_logs')->pluck('message')->all())->toBe(['new error'])
+        ->and(DB::table('laralyze_values')->pluck('type')->all())->toBe(['alert_rule']);
+
+    $purgeRun = runLogCleanup($retention, 'laralyze', 'purge');
+    expect($purgeRun->status)->toBe('completed')
+        ->and($purgeRun->deleted_records)->toBe(2)
+        ->and(DB::table('laralyze_aggregates')->count())->toBe(0)
+        ->and(DB::table('laralyze_logs')->count())->toBe(0)
+        ->and(DB::table('laralyze_values')->pluck('type')->all())->toBe(['alert_rule']);
+});
+
+it('prunes and purges Trail traces along with their child spans and summaries', function (): void {
+    $user = logRetentionAdministrator();
+    app(LogRetentionService::class)->save(logRetentionPolicies(['trail' => ['retention_days' => 7]]), $user);
+
+    $oldTime = now()->subDays(14)->format('Y-m-d H:i:s.v');
+    $freshTime = now()->format('Y-m-d H:i:s.v');
+
+    DB::table('trail_traces')->insert([
+        ['id' => 'trace-old-1', 'type' => 'agent', 'name' => 'OldAgent', 'status' => 'completed', 'started_at' => $oldTime, 'created_at' => $oldTime, 'updated_at' => $oldTime],
+        ['id' => 'trace-new-2', 'type' => 'agent', 'name' => 'NewAgent', 'status' => 'completed', 'started_at' => $freshTime, 'created_at' => $freshTime, 'updated_at' => $freshTime],
+    ]);
+    DB::table('trail_spans')->insert([
+        ['id' => 'span-old-1', 'trace_id' => 'trace-old-1', 'type' => 'llm', 'name' => 'step', 'status' => 'completed', 'started_at' => $oldTime, 'created_at' => $oldTime, 'updated_at' => $oldTime],
+        ['id' => 'span-new-2', 'trace_id' => 'trace-new-2', 'type' => 'llm', 'name' => 'step', 'status' => 'completed', 'started_at' => $freshTime, 'created_at' => $freshTime, 'updated_at' => $freshTime],
+    ]);
+
+    $retention = app(LogRetentionService::class);
+    $pruneRun = runLogCleanup($retention, 'trail', 'prune');
+
+    expect($pruneRun->status)->toBe('completed')
+        ->and($pruneRun->deleted_records)->toBe(1)
+        ->and(DB::table('trail_traces')->pluck('id')->all())->toBe(['trace-new-2'])
+        ->and(DB::table('trail_spans')->pluck('id')->all())->toBe(['span-new-2']);
+
+    $purgeRun = runLogCleanup($retention, 'trail', 'purge');
+
+    expect($purgeRun->status)->toBe('completed')
+        ->and($purgeRun->deleted_records)->toBe(1)
+        ->and(DB::table('trail_traces')->count())->toBe(0)
+        ->and(DB::table('trail_spans')->count())->toBe(0);
+});
+
+it('marks Laralyze cleanup unavailable when ClickHouse storage driver is configured', function (): void {
+    config()->set('laralyze.storage.driver', 'clickhouse');
+
+    $byKey = collect(app(LogRetentionService::class)->overview()['sources'])->keyBy('key');
+
+    expect($byKey['laralyze']['available'])->toBeFalse()
+        ->and($byKey['laralyze']['records'])->toBeNull();
 });

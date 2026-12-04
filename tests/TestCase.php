@@ -86,6 +86,8 @@ abstract class TestCase extends BaseTestCase
         }
 
         \App\Services\GeneralSettingsService::flushGlobalSetting();
+        \App\Support\ObservabilityRuntimeOverrides::clearSnapshot($this->app);
+        \App\Support\ObservabilityRuntimeOverrides::setCustomSnapshotPath(null);
 
         parent::tearDown();
     }

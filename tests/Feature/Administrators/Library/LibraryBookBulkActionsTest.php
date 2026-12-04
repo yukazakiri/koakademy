@@ -57,7 +57,7 @@ it('bulk deletes selected books', function (): void {
     }
 });
 
-it('deletes cover images when bulk deleting', function (): void {
+it('preserves cover images on bulk soft delete and deletes them on bulk force delete', function (): void {
     $admin = User::factory()->create(['role' => UserRole::Admin]);
     $admin->assignRole(UserRole::Admin->value);
     $file = UploadedFile::fake()->image('cover.jpg');
@@ -69,6 +69,14 @@ it('deletes cover images when bulk deleting', function (): void {
     actingAs($admin)
         ->delete(route('administrators.library.books.bulk-destroy'), [
             'book_ids' => [$book->id],
+        ]);
+
+    Storage::disk('public')->assertExists($path);
+
+    actingAs($admin)
+        ->delete(route('administrators.library.books.bulk-force-destroy'), [
+            'book_ids' => [$book->id],
+            'confirm_text' => 'PERMANENTLY DELETE 1 BOOK',
         ]);
 
     Storage::disk('public')->assertMissing($path);

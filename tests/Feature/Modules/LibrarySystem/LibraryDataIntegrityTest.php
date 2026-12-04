@@ -179,7 +179,7 @@ it('searches authors by both name and nationality', function (): void {
         ->get(route('administrators.library.authors.index', ['search' => 'Filipino']))
         ->assertSuccessful()
         ->assertInertia(fn (Assert $page) => $page
-            ->where('authors.0.name', 'Jose Rizal'));
+            ->where('authors.data.0.name', 'Jose Rizal'));
 });
 
 it('does not expose the scaffold api v1 librarysystems endpoint', function (): void {

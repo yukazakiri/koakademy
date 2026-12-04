@@ -290,9 +290,11 @@ final class ObservabilityEndpointGuard
 
     private function isAlwaysBlockedIp(string $ip): bool
     {
-        foreach (self::ALWAYS_BLOCKED_RANGES as $range) {
-            if ($this->ipInCidr($ip, $range)) {
-                return true;
+        foreach ($this->ipCandidates($ip) as $candidate) {
+            foreach (self::ALWAYS_BLOCKED_RANGES as $range) {
+                if ($this->ipInCidr($candidate, $range)) {
+                    return true;
+                }
             }
         }
 
@@ -301,17 +303,80 @@ final class ObservabilityEndpointGuard
 
     private function isNonPublicIp(string $ip): bool
     {
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-            return true;
-        }
-
-        foreach (self::NON_PUBLIC_RANGES as $range) {
-            if ($this->ipInCidr($ip, $range)) {
+        foreach ($this->ipCandidates($ip) as $candidate) {
+            if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
                 return true;
+            }
+
+            foreach (self::NON_PUBLIC_RANGES as $range) {
+                if ($this->ipInCidr($candidate, $range)) {
+                    return true;
+                }
             }
         }
 
         return false;
+    }
+
+    /**
+     * Return the IP itself plus any embedded IPv4 address unwrapped from IPv6
+     * transition representations (IPv4-mapped, IPv4-translated, NAT64,
+     * IPv4-compatible, and 6to4) so IPv4 exclusions always apply consistently.
+     *
+     * @return list<string>
+     */
+    private function ipCandidates(string $ip): array
+    {
+        $candidates = [$ip];
+        $embeddedIpv4 = $this->extractEmbeddedIpv4($ip);
+
+        if ($embeddedIpv4 !== null && $embeddedIpv4 !== $ip) {
+            $candidates[] = $embeddedIpv4;
+        }
+
+        return $candidates;
+    }
+
+    private function extractEmbeddedIpv4(string $ip): ?string
+    {
+        $packed = @inet_pton($ip);
+        if ($packed === false || mb_strlen($packed, '8bit') !== 16) {
+            return null;
+        }
+
+        $zero8 = "\x00\x00\x00\x00\x00\x00\x00\x00";
+        $zero10 = $zero8."\x00\x00";
+        $zero12 = $zero10."\x00\x00";
+
+        $ipv4Bytes = null;
+
+        if (mb_substr($packed, 0, 12, '8bit') === $zero10."\xff\xff") {
+            // IPv4-mapped IPv6 (::ffff:0:0/96, RFC 4291)
+            $ipv4Bytes = mb_substr($packed, 12, 4, '8bit');
+        } elseif (mb_substr($packed, 0, 12, '8bit') === $zero8."\xff\xff\x00\x00") {
+            // IPv4-translated IPv6 (::ffff:0:0:0/96, RFC 2765)
+            $ipv4Bytes = mb_substr($packed, 12, 4, '8bit');
+        } elseif (mb_substr($packed, 0, 12, '8bit') === "\x00\x64\xff\x9b".$zero8) {
+            // NAT64 well-known prefix (64:ff9b::/96, RFC 6052)
+            $ipv4Bytes = mb_substr($packed, 12, 4, '8bit');
+        } elseif (mb_substr($packed, 0, 12, '8bit') === $zero12) {
+            // Deprecated IPv4-compatible IPv6 (::/96), excluding :: and ::1
+            $tail = mb_substr($packed, 12, 4, '8bit');
+            if ($tail !== "\x00\x00\x00\x00" && $tail !== "\x00\x00\x00\x01") {
+                $ipv4Bytes = $tail;
+            }
+        } elseif (mb_substr($packed, 0, 2, '8bit') === "\x20\x02") {
+            // 6to4 (2002::/16, RFC 3056) embeds IPv4 in bytes 2..5
+            $ipv4Bytes = mb_substr($packed, 2, 4, '8bit');
+        }
+
+        if ($ipv4Bytes === null) {
+            return null;
+        }
+
+        $unwrapped = @inet_ntop($ipv4Bytes);
+
+        return is_string($unwrapped) ? $unwrapped : null;
     }
 
     /** @return list<string> */

@@ -11,6 +11,9 @@ use App\Models\User;
 use Backstage\Mails\Laravel\Enums\EventType;
 use Carbon\CarbonImmutable;
 use Cron\CronExpression;
+use DateTimeInterface;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Cache;
@@ -162,13 +165,29 @@ final class LogRetentionService
 
             $now = CarbonImmutable::now();
             $upperIds = [];
+            $isolateLaralyzePurge = $source === 'laralyze' && $mode === 'purge';
+
             if ($source === 'trail') {
-                // Trail uses string UUIDv7 primary keys; bound purge by request timestamp instead of integer ID.
-                $upperIds['trail_traces_before'] = $now->format('Y-m-d H:i:s').'.999';
+                // Trail uses string UUIDv7 primary keys and millisecond timestamps; bound purge
+                // by the exact request millisecond plus IDs already present in that millisecond.
+                $before = $this->formatTrailTimestamp($now);
+                $upperIds['trail_traces_before'] = $before;
+                $upperIds['trail_traces_boundary_ids'] = $this->connection('trail')
+                    ->table('trail_traces')
+                    ->where('created_at', '=', $before)
+                    ->pluck('id')
+                    ->all();
+            } elseif ($isolateLaralyzePurge) {
+                $upperIds['laralyze_active_bucket_cutoff'] = $now->getTimestamp();
+                $upperIds['laralyze_mutable_isolated'] = true;
             } else {
                 foreach ($this->tables($source) as $table) {
                     $upperIds[$table['name']] = $this->connection($source)->table($table['name'])->max($table['id']) ?? 0;
                 }
+            }
+
+            if ($isolateLaralyzePurge) {
+                return $this->queueIsolatedLaralyzePurge($now, $actor, $scheduled, $upperIds);
             }
 
             $run = LogCleanupRun::query()->create([
@@ -207,13 +226,25 @@ final class LogRetentionService
         }
 
         $deleted = 0;
+        $hadCandidates = false;
+        $laralyzeIsolated = $source === 'laralyze'
+            && $run->mode === 'purge'
+            && ($run->upper_ids['laralyze_mutable_isolated'] ?? false) === true;
+
         foreach ($this->tables($source) as $table) {
+            if ($laralyzeIsolated && in_array($table['name'], ['laralyze_aggregates', 'laralyze_values', 'laralyze_ingest'], true)) {
+                continue;
+            }
+
             $query = $this->eligibleQuery($source, $table, $run->mode === 'purge' ? null : $run->cutoff_at)
                 ->where($table['id'], '<=', $run->upper_ids[$table['name']] ?? 0);
+
             $ids = (clone $query)->orderBy($table['id'])->limit($source === 'mail' ? 50 : 1000)->pluck($table['id']);
             if ($ids->isEmpty()) {
                 continue;
             }
+
+            $hadCandidates = true;
 
             if ($source === 'mail') {
                 $this->deleteMailAttachments($ids->all());
@@ -227,7 +258,7 @@ final class LogRetentionService
             $run->increment('deleted_records', $deleted);
         }
 
-        return $deleted === 0;
+        return ! $hadCandidates;
     }
 
     public function queueDueSchedules(): int
@@ -266,10 +297,28 @@ final class LogRetentionService
         if ($run->mode === 'purge') {
             $before = is_string($run->upper_ids['trail_traces_before'] ?? null)
                 ? $run->upper_ids['trail_traces_before']
-                : $run->cutoff_at->format('Y-m-d H:i:s').'.999';
-            $query->where('created_at', '<=', $before);
+                : $this->formatTrailTimestamp($run->cutoff_at);
+
+            if (is_array($run->upper_ids['trail_traces_boundary_ids'] ?? null)) {
+                $boundaryIds = array_values(array_filter(
+                    $run->upper_ids['trail_traces_boundary_ids'],
+                    static fn (mixed $id): bool => is_string($id) && $id !== '',
+                ));
+
+                $query->where(static function (Builder $scope) use ($before, $boundaryIds): void {
+                    $scope->where('created_at', '<', $before);
+                    if ($boundaryIds !== []) {
+                        $scope->orWhere(static function (Builder $exact) use ($before, $boundaryIds): void {
+                            $exact->where('created_at', '=', $before)
+                                ->whereIn('id', $boundaryIds);
+                        });
+                    }
+                });
+            } else {
+                $query->where('created_at', '<=', $before);
+            }
         } else {
-            $query->where('created_at', '<', $run->cutoff_at);
+            $query->where('created_at', '<', $this->formatTrailTimestamp($run->cutoff_at));
         }
 
         $ids = $query->orderBy('created_at')->orderBy('id')->limit(500)->pluck('id')->all();
@@ -296,7 +345,133 @@ final class LogRetentionService
             $run->increment('deleted_records', $deleted);
         }
 
-        return $deleted === 0;
+        return false;
+    }
+
+    /**
+     * Queue a Laralyze purge while isolating mutable active-bucket rows,
+     * mutable non-protected value rows, and pre-queue ingest rows synchronously
+     * so post-queue requests insert fresh rows instead of upserting into rows
+     * slated for worker deletion.
+     *
+     * @param  array<string, mixed>  $upperIds
+     */
+    private function queueIsolatedLaralyzePurge(
+        CarbonImmutable $now,
+        ?User $actor,
+        bool $scheduled,
+        array $upperIds,
+    ): LogCleanupRun {
+        $connection = $this->connection('laralyze');
+        $tables = $this->tables('laralyze');
+        $nowTs = $now->getTimestamp();
+
+        $isolate = function () use ($connection, $tables, $now, $actor, $scheduled, $upperIds): LogCleanupRun {
+            foreach ($tables as $table) {
+                $upperIds[$table['name']] = $connection->table($table['name'])->max($table['id']) ?? 0;
+            }
+
+            $run = LogCleanupRun::query()->create([
+                'source' => 'laralyze',
+                'mode' => 'purge',
+                'requested_by' => $actor?->id,
+                'scheduled' => $scheduled,
+                'cutoff_at' => $now,
+                'upper_ids' => $upperIds,
+            ]);
+
+            try {
+                $isolatedDeleted = 0;
+                $schema = $connection->getSchemaBuilder();
+
+                // 1. Remove pre-queue ingest batches so laralyze:digest cannot merge
+                //    pre-queue activity into freshly opened post-queue buckets.
+                if ($schema->hasTable('laralyze_ingest') && ($upperIds['laralyze_ingest'] ?? 0) > 0) {
+                    $isolatedDeleted += $this->deleteInIdChunks(
+                        $connection->table('laralyze_ingest')->where('id', '<=', $upperIds['laralyze_ingest']),
+                        'id',
+                    );
+                }
+
+                // 2. Remove all pre-queue aggregate rows (both active and closed buckets)
+                //    so any post-queue upsert (including late flushes into a just-closed
+                //    hourly/minute bucket) creates a brand-new row with id > upper instead
+                //    of mutating a row that the background purge worker would delete.
+                if (($upperIds['laralyze_aggregates'] ?? 0) > 0) {
+                    $isolatedDeleted += $this->deleteInIdChunks(
+                        $connection->table('laralyze_aggregates')
+                            ->where('id', '<=', $upperIds['laralyze_aggregates']),
+                        'id',
+                    );
+                }
+
+                // 3. Remove mutable non-protected value rows so post-queue upserts by
+                //    (type, key_hash) insert new rows rather than reusing a queued ID.
+                if (($upperIds['laralyze_values'] ?? 0) > 0) {
+                    $isolatedDeleted += $this->deleteInIdChunks(
+                        $connection->table('laralyze_values')
+                            ->where('id', '<=', $upperIds['laralyze_values'])
+                            ->whereNotIn('type', self::LARALYZE_KEPT_VALUES),
+                        'id',
+                    );
+                }
+
+                if ($isolatedDeleted > 0) {
+                    $run->increment('deleted_records', $isolatedDeleted);
+                }
+
+                if ($actor instanceof User) {
+                    activity('system-log-maintenance')->causedBy($actor)
+                        ->withProperties(['run_id' => $run->id, 'source' => 'laralyze', 'mode' => 'purge'])
+                        ->log('Requested log cleanup');
+                }
+
+                CleanSystemLogs::dispatch($run->id, 'laralyze');
+            } catch (Throwable $exception) {
+                $run->update(['status' => 'failed', 'finished_at' => now()]);
+                throw $exception;
+            }
+
+            return $run;
+        };
+
+        $store = Cache::store()->getStore();
+        if ($store instanceof LockProvider) {
+            try {
+                return $store->lock('laralyze:digest', 60)->block(5, $isolate);
+            } catch (LockTimeoutException) {
+                throw ValidationException::withMessages([
+                    'source' => 'Laralyze digest is currently running. Wait a moment and retry the purge.',
+                ]);
+            }
+        }
+
+        return $isolate();
+    }
+
+    private function deleteInIdChunks(Builder $baseQuery, string $idColumn, int $chunkSize = 1000): int
+    {
+        $deleted = 0;
+
+        while (true) {
+            $ids = (clone $baseQuery)->orderBy($idColumn)->limit($chunkSize)->pluck($idColumn);
+            if ($ids->isEmpty()) {
+                break;
+            }
+
+            $deleted += (clone $baseQuery)->whereIn($idColumn, $ids)->delete();
+        }
+
+        return $deleted;
+    }
+
+    private function formatTrailTimestamp(DateTimeInterface $moment): string
+    {
+        $timezone = config('app.timezone');
+
+        return CarbonImmutable::instance($moment)
+            ->setTimezone(is_string($timezone) && $timezone !== '' ? $timezone : 'UTC')
+            ->format('Y-m-d H:i:s.v');
     }
 
     /** @param array<string, mixed> $policy */
@@ -388,11 +563,13 @@ final class LogRetentionService
     {
         $query = $this->connection($source)->table($table['name']);
         if ($cutoff !== null) {
-            $query->where(
-                $table['date'],
-                '<',
-                in_array($source, ['pulse', 'laralyze'], true) ? $cutoff->getTimestamp() : $cutoff,
-            );
+            $boundCutoff = match (true) {
+                in_array($source, ['pulse', 'laralyze'], true) => $cutoff->getTimestamp(),
+                $source === 'trail' => $this->formatTrailTimestamp($cutoff),
+                default => $cutoff,
+            };
+
+            $query->where($table['date'], '<', $boundCutoff);
         }
 
         if ($source === 'activity') {

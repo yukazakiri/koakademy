@@ -57,7 +57,7 @@ import {
     WifiOff,
     XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import type {
@@ -70,6 +70,7 @@ import type {
     ObservabilityToolsPayload,
     PulseToolConfig,
     SimpleStatsToolConfig,
+    SystemManagementPageProps,
     TelescopeToolConfig,
     TrailToolConfig,
 } from "../types";
@@ -165,20 +166,34 @@ function ToggleRow({
     badge?: string;
     onCheckedChange: (checked: boolean) => void;
 }) {
+    const id = useId();
+    const labelId = `${id}-label`;
+    const descriptionId = `${id}-description`;
+
     return (
         <div className="bg-background flex min-h-11 items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
             <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                    <p className="text-sm font-medium">{label}</p>
+                    <p id={labelId} className="text-sm font-medium">
+                        {label}
+                    </p>
                     {badge && (
                         <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
                             {badge}
                         </Badge>
                     )}
                 </div>
-                <p className="text-muted-foreground text-xs">{description}</p>
+                <p id={descriptionId} className="text-muted-foreground text-xs">
+                    {description}
+                </p>
             </div>
-            <Switch checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
+            <Switch
+                checked={checked}
+                disabled={disabled}
+                aria-labelledby={labelId}
+                aria-describedby={descriptionId}
+                onCheckedChange={onCheckedChange}
+            />
         </div>
     );
 }
@@ -327,12 +342,7 @@ function TokenField({
                         variant={clearToken ? "secondary" : "outline"}
                         size="sm"
                         disabled={disabled}
-                        onClick={() => {
-                            onToggleClear(!clearToken);
-                            if (!clearToken) {
-                                onChangeValue("");
-                            }
-                        }}
+                        onClick={() => onToggleClear(!clearToken)}
                         className="shrink-0 active:scale-[0.96] transition-transform"
                     >
                         <Trash2 className="mr-1.5 size-3.5" />
@@ -536,13 +546,22 @@ export function ObservabilityToolsPanel({
     const [testingTool, setTestingTool] = useState<ProbeableToolKey | null>(null);
     const [probeResults, setProbeResults] = useState<Partial<Record<ProbeableToolKey, ProbeResult>>>({});
 
-    // Re-sync form defaults when server props refresh after save or reset.
+    const controlsDisabled = !canUpdate || form.processing || resetting;
+
+    // Re-sync form defaults when server props refresh externally, without clobbering an active draft.
     const savedSignature = JSON.stringify(savedState);
     useEffect(() => {
-        form.setData(savedState);
-        form.setDefaults(savedState);
-        setTrailPausedOverride(null);
+        if (!form.isDirty && !form.processing) {
+            form.setData(savedState);
+            form.setDefaults(savedState);
+        }
     }, [savedSignature]);
+
+    // Retire temporary local Trail pause feedback whenever fresh diagnostics arrive from the server.
+    useEffect(() => {
+        setTrailPausedOverride(null);
+        setTrailCacheWarning(null);
+    }, [diagnostics]);
 
     const trailPaused = trailPausedOverride ?? Boolean(diagnostics?.trail.paused);
     const effectiveTrailCacheWarning = trailCacheWarning ?? diagnostics?.trail.local_cache_warning ?? null;
@@ -551,44 +570,66 @@ export function ObservabilityToolsPanel({
         key: K,
         patch: Partial<ObservabilityToolsFormData["tools"][K]>,
     ) => {
-        form.setData("tools", {
-            ...form.data.tools,
-            [key]: { ...form.data.tools[key], ...patch },
-        });
+        form.setData((prev) => ({
+            ...prev,
+            tools: {
+                ...prev.tools,
+                [key]: { ...prev.tools[key], ...patch },
+            },
+        }));
     };
 
     const setLaralyzeRecorder = (recorderKey: keyof LaralyzeRecordersConfig, enabled: boolean) => {
-        setTool("laralyze", {
-            recorders: {
-                ...tools.laralyze.recorders,
-                [recorderKey]: enabled,
+        form.setData((prev) => ({
+            ...prev,
+            tools: {
+                ...prev.tools,
+                laralyze: {
+                    ...prev.tools.laralyze,
+                    recorders: {
+                        ...prev.tools.laralyze.recorders,
+                        [recorderKey]: enabled,
+                    },
+                },
             },
-        });
+        }));
     };
 
     const setLaralyzeAlerts = (patch: Partial<LaralyzeAlertsConfig>) => {
-        setTool("laralyze", {
-            alerts: {
-                ...tools.laralyze.alerts,
-                ...patch,
+        form.setData((prev) => ({
+            ...prev,
+            tools: {
+                ...prev.tools,
+                laralyze: {
+                    ...prev.tools.laralyze,
+                    alerts: {
+                        ...prev.tools.laralyze.alerts,
+                        ...patch,
+                    },
+                },
             },
-        });
+        }));
     };
 
     const saveTools = () => {
         form.put(updateObservabilityTools.url(), {
             preserveScroll: true,
-            onSuccess: () => {
+            onSuccess: (page) => {
+                const nextSaved = defaultTools((page.props as Partial<SystemManagementPageProps>).observability_tools);
+                form.setDefaults(nextSaved);
+                form.setData(nextSaved);
                 toast.success("Observability tools configuration updated successfully.");
             },
-            onError: () => {
-                toast.error("Please review the highlighted observability configuration errors.");
+            onError: (validationErrors) => {
+                const errorMap = validationErrors as Record<string, string | undefined>;
+                toast.error(errorMap.observability_tools ?? "Please review the highlighted observability configuration errors.");
             },
         });
     };
 
     const discardChanges = () => {
-        form.reset();
+        form.setDefaults(savedState);
+        form.setData(savedState);
         form.clearErrors();
         toast.info("Unsaved observability changes discarded.");
     };
@@ -597,6 +638,10 @@ export function ObservabilityToolsPanel({
         router.reload({
             only: ["observability_tools"],
             onStart: () => setRefreshingDiagnostics(true),
+            onSuccess: () => {
+                setTrailPausedOverride(null);
+                setTrailCacheWarning(null);
+            },
             onFinish: () => setRefreshingDiagnostics(false),
         });
     };
@@ -606,11 +651,18 @@ export function ObservabilityToolsPanel({
             preserveScroll: true,
             onStart: () => setResetting(true),
             onFinish: () => setResetting(false),
-            onSuccess: () => {
+            onSuccess: (page) => {
+                const nextSaved = defaultTools((page.props as Partial<SystemManagementPageProps>).observability_tools);
+                form.setDefaults(nextSaved);
+                form.setData(nextSaved);
+                form.clearErrors();
                 setProbeResults({});
                 toast.success("Observability tools reset to deployment (.env) defaults.");
             },
-            onError: () => toast.error("Failed to reset observability tools."),
+            onError: (validationErrors) => {
+                const errorMap = validationErrors as Record<string, string | undefined>;
+                toast.error(errorMap.observability_tools ?? "Failed to reset observability tools.");
+            },
         });
     };
 
@@ -855,7 +907,7 @@ export function ObservabilityToolsPanel({
                     <Button
                         type="button"
                         onClick={saveTools}
-                        disabled={!canUpdate || form.processing || !form.isDirty}
+                        disabled={controlsDisabled || !form.isDirty}
                         className="w-full shrink-0 active:scale-[0.96] transition-transform sm:w-auto"
                     >
                         {form.processing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
@@ -863,6 +915,14 @@ export function ObservabilityToolsPanel({
                     </Button>
                 </div>
             </div>
+
+            {errors.observability_tools && (
+                <Alert variant="destructive">
+                    <AlertTriangle className="size-4" />
+                    <AlertTitle>Runtime snapshot operation failed</AlertTitle>
+                    <AlertDescription className="text-xs">{errors.observability_tools}</AlertDescription>
+                </Alert>
+            )}
 
             {/* Route Cache Advisory */}
             {diagnostics?.runtime.routes_cached && (
@@ -1053,28 +1113,28 @@ export function ObservabilityToolsPanel({
                                 label="Enable Laralyze recording"
                                 description="Master switch for all Laralyze recorders and dashboard telemetry."
                                 checked={tools.laralyze.enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("laralyze", { enabled: checked })}
                             />
                             <ToggleRow
                                 label="Enable request traces"
                                 description="Capture detailed execution spans for sampled and slow requests."
                                 checked={tools.laralyze.traces_enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("laralyze", { traces_enabled: checked })}
                             />
                             <ToggleRow
                                 label="Record AI SDK calls"
                                 description="Track token counts, estimated cost, and latency per agent."
                                 checked={tools.laralyze.ai_recorder_enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("laralyze", { ai_recorder_enabled: checked })}
                             />
                             <ToggleRow
                                 label="Enable Ask AI assistant"
                                 description="Allow querying recorded exceptions and slow queries with your configured AI provider."
                                 checked={tools.laralyze.assistant_enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("laralyze", { assistant_enabled: checked })}
                             />
                         </div>
@@ -1087,7 +1147,7 @@ export function ObservabilityToolsPanel({
                                 value={tools.laralyze.retention}
                                 min={1}
                                 max={365}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(retention) => setTool("laralyze", { retention })}
                             />
                             <IntInput
@@ -1098,7 +1158,7 @@ export function ObservabilityToolsPanel({
                                 min={100}
                                 max={60000}
                                 step={100}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(slow_request_threshold) => setTool("laralyze", { slow_request_threshold })}
                             />
                             <RateInput
@@ -1106,7 +1166,7 @@ export function ObservabilityToolsPanel({
                                 label="Request sample rate"
                                 description="Fraction of web requests recorded (0–1)."
                                 value={tools.laralyze.requests_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(requests_sample_rate) => setTool("laralyze", { requests_sample_rate })}
                             />
                             <RateInput
@@ -1114,7 +1174,7 @@ export function ObservabilityToolsPanel({
                                 label="Trace sample rate"
                                 description="Fraction of full traces kept (0–1)."
                                 value={tools.laralyze.traces_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(traces_sample_rate) => setTool("laralyze", { traces_sample_rate })}
                             />
                         </div>
@@ -1151,16 +1211,24 @@ export function ObservabilityToolsPanel({
                                                         type="button"
                                                         variant="outline"
                                                         size="sm"
+                                                        disabled={controlsDisabled}
                                                         className="h-7 text-xs"
                                                         onClick={() =>
-                                                            setTool("laralyze", {
-                                                                recorders: {
-                                                                    ...tools.laralyze.recorders,
-                                                                    queries: false,
-                                                                    cache: false,
-                                                                    visits: false,
+                                                            form.setData((prev) => ({
+                                                                ...prev,
+                                                                tools: {
+                                                                    ...prev.tools,
+                                                                    laralyze: {
+                                                                        ...prev.tools.laralyze,
+                                                                        recorders: {
+                                                                            ...prev.tools.laralyze.recorders,
+                                                                            queries: false,
+                                                                            cache: false,
+                                                                            visits: false,
+                                                                        },
+                                                                    },
                                                                 },
-                                                            })
+                                                            }))
                                                         }
                                                     >
                                                         Disable high-volume
@@ -1169,6 +1237,7 @@ export function ObservabilityToolsPanel({
                                                         type="button"
                                                         variant="outline"
                                                         size="sm"
+                                                        disabled={controlsDisabled}
                                                         className="h-7 text-xs"
                                                         onClick={() =>
                                                             setTool("laralyze", {
@@ -1190,7 +1259,7 @@ export function ObservabilityToolsPanel({
                                                     description={spec.hint}
                                                     badge={spec.highVolume ? "High volume" : undefined}
                                                     checked={tools.laralyze.recorders[spec.key]}
-                                                    disabled={!canUpdate}
+                                                    disabled={controlsDisabled}
                                                     onCheckedChange={(checked) => setLaralyzeRecorder(spec.key, checked)}
                                                 />
                                             ))}
@@ -1222,7 +1291,7 @@ export function ObservabilityToolsPanel({
                                             <Input
                                                 id="laralyze_alert_mail"
                                                 value={tools.laralyze.alerts.mail}
-                                                disabled={!canUpdate}
+                                                disabled={controlsDisabled}
                                                 onChange={(event) => setLaralyzeAlerts({ mail: event.target.value })}
                                                 className="bg-background font-mono text-xs"
                                                 placeholder="ops@school.edu, admin@school.edu"
@@ -1245,10 +1314,16 @@ export function ObservabilityToolsPanel({
                                                 tokenMasked={tools.laralyze.alerts.slack_webhook_masked}
                                                 clearToken={tools.laralyze.alerts.clear_slack_webhook}
                                                 error={errors["tools.laralyze.alerts.slack_webhook"]}
-                                                disabled={!canUpdate}
+                                                disabled={controlsDisabled}
                                                 savedLabel="Configured"
                                                 onChangeValue={(slack_webhook) => setLaralyzeAlerts({ slack_webhook })}
-                                                onToggleClear={(clear_slack_webhook) => setLaralyzeAlerts({ clear_slack_webhook })}
+                                                onToggleClear={(clear_slack_webhook) =>
+                                                    setLaralyzeAlerts(
+                                                        clear_slack_webhook
+                                                            ? { clear_slack_webhook: true, slack_webhook: "" }
+                                                            : { clear_slack_webhook: false },
+                                                    )
+                                                }
                                             />
                                             <TokenField
                                                 id="laralyze_alert_discord"
@@ -1259,10 +1334,16 @@ export function ObservabilityToolsPanel({
                                                 tokenMasked={tools.laralyze.alerts.discord_webhook_masked}
                                                 clearToken={tools.laralyze.alerts.clear_discord_webhook}
                                                 error={errors["tools.laralyze.alerts.discord_webhook"]}
-                                                disabled={!canUpdate}
+                                                disabled={controlsDisabled}
                                                 savedLabel="Configured"
                                                 onChangeValue={(discord_webhook) => setLaralyzeAlerts({ discord_webhook })}
-                                                onToggleClear={(clear_discord_webhook) => setLaralyzeAlerts({ clear_discord_webhook })}
+                                                onToggleClear={(clear_discord_webhook) =>
+                                                    setLaralyzeAlerts(
+                                                        clear_discord_webhook
+                                                            ? { clear_discord_webhook: true, discord_webhook: "" }
+                                                            : { clear_discord_webhook: false },
+                                                    )
+                                                }
                                             />
                                         </div>
 
@@ -1272,7 +1353,7 @@ export function ObservabilityToolsPanel({
                                                     label="Exception alerts"
                                                     description="Alert on new or regressed exceptions."
                                                     checked={tools.laralyze.alerts.rules_exceptions}
-                                                    disabled={!canUpdate}
+                                                    disabled={controlsDisabled}
                                                     onCheckedChange={(rules_exceptions) => setLaralyzeAlerts({ rules_exceptions })}
                                                 />
                                             </div>
@@ -1283,7 +1364,7 @@ export function ObservabilityToolsPanel({
                                                 value={tools.laralyze.alerts.every}
                                                 min={1}
                                                 max={1440}
-                                                disabled={!canUpdate}
+                                                disabled={controlsDisabled}
                                                 error={errors["tools.laralyze.alerts.every"]}
                                                 onChange={(every) => setLaralyzeAlerts({ every })}
                                             />
@@ -1294,7 +1375,7 @@ export function ObservabilityToolsPanel({
                                                 value={tools.laralyze.alerts.rules_error_rate}
                                                 min={1}
                                                 max={100}
-                                                disabled={!canUpdate}
+                                                disabled={controlsDisabled}
                                                 error={errors["tools.laralyze.alerts.rules_error_rate"]}
                                                 onChange={(rules_error_rate) => setLaralyzeAlerts({ rules_error_rate })}
                                             />
@@ -1305,7 +1386,7 @@ export function ObservabilityToolsPanel({
                                                 value={tools.laralyze.alerts.rules_failed_jobs}
                                                 min={1}
                                                 max={10000}
-                                                disabled={!canUpdate}
+                                                disabled={controlsDisabled}
                                                 error={errors["tools.laralyze.alerts.rules_failed_jobs"]}
                                                 onChange={(rules_failed_jobs) => setLaralyzeAlerts({ rules_failed_jobs })}
                                             />
@@ -1374,7 +1455,7 @@ export function ObservabilityToolsPanel({
                             label="Enable Laravel Pulse recording"
                             description="Master switch for Pulse recorders. Disable to eliminate per-request ingest writes."
                             checked={tools.pulse.enabled}
-                            disabled={!canUpdate}
+                            disabled={controlsDisabled}
                             onCheckedChange={(checked) => setTool("pulse", { enabled: checked })}
                         />
                         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1383,7 +1464,7 @@ export function ObservabilityToolsPanel({
                                 label="User requests rate"
                                 description="Sample rate for per-user request counts."
                                 value={tools.pulse.user_requests_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(user_requests_sample_rate) => setTool("pulse", { user_requests_sample_rate })}
                             />
                             <RateInput
@@ -1391,7 +1472,7 @@ export function ObservabilityToolsPanel({
                                 label="Slow requests rate"
                                 description="Sample rate for slow HTTP routes."
                                 value={tools.pulse.slow_requests_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(slow_requests_sample_rate) => setTool("pulse", { slow_requests_sample_rate })}
                             />
                             <RateInput
@@ -1399,7 +1480,7 @@ export function ObservabilityToolsPanel({
                                 label="Slow queries rate"
                                 description="Sample rate for slow SQL queries."
                                 value={tools.pulse.slow_queries_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(slow_queries_sample_rate) => setTool("pulse", { slow_queries_sample_rate })}
                             />
                             <RateInput
@@ -1407,7 +1488,7 @@ export function ObservabilityToolsPanel({
                                 label="Cache interactions rate"
                                 description="Sample rate for cache hit/miss tracking."
                                 value={tools.pulse.cache_interactions_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(cache_interactions_sample_rate) => setTool("pulse", { cache_interactions_sample_rate })}
                             />
                         </div>
@@ -1490,28 +1571,28 @@ export function ObservabilityToolsPanel({
                                 label="Enable Trail tracing"
                                 description="Record AI agent runs, spans, token counts, and tool calls."
                                 checked={tools.trail.enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("trail", { enabled: checked })}
                             />
                             <ToggleRow
                                 label="Expose Trail dashboard"
                                 description="Serve the /trail UI for authorized SuperAdmin and Developer users."
                                 checked={tools.trail.dashboard_enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("trail", { dashboard_enabled: checked })}
                             />
                             <ToggleRow
                                 label="Capture prompts & outputs"
                                 description="Store redacted prompt messages and tool payloads alongside timings."
                                 checked={tools.trail.capture_enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("trail", { capture_enabled: checked })}
                             />
                             <ToggleRow
                                 label="Capture system prompts"
                                 description="Include agent system instructions in stored trace spans."
                                 checked={tools.trail.capture_system_prompt}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("trail", { capture_system_prompt: checked })}
                             />
                         </div>
@@ -1521,7 +1602,7 @@ export function ObservabilityToolsPanel({
                                 label="Trace sample rate"
                                 description="Fraction of top-level AI runs recorded (0–1)."
                                 value={tools.trail.sampling}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(sampling) => setTool("trail", { sampling })}
                             />
                             <IntInput
@@ -1531,7 +1612,7 @@ export function ObservabilityToolsPanel({
                                 value={tools.trail.retention}
                                 min={1}
                                 max={365}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(retention) => setTool("trail", { retention })}
                             />
                         </div>
@@ -1598,7 +1679,7 @@ export function ObservabilityToolsPanel({
                                         label="Enable Telescope watchers"
                                         description="Record local requests, queries, and jobs while developing."
                                         checked={tools.telescope.enabled}
-                                        disabled={!canUpdate}
+                                        disabled={controlsDisabled}
                                         onCheckedChange={(checked) => setTool("telescope", { enabled: checked })}
                                     />
                                     <DashboardLinkButton
@@ -1681,21 +1762,21 @@ export function ObservabilityToolsPanel({
                                 label="Enable Nightwatch"
                                 description="Forward telemetry to the local Nightwatch agent."
                                 checked={tools.nightwatch.enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("nightwatch", { enabled: checked })}
                             />
                             <ToggleRow
                                 label="Capture request payload"
                                 description="Attach redacted request bodies to traces."
                                 checked={tools.nightwatch.capture_request_payload}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("nightwatch", { capture_request_payload: checked })}
                             />
                             <ToggleRow
                                 label="Capture exception source"
                                 description="Include surrounding PHP source snippets on errors."
                                 checked={tools.nightwatch.capture_exception_source_code}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("nightwatch", { capture_exception_source_code: checked })}
                             />
                         </div>
@@ -1710,9 +1791,11 @@ export function ObservabilityToolsPanel({
                                 tokenMasked={tools.nightwatch.token_masked}
                                 clearToken={tools.nightwatch.clear_token}
                                 error={errors["tools.nightwatch.token"]}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChangeValue={(token) => setTool("nightwatch", { token })}
-                                onToggleClear={(clear_token) => setTool("nightwatch", { clear_token })}
+                                onToggleClear={(clear_token) =>
+                                    setTool("nightwatch", clear_token ? { clear_token: true, token: "" } : { clear_token: false })
+                                }
                             />
                             <div className="space-y-2">
                                 <Label htmlFor="nightwatch_ingest_uri" className="text-muted-foreground text-xs font-semibold tracking-wider uppercase">
@@ -1721,7 +1804,7 @@ export function ObservabilityToolsPanel({
                                 <Input
                                     id="nightwatch_ingest_uri"
                                     value={tools.nightwatch.ingest_uri}
-                                    disabled={!canUpdate}
+                                    disabled={controlsDisabled}
                                     onChange={(event) => setTool("nightwatch", { ingest_uri: event.target.value })}
                                     className="bg-background font-mono text-xs"
                                     placeholder="127.0.0.1:2407"
@@ -1738,7 +1821,7 @@ export function ObservabilityToolsPanel({
                                 label="Requests rate"
                                 description="HTTP request sample rate."
                                 value={tools.nightwatch.requests_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(requests_sample_rate) => setTool("nightwatch", { requests_sample_rate })}
                             />
                             <RateInput
@@ -1746,7 +1829,7 @@ export function ObservabilityToolsPanel({
                                 label="Commands rate"
                                 description="Artisan command sample rate."
                                 value={tools.nightwatch.commands_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(commands_sample_rate) => setTool("nightwatch", { commands_sample_rate })}
                             />
                             <RateInput
@@ -1754,7 +1837,7 @@ export function ObservabilityToolsPanel({
                                 label="Exceptions rate"
                                 description="Exception capture sample rate."
                                 value={tools.nightwatch.exceptions_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(exceptions_sample_rate) => setTool("nightwatch", { exceptions_sample_rate })}
                             />
                             <RateInput
@@ -1762,7 +1845,7 @@ export function ObservabilityToolsPanel({
                                 label="Scheduled tasks rate"
                                 description="Scheduler run sample rate."
                                 value={tools.nightwatch.scheduled_tasks_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(scheduled_tasks_sample_rate) => setTool("nightwatch", { scheduled_tasks_sample_rate })}
                             />
                         </div>
@@ -1774,6 +1857,7 @@ export function ObservabilityToolsPanel({
                                     variant="outline"
                                     size="sm"
                                     disabled={
+                                        controlsDisabled ||
                                         testingTool !== null ||
                                         (!tools.nightwatch.has_token && tools.nightwatch.token.trim() === "") ||
                                         tools.nightwatch.clear_token
@@ -1816,14 +1900,14 @@ export function ObservabilityToolsPanel({
                                 label="Enable LaraOwl client"
                                 description="Send request, exception, and task telemetry to your LaraOwl server."
                                 checked={tools.laraowl.enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("laraowl", { enabled: checked })}
                             />
                             <ToggleRow
                                 label="Capture request payload"
                                 description="Include redacted request input payloads."
                                 checked={tools.laraowl.capture_payload}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("laraowl", { capture_payload: checked })}
                             />
                         </div>
@@ -1836,7 +1920,7 @@ export function ObservabilityToolsPanel({
                                 <Input
                                     id="laraowl_server_url"
                                     value={tools.laraowl.server_url}
-                                    disabled={!canUpdate}
+                                    disabled={controlsDisabled}
                                     onChange={(event) => setTool("laraowl", { server_url: event.target.value })}
                                     className="bg-background font-mono text-xs"
                                     placeholder="https://laraowl.example.com"
@@ -1854,9 +1938,11 @@ export function ObservabilityToolsPanel({
                                 tokenMasked={tools.laraowl.token_masked}
                                 clearToken={tools.laraowl.clear_token}
                                 error={errors["tools.laraowl.token"]}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChangeValue={(token) => setTool("laraowl", { token })}
-                                onToggleClear={(clear_token) => setTool("laraowl", { clear_token })}
+                                onToggleClear={(clear_token) =>
+                                    setTool("laraowl", clear_token ? { clear_token: true, token: "" } : { clear_token: false })
+                                }
                             />
                         </div>
 
@@ -1866,7 +1952,7 @@ export function ObservabilityToolsPanel({
                                 label="Requests rate"
                                 description="HTTP request sample rate."
                                 value={tools.laraowl.requests_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(requests_sample_rate) => setTool("laraowl", { requests_sample_rate })}
                             />
                             <RateInput
@@ -1874,7 +1960,7 @@ export function ObservabilityToolsPanel({
                                 label="Commands rate"
                                 description="Artisan command sample rate."
                                 value={tools.laraowl.commands_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(commands_sample_rate) => setTool("laraowl", { commands_sample_rate })}
                             />
                             <RateInput
@@ -1882,7 +1968,7 @@ export function ObservabilityToolsPanel({
                                 label="Exceptions rate"
                                 description="Exception sample rate."
                                 value={tools.laraowl.exceptions_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(exceptions_sample_rate) => setTool("laraowl", { exceptions_sample_rate })}
                             />
                             <RateInput
@@ -1890,7 +1976,7 @@ export function ObservabilityToolsPanel({
                                 label="Tasks rate"
                                 description="Scheduled task sample rate."
                                 value={tools.laraowl.tasks_sample_rate}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChange={(tasks_sample_rate) => setTool("laraowl", { tasks_sample_rate })}
                             />
                         </div>
@@ -1902,6 +1988,7 @@ export function ObservabilityToolsPanel({
                                     variant="outline"
                                     size="sm"
                                     disabled={
+                                        controlsDisabled ||
                                         testingTool !== null ||
                                         tools.laraowl.server_url.trim() === "" ||
                                         (!tools.laraowl.has_token && tools.laraowl.token.trim() === "") ||
@@ -1945,21 +2032,21 @@ export function ObservabilityToolsPanel({
                                 label="Enable SimpleStats"
                                 description="Report visits and registrations to SimpleStats."
                                 checked={tools.simplestats.enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("simplestats", { enabled: checked })}
                             />
                             <ToggleRow
                                 label="Enable JS beacon"
                                 description="Track client-side page visits via beacon endpoint."
                                 checked={tools.simplestats.beacon_enabled}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("simplestats", { beacon_enabled: checked })}
                             />
                             <ToggleRow
                                 label="Log API errors"
                                 description="Write SimpleStats API failures to application logs."
                                 checked={tools.simplestats.log_errors}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onCheckedChange={(checked) => setTool("simplestats", { log_errors: checked })}
                             />
                         </div>
@@ -1972,7 +2059,7 @@ export function ObservabilityToolsPanel({
                                 <Input
                                     id="simplestats_api_url"
                                     value={tools.simplestats.api_url}
-                                    disabled={!canUpdate}
+                                    disabled={controlsDisabled}
                                     onChange={(event) => setTool("simplestats", { api_url: event.target.value })}
                                     className="bg-background font-mono text-xs"
                                     placeholder="https://simplestats.io/api/v1/"
@@ -1990,9 +2077,11 @@ export function ObservabilityToolsPanel({
                                 tokenMasked={tools.simplestats.token_masked}
                                 clearToken={tools.simplestats.clear_token}
                                 error={errors["tools.simplestats.api_token"]}
-                                disabled={!canUpdate}
+                                disabled={controlsDisabled}
                                 onChangeValue={(api_token) => setTool("simplestats", { api_token })}
-                                onToggleClear={(clear_token) => setTool("simplestats", { clear_token })}
+                                onToggleClear={(clear_token) =>
+                                    setTool("simplestats", clear_token ? { clear_token: true, api_token: "" } : { clear_token: false })
+                                }
                             />
                         </div>
 
@@ -2003,6 +2092,7 @@ export function ObservabilityToolsPanel({
                                     variant="outline"
                                     size="sm"
                                     disabled={
+                                        controlsDisabled ||
                                         testingTool !== null ||
                                         tools.simplestats.api_url.trim() === "" ||
                                         (!tools.simplestats.has_token && tools.simplestats.api_token.trim() === "") ||
@@ -2058,7 +2148,7 @@ export function ObservabilityToolsPanel({
                             type="button"
                             variant="outline"
                             size="sm"
-                            disabled={form.processing}
+                            disabled={form.processing || resetting}
                             onClick={discardChanges}
                             className="active:scale-[0.96] transition-transform"
                         >
@@ -2068,7 +2158,7 @@ export function ObservabilityToolsPanel({
                         <Button
                             type="button"
                             size="sm"
-                            disabled={form.processing}
+                            disabled={form.processing || resetting}
                             onClick={saveTools}
                             className="active:scale-[0.96] transition-transform"
                         >

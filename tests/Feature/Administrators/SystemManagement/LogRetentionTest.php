@@ -9,6 +9,7 @@ use App\Models\LogCleanupRun;
 use App\Models\User;
 use App\Services\LogRetentionService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia;
 use Spatie\Permission\Models\Permission;
@@ -361,4 +362,148 @@ it('marks Laralyze cleanup unavailable when ClickHouse storage driver is configu
 
     expect($byKey['laralyze']['available'])->toBeFalse()
         ->and($byKey['laralyze']['records'])->toBeNull();
+});
+
+it('does not purge Trail traces written in the same second or millisecond after queueing', function (): void {
+    Queue::fake();
+    $tz = (string) config('app.timezone', 'UTC');
+    $frozen = Carbon\CarbonImmutable::parse('2026-12-04 12:00:00.100', $tz);
+    Illuminate\Support\Facades\Date::setTestNow($frozen);
+
+    try {
+        $atQueue = $frozen->format('Y-m-d H:i:s.v');
+        $laterSameSecond = $frozen->addMilliseconds(600)->format('Y-m-d H:i:s.v');
+
+        DB::table('trail_traces')->insert([
+            ['id' => 'trace-before-queue', 'type' => 'agent', 'name' => 'Before', 'status' => 'completed', 'started_at' => $atQueue, 'created_at' => $atQueue, 'updated_at' => $atQueue],
+        ]);
+        DB::table('trail_spans')->insert([
+            ['id' => 'span-before-queue', 'trace_id' => 'trace-before-queue', 'type' => 'llm', 'name' => 'step', 'status' => 'completed', 'started_at' => $atQueue, 'created_at' => $atQueue, 'updated_at' => $atQueue],
+        ]);
+
+        $retention = app(LogRetentionService::class);
+        $run = $retention->queue('trail', 'purge');
+
+        // Insert traces AFTER queueing: one in the exact same millisecond, one later in the same second.
+        DB::table('trail_traces')->insert([
+            ['id' => 'trace-same-ms-after', 'type' => 'agent', 'name' => 'SameMsAfter', 'status' => 'completed', 'started_at' => $atQueue, 'created_at' => $atQueue, 'updated_at' => $atQueue],
+            ['id' => 'trace-later-ms-after', 'type' => 'agent', 'name' => 'LaterMsAfter', 'status' => 'completed', 'started_at' => $laterSameSecond, 'created_at' => $laterSameSecond, 'updated_at' => $laterSameSecond],
+        ]);
+        DB::table('trail_spans')->insert([
+            ['id' => 'span-same-ms-after', 'trace_id' => 'trace-same-ms-after', 'type' => 'llm', 'name' => 'step', 'status' => 'completed', 'started_at' => $atQueue, 'created_at' => $atQueue, 'updated_at' => $atQueue],
+            ['id' => 'span-later-ms-after', 'trace_id' => 'trace-later-ms-after', 'type' => 'llm', 'name' => 'step', 'status' => 'completed', 'started_at' => $laterSameSecond, 'created_at' => $laterSameSecond, 'updated_at' => $laterSameSecond],
+        ]);
+
+        (new CleanSystemLogs($run->id, 'trail'))->handle($retention);
+        $run->refresh();
+
+        expect($run->status)->toBe('completed')
+            ->and($run->deleted_records)->toBe(1)
+            ->and(DB::table('trail_traces')->orderBy('id')->pluck('id')->all())
+            ->toBe(['trace-later-ms-after', 'trace-same-ms-after'])
+            ->and(DB::table('trail_spans')->orderBy('id')->pluck('id')->all())
+            ->toBe(['span-later-ms-after', 'span-same-ms-after']);
+    } finally {
+        Illuminate\Support\Facades\Date::setTestNow();
+    }
+});
+
+it('continues purging remaining Trail traces even if a concurrently pruned batch deletes zero rows', function (): void {
+    Queue::fake();
+    $old = now()->subDays(30)->format('Y-m-d H:i:s.v');
+    $rows = [];
+    for ($i = 1; $i <= 502; $i++) {
+        $rows[] = [
+            'id' => sprintf('trace-%04d', $i),
+            'type' => 'agent',
+            'name' => 'BatchAgent',
+            'status' => 'completed',
+            'started_at' => $old,
+            'created_at' => $old,
+            'updated_at' => $old,
+        ];
+    }
+    foreach (array_chunk($rows, 100) as $chunk) {
+        DB::table('trail_traces')->insert($chunk);
+    }
+
+    $retention = app(LogRetentionService::class);
+    $run = $retention->queue('trail', 'purge');
+
+    // Simulate trail:prune concurrently removing the exact 500 selected rows right before DELETE.
+    $intercepted = false;
+    DB::listen(static function ($query) use (&$intercepted): void {
+        if (! $intercepted && str_contains($query->sql, 'select') && str_contains($query->sql, 'trail_traces') && str_contains($query->sql, 'limit 500')) {
+            $intercepted = true;
+            $firstBatchIds = [];
+            for ($i = 1; $i <= 500; $i++) {
+                $firstBatchIds[] = sprintf('trace-%04d', $i);
+            }
+            DB::table('trail_traces')->whereIn('id', $firstBatchIds)->delete();
+        }
+    });
+
+    // First batch deletes 0 rows because concurrent prune removed them, so it MUST return false (not complete).
+    expect($retention->processBatch($run))->toBeFalse()
+        ->and(DB::table('trail_traces')->count())->toBe(2);
+
+    // Next batch deletes the remaining 2 eligible traces; following batch confirms empty.
+    expect($retention->processBatch($run))->toBeFalse()
+        ->and(DB::table('trail_traces')->count())->toBe(0)
+        ->and($retention->processBatch($run))->toBeTrue();
+});
+
+it('preserves post-queue Laralyze activity upserted into the active aggregate bucket and values table', function (): void {
+    Queue::fake();
+    $frozen = Carbon\CarbonImmutable::parse('2026-12-04 12:05:30', 'UTC');
+    Illuminate\Support\Facades\Date::setTestNow($frozen);
+
+    try {
+        $hourBucket = $frozen->getTimestamp() - ($frozen->getTimestamp() % 3600);
+        $pastHourBucket = $hourBucket - 7200;
+
+        DB::table('laralyze_aggregates')->insert([
+            ['bucket' => $pastHourBucket, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/home', 'key_hash' => hash('xxh128', '/home'), 'value' => 20],
+            ['bucket' => $hourBucket, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/home', 'key_hash' => hash('xxh128', '/home'), 'value' => 5],
+        ]);
+        DB::table('laralyze_values')->insert([
+            ['timestamp' => $frozen->getTimestamp() - 10, 'type' => 'visitor_seen', 'key' => 'v1', 'key_hash' => hash('xxh128', 'v1'), 'value' => 'old'],
+            ['timestamp' => $frozen->getTimestamp() - 10, 'type' => 'alert_rule', 'key' => 'rule-1', 'key_hash' => hash('xxh128', 'rule-1'), 'value' => '{}'],
+        ]);
+
+        $retention = app(LogRetentionService::class);
+        $run = $retention->queue('laralyze', 'purge');
+
+        // Simulate new Laralyze activity arriving AFTER purge was queued (both in the active
+        // hour bucket and a late flush into a closed hourly bucket) BEFORE the worker runs.
+        $storage = app(MohammedMojaly\Laralyze\Storage\DatabaseStorage::class);
+        $storage->store(
+            rows: [
+                ['bucket' => $hourBucket, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/home', 'value' => 2.0],
+                ['bucket' => $pastHourBucket, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/home', 'value' => 3.0],
+            ],
+            values: [
+                ['timestamp' => $frozen->getTimestamp() + 2, 'type' => 'visitor_seen', 'key' => 'v1', 'value' => 'fresh'],
+            ],
+        );
+
+        (new CleanSystemLogs($run->id, 'laralyze'))->handle($retention);
+        $run->refresh();
+
+        $remainingAggregates = DB::table('laralyze_aggregates')->orderBy('bucket')->get();
+        $remainingValues = DB::table('laralyze_values')->orderBy('type')->get();
+
+        expect($run->status)->toBe('completed')
+            ->and($remainingAggregates)->toHaveCount(2)
+            ->and((int) $remainingAggregates[0]->bucket)->toBe($pastHourBucket)
+            ->and((float) $remainingAggregates[0]->value)->toBe(3.0)
+            ->and((int) $remainingAggregates[1]->bucket)->toBe($hourBucket)
+            ->and((float) $remainingAggregates[1]->value)->toBe(2.0)
+            ->and($remainingValues->pluck('value', 'type')->all())->toBe([
+                'alert_rule' => '{}',
+                'visitor_seen' => 'fresh',
+            ]);
+    } finally {
+        Illuminate\Support\Facades\Date::setTestNow();
+    }
 });

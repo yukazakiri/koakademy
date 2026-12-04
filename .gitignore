@@ -15,6 +15,7 @@
 !/storage/framework/views/.gitignore
 /storage/framework/cache/*
 /storage/framework/observability-overrides.json
+/storage/framework/observability-overrides.json.lock
 /storage/framework/testing/*
 /vendor
 .DS_Store

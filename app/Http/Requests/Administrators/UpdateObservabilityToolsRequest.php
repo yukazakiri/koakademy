@@ -122,15 +122,13 @@ final class UpdateObservabilityToolsRequest extends FormRequest
 
             foreach ($tokenRequirements as $key => $spec) {
                 $row = $tools[$key] ?? [];
-                if (! is_array($row) || ! ($row['enabled'] ?? false)) {
+                if (! is_array($row) || ! filter_var($row['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
                     continue;
                 }
 
-                $incomingToken = mb_trim((string) ($row[$spec['field']] ?? ''));
-                $clearToken = (bool) ($row['clear_token'] ?? false);
-                $hasExisting = ! $clearToken && $service->hasStoredOrEnvToken($key);
+                $clearToken = filter_var($row['clear_token'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
-                if ($incomingToken === '' && ! $hasExisting) {
+                if (! $service->hasEffectiveTokenForUpdate($key, $row[$spec['field']] ?? '', $clearToken)) {
                     $validator->errors()->add(
                         "tools.{$key}.{$spec['field']}",
                         "A valid token is required when {$spec['label']} is enabled."

@@ -10,7 +10,12 @@ use App\Services\ObservabilityToolsSettingsService;
 use App\Support\ObservabilityRuntimeOverrides;
 use App\Support\SystemManagementPermissions;
 use Astro\Trail\Capture\Sampler;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia;
 use MohammedMojaly\Laralyze\Recorders\Cache as LaralyzeCacheRecorder;
@@ -596,4 +601,550 @@ it('leaves default config untouched when no observability tool overrides are sav
 
     expect(config('pulse.enabled'))->toBeFalse()
         ->and(config('nightwatch.enabled'))->toBeFalse();
+});
+
+it('keeps observability overrides and decrypted secrets out of config:cache output while still applying on normal boots', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+
+    GeneralSetting::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload([
+                'tools' => [
+                    'nightwatch' => [
+                        'enabled' => true,
+                        'token' => 'nw-never-serialize-into-config-cache',
+                    ],
+                ],
+            ]),
+        )
+        ->assertRedirect();
+
+    $cacheDir = storage_path('framework/testing');
+    if (! is_dir($cacheDir)) {
+        mkdir($cacheDir, 0755, true);
+    }
+    $relativeCacheFile = 'storage/framework/testing/obs_config_cache_'.bin2hex(random_bytes(6)).'.php';
+    $cacheFile = base_path($relativeCacheFile);
+    $previousCacheGetenv = getenv('APP_CONFIG_CACHE');
+    $hadCacheEnv = array_key_exists('APP_CONFIG_CACHE', $_ENV);
+    $previousCacheEnv = $_ENV['APP_CONFIG_CACHE'] ?? null;
+    $hadCacheServer = array_key_exists('APP_CONFIG_CACHE', $_SERVER);
+    $previousCacheServer = $_SERVER['APP_CONFIG_CACHE'] ?? null;
+
+    putenv("APP_CONFIG_CACHE={$relativeCacheFile}");
+    $_ENV['APP_CONFIG_CACHE'] = $relativeCacheFile;
+    $_SERVER['APP_CONFIG_CACHE'] = $relativeCacheFile;
+
+    $originalApp = $this->app;
+    $restoreOriginalApp = static function () use ($originalApp): void {
+        Container::setInstance($originalApp);
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($originalApp);
+        Model::setConnectionResolver($originalApp->make('db'));
+        Model::setEventDispatcher($originalApp->make('events'));
+    };
+
+    $bootFreshConfig = static function () use ($restoreOriginalApp): array {
+        $bootedApp = null;
+
+        try {
+            $bootedApp = require base_path('bootstrap/app.php');
+            $bootedApp->setBasePath(base_path());
+            $bootedApp->make(Kernel::class)->bootstrap();
+
+            return [
+                'cached' => $bootedApp->configurationIsCached(),
+                'enabled' => $bootedApp['config']->get('nightwatch.enabled'),
+                'token' => $bootedApp['config']->get('nightwatch.token'),
+            ];
+        } finally {
+            $bootedApp?->flush();
+            $restoreOriginalApp();
+        }
+    };
+
+    try {
+        try {
+            $exitCode = Artisan::call('config:cache');
+        } finally {
+            // ConfigCacheCommand::getFreshConfiguration() boots an inner Application
+            // which overwrites global Container/Facade/Model singletons.
+            $restoreOriginalApp();
+        }
+
+        expect($exitCode)->toBe(0)
+            ->and(is_file($cacheFile))->toBeTrue();
+
+        $cachedContents = (string) file_get_contents($cacheFile);
+        expect($cachedContents)->not->toContain('nw-never-serialize-into-config-cache');
+
+        /** @var array<string, mixed> $cachedConfig */
+        $cachedConfig = require $cacheFile;
+        expect($cachedConfig['nightwatch']['token'] ?? null)->not->toBe('nw-never-serialize-into-config-cache');
+
+        // Normal boot reading the cached config must still overlay runtime overrides dynamically.
+        $booted = $bootFreshConfig();
+
+        expect($booted['cached'])->toBeTrue()
+            ->and($booted['enabled'])->toBeTrue()
+            ->and($booted['token'])->toBe('nw-never-serialize-into-config-cache');
+
+        // After resetting overrides, a fresh boot reading the same cached config returns to deployment defaults.
+        $originalApp->make(ObservabilityToolsSettingsService::class)->resetToDefaults($user);
+
+        $afterReset = $bootFreshConfig();
+
+        expect($afterReset['token'])->not->toBe('nw-never-serialize-into-config-cache');
+    } finally {
+        $restoreOriginalApp();
+        @unlink($cacheFile);
+        if ($previousCacheGetenv === false) {
+            putenv('APP_CONFIG_CACHE');
+        } else {
+            putenv("APP_CONFIG_CACHE={$previousCacheGetenv}");
+        }
+        if ($hadCacheEnv) {
+            $_ENV['APP_CONFIG_CACHE'] = $previousCacheEnv;
+        } else {
+            unset($_ENV['APP_CONFIG_CACHE']);
+        }
+        if ($hadCacheServer) {
+            $_SERVER['APP_CONFIG_CACHE'] = $previousCacheServer;
+        } else {
+            unset($_SERVER['APP_CONFIG_CACHE']);
+        }
+    }
+});
+
+it('blocks embedded IPv4 cloud metadata addresses in IPv6 transition forms even when allowlisted', function (): void {
+    $guard = app(App\Services\ObservabilityEndpointGuard::class);
+
+    // Ordinary local agents remain allowed.
+    expect($guard->validateHostPort('127.0.0.1:2407'))->toBeNull()
+        ->and($guard->validateHostPort('[::1]:2407'))->toBeNull();
+
+    // Embedded IPv4 metadata targets must always be rejected.
+    expect($guard->validateHostPort('[::ffff:100.100.100.200]:80'))->not->toBeNull()
+        ->and($guard->validateHostPort('[::ffff:6464:64c8]:80'))->not->toBeNull()
+        ->and($guard->validateHostPort('[64:ff9b::100.100.100.200]:80'))->not->toBeNull()
+        ->and($guard->validateHostPort('[::ffff:169.254.169.254]:80'))->not->toBeNull();
+
+    // Even if allowlisted, mapped Alibaba metadata must still be unconditionally blocked.
+    config()->set('observability.allowed_private_hosts', '::ffff:100.100.100.200,::ffff:0:0/96');
+    expect($guard->validateExternalUrl('https://[::ffff:100.100.100.200]/api', requireHttps: true, resolveDns: false))
+        ->not->toBeNull();
+});
+
+it('encrypts plaintext tokens even when they start with the enc: prefix', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+
+    $settings = GeneralSetting::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    $literalToken = 'enc:literal-provider-token-9876';
+
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload([
+                'tools' => [
+                    'nightwatch' => ['enabled' => true, 'token' => $literalToken],
+                ],
+            ]),
+        )
+        ->assertRedirect()
+        ->assertSessionHas('success');
+
+    $settings->refresh();
+    $storedToken = (string) ($settings->more_configs['observability_tools']['nightwatch']['token'] ?? '');
+
+    expect($storedToken)->toStartWith('enc:')
+        ->and($storedToken)->not->toBe($literalToken)
+        ->and($storedToken)->not->toContain('literal-provider-token-9876')
+        ->and(config('nightwatch.token'))->toBe($literalToken)
+        ->and(app(ObservabilityToolsSettingsService::class)->get()['nightwatch']['token'])->toBe($literalToken);
+
+    config(['nightwatch.token' => null, 'nightwatch.enabled' => false]);
+    ObservabilityRuntimeOverrides::bootstrap(app());
+
+    expect(config('nightwatch.enabled'))->toBeTrue()
+        ->and(config('nightwatch.token'))->toBe($literalToken);
+});
+
+it('rejects enabled external tools when clear_token is true even if a nonblank token is submitted', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+
+    GeneralSetting::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload([
+                'tools' => [
+                    'nightwatch' => ['enabled' => true, 'token' => 'nw-ignored', 'clear_token' => true],
+                    'laraowl' => ['enabled' => true, 'token' => 'lo-ignored', 'clear_token' => true],
+                    'simplestats' => ['enabled' => true, 'api_token' => 'ss-ignored', 'clear_token' => true],
+                ],
+            ]),
+        )
+        ->assertSessionHasErrors([
+            'tools.nightwatch.token',
+            'tools.laraowl.token',
+            'tools.simplestats.api_token',
+        ]);
+});
+
+it('preserves resolved destinations when omitted from partial payloads and resets defaults only on explicit blank', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+
+    GeneralSetting::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload([
+                'tools' => [
+                    'nightwatch' => ['ingest_uri' => 'nightwatch-agent.internal:2408'],
+                    'laraowl' => ['server_url' => 'https://owl.custom.edu'],
+                    'simplestats' => ['api_url' => 'https://stats.custom.edu/api/v1/'],
+                ],
+            ]),
+        )
+        ->assertRedirect();
+
+    // Omit destination keys while updating sample rates — existing custom destinations must stay intact.
+    $partialPayload = validObservabilityToolsPayload([
+        'tools' => [
+            'laraowl' => ['requests_sample_rate' => 0.25],
+        ],
+    ]);
+    unset(
+        $partialPayload['tools']['nightwatch']['ingest_uri'],
+        $partialPayload['tools']['laraowl']['server_url'],
+        $partialPayload['tools']['simplestats']['api_url'],
+    );
+
+    actingAs($user)
+        ->put(portalUrlForAdministrators('/administrators/system-management/observability/tools'), $partialPayload)
+        ->assertRedirect()
+        ->assertSessionHas('success');
+
+    $resolved = app(ObservabilityToolsSettingsService::class)->get();
+    expect($resolved['nightwatch']['ingest_uri'])->toBe('nightwatch-agent.internal:2408')
+        ->and($resolved['laraowl']['server_url'])->toBe('https://owl.custom.edu')
+        ->and($resolved['simplestats']['api_url'])->toBe('https://stats.custom.edu/api/v1/')
+        ->and($resolved['laraowl']['requests_sample_rate'])->toBe(0.25);
+
+    // Explicitly blank destination resets to package default.
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload([
+                'tools' => [
+                    'nightwatch' => ['ingest_uri' => ''],
+                    'laraowl' => ['server_url' => ''],
+                    'simplestats' => ['api_url' => ''],
+                ],
+            ]),
+        )
+        ->assertRedirect();
+
+    $afterBlank = app(ObservabilityToolsSettingsService::class)->get();
+    expect($afterBlank['nightwatch']['ingest_uri'])->toBe('127.0.0.1:2407')
+        ->and($afterBlank['laraowl']['server_url'])->toBe('https://laraowl.test')
+        ->and($afterBlank['simplestats']['api_url'])->toBe('https://simplestats.io/api/v1/');
+});
+
+it('blocks HTTP redirects during LaraOwl and SimpleStats connection probes', function (): void {
+    Http::preventStrayRequests();
+    Http::fake([
+        'https://laraowl.example.edu/api/records' => Http::response('', 302, ['Location' => 'https://redirected.example.test/laraowl']),
+        'https://simplestats.io/api/v1/stats-views' => Http::response('', 302, ['Location' => 'https://redirected.example.test/simplestats']),
+    ]);
+
+    GeneralSetting::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    actingAs($user)
+        ->postJson(portalUrlForAdministrators('/administrators/system-management/observability/tools/test'), [
+            'tool' => 'laraowl',
+            'candidate' => [
+                'server_url' => 'https://laraowl.example.edu',
+                'token' => 'lo-test-token',
+            ],
+        ])
+        ->assertUnprocessable()
+        ->assertJsonPath('ok', false)
+        ->assertJsonPath('message', 'LaraOwl server returned a redirect (HTTP 302), which is blocked for security. Configure the direct endpoint URL.');
+
+    Http::assertSentCount(1);
+
+    actingAs($user)
+        ->postJson(portalUrlForAdministrators('/administrators/system-management/observability/tools/test'), [
+            'tool' => 'simplestats',
+            'candidate' => [
+                'api_url' => 'https://simplestats.io/api/v1/',
+                'api_token' => 'ss-test-token',
+            ],
+        ])
+        ->assertUnprocessable()
+        ->assertJsonPath('ok', false)
+        ->assertJsonPath('message', 'SimpleStats API returned a redirect (HTTP 302), which is blocked for security. Configure the direct API URL.');
+
+    Http::assertSentCount(2);
+});
+
+it('preserves sibling global settings, rolls back on snapshot write failure, and enforces monotonic snapshot revisions', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+
+    $settings = GeneralSetting::factory()->create([
+        'more_configs' => [
+            'grade_release' => ['published' => true, 'term' => '1st'],
+        ],
+    ]);
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    // Successful save preserves sibling keys and stamps revision 1.
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload(['tools' => ['laralyze' => ['retention' => 45]]]),
+        )
+        ->assertRedirect()
+        ->assertSessionHas('success');
+
+    $settings->refresh();
+    expect($settings->more_configs['grade_release'])->toBe(['published' => true, 'term' => '1st'])
+        ->and($settings->more_configs['observability_tools']['_revision'])->toBe(1);
+
+    // Older revision cannot overwrite a newer snapshot and reports WRITE_SKIPPED_STALE.
+    expect(ObservabilityRuntimeOverrides::writeSnapshotWithStatus([
+        '_revision' => 5,
+        'laralyze' => ['retention' => 90],
+    ]))->toBe(ObservabilityRuntimeOverrides::WRITE_WRITTEN);
+    expect(ObservabilityRuntimeOverrides::writeSnapshotWithStatus([
+        '_revision' => 2,
+        'laralyze' => ['retention' => 10],
+    ]))->toBe(ObservabilityRuntimeOverrides::WRITE_SKIPPED_STALE);
+    expect(ObservabilityRuntimeOverrides::writeSnapshot([
+        '_revision' => 2,
+        'laralyze' => ['retention' => 10],
+    ]))->toBeFalse();
+    expect(ObservabilityRuntimeOverrides::snapshotRevision())->toBe(5);
+
+    // An admin save reconciles past a higher snapshot revision (DB rev 1, disk rev 5 -> rev 6).
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload(['tools' => ['laralyze' => ['retention' => 60]]]),
+        )
+        ->assertRedirect()
+        ->assertSessionHas('success');
+
+    $settings->refresh();
+    expect($settings->more_configs['observability_tools']['_revision'])->toBe(6)
+        ->and(ObservabilityRuntimeOverrides::snapshotRevision())->toBe(6);
+
+    // Point snapshot path at an existing directory so publication fails; DB must roll back and report error.
+    $blockingDir = storage_path('framework/testing/unwritable-snapshot-dir-'.bin2hex(random_bytes(4)));
+    mkdir($blockingDir, 0755, true);
+
+    try {
+        ObservabilityRuntimeOverrides::setCustomSnapshotPath($blockingDir);
+        session()->forget('success');
+
+        actingAs($user)
+            ->put(
+                portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+                validObservabilityToolsPayload(['tools' => ['laralyze' => ['retention' => 120]]]),
+            )
+            ->assertRedirect()
+            ->assertSessionHasErrors('observability_tools')
+            ->assertSessionMissing('success');
+
+        $settings->refresh();
+        expect($settings->more_configs['observability_tools']['laralyze']['retention'])->toBe(60)
+            ->and($settings->more_configs['grade_release'])->toBe(['published' => true, 'term' => '1st']);
+    } finally {
+        ObservabilityRuntimeOverrides::setCustomSnapshotPath(null);
+        @unlink($blockingDir.'.lock');
+        @rmdir($blockingDir);
+    }
+});
+
+it('fails reset when snapshot deletion fails even if database overrides are already absent', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+
+    $settings = GeneralSetting::factory()->create([
+        'more_configs' => [
+            'grade_release' => ['published' => true],
+        ],
+    ]);
+    $user = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    grantObservabilityToolsPermissions($user, ['observability']);
+    withoutMiddleware();
+
+    // Non-empty directory cannot be unlinked, simulating a stubborn/unremovable snapshot.
+    $stubbornPath = storage_path('framework/testing/stubborn-snapshot-'.bin2hex(random_bytes(4)));
+    mkdir($stubbornPath, 0755, true);
+    file_put_contents($stubbornPath.'/keep', 'lock');
+
+    try {
+        ObservabilityRuntimeOverrides::setCustomSnapshotPath($stubbornPath);
+
+        actingAs($user)
+            ->delete(portalUrlForAdministrators('/administrators/system-management/observability/tools'))
+            ->assertRedirect()
+            ->assertSessionHasErrors('observability_tools')
+            ->assertSessionMissing('success');
+
+        $settings->refresh();
+        expect($settings->more_configs['grade_release'])->toBe(['published' => true]);
+    } finally {
+        ObservabilityRuntimeOverrides::setCustomSnapshotPath(null);
+        @unlink($stubbornPath.'.lock');
+        @unlink($stubbornPath.'/keep');
+        @rmdir($stubbornPath);
+    }
+});
+
+it('rechecks required tokens under the row lock and does not resurrect a snapshot after reset', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+    config([
+        'nightwatch.token' => null,
+        'laraowl.token' => null,
+        'simplestats-client.api_token' => null,
+    ]);
+
+    GeneralSetting::factory()->create();
+    $service = app(ObservabilityToolsSettingsService::class);
+
+    // Simulates a concurrent clear removing the token before save() acquires the row lock.
+    expect(fn () => $service->save(validObservabilityToolsPayload([
+        'tools' => [
+            'nightwatch' => ['enabled' => true, 'token' => '', 'clear_token' => false],
+        ],
+    ])))->toThrow(Illuminate\Validation\ValidationException::class);
+
+    // Save valid overrides, cache them inside the service, then reset the DB directly to simulate a concurrent reset.
+    $service->save(validObservabilityToolsPayload());
+    $service->get(); // populates in-memory cachedSaved
+
+    $settings = GeneralSetting::query()->firstOrFail();
+    $moreConfigs = $settings->more_configs ?? [];
+    unset($moreConfigs['observability_tools']);
+    $settings->update(['more_configs' => $moreConfigs]);
+    ObservabilityRuntimeOverrides::clearSnapshot();
+
+    // applyToConfig() with stale in-memory cache must re-read authoritative DB and NOT recreate the deleted snapshot.
+    $service->applyToConfig();
+    expect(ObservabilityRuntimeOverrides::hasSnapshot())->toBeFalse();
+});
+
+it('isolates testing observability snapshots per parallel worker token', function (): void {
+    $originalStoragePath = app()->storagePath();
+    $isolatedStorage = storage_path('framework/testing/worker-isolation-'.bin2hex(random_bytes(6)));
+    mkdir($isolatedStorage.'/framework/testing', 0755, true);
+
+    $hadServer = array_key_exists('TEST_TOKEN', $_SERVER);
+    $previousServer = $_SERVER['TEST_TOKEN'] ?? null;
+    $hadEnv = array_key_exists('TEST_TOKEN', $_ENV);
+    $previousEnv = $_ENV['TEST_TOKEN'] ?? null;
+    $previousGetenv = getenv('TEST_TOKEN');
+
+    $setToken = static function (?string $token): void {
+        if ($token === null) {
+            unset($_SERVER['TEST_TOKEN'], $_ENV['TEST_TOKEN']);
+            putenv('TEST_TOKEN');
+        } else {
+            $_SERVER['TEST_TOKEN'] = $token;
+            $_ENV['TEST_TOKEN'] = $token;
+            putenv("TEST_TOKEN={$token}");
+        }
+    };
+
+    $worker1Path = null;
+    $worker2Path = null;
+
+    try {
+        app()->useStoragePath($isolatedStorage);
+
+        $setToken(null);
+        $serialPath = ObservabilityRuntimeOverrides::snapshotPath();
+
+        $setToken('1');
+        $worker1Path = ObservabilityRuntimeOverrides::snapshotPath();
+        ObservabilityRuntimeOverrides::writeSnapshot(['laralyze' => ['enabled' => true]]);
+
+        $setToken('2');
+        $worker2Path = ObservabilityRuntimeOverrides::snapshotPath();
+        ObservabilityRuntimeOverrides::writeSnapshot(['laralyze' => ['enabled' => false]]);
+
+        expect($serialPath)->not->toBe($worker1Path)
+            ->and($worker1Path)->not->toBe($worker2Path)
+            ->and(is_file($worker1Path))->toBeTrue()
+            ->and(is_file($worker2Path))->toBeTrue();
+
+        // Clearing worker 2 must never delete worker 1's snapshot.
+        expect(ObservabilityRuntimeOverrides::clearSnapshot())->toBeTrue()
+            ->and(is_file($worker2Path))->toBeFalse()
+            ->and(is_file($worker1Path))->toBeTrue();
+
+        $setToken('1');
+        expect(ObservabilityRuntimeOverrides::clearSnapshot())->toBeTrue()
+            ->and(is_file($worker1Path))->toBeFalse();
+    } finally {
+        app()->useStoragePath($originalStoragePath);
+
+        if ($hadServer) {
+            $_SERVER['TEST_TOKEN'] = $previousServer;
+        } else {
+            unset($_SERVER['TEST_TOKEN']);
+        }
+        if ($hadEnv) {
+            $_ENV['TEST_TOKEN'] = $previousEnv;
+        } else {
+            unset($_ENV['TEST_TOKEN']);
+        }
+        if ($previousGetenv === false) {
+            putenv('TEST_TOKEN');
+        } else {
+            putenv("TEST_TOKEN={$previousGetenv}");
+        }
+
+        foreach ([$worker1Path, $worker2Path] as $path) {
+            if (is_string($path)) {
+                @unlink($path);
+                @unlink($path.'.lock');
+            }
+        }
+        @rmdir($isolatedStorage.'/framework/testing');
+        @rmdir($isolatedStorage.'/framework');
+        @rmdir($isolatedStorage);
+    }
 });

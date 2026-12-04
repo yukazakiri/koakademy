@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useForm } from "@inertiajs/react";
 import axios from "axios";
 import { ExternalLink, FlaskConical, Gauge, Globe, Loader2, PackageCheck, PackageX, Save, Send, Server, Siren, Terminal } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 import { route } from "ziggy-js";
 
@@ -102,13 +102,26 @@ function ToggleRow({
     checked: boolean;
     onCheckedChange: (checked: boolean) => void;
 }) {
+    const id = useId();
+    const labelId = `${id}-label`;
+    const descriptionId = `${id}-description`;
+
     return (
         <div className="bg-background flex min-h-11 items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
             <div className="space-y-0.5">
-                <p className="text-sm font-medium">{label}</p>
-                <p className="text-muted-foreground text-xs">{description}</p>
+                <p id={labelId} className="text-sm font-medium">
+                    {label}
+                </p>
+                <p id={descriptionId} className="text-muted-foreground text-xs">
+                    {description}
+                </p>
             </div>
-            <Switch checked={checked} onCheckedChange={onCheckedChange} />
+            <Switch
+                checked={checked}
+                aria-labelledby={labelId}
+                aria-describedby={descriptionId}
+                onCheckedChange={onCheckedChange}
+            />
         </div>
     );
 }
@@ -351,7 +364,7 @@ export default function SystemManagementObservabilityPage({
                     </TabsTrigger>
                 </TabsList>
 
-                <TabsContent value="tools">
+                <TabsContent value="tools" keepMounted className="data-[hidden]:hidden">
                     <ObservabilityToolsPanel observabilityTools={observability_tools} canUpdate={canUpdate} />
                 </TabsContent>
 

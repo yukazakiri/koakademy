@@ -7,6 +7,7 @@ namespace App\Support;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Console\ConfigCacheCommand;
 use Throwable;
 
 /**
@@ -20,6 +21,12 @@ use Throwable;
 final class ObservabilityRuntimeOverrides
 {
     public const string ENCRYPTED_PREFIX = 'enc:';
+
+    public const string WRITE_WRITTEN = 'written';
+
+    public const string WRITE_SKIPPED_STALE = 'skipped_stale';
+
+    public const string WRITE_FAILED = 'failed';
 
     /**
      * Granular Laralyze recorder keys mapped to their recorder classes.
@@ -60,10 +67,49 @@ final class ObservabilityRuntimeOverrides
         $app ??= app();
 
         if ($app->environment('testing')) {
-            return $app->storagePath('framework/testing/observability-overrides.json');
+            return self::testingSnapshotPath($app->storagePath());
         }
 
         return $app->storagePath('framework/observability-overrides.json');
+    }
+
+    /**
+     * Resolve the testing snapshot path isolated per parallel test worker.
+     * Serial runs (no TEST_TOKEN) stay isolated from parallel worker files.
+     */
+    public static function testingSnapshotPath(string $storagePath): string
+    {
+        $token = self::testingWorkerToken();
+        $filename = $token !== ''
+            ? "observability-overrides-worker-{$token}.json"
+            : 'observability-overrides.json';
+
+        return mb_rtrim($storagePath, '/\\').DIRECTORY_SEPARATOR.'framework'.DIRECTORY_SEPARATOR.'testing'.DIRECTORY_SEPARATOR.$filename;
+    }
+
+    /**
+     * Detect whether Laravel is currently booting a fresh application inside
+     * `config:cache` (or `optimize`), so runtime observability overrides and
+     * decrypted secrets are never serialized into `bootstrap/cache/config.php`.
+     */
+    public static function isGeneratingConfigCache(): bool
+    {
+        if (! class_exists(ConfigCacheCommand::class, false)) {
+            return false;
+        }
+
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            $class = $frame['class'] ?? null;
+            $function = $frame['function'];
+
+            if (is_string($class)
+                && $function === 'getFreshConfiguration'
+                && is_a($class, ConfigCacheCommand::class, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static function hasSnapshot(?Application $app = null): bool
@@ -71,19 +117,71 @@ final class ObservabilityRuntimeOverrides
         return is_file(self::snapshotPath($app));
     }
 
+    public static function snapshotRevision(?Application $app = null): int
+    {
+        $decoded = self::readSnapshotArray(self::snapshotPath($app));
+
+        return is_int($decoded['_revision'] ?? null) ? $decoded['_revision'] : 0;
+    }
+
     /**
-     * Atomically write the encrypted overrides snapshot to disk.
+     * Execute a critical section while holding the exclusive snapshot coordination lock.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    public static function withCoordinationLock(callable $callback, ?Application $app = null): mixed
+    {
+        $path = self::snapshotPath($app);
+        $dir = dirname($path);
+
+        if (! is_dir($dir) && ! @mkdir($dir, 0755, true) && ! is_dir($dir)) {
+            throw new \App\Exceptions\ObservabilitySnapshotException(
+                'Failed to prepare observability snapshot storage directory. Verify storage permissions and try again.'
+            );
+        }
+
+        $lockPath = $path.'.lock';
+        $handle = @fopen($lockPath, 'c+');
+        if ($handle === false) {
+            throw new \App\Exceptions\ObservabilitySnapshotException(
+                'Failed to acquire observability snapshot coordination lock. Verify storage permissions and try again.'
+            );
+        }
+
+        try {
+            if (! @flock($handle, LOCK_EX)) {
+                throw new \App\Exceptions\ObservabilitySnapshotException(
+                    'Failed to lock observability snapshot storage. Verify storage permissions and try again.'
+                );
+            }
+
+            try {
+                return $callback();
+            } finally {
+                @flock($handle, LOCK_UN);
+            }
+        } finally {
+            @fclose($handle);
+        }
+    }
+
+    /**
+     * Stage an overrides payload into a private temporary file without making it
+     * visible to concurrent application boots. Returns the temp file path or null on failure.
      *
      * @param  array<string, mixed>  $overrides
      */
-    public static function writeSnapshot(array $overrides, ?Application $app = null): bool
+    public static function stageSnapshot(array $overrides, ?Application $app = null): ?string
     {
         try {
             $path = self::snapshotPath($app);
             $dir = dirname($path);
 
             if (! is_dir($dir) && ! @mkdir($dir, 0755, true) && ! is_dir($dir)) {
-                return false;
+                return null;
             }
 
             $encoded = json_encode(
@@ -95,40 +193,137 @@ final class ObservabilityRuntimeOverrides
             if (@file_put_contents($tmp, $encoded, LOCK_EX) === false) {
                 @unlink($tmp);
 
-                return false;
+                return null;
             }
 
             @chmod($tmp, 0600);
 
-            if (! @rename($tmp, $path)) {
-                // Windows rename fails if destination already exists on older PHP/FS setups.
-                if (@copy($tmp, $path)) {
-                    @chmod($path, 0600);
-                    @unlink($tmp);
-
-                    return true;
-                }
-
-                @unlink($tmp);
-
-                return false;
-            }
-
-            return true;
+            return $tmp;
         } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Atomically publish a previously staged temporary snapshot file.
+     * Intended for callers already holding `withCoordinationLock()`.
+     */
+    public static function publishStagedSnapshot(string $tmpPath, ?Application $app = null): bool
+    {
+        $path = self::snapshotPath($app);
+
+        if (! is_file($tmpPath)) {
             return false;
         }
+
+        if (! @rename($tmpPath, $path)) {
+            // Windows rename fails if destination already exists on older PHP/FS setups.
+            if (@copy($tmpPath, $path)) {
+                @chmod($path, 0600);
+                @unlink($tmpPath);
+
+                return true;
+            }
+
+            @unlink($tmpPath);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Delete the snapshot file without re-acquiring the coordination lock.
+     * Intended for callers already holding `withCoordinationLock()`.
+     */
+    public static function clearSnapshotUnlocked(?Application $app = null): bool
+    {
+        $path = self::snapshotPath($app);
+
+        if (! file_exists($path) && ! is_link($path)) {
+            return true;
+        }
+
+        $unlinked = @unlink($path);
+
+        return $unlinked && ! file_exists($path) && ! is_link($path);
+    }
+
+    /**
+     * Write the encrypted overrides snapshot to disk, returning an explicit status
+     * distinguishing completed writes (`WRITE_WRITTEN`), skipped stale revisions
+     * (`WRITE_SKIPPED_STALE`), and I/O failures (`WRITE_FAILED`).
+     *
+     * @param  array<string, mixed>  $overrides
+     */
+    public static function writeSnapshotWithStatus(
+        array $overrides,
+        ?Application $app = null,
+        bool $force = false,
+        bool $alreadyLocked = false,
+    ): string {
+        $perform = static function () use ($overrides, $app, $force): string {
+            $path = self::snapshotPath($app);
+
+            if (! $force && is_int($overrides['_revision'] ?? null)) {
+                $existing = self::readSnapshotArray($path);
+                $existingRevision = is_int($existing['_revision'] ?? null) ? $existing['_revision'] : null;
+
+                if ($existingRevision !== null && $overrides['_revision'] < $existingRevision) {
+                    return self::WRITE_SKIPPED_STALE;
+                }
+            }
+
+            $tmp = self::stageSnapshot($overrides, $app);
+            if ($tmp === null) {
+                return self::WRITE_FAILED;
+            }
+
+            return self::publishStagedSnapshot($tmp, $app)
+                ? self::WRITE_WRITTEN
+                : self::WRITE_FAILED;
+        };
+
+        try {
+            if ($alreadyLocked) {
+                return $perform();
+            }
+
+            return self::withCoordinationLock($perform, $app);
+        } catch (Throwable) {
+            return self::WRITE_FAILED;
+        }
+    }
+
+    /**
+     * Atomically write the encrypted overrides snapshot to disk.
+     * Returns true only when the payload was actually written (false on stale skip or I/O error).
+     *
+     * @param  array<string, mixed>  $overrides
+     */
+    public static function writeSnapshot(array $overrides, ?Application $app = null, bool $force = false): bool
+    {
+        return self::writeSnapshotWithStatus($overrides, $app, $force) === self::WRITE_WRITTEN;
     }
 
     public static function clearSnapshot(?Application $app = null): bool
     {
         $path = self::snapshotPath($app);
+        $dir = dirname($path);
 
-        if (! is_file($path)) {
-            return true;
+        if (! is_dir($dir)) {
+            return ! file_exists($path) && ! is_link($path);
         }
 
-        return @unlink($path);
+        try {
+            return self::withCoordinationLock(
+                static fn (): bool => self::clearSnapshotUnlocked($app),
+                $app,
+            );
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**
@@ -137,6 +332,10 @@ final class ObservabilityRuntimeOverrides
      */
     public static function bootstrap(Application $app): void
     {
+        if (self::isGeneratingConfigCache()) {
+            return;
+        }
+
         try {
             $path = self::snapshotPath($app);
 
@@ -144,13 +343,8 @@ final class ObservabilityRuntimeOverrides
                 return;
             }
 
-            $contents = @file_get_contents($path);
-            if (! is_string($contents) || $contents === '') {
-                return;
-            }
-
-            $decoded = json_decode($contents, true);
-            if (! is_array($decoded) || $decoded === []) {
+            $decoded = self::readSnapshotArray($path);
+            if ($decoded === []) {
                 return;
             }
 
@@ -535,5 +729,34 @@ final class ObservabilityRuntimeOverrides
         } catch (Throwable) {
             return '';
         }
+    }
+
+    private static function testingWorkerToken(): string
+    {
+        $raw = $_SERVER['TEST_TOKEN'] ?? $_ENV['TEST_TOKEN'] ?? getenv('TEST_TOKEN');
+        if (! is_string($raw) && ! is_int($raw)) {
+            return '';
+        }
+
+        return preg_replace('/[^A-Za-z0-9_-]/', '', (string) $raw) ?? '';
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function readSnapshotArray(string $path): array
+    {
+        if (! is_file($path)) {
+            return [];
+        }
+
+        $contents = @file_get_contents($path);
+        if (! is_string($contents) || $contents === '') {
+            return [];
+        }
+
+        $decoded = json_decode($contents, true);
+
+        return is_array($decoded) ? $decoded : [];
     }
 }

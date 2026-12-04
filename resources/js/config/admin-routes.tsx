@@ -555,6 +555,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 link: "/administrators/library/tools",
                 icon: <IconTools className="size-4" />,
             },
+            {
+                title: "Trash & Restore",
+                link: "/administrators/library/trash",
+                icon: <IconHistory className="size-4" />,
+            },
         ],
     },
     {

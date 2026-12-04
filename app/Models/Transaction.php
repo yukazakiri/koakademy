@@ -91,6 +91,18 @@ final class Transaction extends Model
         return $this->hasMany(AdminTransaction::class, 'transaction_id');
     }
 
+    /** @return HasMany<PaymentAllocation, $this> */
+    public function paymentAllocations(): HasMany
+    {
+        return $this->hasMany(PaymentAllocation::class, 'transaction_id');
+    }
+
+    /** @return HasMany<StudentTuitionUpdateRequest, $this> */
+    public function tuitionUpdateRequests(): HasMany
+    {
+        return $this->hasMany(StudentTuitionUpdateRequest::class, 'resolved_transaction_id');
+    }
+
     public function user()
     {
         return $this->belongsTo(User::class);

@@ -34,6 +34,7 @@ use App\Models\User;
 use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
 use App\Services\Scheduling\SchedulingService;
+use App\Services\TransactionOriginResolver;
 use App\Support\ScheduleDelivery;
 use BackedEnum;
 use Illuminate\Http\JsonResponse;
@@ -680,7 +681,7 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
-    public function payments(Request $request): JsonResponse
+    public function payments(Request $request, TransactionOriginResolver $originResolver): JsonResponse
     {
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
@@ -691,8 +692,16 @@ final class AdminRecordsApiController extends Controller
         $perPage = max(10, min(100, (int) $request->query('per_page', 40)));
         $page = max(1, (int) $request->query('page', 1));
 
+        $txRelations = ['transaction.user:id,name,role', 'transaction.adminTransactions'];
+        try {
+            if (Schema::hasTable('payment_allocations')) {
+                $txRelations[] = 'transaction.paymentAllocations';
+            }
+        } catch (Throwable) {
+        }
+
         $paginator = StudentTransaction::query()
-            ->with(['student:id,student_id,first_name,middle_name,last_name', 'transaction'])
+            ->with(array_merge(['student:id,student_id,first_name,middle_name,last_name'], $txRelations))
             ->when($q !== '', static function ($builder) use ($q): void {
                 $like = "%{$q}%";
                 $builder->where(static function ($nested) use ($like): void {
@@ -702,7 +711,8 @@ final class AdminRecordsApiController extends Controller
                             ->orWhere('student_id', 'like', $like);
                     })->orWhereHas('transaction', static function ($t) use ($like): void {
                         $t->where('invoicenumber', 'like', $like)
-                            ->orWhere('transaction_number', 'like', $like);
+                            ->orWhere('transaction_number', 'like', $like)
+                            ->orWhere('description', 'like', $like);
                     });
                 });
             })
@@ -710,11 +720,17 @@ final class AdminRecordsApiController extends Controller
             ->paginate($perPage, ['*'], 'page', $page);
 
         $rows = $paginator->getCollection()
-            ->map(static function (StudentTransaction $row): array {
+            ->map(static function (StudentTransaction $row) use ($originResolver): array {
                 $tx = $row->transaction;
+                $origin = $tx?->exists
+                    ? $originResolver->resolveOrigin($tx)
+                    : ['key' => TransactionOriginResolver::OriginSystem, 'label' => 'Direct / System', 'channel' => 'system', 'detail' => 'Direct ledger entry', 'reference_id' => null];
+                $chargeItems = $tx?->exists ? $originResolver->resolveChargeItems($tx) : [];
+                $primaryCat = collect($chargeItems)->sortByDesc('amount')->first();
 
                 return [
                     'id' => (string) $row->id,
+                    'transaction_id' => $tx?->id ? (string) $tx->id : '',
                     'student_name' => (string) ($row->student?->full_name ?? 'Student #'.$row->student_id),
                     'student_id' => (string) ($row->student?->student_id ?? $row->student_id),
                     'receipt_number' => (string) ($tx?->invoicenumber ?: $tx?->transaction_number ?: 'OR-'.$row->id),
@@ -722,6 +738,12 @@ final class AdminRecordsApiController extends Controller
                     'amount' => round((float) ($row->amount ?? $tx?->raw_total_amount ?? 0), 2),
                     'status' => (string) ($row->status ?: $tx?->status ?: 'Paid'),
                     'paid_at' => ($tx?->transaction_date ?? $row->created_at)?->format('M j, Y · g:i A') ?? 'Recent',
+                    'origin_key' => $origin['key'],
+                    'origin_label' => $origin['label'],
+                    'origin_detail' => $origin['detail'],
+                    'cashier_name' => (string) ($tx?->user?->name ?? 'System'),
+                    'primary_category_label' => is_array($primaryCat) ? (string) ($primaryCat['label'] ?? 'Tuition Fee') : 'Tuition Fee',
+                    'description' => mb_trim((string) ($tx?->description ?? '')),
                 ];
             })
             ->values()
@@ -785,6 +807,7 @@ final class AdminRecordsApiController extends Controller
         $recorded = $payments->record($admin, [
             'student_id' => $student->id,
             'payment_method' => $method->value,
+            'source' => TransactionOriginResolver::OriginMobileAdmin,
             'reference_number' => isset($validated['reference_number']) && mb_trim((string) $validated['reference_number']) !== ''
                 ? mb_trim((string) $validated['reference_number'])
                 : null,

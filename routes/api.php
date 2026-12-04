@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
+use App\Http\Controllers\Api\V1\AdminTransactionAnalyticsApiController;
 use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\AdminUserManagementApiController;
 use App\Http\Controllers\Api\V1\Auth\AuthTokenController;
@@ -125,6 +126,12 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/reject', [AdminTuitionUpdateRequestApiController::class, 'reject'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.reject');
+
+        // Admin Transactions Provenance & Analytics
+        Route::prefix('transactions')->name('transactions.')->group(function (): void {
+            Route::get('/', [AdminTransactionAnalyticsApiController::class, 'index'])->name('index');
+            Route::get('/{transaction}', [AdminTransactionAnalyticsApiController::class, 'show'])->whereNumber('transaction')->name('show');
+        });
 
         // Simple Admin Records & Operations Hub
         Route::prefix('records')->name('records.')->group(function (): void {

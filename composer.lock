@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f2ef6da6fdb66e3331c11623c839c842",
+    "content-hash": "4e3d2a9c1034adc61938c0981df3f050",
     "packages": [
         {
             "name": "achyutn/filament-log-viewer",
@@ -5636,16 +5636,16 @@
         },
         {
             "name": "koakademy/library-system",
-            "version": "v1.5.0",
+            "version": "v1.6.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-library-system.git",
-                "reference": "8bce013a159d95879b6aa40a218edd67eae7e669"
+                "reference": "bac89f61846f4f84a44154ec3a952fcb57204760"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-library-system/zipball/8bce013a159d95879b6aa40a218edd67eae7e669",
-                "reference": "8bce013a159d95879b6aa40a218edd67eae7e669",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-library-system/zipball/bac89f61846f4f84a44154ec3a952fcb57204760",
+                "reference": "bac89f61846f4f84a44154ec3a952fcb57204760",
                 "shasum": ""
             },
             "require": {
@@ -5699,7 +5699,7 @@
                 "issues": "https://github.com/yukazakiri/koakademy-module-library-system/issues",
                 "source": "https://github.com/yukazakiri/koakademy-module-library-system"
             },
-            "time": "2026-11-24T09:12:05+00:00"
+            "time": "2026-12-04T13:37:33+00:00"
         },
         {
             "name": "koakademy/notification-center",

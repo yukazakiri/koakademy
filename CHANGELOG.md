@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.33.0](https://github.com/yukazakiri/koakademy/compare/v1.32.0...v1.33.0) (2026-12-04)
+
+
+### Features
+
+* **library:** upgrade `koakademy/library-system` to `v1.6.0` with full Integrated Library System capabilities:
+  * **Security, Data Integrity & Host Integration:** added `ResearchPaperPolicy`, enforced admin controller policies, tightened `Librarian` permissions in `RolesSeeder`, moved research documents to private storage, added multi-school (`BelongsToSchool`) scoping, paginated admin tables, and unified module visibility gating across admin navigation and mobile config.
+  * **Copy-Level Inventory & Circulation Desk:** added individual physical `BookCopy` barcode/accession tracking, multi-author support, configurable `CirculationPolicy` and `LibraryFine` ledger, QR/barcode Circulation Desk with Digital ID verification, and direct `StudentHold` (`office = 'library'`) clearance placement and auto-release.
+  * **Patron OPAC, Holds, Self-Service & Research Repository:** exposed live shelf availability and 1-click academic citations (APA/MLA/Chicago/BibTeX), FIFO holds & pickup expiration queues, Patron **My Library** self-service renewal portal, public/campus Research & Theses Repository with student self-submission and review workflow, and daily scheduled library notifications (`library:process-notifications`).
+  * **Reader Upgrade, Cataloging Tools, Reading Lists & Mobile API:** upgraded the PDF.js reader with selectable TextLayer, PDF Outline (TOC), cancellable chunked search with snippets, two-page spread, and synced study notes; added ISBN auto-cataloging (Open Library / Google Books), CSV & MARC21 import/export, printable barcode/spine labels, shelf stocktaking audit mode, Course Reading Lists / Reserves, Trash & Restore management, and Sanctum Mobile API endpoints (`/api/v1/library/*`).
+
 ## [1.32.0](https://github.com/yukazakiri/koakademy/compare/v1.31.0...v1.32.0) (2026-11-29)
 
 

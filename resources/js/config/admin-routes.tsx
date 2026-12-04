@@ -531,6 +531,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 icon: <IconClipboardCheck className="size-4" />,
             },
             {
+                title: "Holds & Waitlists",
+                link: "/administrators/library/holds",
+                icon: <IconChecklist className="size-4" />,
+            },
+            {
                 title: "Policies",
                 link: "/administrators/library/policies",
                 icon: <IconGavel className="size-4" />,

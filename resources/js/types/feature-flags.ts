@@ -9,6 +9,7 @@ export interface FeatureFlags {
     experimentalKeys?: string[];
     enabledRoutes?: Record<string, boolean>;
     library?: boolean;
+    libraryModuleAvailable?: boolean;
     ai?: AiFeatureFlags;
     studentSignaturePad?: boolean;
     studentAvatarUpload?: boolean;

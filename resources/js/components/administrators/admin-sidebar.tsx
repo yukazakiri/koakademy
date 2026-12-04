@@ -130,12 +130,14 @@ function useOrganizedRoutes(
     moduleRoutes: ModuleAdminRoute[] = [],
     deskRoutes: ModuleAdminRoute[] = [],
     libraryEnabled = false,
+    libraryModuleAvailable = true,
     aiEnabled = true,
 ) {
     return React.useMemo(() => {
         const normalizedRole = normalizeRole(userRole);
         const allowedRoutes = getRoutesForRoleWithModules(normalizedRole, userPermissions, moduleRoutes, deskRoutes).filter(
             (route) =>
+                (route.id !== "admin-library" || libraryModuleAvailable) &&
                 (route.id !== "admin-digital-library" || libraryEnabled) &&
                 (route.id !== "admin-ai-chat" || aiEnabled),
         );
@@ -190,7 +192,7 @@ function useOrganizedRoutes(
         });
 
         return { groupedRoutes, sectionsWithRoutes, allSearchableRoutes, normalizedRole };
-    }, [aiEnabled, deskRoutes, libraryEnabled, moduleRoutes, userPermissions, userRole]);
+    }, [aiEnabled, deskRoutes, libraryEnabled, libraryModuleAvailable, moduleRoutes, userPermissions, userRole]);
 }
 
 function isParentRouteActive(currentUrl: string, routeLink: string, subs?: { link: string; exact?: boolean }[], exact = false): boolean {
@@ -296,6 +298,7 @@ export function AdministratorSidebar({ user }: { user: User }) {
     const moduleAdminRoutes = props.moduleAdminRoutes ?? [];
     const deskRoutes = props.deskRoutes ?? [];
     const libraryEnabled = props.featureFlags?.library === true;
+    const libraryModuleAvailable = props.featureFlags?.libraryModuleAvailable !== false;
     const aiEnabled = props.featureFlags?.ai?.any === true;
     const appName = branding.appName;
     const organizationShortName = branding.organizationShortName;
@@ -312,6 +315,7 @@ export function AdministratorSidebar({ user }: { user: User }) {
         moduleAdminRoutes,
         deskRoutes,
         libraryEnabled,
+        libraryModuleAvailable,
         aiEnabled,
     );
 

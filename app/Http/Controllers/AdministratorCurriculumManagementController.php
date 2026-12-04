@@ -362,9 +362,11 @@ final class AdministratorCurriculumManagementController extends Controller
                 ->count()
             : 0;
         $policies = EnrollmentPolicy::query()->where('course_id', $course->id)->count();
-        $researchPapers = (int) DB::table('library_research_papers')
-            ->where('course_id', $course->id)
-            ->count();
+        $researchPapers = Schema::hasTable('library_research_papers')
+            ? (int) DB::table('library_research_papers')
+                ->where('course_id', $course->id)
+                ->count()
+            : 0;
 
         $totals = [
             'subjects' => $subjects,

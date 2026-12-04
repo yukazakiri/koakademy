@@ -82,7 +82,7 @@ final class PublicMobileConfigController extends Controller
             $capabilities[] = 'auth.passkeys';
         }
 
-        if ((bool) ($general?->library_module_enabled ?? false)) {
+        if ($modules->isAvailable('LibrarySystem') && (bool) ($general?->library_module_enabled ?? false)) {
             $capabilities[] = 'module.library';
         }
 

@@ -545,6 +545,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 link: "/administrators/library/research-papers",
                 icon: <IconFileDescription className="size-4" />,
             },
+            {
+                title: "Tools & Stocktaking",
+                link: "/administrators/library/tools",
+                icon: <IconTools className="size-4" />,
+            },
         ],
     },
     {

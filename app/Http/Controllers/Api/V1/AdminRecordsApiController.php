@@ -32,6 +32,8 @@ use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
+use App\Services\GeneralSettingsService;
+use App\Services\Scheduling\SchedulingService;
 use App\Support\ScheduleDelivery;
 use BackedEnum;
 use Illuminate\Http\JsonResponse;
@@ -1178,6 +1180,7 @@ final class AdminRecordsApiController extends Controller
                 $slotCounts = [];
                 if (Schema::hasTable('schedule')) {
                     $slotCounts = Schedule::query()
+                        ->whereHas('class')
                         ->whereNotNull('room_id')
                         ->where(static function ($w): void {
                             $w->whereNull('delivery_mode')
@@ -1185,7 +1188,7 @@ final class AdminRecordsApiController extends Controller
                         })
                         ->where(static function ($w): void {
                             $w->whereNull('status')
-                                ->orWhereRaw('LOWER(status) != ?', ['cancelled']);
+                                ->orWhereRaw('LOWER(status) NOT IN (?, ?)', ['cancelled', 'draft']);
                         })
                         ->selectRaw('room_id, COUNT(*) as cnt')
                         ->groupBy('room_id')
@@ -1241,6 +1244,14 @@ final class AdminRecordsApiController extends Controller
         ]);
 
         $classId = (int) $validated['class_id'];
+        $targetClass = Classes::query()->find($classId);
+        if (! $targetClass instanceof Classes) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Class not found.',
+            ], 404);
+        }
+
         $day = (string) $validated['day_of_week'];
         $startStr = (string) $validated['start_time'];
         $endStr = (string) $validated['end_time'];
@@ -1249,40 +1260,57 @@ final class AdminRecordsApiController extends Controller
         );
         $isOnline = ScheduleDelivery::isOnline($deliveryMode);
         $roomId = $isOnline ? null : (isset($validated['room_id']) ? (int) $validated['room_id'] : null);
-        $status = isset($validated['status']) && mb_trim((string) $validated['status']) !== ''
-            ? mb_trim((string) $validated['status'])
-            : 'active';
-        $force = (bool) ($validated['force'] ?? false);
-
-        if (! $force && mb_strtolower($status) !== 'cancelled') {
-            $conflict = $this->detectScheduleConflict(
-                excludeScheduleId: null,
-                classId: $classId,
-                roomId: $roomId,
-                day: $day,
-                startStr: $startStr,
-                endStr: $endStr,
-                deliveryMode: $deliveryMode,
-            );
-            if ($conflict !== null) {
-                return response()->json([
-                    'error' => true,
-                    'code' => 'SCHEDULE_CONFLICT',
-                    'conflict_type' => $conflict['type'],
-                    'message' => $conflict['message'],
-                ], 409);
-            }
+        if ($roomId !== null && ! Room::query()->whereKey($roomId)->exists()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Selected room does not belong to this school.',
+            ], 422);
         }
 
-        $schedule = Schedule::query()->create([
-            'class_id' => $classId,
-            'day_of_week' => $day,
-            'start_time' => $startStr,
-            'end_time' => $endStr,
-            'room_id' => $roomId,
-            'delivery_mode' => $deliveryMode,
-            'status' => $status,
-        ]);
+        $status = isset($validated['status']) && mb_trim((string) $validated['status']) !== ''
+            ? mb_trim((string) $validated['status'])
+            : 'published';
+        $force = (bool) ($validated['force'] ?? false);
+
+        $result = DB::transaction(function () use ($classId, $roomId, $day, $startStr, $endStr, $deliveryMode, $status, $force): Schedule|array {
+            app(SchedulingService::class)->lockScheduleWrites();
+
+            if (! $force && ! in_array(mb_strtolower($status), ['cancelled', 'draft'], true)) {
+                $conflict = $this->detectScheduleConflict(
+                    excludeScheduleId: null,
+                    classId: $classId,
+                    roomId: $roomId,
+                    day: $day,
+                    startStr: $startStr,
+                    endStr: $endStr,
+                    deliveryMode: $deliveryMode,
+                );
+                if ($conflict !== null) {
+                    return $conflict;
+                }
+            }
+
+            return Schedule::query()->create([
+                'class_id' => $classId,
+                'day_of_week' => $day,
+                'start_time' => preg_match('/^\d{2}:\d{2}$/', $startStr) === 1 ? $startStr.':00' : $startStr,
+                'end_time' => preg_match('/^\d{2}:\d{2}$/', $endStr) === 1 ? $endStr.':00' : $endStr,
+                'room_id' => $roomId,
+                'delivery_mode' => $deliveryMode,
+                'status' => $status,
+            ]);
+        });
+
+        if (is_array($result)) {
+            return response()->json([
+                'error' => true,
+                'code' => 'SCHEDULE_CONFLICT',
+                'conflict_type' => $result['type'],
+                'message' => $result['message'],
+            ], 409);
+        }
+
+        $schedule = $result;
 
         $schedule->load([
             'room',
@@ -1300,6 +1328,13 @@ final class AdminRecordsApiController extends Controller
         $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
             return $this->forbidden('Academic or registrar permissions are required to update schedules.');
+        }
+
+        if ($schedule->class_id === null || ! Classes::query()->whereKey($schedule->class_id)->exists()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Schedule not found.',
+            ], 404);
         }
 
         $validated = $request->validate([
@@ -1320,39 +1355,56 @@ final class AdminRecordsApiController extends Controller
         );
         $isOnline = ScheduleDelivery::isOnline($deliveryMode);
         $roomId = $isOnline ? null : (isset($validated['room_id']) ? (int) $validated['room_id'] : null);
-        $status = isset($validated['status']) && mb_trim((string) $validated['status']) !== ''
-            ? mb_trim((string) $validated['status'])
-            : ($schedule->status ?: 'active');
-        $force = (bool) ($validated['force'] ?? false);
-
-        if (! $force && mb_strtolower($status) !== 'cancelled') {
-            $conflict = $this->detectScheduleConflict(
-                excludeScheduleId: $schedule->id,
-                classId: $schedule->class_id !== null ? (int) $schedule->class_id : null,
-                roomId: $roomId,
-                day: $day,
-                startStr: $startStr,
-                endStr: $endStr,
-                deliveryMode: $deliveryMode,
-            );
-            if ($conflict !== null) {
-                return response()->json([
-                    'error' => true,
-                    'code' => 'SCHEDULE_CONFLICT',
-                    'conflict_type' => $conflict['type'],
-                    'message' => $conflict['message'],
-                ], 409);
-            }
+        if ($roomId !== null && ! Room::query()->whereKey($roomId)->exists()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Selected room does not belong to this school.',
+            ], 422);
         }
 
-        $schedule->forceFill([
-            'day_of_week' => $day,
-            'start_time' => $startStr,
-            'end_time' => $endStr,
-            'room_id' => $roomId,
-            'delivery_mode' => $deliveryMode,
-            'status' => $status,
-        ])->save();
+        $status = isset($validated['status']) && mb_trim((string) $validated['status']) !== ''
+            ? mb_trim((string) $validated['status'])
+            : ($schedule->status ?: 'published');
+        $force = (bool) ($validated['force'] ?? false);
+
+        $conflict = DB::transaction(function () use ($schedule, $roomId, $day, $startStr, $endStr, $deliveryMode, $status, $force): ?array {
+            app(SchedulingService::class)->lockScheduleWrites();
+
+            if (! $force && ! in_array(mb_strtolower($status), ['cancelled', 'draft'], true)) {
+                $detected = $this->detectScheduleConflict(
+                    excludeScheduleId: $schedule->id,
+                    classId: $schedule->class_id !== null ? (int) $schedule->class_id : null,
+                    roomId: $roomId,
+                    day: $day,
+                    startStr: $startStr,
+                    endStr: $endStr,
+                    deliveryMode: $deliveryMode,
+                );
+                if ($detected !== null) {
+                    return $detected;
+                }
+            }
+
+            $schedule->forceFill([
+                'day_of_week' => $day,
+                'start_time' => preg_match('/^\d{2}:\d{2}$/', $startStr) === 1 ? $startStr.':00' : $startStr,
+                'end_time' => preg_match('/^\d{2}:\d{2}$/', $endStr) === 1 ? $endStr.':00' : $endStr,
+                'room_id' => $roomId,
+                'delivery_mode' => $deliveryMode,
+                'status' => $status,
+            ])->save();
+
+            return null;
+        });
+
+        if ($conflict !== null) {
+            return response()->json([
+                'error' => true,
+                'code' => 'SCHEDULE_CONFLICT',
+                'conflict_type' => $conflict['type'],
+                'message' => $conflict['message'],
+            ], 409);
+        }
 
         $schedule->load([
             'room',
@@ -1370,6 +1422,13 @@ final class AdminRecordsApiController extends Controller
         $admin = $this->requireAcademicOrRegistrarAdmin($request);
         if (! $admin instanceof User) {
             return $this->forbidden('Academic or registrar permissions are required to delete schedules.');
+        }
+
+        if ($schedule->class_id === null || ! Classes::query()->whereKey($schedule->class_id)->exists()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Schedule not found.',
+            ], 404);
         }
 
         $scheduleId = (string) $schedule->id;
@@ -1430,16 +1489,42 @@ final class AdminRecordsApiController extends Controller
         $newStartMin = $this->parseTimeMinutes($startStr);
         $newEndMin = $this->parseTimeMinutes($endStr);
         $isOnline = ScheduleDelivery::isOnline($deliveryMode);
+        $targetClass = $classId !== null ? Classes::query()->with('Faculty')->find($classId) : null;
 
-        // 1. Physical room conflict check
+        $schoolYearVariants = [];
+        if ($targetClass instanceof Classes && filled($targetClass->school_year)) {
+            $normalizedSy = GeneralSettingsService::normalizeSchoolYear((string) $targetClass->school_year);
+            $schoolYearVariants = array_values(array_unique([
+                (string) $targetClass->school_year,
+                $normalizedSy,
+                str_replace(' ', '', $normalizedSy),
+            ]));
+        }
+        $targetSemester = $targetClass?->semester;
+        $targetSchoolId = $targetClass?->school_id;
+
+        $scopeToTargetPeriod = static function ($classQuery) use ($targetSchoolId, $schoolYearVariants, $targetSemester): void {
+            if ($targetSchoolId !== null) {
+                $classQuery->where('school_id', $targetSchoolId);
+            }
+            if ($schoolYearVariants !== []) {
+                $classQuery->whereIn('school_year', $schoolYearVariants);
+            }
+            if ($targetSemester !== null && $targetSemester !== '') {
+                $classQuery->where('semester', $targetSemester);
+            }
+        };
+
+        // 1. Physical room conflict check (scoped to school + academic term, excluding cancelled/draft)
         if (! $isOnline && $roomId !== null) {
             $sameRoomQuery = Schedule::query()
                 ->with('class')
                 ->where('room_id', $roomId)
                 ->whereRaw('LOWER(day_of_week) = ?', [mb_strtolower($day)])
                 ->where(static function ($w): void {
-                    $w->whereNull('status')->orWhereRaw('LOWER(status) != ?', ['cancelled']);
-                });
+                    $w->whereNull('status')->orWhereRaw('LOWER(status) NOT IN (?, ?)', ['cancelled', 'draft']);
+                })
+                ->whereHas('class', $scopeToTargetPeriod);
 
             if ($excludeScheduleId !== null) {
                 $sameRoomQuery->where('id', '!=', $excludeScheduleId);
@@ -1465,19 +1550,21 @@ final class AdminRecordsApiController extends Controller
             }
         }
 
-        // 2. Faculty conflict check (skip asynchronous online classes)
-        if ($classId !== null && ! ScheduleDelivery::isAsynchronousOnline($deliveryMode)) {
-            $targetClass = Classes::query()->with('Faculty')->find($classId);
-            $facultyId = $targetClass?->faculty_id;
+        // 2. Faculty conflict check (skip asynchronous online classes; scoped to school + academic term)
+        if ($targetClass instanceof Classes && ! ScheduleDelivery::isAsynchronousOnline($deliveryMode)) {
+            $facultyId = $targetClass->faculty_id;
 
             if ($facultyId !== null) {
                 $sameFacultyQuery = Schedule::query()
                     ->with('class')
                     ->whereRaw('LOWER(day_of_week) = ?', [mb_strtolower($day)])
                     ->where(static function ($w): void {
-                        $w->whereNull('status')->orWhereRaw('LOWER(status) != ?', ['cancelled']);
+                        $w->whereNull('status')->orWhereRaw('LOWER(status) NOT IN (?, ?)', ['cancelled', 'draft']);
                     })
-                    ->whereHas('class', static fn ($c) => $c->where('faculty_id', $facultyId));
+                    ->whereHas('class', static function ($c) use ($facultyId, $scopeToTargetPeriod): void {
+                        $c->where('faculty_id', $facultyId);
+                        $scopeToTargetPeriod($c);
+                    });
 
                 if ($excludeScheduleId !== null) {
                     $sameFacultyQuery->where('id', '!=', $excludeScheduleId);
@@ -1493,7 +1580,7 @@ final class AdminRecordsApiController extends Controller
                         $otherCode = (string) ($other->class?->subject_code ?: 'another class');
                         $otherSec = (string) ($other->class?->section ?: '');
                         $otherRange = $other->start_time->format('g:i A').' – '.$other->end_time->format('g:i A');
-                        $facultyName = (string) ($targetClass?->Faculty?->full_name ?: 'Assigned instructor');
+                        $facultyName = (string) ($targetClass->Faculty?->full_name ?: 'Assigned instructor');
 
                         return [
                             'type' => 'faculty',
@@ -1513,6 +1600,7 @@ final class AdminRecordsApiController extends Controller
     private function querySerializedSchedules(string $q, string $day, ?int $roomId): array
     {
         $query = Schedule::query()
+            ->whereHas('class')
             ->with([
                 'room',
                 'class' => static fn ($b) => $b->with(['Faculty', 'Subject', 'Room'])->withCount('class_enrollments'),

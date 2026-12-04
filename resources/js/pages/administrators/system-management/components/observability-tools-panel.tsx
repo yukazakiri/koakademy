@@ -628,7 +628,8 @@ export function ObservabilityToolsPanel({
     };
 
     const discardChanges = () => {
-        form.reset();
+        form.setDefaults(savedState);
+        form.setData(savedState);
         form.clearErrors();
         toast.info("Unsaved observability changes discarded.");
     };

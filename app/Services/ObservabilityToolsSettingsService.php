@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Exceptions\ObservabilitySnapshotException;
 use App\Models\GeneralSetting;
 use App\Models\User;
 use App\Support\ObservabilityRuntimeOverrides;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use Throwable;
 
@@ -440,81 +442,112 @@ final class ObservabilityToolsSettingsService
 
         $dashboardToggled = false;
         $sanitized = [];
-        $previousSaved = [];
-        $snapshotPublished = false;
 
-        try {
-            DB::transaction(function () use (
-                $toolsInput,
-                &$dashboardToggled,
-                &$sanitized,
-                &$previousSaved,
-                &$snapshotPublished,
-            ): void {
-                $settings = GeneralSetting::query()->lockForUpdate()->first();
-                if (! $settings instanceof GeneralSetting) {
-                    $created = GeneralSetting::firstOrCreateGlobal([
-                        'site_name' => (string) config('app.name', 'KoAkademy'),
-                    ]);
-                    $settings = GeneralSetting::query()->whereKey($created->getKey())->lockForUpdate()->firstOrFail();
+        ObservabilityRuntimeOverrides::withCoordinationLock(function () use (
+            $toolsInput,
+            &$dashboardToggled,
+            &$sanitized,
+        ): void {
+            $previousSaved = [];
+            $stagedTmp = null;
+
+            try {
+                DB::transaction(function () use (
+                    $toolsInput,
+                    &$dashboardToggled,
+                    &$sanitized,
+                    &$previousSaved,
+                    &$stagedTmp,
+                ): void {
+                    $settings = GeneralSetting::query()->lockForUpdate()->first();
+                    if (! $settings instanceof GeneralSetting) {
+                        $created = GeneralSetting::firstOrCreateGlobal([
+                            'site_name' => (string) config('app.name', 'KoAkademy'),
+                        ]);
+                        $settings = GeneralSetting::query()->whereKey($created->getKey())->lockForUpdate()->firstOrFail();
+                    }
+
+                    $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
+                    $previousSaved = is_array($moreConfigs[self::CONFIG_KEY] ?? null) ? $moreConfigs[self::CONFIG_KEY] : [];
+                    $existingResolved = $this->resolveAllFromSaved($previousSaved);
+
+                    $dbRevision = is_int($previousSaved['_revision'] ?? null) ? $previousSaved['_revision'] : 0;
+                    $snapshotRevision = ObservabilityRuntimeOverrides::snapshotRevision();
+
+                    $sanitized = [
+                        'laralyze' => $this->sanitizeLaralyze(
+                            $this->row($toolsInput, 'laralyze'),
+                            $existingResolved['laralyze'],
+                        ),
+                        'pulse' => $this->sanitizePulse($this->row($toolsInput, 'pulse')),
+                        'trail' => $this->sanitizeTrail($this->row($toolsInput, 'trail')),
+                        'telescope' => $this->sanitizeTelescope($this->row($toolsInput, 'telescope')),
+                        'nightwatch' => $this->sanitizeNightwatch(
+                            $this->row($toolsInput, 'nightwatch'),
+                            $existingResolved['nightwatch'],
+                        ),
+                        'laraowl' => $this->sanitizeLaraowl(
+                            $this->row($toolsInput, 'laraowl'),
+                            $existingResolved['laraowl'],
+                        ),
+                        'simplestats' => $this->sanitizeSimpleStats(
+                            $this->row($toolsInput, 'simplestats'),
+                            $existingResolved['simplestats'],
+                        ),
+                        '_revision' => max($dbRevision, $snapshotRevision) + 1,
+                    ];
+
+                    // Re-validate required tokens against the locked row so a concurrent
+                    // clear/disable cannot leave an enabled external tool without a token.
+                    $this->assertRequiredTokensPresent($sanitized);
+
+                    $dashboardToggled = $this->dashboardActivationChanged($existingResolved, $sanitized);
+
+                    // Stage into a private temp file before commit so storage failures roll back
+                    // cleanly without ever exposing uncommitted settings to concurrent boots.
+                    $stagedTmp = ObservabilityRuntimeOverrides::stageSnapshot($sanitized);
+                    if ($stagedTmp === null) {
+                        throw new ObservabilitySnapshotException(
+                            'Failed to stage observability runtime snapshot. Changes were not saved; verify storage permissions and try again.'
+                        );
+                    }
+
+                    $moreConfigs[self::CONFIG_KEY] = $sanitized;
+                    $settings->update(['more_configs' => $moreConfigs]);
+                });
+            } catch (Throwable $e) {
+                if ($stagedTmp !== null) {
+                    @unlink($stagedTmp);
                 }
 
-                $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
-                $previousSaved = is_array($moreConfigs[self::CONFIG_KEY] ?? null) ? $moreConfigs[self::CONFIG_KEY] : [];
-                $existingResolved = $this->resolveAllFromSaved($previousSaved);
+                GeneralSetting::clearCache();
+                $this->resetCache();
 
-                $sanitized = [
-                    'laralyze' => $this->sanitizeLaralyze(
-                        $this->row($toolsInput, 'laralyze'),
-                        $existingResolved['laralyze'],
-                    ),
-                    'pulse' => $this->sanitizePulse($this->row($toolsInput, 'pulse')),
-                    'trail' => $this->sanitizeTrail($this->row($toolsInput, 'trail')),
-                    'telescope' => $this->sanitizeTelescope($this->row($toolsInput, 'telescope')),
-                    'nightwatch' => $this->sanitizeNightwatch(
-                        $this->row($toolsInput, 'nightwatch'),
-                        $existingResolved['nightwatch'],
-                    ),
-                    'laraowl' => $this->sanitizeLaraowl(
-                        $this->row($toolsInput, 'laraowl'),
-                        $existingResolved['laraowl'],
-                    ),
-                    'simplestats' => $this->sanitizeSimpleStats(
-                        $this->row($toolsInput, 'simplestats'),
-                        $existingResolved['simplestats'],
-                    ),
-                    '_revision' => (is_int($previousSaved['_revision'] ?? null) ? $previousSaved['_revision'] : 0) + 1,
-                ];
+                throw $e;
+            }
 
-                $dashboardToggled = $this->dashboardActivationChanged($existingResolved, $sanitized);
+            // Publish only after the DB transaction has committed.
+            if (! ObservabilityRuntimeOverrides::publishStagedSnapshot($stagedTmp)) {
+                $recoveryException = $this->compensateDatabaseOverride($previousSaved);
 
-                $moreConfigs[self::CONFIG_KEY] = $sanitized;
-                $settings->update(['more_configs' => $moreConfigs]);
+                GeneralSetting::clearCache();
+                $this->resetCache();
 
-                // Publish while holding the row lock so snapshot revisions stay strictly
-                // ordered with database writes and a failed publication rolls back the DB.
-                if (! ObservabilityRuntimeOverrides::writeSnapshot($sanitized)) {
-                    throw new RuntimeException(
-                        'Failed to publish observability runtime snapshot. Changes were not saved; verify storage permissions and try again.'
+                if ($recoveryException !== null) {
+                    report($recoveryException);
+
+                    throw new ObservabilitySnapshotException(
+                        'Observability settings were saved to the database, but publishing the runtime snapshot failed and database rollback also failed; verify storage permissions and retry saving.',
+                        0,
+                        $recoveryException,
                     );
                 }
 
-                $snapshotPublished = true;
-            });
-        } catch (Throwable $e) {
-            if ($snapshotPublished) {
-                if ($previousSaved !== []) {
-                    ObservabilityRuntimeOverrides::writeSnapshot($previousSaved, force: true);
-                } else {
-                    ObservabilityRuntimeOverrides::clearSnapshot();
-                }
+                throw new ObservabilitySnapshotException(
+                    'Failed to publish observability runtime snapshot. Changes were not saved; verify storage permissions and try again.'
+                );
             }
-
-            GeneralSetting::clearCache();
-            $this->resetCache();
-
-            throw $e;
-        }
+        });
 
         GeneralSetting::clearCache();
         $this->resetCache();
@@ -546,11 +579,10 @@ final class ObservabilityToolsSettingsService
      */
     public function resetToDefaults(?User $actor = null): void
     {
-        $previousSaved = [];
-        $snapshotCleared = false;
+        ObservabilityRuntimeOverrides::withCoordinationLock(function (): void {
+            $previousSaved = [];
 
-        try {
-            DB::transaction(function () use (&$previousSaved, &$snapshotCleared): void {
+            DB::transaction(function () use (&$previousSaved): void {
                 $settings = GeneralSetting::query()->lockForUpdate()->first();
 
                 if ($settings instanceof GeneralSetting) {
@@ -561,27 +593,33 @@ final class ObservabilityToolsSettingsService
                         $settings->update(['more_configs' => $moreConfigs]);
                     }
                 }
+            });
 
-                // Always attempt snapshot deletion (even if DB overrides are already absent)
-                // so a failed deletion remains retryable and never reports false success.
-                if (! ObservabilityRuntimeOverrides::clearSnapshot()) {
-                    throw new RuntimeException(
-                        'Failed to remove the observability runtime snapshot file. Verify storage permissions and retry reset.'
+            // Always attempt snapshot deletion after commit (even if DB overrides were already
+            // absent) so a failed deletion remains retryable and never reports false success.
+            if (! ObservabilityRuntimeOverrides::clearSnapshotUnlocked()) {
+                $recoveryException = $previousSaved !== []
+                    ? $this->compensateDatabaseOverride($previousSaved)
+                    : null;
+
+                GeneralSetting::clearCache();
+                $this->resetCache();
+
+                if ($recoveryException !== null) {
+                    report($recoveryException);
+
+                    throw new ObservabilitySnapshotException(
+                        'Failed to remove the observability runtime snapshot file and could not restore prior database overrides; verify storage permissions and retry reset.',
+                        0,
+                        $recoveryException,
                     );
                 }
 
-                $snapshotCleared = true;
-            });
-        } catch (Throwable $e) {
-            if ($snapshotCleared && $previousSaved !== []) {
-                ObservabilityRuntimeOverrides::writeSnapshot($previousSaved, force: true);
+                throw new ObservabilitySnapshotException(
+                    'Failed to remove the observability runtime snapshot file. Verify storage permissions and retry reset.'
+                );
             }
-
-            GeneralSetting::clearCache();
-            $this->resetCache();
-
-            throw $e;
-        }
+        });
 
         GeneralSetting::clearCache();
         $this->resetCache();
@@ -673,7 +711,23 @@ final class ObservabilityToolsSettingsService
             $savedRevision = is_int($saved['_revision'] ?? null) ? $saved['_revision'] : 0;
             if (! ObservabilityRuntimeOverrides::hasSnapshot()
                 || ($savedRevision > 0 && ObservabilityRuntimeOverrides::snapshotRevision() < $savedRevision)) {
-                ObservabilityRuntimeOverrides::writeSnapshot($saved);
+                $saved = ObservabilityRuntimeOverrides::withCoordinationLock(function (): array {
+                    $freshMoreConfigs = GeneralSetting::query()->first()?->more_configs;
+                    $authoritative = is_array($freshMoreConfigs) ? ($freshMoreConfigs[self::CONFIG_KEY] ?? []) : [];
+
+                    if (! is_array($authoritative) || $authoritative === []) {
+                        return [];
+                    }
+
+                    // Background rebuild ignores stale skips; never resurrects overrides removed by reset.
+                    ObservabilityRuntimeOverrides::writeSnapshotWithStatus($authoritative, alreadyLocked: true);
+
+                    return $authoritative;
+                });
+
+                if ($saved === []) {
+                    return;
+                }
             }
 
             ObservabilityRuntimeOverrides::applyArrayToRepository(
@@ -1355,6 +1409,68 @@ final class ObservabilityToolsSettingsService
             'simplestats' => (string) ($resolved['simplestats']['api_token'] ?? ''),
             default => '',
         };
+    }
+
+    /**
+     * Enforce required tokens against the locked sanitized payload so concurrent
+     * clear/disable writes cannot persist an enabled external tool with no token.
+     *
+     * @param  array<string, mixed>  $sanitized
+     */
+    private function assertRequiredTokensPresent(array $sanitized): void
+    {
+        $errors = [];
+
+        foreach ([
+            'nightwatch' => ['field' => 'token', 'label' => 'Laravel Nightwatch'],
+            'laraowl' => ['field' => 'token', 'label' => 'LaraOwl'],
+            'simplestats' => ['field' => 'api_token', 'label' => 'SimpleStats'],
+        ] as $key => $spec) {
+            $row = is_array($sanitized[$key] ?? null) ? $sanitized[$key] : [];
+            if (! (bool) ($row['enabled'] ?? false)) {
+                continue;
+            }
+
+            if ($this->normalizeString($row[$spec['field']] ?? '') === '') {
+                $errors["tools.{$key}.{$spec['field']}"] = "A valid token is required when {$spec['label']} is enabled.";
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
+    /**
+     * Restore the previous database `observability_tools` override when post-commit
+     * snapshot publication or deletion fails. Returns any secondary recovery failure
+     * so callers can surface both failures cleanly.
+     *
+     * @param  array<string, mixed>  $previousSaved
+     */
+    private function compensateDatabaseOverride(array $previousSaved): ?Throwable
+    {
+        try {
+            DB::transaction(function () use ($previousSaved): void {
+                $settings = GeneralSetting::query()->lockForUpdate()->first();
+                if (! $settings instanceof GeneralSetting) {
+                    return;
+                }
+
+                $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
+                if ($previousSaved === []) {
+                    unset($moreConfigs[self::CONFIG_KEY]);
+                } else {
+                    $moreConfigs[self::CONFIG_KEY] = $previousSaved;
+                }
+
+                $settings->update(['more_configs' => $moreConfigs]);
+            });
+
+            return null;
+        } catch (Throwable $e) {
+            return $e;
+        }
     }
 
     /**

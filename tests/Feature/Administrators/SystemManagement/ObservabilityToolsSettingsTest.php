@@ -632,7 +632,11 @@ it('keeps observability overrides and decrypted secrets out of config:cache outp
     }
     $relativeCacheFile = 'storage/framework/testing/obs_config_cache_'.bin2hex(random_bytes(6)).'.php';
     $cacheFile = base_path($relativeCacheFile);
-    $previousCacheEnv = getenv('APP_CONFIG_CACHE');
+    $previousCacheGetenv = getenv('APP_CONFIG_CACHE');
+    $hadCacheEnv = array_key_exists('APP_CONFIG_CACHE', $_ENV);
+    $previousCacheEnv = $_ENV['APP_CONFIG_CACHE'] ?? null;
+    $hadCacheServer = array_key_exists('APP_CONFIG_CACHE', $_SERVER);
+    $previousCacheServer = $_SERVER['APP_CONFIG_CACHE'] ?? null;
 
     putenv("APP_CONFIG_CACHE={$relativeCacheFile}");
     $_ENV['APP_CONFIG_CACHE'] = $relativeCacheFile;
@@ -701,13 +705,20 @@ it('keeps observability overrides and decrypted secrets out of config:cache outp
     } finally {
         $restoreOriginalApp();
         @unlink($cacheFile);
-        if ($previousCacheEnv === false) {
+        if ($previousCacheGetenv === false) {
             putenv('APP_CONFIG_CACHE');
-            unset($_ENV['APP_CONFIG_CACHE'], $_SERVER['APP_CONFIG_CACHE']);
         } else {
-            putenv("APP_CONFIG_CACHE={$previousCacheEnv}");
+            putenv("APP_CONFIG_CACHE={$previousCacheGetenv}");
+        }
+        if ($hadCacheEnv) {
             $_ENV['APP_CONFIG_CACHE'] = $previousCacheEnv;
-            $_SERVER['APP_CONFIG_CACHE'] = $previousCacheEnv;
+        } else {
+            unset($_ENV['APP_CONFIG_CACHE']);
+        }
+        if ($hadCacheServer) {
+            $_SERVER['APP_CONFIG_CACHE'] = $previousCacheServer;
+        } else {
+            unset($_SERVER['APP_CONFIG_CACHE']);
         }
     }
 });
@@ -863,9 +874,10 @@ it('preserves resolved destinations when omitted from partial payloads and reset
 });
 
 it('blocks HTTP redirects during LaraOwl and SimpleStats connection probes', function (): void {
+    Http::preventStrayRequests();
     Http::fake([
-        'https://laraowl.example.edu/api/records' => Http::response('', 302, ['Location' => 'http://169.254.169.254/latest/meta-data']),
-        'https://simplestats.io/api/v1/stats-views' => Http::response('', 302, ['Location' => 'http://127.0.0.1/internal']),
+        'https://laraowl.example.edu/api/records' => Http::response('', 302, ['Location' => 'https://redirected.example.test/laraowl']),
+        'https://simplestats.io/api/v1/stats-views' => Http::response('', 302, ['Location' => 'https://redirected.example.test/simplestats']),
     ]);
 
     GeneralSetting::factory()->create();
@@ -882,7 +894,10 @@ it('blocks HTTP redirects during LaraOwl and SimpleStats connection probes', fun
             ],
         ])
         ->assertUnprocessable()
-        ->assertJsonPath('ok', false);
+        ->assertJsonPath('ok', false)
+        ->assertJsonPath('message', 'LaraOwl server returned a redirect (HTTP 302), which is blocked for security. Configure the direct endpoint URL.');
+
+    Http::assertSentCount(1);
 
     actingAs($user)
         ->postJson(portalUrlForAdministrators('/administrators/system-management/observability/tools/test'), [
@@ -893,7 +908,10 @@ it('blocks HTTP redirects during LaraOwl and SimpleStats connection probes', fun
             ],
         ])
         ->assertUnprocessable()
-        ->assertJsonPath('ok', false);
+        ->assertJsonPath('ok', false)
+        ->assertJsonPath('message', 'SimpleStats API returned a redirect (HTTP 302), which is blocked for security. Configure the direct API URL.');
+
+    Http::assertSentCount(2);
 });
 
 it('preserves sibling global settings, rolls back on snapshot write failure, and enforces monotonic snapshot revisions', function (): void {
@@ -922,18 +940,35 @@ it('preserves sibling global settings, rolls back on snapshot write failure, and
     expect($settings->more_configs['grade_release'])->toBe(['published' => true, 'term' => '1st'])
         ->and($settings->more_configs['observability_tools']['_revision'])->toBe(1);
 
-    // Older revision cannot overwrite a newer snapshot.
-    expect(ObservabilityRuntimeOverrides::writeSnapshot([
+    // Older revision cannot overwrite a newer snapshot and reports WRITE_SKIPPED_STALE.
+    expect(ObservabilityRuntimeOverrides::writeSnapshotWithStatus([
         '_revision' => 5,
         'laralyze' => ['retention' => 90],
-    ]))->toBeTrue();
+    ]))->toBe(ObservabilityRuntimeOverrides::WRITE_WRITTEN);
+    expect(ObservabilityRuntimeOverrides::writeSnapshotWithStatus([
+        '_revision' => 2,
+        'laralyze' => ['retention' => 10],
+    ]))->toBe(ObservabilityRuntimeOverrides::WRITE_SKIPPED_STALE);
     expect(ObservabilityRuntimeOverrides::writeSnapshot([
         '_revision' => 2,
         'laralyze' => ['retention' => 10],
-    ]))->toBeTrue();
+    ]))->toBeFalse();
     expect(ObservabilityRuntimeOverrides::snapshotRevision())->toBe(5);
 
-    // Point snapshot path at an existing directory so writeSnapshot fails; DB must roll back and report error.
+    // An admin save reconciles past a higher snapshot revision (DB rev 1, disk rev 5 -> rev 6).
+    actingAs($user)
+        ->put(
+            portalUrlForAdministrators('/administrators/system-management/observability/tools'),
+            validObservabilityToolsPayload(['tools' => ['laralyze' => ['retention' => 60]]]),
+        )
+        ->assertRedirect()
+        ->assertSessionHas('success');
+
+    $settings->refresh();
+    expect($settings->more_configs['observability_tools']['_revision'])->toBe(6)
+        ->and(ObservabilityRuntimeOverrides::snapshotRevision())->toBe(6);
+
+    // Point snapshot path at an existing directory so publication fails; DB must roll back and report error.
     $blockingDir = storage_path('framework/testing/unwritable-snapshot-dir-'.bin2hex(random_bytes(4)));
     mkdir($blockingDir, 0755, true);
 
@@ -951,10 +986,11 @@ it('preserves sibling global settings, rolls back on snapshot write failure, and
             ->assertSessionMissing('success');
 
         $settings->refresh();
-        expect($settings->more_configs['observability_tools']['laralyze']['retention'])->toBe(45)
+        expect($settings->more_configs['observability_tools']['laralyze']['retention'])->toBe(60)
             ->and($settings->more_configs['grade_release'])->toBe(['published' => true, 'term' => '1st']);
     } finally {
         ObservabilityRuntimeOverrides::setCustomSnapshotPath(null);
+        @unlink($blockingDir.'.lock');
         @rmdir($blockingDir);
     }
 });
@@ -990,13 +1026,54 @@ it('fails reset when snapshot deletion fails even if database overrides are alre
         expect($settings->more_configs['grade_release'])->toBe(['published' => true]);
     } finally {
         ObservabilityRuntimeOverrides::setCustomSnapshotPath(null);
+        @unlink($stubbornPath.'.lock');
         @unlink($stubbornPath.'/keep');
         @rmdir($stubbornPath);
     }
 });
 
+it('rechecks required tokens under the row lock and does not resurrect a snapshot after reset', function (): void {
+    app(GeneralSettingsService::class)->replaceGlobalSettings(null);
+    app(ObservabilityToolsSettingsService::class)->resetCache();
+    config([
+        'nightwatch.token' => null,
+        'laraowl.token' => null,
+        'simplestats-client.api_token' => null,
+    ]);
+
+    GeneralSetting::factory()->create();
+    $service = app(ObservabilityToolsSettingsService::class);
+
+    // Simulates a concurrent clear removing the token before save() acquires the row lock.
+    expect(fn () => $service->save(validObservabilityToolsPayload([
+        'tools' => [
+            'nightwatch' => ['enabled' => true, 'token' => '', 'clear_token' => false],
+        ],
+    ])))->toThrow(Illuminate\Validation\ValidationException::class);
+
+    // Save valid overrides, cache them inside the service, then reset the DB directly to simulate a concurrent reset.
+    $service->save(validObservabilityToolsPayload());
+    $service->get(); // populates in-memory cachedSaved
+
+    $settings = GeneralSetting::query()->firstOrFail();
+    $moreConfigs = $settings->more_configs ?? [];
+    unset($moreConfigs['observability_tools']);
+    $settings->update(['more_configs' => $moreConfigs]);
+    ObservabilityRuntimeOverrides::clearSnapshot();
+
+    // applyToConfig() with stale in-memory cache must re-read authoritative DB and NOT recreate the deleted snapshot.
+    $service->applyToConfig();
+    expect(ObservabilityRuntimeOverrides::hasSnapshot())->toBeFalse();
+});
+
 it('isolates testing observability snapshots per parallel worker token', function (): void {
+    $originalStoragePath = app()->storagePath();
+    $isolatedStorage = storage_path('framework/testing/worker-isolation-'.bin2hex(random_bytes(6)));
+    mkdir($isolatedStorage.'/framework/testing', 0755, true);
+
+    $hadServer = array_key_exists('TEST_TOKEN', $_SERVER);
     $previousServer = $_SERVER['TEST_TOKEN'] ?? null;
+    $hadEnv = array_key_exists('TEST_TOKEN', $_ENV);
     $previousEnv = $_ENV['TEST_TOKEN'] ?? null;
     $previousGetenv = getenv('TEST_TOKEN');
 
@@ -1011,7 +1088,12 @@ it('isolates testing observability snapshots per parallel worker token', functio
         }
     };
 
+    $worker1Path = null;
+    $worker2Path = null;
+
     try {
+        app()->useStoragePath($isolatedStorage);
+
         $setToken(null);
         $serialPath = ObservabilityRuntimeOverrides::snapshotPath();
 
@@ -1037,20 +1119,32 @@ it('isolates testing observability snapshots per parallel worker token', functio
         expect(ObservabilityRuntimeOverrides::clearSnapshot())->toBeTrue()
             ->and(is_file($worker1Path))->toBeFalse();
     } finally {
-        if ($previousServer === null) {
-            unset($_SERVER['TEST_TOKEN']);
-        } else {
+        app()->useStoragePath($originalStoragePath);
+
+        if ($hadServer) {
             $_SERVER['TEST_TOKEN'] = $previousServer;
-        }
-        if ($previousEnv === null) {
-            unset($_ENV['TEST_TOKEN']);
         } else {
+            unset($_SERVER['TEST_TOKEN']);
+        }
+        if ($hadEnv) {
             $_ENV['TEST_TOKEN'] = $previousEnv;
+        } else {
+            unset($_ENV['TEST_TOKEN']);
         }
         if ($previousGetenv === false) {
             putenv('TEST_TOKEN');
         } else {
             putenv("TEST_TOKEN={$previousGetenv}");
         }
+
+        foreach ([$worker1Path, $worker2Path] as $path) {
+            if (is_string($path)) {
+                @unlink($path);
+                @unlink($path.'.lock');
+            }
+        }
+        @rmdir($isolatedStorage.'/framework/testing');
+        @rmdir($isolatedStorage.'/framework');
+        @rmdir($isolatedStorage);
     }
 });

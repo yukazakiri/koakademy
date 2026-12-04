@@ -12,6 +12,7 @@ use App\Enums\PaymentMethod;
 use App\Enums\SchoolLevel;
 use App\Enums\StudentType;
 use App\Enums\UserRole;
+use App\Exceptions\ObservabilitySnapshotException;
 use App\Features\DynamicEnrollmentPolicies;
 use App\Http\Requests\Administrators\CleanSystemLogsRequest;
 use App\Http\Requests\Administrators\FetchAiModelsRequest;
@@ -410,7 +411,7 @@ final class AdministratorSystemManagementController extends Controller
     ): RedirectResponse {
         try {
             $observabilityTools->save($request->validated(), $request->user());
-        } catch (RuntimeException $e) {
+        } catch (ObservabilitySnapshotException $e) {
             report($e);
 
             return Redirect::back()->withErrors([
@@ -429,7 +430,7 @@ final class AdministratorSystemManagementController extends Controller
 
         try {
             $observabilityTools->resetToDefaults($request->user());
-        } catch (RuntimeException $e) {
+        } catch (ObservabilitySnapshotException $e) {
             report($e);
 
             return Redirect::back()->withErrors([

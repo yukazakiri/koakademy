@@ -230,26 +230,14 @@ final class LogRetentionService
         $laralyzeIsolated = $source === 'laralyze'
             && $run->mode === 'purge'
             && ($run->upper_ids['laralyze_mutable_isolated'] ?? false) === true;
-        $laralyzeActiveCutoff = $source === 'laralyze'
-            && $run->mode === 'purge'
-            && is_int($run->upper_ids['laralyze_active_bucket_cutoff'] ?? null)
-            ? $run->upper_ids['laralyze_active_bucket_cutoff']
-            : null;
 
         foreach ($this->tables($source) as $table) {
-            if ($laralyzeIsolated && in_array($table['name'], ['laralyze_values', 'laralyze_ingest'], true)) {
+            if ($laralyzeIsolated && in_array($table['name'], ['laralyze_aggregates', 'laralyze_values', 'laralyze_ingest'], true)) {
                 continue;
             }
 
             $query = $this->eligibleQuery($source, $table, $run->mode === 'purge' ? null : $run->cutoff_at)
                 ->where($table['id'], '<=', $run->upper_ids[$table['name']] ?? 0);
-
-            if ($source === 'laralyze' && $table['name'] === 'laralyze_aggregates' && $laralyzeActiveCutoff !== null) {
-                $grammar = $this->connection('laralyze')->getQueryGrammar();
-                $bucketCol = $grammar->wrap('bucket');
-                $periodCol = $grammar->wrap('period');
-                $query->whereRaw("{$bucketCol} <= ? - {$periodCol}", [$laralyzeActiveCutoff]);
-            }
 
             $ids = (clone $query)->orderBy($table['id'])->limit($source === 'mail' ? 50 : 1000)->pluck($table['id']);
             if ($ids->isEmpty()) {
@@ -378,7 +366,7 @@ final class LogRetentionService
         $tables = $this->tables('laralyze');
         $nowTs = $now->getTimestamp();
 
-        $isolate = function () use ($connection, $tables, $now, $nowTs, $actor, $scheduled, $upperIds): LogCleanupRun {
+        $isolate = function () use ($connection, $tables, $now, $actor, $scheduled, $upperIds): LogCleanupRun {
             foreach ($tables as $table) {
                 $upperIds[$table['name']] = $connection->table($table['name'])->max($table['id']) ?? 0;
             }
@@ -405,18 +393,14 @@ final class LogRetentionService
                     );
                 }
 
-                // 2. Remove currently active aggregate buckets (bucket + period > now)
-                //    so post-queue upserts create brand-new rows instead of incrementing
-                //    an existing row that the background purge worker would delete.
+                // 2. Remove all pre-queue aggregate rows (both active and closed buckets)
+                //    so any post-queue upsert (including late flushes into a just-closed
+                //    hourly/minute bucket) creates a brand-new row with id > upper instead
+                //    of mutating a row that the background purge worker would delete.
                 if (($upperIds['laralyze_aggregates'] ?? 0) > 0) {
-                    $grammar = $connection->getQueryGrammar();
-                    $bucketCol = $grammar->wrap('bucket');
-                    $periodCol = $grammar->wrap('period');
-
                     $isolatedDeleted += $this->deleteInIdChunks(
                         $connection->table('laralyze_aggregates')
-                            ->where('id', '<=', $upperIds['laralyze_aggregates'])
-                            ->whereRaw("{$bucketCol} > ? - {$periodCol}", [$nowTs]),
+                            ->where('id', '<=', $upperIds['laralyze_aggregates']),
                         'id',
                     );
                 }

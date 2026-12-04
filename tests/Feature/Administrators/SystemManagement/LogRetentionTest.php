@@ -474,11 +474,13 @@ it('preserves post-queue Laralyze activity upserted into the active aggregate bu
         $retention = app(LogRetentionService::class);
         $run = $retention->queue('laralyze', 'purge');
 
-        // Simulate new Laralyze activity arriving AFTER purge was queued but BEFORE the worker runs.
+        // Simulate new Laralyze activity arriving AFTER purge was queued (both in the active
+        // hour bucket and a late flush into a closed hourly bucket) BEFORE the worker runs.
         $storage = app(MohammedMojaly\Laralyze\Storage\DatabaseStorage::class);
         $storage->store(
             rows: [
                 ['bucket' => $hourBucket, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/home', 'value' => 2.0],
+                ['bucket' => $pastHourBucket, 'period' => 3600, 'type' => 'request', 'aggregate' => 'count', 'key' => '/home', 'value' => 3.0],
             ],
             values: [
                 ['timestamp' => $frozen->getTimestamp() + 2, 'type' => 'visitor_seen', 'key' => 'v1', 'value' => 'fresh'],
@@ -488,13 +490,15 @@ it('preserves post-queue Laralyze activity upserted into the active aggregate bu
         (new CleanSystemLogs($run->id, 'laralyze'))->handle($retention);
         $run->refresh();
 
-        $remainingAggregates = DB::table('laralyze_aggregates')->get();
+        $remainingAggregates = DB::table('laralyze_aggregates')->orderBy('bucket')->get();
         $remainingValues = DB::table('laralyze_values')->orderBy('type')->get();
 
         expect($run->status)->toBe('completed')
-            ->and($remainingAggregates)->toHaveCount(1)
-            ->and((int) $remainingAggregates[0]->bucket)->toBe($hourBucket)
-            ->and((float) $remainingAggregates[0]->value)->toBe(2.0)
+            ->and($remainingAggregates)->toHaveCount(2)
+            ->and((int) $remainingAggregates[0]->bucket)->toBe($pastHourBucket)
+            ->and((float) $remainingAggregates[0]->value)->toBe(3.0)
+            ->and((int) $remainingAggregates[1]->bucket)->toBe($hourBucket)
+            ->and((float) $remainingAggregates[1]->value)->toBe(2.0)
             ->and($remainingValues->pluck('value', 'type')->all())->toBe([
                 'alert_rule' => '{}',
                 'visitor_seen' => 'fresh',

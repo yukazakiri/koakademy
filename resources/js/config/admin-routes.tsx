@@ -541,6 +541,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 icon: <IconGavel className="size-4" />,
             },
             {
+                title: "Reading Lists",
+                link: "/administrators/library/reading-lists",
+                icon: <IconBooks className="size-4" />,
+            },
+            {
                 title: "Research",
                 link: "/administrators/library/research-papers",
                 icon: <IconFileDescription className="size-4" />,

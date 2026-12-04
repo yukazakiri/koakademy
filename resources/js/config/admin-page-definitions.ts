@@ -114,6 +114,7 @@ const definitions: PageDefinitionInput[] = [
     { routePattern: /^\/administrators\/library\/borrow-records\/create$/, component: "administrators/library/borrow-records/edit", variant: "form" },
     { routePattern: /^\/administrators\/library\/circulation$/, component: "administrators/library/circulation/index", variant: "special" },
     { routePattern: /^\/administrators\/library\/holds$/, component: "administrators/library/holds/index", variant: "list" },
+    { routePattern: /^\/administrators\/library\/reading-lists$/, component: "administrators/library/reading-lists/index", variant: "list" },
     { routePattern: /^\/administrators\/library\/tools\/labels$/, component: "administrators/library/tools/labels", variant: "special" },
     { routePattern: /^\/administrators\/library\/tools$/, component: "administrators/library/tools/index", variant: "special" },
     { routePattern: /^\/administrators\/library\/policies$/, component: "administrators/library/policies/index", variant: "settings" },

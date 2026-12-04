@@ -6,6 +6,7 @@ use App\Http\Controllers\ApiKeyController;
 use App\Http\Controllers\DigitalIdCardController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\StatementOfAccountIssuanceController;
+use App\Http\Controllers\StudentAssessmentController;
 use App\Http\Controllers\StudentDashboardController;
 use App\Http\Controllers\StudentDocumentController;
 use App\Http\Controllers\StudentGlobalSearchController;
@@ -85,6 +86,10 @@ Route::middleware(['auth', 'student.only', 'ensure.feature'])->prefix('student')
     Route::get('/tuition/update-requests', [StudentTuitionUpdateRequestController::class, 'index'])->name('tuition.update-requests.index');
     Route::post('/tuition/update-requests', [StudentTuitionUpdateRequestController::class, 'store'])->middleware('throttle:12,1')->name('tuition.update-requests.store');
     Route::get('/tuition/soa', [App\Http\Controllers\StudentTuitionController::class, 'soa'])->name('tuition.soa');
+    Route::get('/tuition/assessment/download', [StudentAssessmentController::class, 'downloadForTerm'])->name('tuition.assessment.download');
+    Route::get('/enrollments/{enrollment}/assessment/download', [StudentAssessmentController::class, 'download'])
+        ->whereNumber('enrollment')
+        ->name('enrollments.assessment.download');
     Route::post('/tuition/soa/issuances', [StatementOfAccountIssuanceController::class, 'store'])->name('tuition.soa.issuances.store');
     Route::get('/tuition/soa/issuances/{issuance}', [StatementOfAccountIssuanceController::class, 'show'])->name('tuition.soa.issuances.show');
     Route::get('/tuition/soa/issuances/{issuance}/download', [StatementOfAccountIssuanceController::class, 'download'])->name('tuition.soa.issuances.download');

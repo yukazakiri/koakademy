@@ -163,7 +163,7 @@ final class EmailTemplateCatalog
             ],
             'assessment' => [
                 'subject' => 'Enrollment Confirmed & Assessment Certificate | {{ organization_name }}',
-                'intro' => "Congratulations! Your enrollment has been successfully completed and approved. You are now officially enrolled for {{ school_year }} · Semester {{ semester }}.\n\nYour official Certificate of Matriculation is attached as a PDF to this email.",
+                'intro' => "Congratulations! Your enrollment has been successfully completed and approved. You are now officially enrolled for {{ school_year }} · {{ semester }}.\n\nYour official Certificate of Matriculation is attached as a PDF to this email.",
                 'tokens' => self::enrollmentTokens(),
                 'protected' => false,
             ],
@@ -178,7 +178,7 @@ final class EmailTemplateCatalog
             'status' => 'Interview Scheduled',
             'step_name' => 'Interview Stage',
             'school_year' => '2026-2027',
-            'semester' => '1',
+            'semester' => '1st Semester',
             'program' => 'BSCS',
             'portal_url' => '/student',
             'organization_name' => 'KoAkademy',

@@ -119,6 +119,7 @@ final class MigrateToStudent extends Notification implements ShouldQueue
         // can either prompt them to create one or simply link them in.
         $portalAccount = $this->resolveStudentPortalAccount();
 
+        $assessmentData = app(AssessmentFormDataService::class)->build($this->record);
         $studentName = (string) (
             $this->record->student_name
             ?? $this->record->student?->full_name
@@ -126,26 +127,28 @@ final class MigrateToStudent extends Notification implements ShouldQueue
             ?? 'Student'
         );
         $organizationName = (string) ($siteSettings['organizationName'] ?? config('app.name'));
-        $course = $this->record->Course ?? null;
+        $course = $this->record->course ?? $this->record->student?->Course;
+
+        $schoolYear = (string) (
+            data_get($assessmentData, 'enrollment.school_year')
+            ?: $this->record->school_year
+            ?: ($generalSettings?->getSchoolYearString() ?? '')
+        );
+        $semesterLabel = (string) (
+            data_get($assessmentData, 'enrollment.semester_label')
+            ?: ($generalSettings?->getSemester() ?? '')
+        );
 
         $templateTokens = [
             'student_name' => $studentName,
             'program' => (string) ($course?->code ?? $course?->title ?? ''),
-            'school_year' => (string) ($generalSettings?->getSchoolYearString() ?? ''),
-            'semester' => (string) ($generalSettings?->getSemester() ?? ''),
+            'school_year' => $schoolYear,
+            'semester' => $semesterLabel,
             'status' => (string) ($this->record->status ?? 'Enrolled'),
             'step_name' => ucwords(str_replace(['_', '-'], ' ', (string) ($this->record->current_step_key ?? 'Enrollment'))),
             'portal_url' => (string) config('app.url'),
             'organization_name' => $organizationName,
         ];
-
-        $mailMessage = app(EnrollmentAssessmentMailMessage::class)->build(
-            $templateTokens,
-            $this->customTemplate,
-            $siteSettings,
-            $logoUrl,
-            $portalAccount,
-        );
 
         $pdfAttached = false;
         $attachment = $this->resolveAssessmentAttachment($assessmentPath);
@@ -165,15 +168,7 @@ final class MigrateToStudent extends Notification implements ShouldQueue
         }
 
         if ($attachment !== null) {
-            $mailMessage->attachData($attachment['contents'], $attachment['name'], [
-                'mime' => 'application/pdf',
-            ]);
             $pdfAttached = true;
-            Log::info('Successfully attached PDF data to email.', [
-                'path' => $assessmentPath,
-                'disk' => $attachment['disk'],
-                'size' => mb_strlen($attachment['contents']),
-            ]);
         } else {
             Log::warning(
                 'Assessment PDF file not found or generation failed for attachment.',
@@ -197,10 +192,44 @@ final class MigrateToStudent extends Notification implements ShouldQueue
             }
         }
 
-        // Inject the attachment flag so the blade can show a fallback notice
-        $mailMessage->with([
-            'pdfAttached' => $pdfAttached,
-        ]);
+        $enrollmentSummary = [
+            'program' => mb_trim(implode(' — ', array_filter([
+                (string) ($course?->code ?? ''),
+                (string) ($course?->title ?? ''),
+            ]))),
+            'year_level' => (string) data_get($assessmentData, 'student.year_level_label', ''),
+            'total_units' => data_get($assessmentData, 'totals.units', 0),
+            'overall_tuition' => data_get($assessmentData, 'tuition.overall_tuition', data_get($assessmentData, 'total_amount')),
+            'total_balance' => data_get($assessmentData, 'tuition.total_balance', 0),
+            'currency_symbol' => (string) data_get($assessmentData, 'currency_symbol', '₱'),
+            'subjects' => collect(data_get($assessmentData, 'subjects', []))->map(static fn (array $sub): array => [
+                'code' => (string) ($sub['code'] ?? 'N/A'),
+                'title' => (string) ($sub['title'] ?? 'Unknown Subject'),
+                'units' => $sub['units'] ?? 0,
+                'section' => (string) ($sub['section'] ?? ''),
+            ])->all(),
+        ];
+
+        $mailMessage = app(EnrollmentAssessmentMailMessage::class)->build(
+            $templateTokens,
+            $this->customTemplate,
+            $siteSettings,
+            $logoUrl,
+            $portalAccount,
+            $pdfAttached,
+            $enrollmentSummary,
+        );
+
+        if ($attachment !== null) {
+            $mailMessage->attachData($attachment['contents'], $attachment['name'], [
+                'mime' => 'application/pdf',
+            ]);
+            Log::info('Successfully attached PDF data to email.', [
+                'path' => $assessmentPath,
+                'disk' => $attachment['disk'],
+                'size' => mb_strlen($attachment['contents']),
+            ]);
+        }
 
         return $mailMessage;
     }
@@ -294,10 +323,10 @@ final class MigrateToStudent extends Notification implements ShouldQueue
                 [
                     'label' => 'View Assessment',
                     'url' => route(
-                        'filament.admin.resources.student-enrollments.view-resource',
+                        'assessment.download',
                         [
                             'record' => $this->record->id,
-                            'resourceId' => $resource->id,
+                            'resource' => $resource->id,
                         ]
                     ),
                     'icon' => 'heroicon-o-document',
@@ -503,11 +532,14 @@ final class MigrateToStudent extends Notification implements ShouldQueue
         return StudentEnrollment::query()
             ->withoutGlobalScopes()
             ->with([
-                'student.Course',
-                'SubjectsEnrolled.subject.course',
-                'SubjectsEnrolled.class.Schedule.room',
-                'SubjectsEnrolled.class.Room',
-                'studentTuition',
+                'course.department',
+                'student.Course.department',
+                'subjectsEnrolled.subject.course',
+                'subjectsEnrolled.class.Schedule.room',
+                'subjectsEnrolled.class.Room',
+                'subjectsEnrolled.class.faculty',
+                'studentTuition.enrollmentDiscount',
+                'studentTuition.installments',
                 'additionalFees',
             ])
             ->find($this->record->getKey()) ?? $this->record;
@@ -588,15 +620,7 @@ final class MigrateToStudent extends Notification implements ShouldQueue
                 'pdf.assesment-form',
                 $data,
                 $temporaryFilePath,
-                [
-                    'format' => 'A4',
-                    'landscape' => true,
-                    'print_background' => true,
-                    'margin_top' => '10mm',
-                    'margin_bottom' => '10mm',
-                    'margin_left' => '10mm',
-                    'margin_right' => '10mm',
-                ]
+                PdfGenerationService::assessmentPdfOptions()
             );
 
             Log::info('PDF saved locally via PdfGenerationService', [
@@ -673,12 +697,12 @@ final class MigrateToStudent extends Notification implements ShouldQueue
                     'file_size' => $storage->size($relativePath),
                     'metadata' => [
                         'school_year' => mb_convert_encoding(
-                            (string) ($general_settings->getSchoolYear() ?? ''),
+                            (string) ($data['school_year'] ?? $this->record->school_year ?? ''),
                             'UTF-8',
                             'auto'
                         ),
                         'semester' => mb_convert_encoding(
-                            (string) ($general_settings->semester ?? ''),
+                            (string) ($data['semester'] ?? $this->record->semester ?? ''),
                             'UTF-8',
                             'auto'
                         ),

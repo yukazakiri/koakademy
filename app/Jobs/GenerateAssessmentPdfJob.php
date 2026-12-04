@@ -242,15 +242,12 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
 
         try {
             // Use PdfGenerationService to generate PDF from view
-            $pdfService->generatePdfFromView('pdf.assesment-form', $data, $temporaryFilePath, [
-                'format' => 'A4',
-                'landscape' => true,
-                'print_background' => true,
-                'margin_top' => '10mm',
-                'margin_bottom' => '10mm',
-                'margin_left' => '10mm',
-                'margin_right' => '10mm',
-            ]);
+            $pdfService->generatePdfFromView(
+                'pdf.assesment-form',
+                $data,
+                $temporaryFilePath,
+                PdfGenerationService::assessmentPdfOptions()
+            );
 
             $this->updateProgress(70, 'Converting to PDF...');
 
@@ -286,6 +283,17 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
         $generalSettingsService = new GeneralSettingsService;
         $fileName = basename($pdfPath);
         $storageDisk = PrivateExportStorage::disk();
+        $schoolYear = (string) ($studentEnrollment->school_year ?: ($generalSettingsService->getCurrentSchoolYearString() ?? ''));
+        $semesterNumber = (int) ($studentEnrollment->semester ?: $generalSettingsService->getCurrentSemester());
+        $semesterLabel = (string) (
+            $generalSettingsService->getAvailableSemesters()[$semesterNumber]
+            ?? match ($semesterNumber) {
+                1 => '1st Semester',
+                2 => '2nd Semester',
+                3 => 'Summer',
+                default => '',
+            }
+        );
 
         // File is already uploaded to the private export disk
         Log::info('PDF already uploaded to private storage', [
@@ -306,16 +314,8 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
                 'disk' => $storageDisk,
                 'file_size' => Storage::disk($storageDisk)->size($pdfPath),
                 'metadata' => [
-                    'school_year' => mb_convert_encoding(
-                        $generalSettingsService->getCurrentSchoolYearString() ?? '',
-                        'UTF-8',
-                        'auto'
-                    ),
-                    'semester' => mb_convert_encoding(
-                        $generalSettingsService->getAvailableSemesters()[$generalSettingsService->getCurrentSemester()] ?? '',
-                        'UTF-8',
-                        'auto'
-                    ),
+                    'school_year' => mb_convert_encoding($schoolYear, 'UTF-8', 'auto'),
+                    'semester' => mb_convert_encoding($semesterLabel, 'UTF-8', 'auto'),
                     'generation_method' => 'pdf_generation_job',
                     'generated_at' => format_timestamp_now(),
                     'storage_disk' => $storageDisk,
@@ -338,16 +338,8 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
                     'disk' => $storageDisk,
                     'file_size' => Storage::disk($storageDisk)->size($pdfPath),
                     'metadata' => [
-                        'school_year' => mb_convert_encoding(
-                            $generalSettingsService->getCurrentSchoolYearString() ?? '',
-                            'UTF-8',
-                            'auto'
-                        ),
-                        'semester' => mb_convert_encoding(
-                            $generalSettingsService->getAvailableSemesters()[$generalSettingsService->getCurrentSemester()] ?? '',
-                            'UTF-8',
-                            'auto'
-                        ),
+                        'school_year' => mb_convert_encoding($schoolYear, 'UTF-8', 'auto'),
+                        'semester' => mb_convert_encoding($semesterLabel, 'UTF-8', 'auto'),
                         'generation_method' => 'pdf_generation_job',
                         'generated_at' => format_timestamp_now(),
                         'storage_disk' => $storageDisk,

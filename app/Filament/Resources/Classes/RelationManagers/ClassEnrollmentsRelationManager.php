@@ -6,10 +6,12 @@ namespace App\Filament\Resources\Classes\RelationManagers;
 
 use App\Filament\Exports\ClassEnrollmentExporter;
 use App\Jobs\BulkMoveStudentsToSectionJob;
+use App\Jobs\GenerateAssessmentPdfJob;
 use App\Jobs\GenerateStudentListPdfJob;
 use App\Jobs\MoveStudentToSectionJob;
 use App\Models\Classes;
 use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Services\GradeComputationService;
 use Exception;
 use Filament\Actions\Action;
@@ -636,9 +638,22 @@ final class ClassEnrollmentsRelationManager extends RelationManager
 
         foreach ($enrolledStudents as $enrollment) {
             try {
-                // Here you would trigger the PDF regeneration
-                // This depends on your PDF generation system
-                // For now, we'll just increment the success counter
+                $studentEnrollment = StudentEnrollment::query()
+                    ->where('student_id', $enrollment->student_id)
+                    ->where('school_year', $class->school_year)
+                    ->where('semester', $class->semester)
+                    ->latest('id')
+                    ->first();
+
+                if (! $studentEnrollment instanceof StudentEnrollment) {
+                    continue;
+                }
+
+                GenerateAssessmentPdfJob::dispatch(
+                    $studentEnrollment,
+                    createNewFile: false,
+                    forceRegenerate: true,
+                );
                 $successCount++;
             } catch (Exception $e) {
                 $errorCount++;

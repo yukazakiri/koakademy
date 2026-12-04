@@ -91,16 +91,19 @@ final class SendClassChangeNotificationJob implements ShouldQueue
             }
 
             $generalSettingsService = new GeneralSettingsService;
-            $schoolYear = mb_convert_encoding(
-                $generalSettingsService->getCurrentSchoolYearString() ?? '',
-                'UTF-8',
-                'auto'
+            $schoolYearRaw = (string) ($this->studentEnrollment->school_year ?: ($generalSettingsService->getCurrentSchoolYearString() ?? ''));
+            $semesterNumber = (int) ($this->studentEnrollment->semester ?: $generalSettingsService->getCurrentSemester());
+            $semesterRaw = (string) (
+                $generalSettingsService->getAvailableSemesters()[$semesterNumber]
+                ?? match ($semesterNumber) {
+                    1 => '1st Semester',
+                    2 => '2nd Semester',
+                    3 => 'Summer',
+                    default => '',
+                }
             );
-            $semester = mb_convert_encoding(
-                $generalSettingsService->getAvailableSemesters()[$generalSettingsService->getCurrentSemester()] ?? '',
-                'UTF-8',
-                'auto'
-            );
+            $schoolYear = mb_convert_encoding($schoolYearRaw, 'UTF-8', 'auto');
+            $semester = mb_convert_encoding($semesterRaw, 'UTF-8', 'auto');
 
             // Read PDF attachment data
             $pdfAttached = false;
@@ -210,34 +213,30 @@ final class SendClassChangeNotificationJob implements ShouldQueue
      */
     private function ensurePdfIsAvailable(): array
     {
-        $existingResource = $this->studentEnrollment
-            ->resources()
-            ->where('type', 'assessment')
-            ->latest('id')
-            ->first();
+        if ($this->classChanges === []) {
+            $existing = $this->studentEnrollment
+                ->resources()
+                ->where('type', 'assessment')
+                ->latest('id')
+                ->first();
 
-        if ($existingResource) {
-            $disk = $existingResource->disk ?: PrivateExportStorage::disk();
-            $relativePath = $existingResource->file_path;
+            if ($existing instanceof Resource && filled($existing->file_path)) {
+                $candidateDisks = PrivateExportStorage::candidateDisks(
+                    is_string($existing->disk) ? $existing->disk : null,
+                );
 
-            try {
-                if ($relativePath && Storage::disk($disk)->exists($relativePath)) {
-                    Log::info('Existing assessment PDF found, skipping regeneration.', [
-                        'job_id' => $this->jobId,
-                        'resource_id' => $existingResource->id,
-                    ]);
-
-                    return ['path' => $relativePath, 'disk' => $disk];
+                foreach ($candidateDisks as $disk) {
+                    if (Storage::disk($disk)->exists((string) $existing->file_path)) {
+                        return [
+                            'path' => (string) $existing->file_path,
+                            'disk' => $disk,
+                        ];
+                    }
                 }
-            } catch (Exception $exception) {
-                Log::warning('Could not verify existing assessment resource.', [
-                    'job_id' => $this->jobId,
-                    'error' => $exception->getMessage(),
-                ]);
             }
         }
 
-        Log::info('Assessment PDF not found, regenerating.', [
+        Log::info('Generating fresh assessment PDF for class change notification.', [
             'job_id' => $this->jobId,
             'enrollment_id' => $this->studentEnrollment->id,
         ]);
@@ -268,7 +267,7 @@ final class SendClassChangeNotificationJob implements ShouldQueue
             0,
             10
         );
-        $assessmentFilename = sprintf('assmt-%s-%s.pdf', $this->studentEnrollment->id, $randomChars);
+        $assessmentFilename = sprintf('Assessment_Form_%s_%s.pdf', $this->studentEnrollment->id, $randomChars);
 
         $storageDisk = PrivateExportStorage::disk();
         $storageDirectory = 'assessments';
@@ -286,15 +285,7 @@ final class SendClassChangeNotificationJob implements ShouldQueue
                 'pdf.assesment-form',
                 $data,
                 $temporaryFilePath,
-                [
-                    'format' => 'A4',
-                    'landscape' => true,
-                    'print_background' => true,
-                    'margin_top' => '10mm',
-                    'margin_bottom' => '10mm',
-                    'margin_left' => '10mm',
-                    'margin_right' => '10mm',
-                ]
+                PdfGenerationService::assessmentPdfOptions()
             );
 
             if (! file_exists($temporaryFilePath) || filesize($temporaryFilePath) === 0) {
@@ -356,11 +347,13 @@ final class SendClassChangeNotificationJob implements ShouldQueue
             return null;
         }
 
+        $attachmentName = basename($assessmentPath);
+
         // First try as local filesystem path
         if (file_exists($assessmentPath)) {
             return [
                 'contents' => file_get_contents($assessmentPath),
-                'name' => basename($assessmentPath),
+                'name' => $attachmentName,
             ];
         }
 
@@ -384,7 +377,7 @@ final class SendClassChangeNotificationJob implements ShouldQueue
 
                 return [
                     'contents' => Storage::disk($disk)->get($assessmentPath),
-                    'name' => basename($assessmentPath),
+                    'name' => $attachmentName,
                 ];
             } catch (Exception $exception) {
                 Log::warning('Could not read assessment from storage.', [

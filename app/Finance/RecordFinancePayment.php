@@ -99,6 +99,7 @@ final readonly class RecordFinancePayment
             ->unique()
             ->values();
         $enrollments = StudentEnrollment::query()
+            ->with('policySnapshot')
             ->whereIn('id', $enrollmentIds)
             ->lockForUpdate()
             ->get()
@@ -145,6 +146,15 @@ final readonly class RecordFinancePayment
                 }
                 if ($enrollment instanceof StudentEnrollment && (int) $enrollment->student_id !== $student->id) {
                     $this->fail("items.{$index}.tuition_id", 'The selected tuition enrollment does not belong to this student.');
+                }
+                if ($enrollment instanceof StudentEnrollment && in_array(mb_strtolower((string) ($enrollment->terminal_outcome ?? '')), ['cancelled', 'rejected'], true)) {
+                    $this->fail("items.{$index}.tuition_id", 'Payments cannot be recorded against a cancelled or rejected enrollment.');
+                }
+                if ($enrollment instanceof StudentEnrollment && $enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+                    $allowedMethods = data_get($enrollment->policySnapshot?->configuration, 'billing.allowed_payment_methods', []);
+                    if (is_array($allowedMethods) && $allowedMethods !== [] && ! in_array($paymentMethod->value, $allowedMethods, true)) {
+                        $this->fail('payment_method', 'The selected payment method is not allowed by this enrollment policy.');
+                    }
                 }
 
                 $amount = $this->money($item['amount'] ?? null, "items.{$index}.amount");

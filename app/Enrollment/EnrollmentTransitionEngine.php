@@ -188,7 +188,9 @@ final readonly class EnrollmentTransitionEngine
                     }
                 }
 
-                $this->requirements->assertSatisfiedForStep($locked, (string) $target['key']);
+                $isTerminalCompletion = ($target['terminal'] ?? false) === true
+                    && in_array(mb_strtolower((string) ($target['outcome'] ?? '')), ['completed', 'enrolled'], true);
+                $this->requirements->assertSatisfiedForStep($locked, (string) $target['key'], $isTerminalCompletion);
 
                 $locked->current_step_key = (string) $target['key'];
                 $locked->status = (string) ($target['status'] ?? $locked->status);
@@ -351,6 +353,97 @@ final readonly class EnrollmentTransitionEngine
             ]);
 
             return new TransitionResult(true, $fromStepKey, $target['key'], null, message: 'Enrollment reopened.');
+        }, 3);
+    }
+
+    /**
+     * Roll back a non-terminal policy enrollment to an earlier non-terminal step (e.g. undoing academic verification).
+     */
+    public function rollbackToStep(
+        StudentEnrollment $enrollment,
+        User $actor,
+        ?string $targetStepKey,
+        string $reason,
+        string $idempotencyKey,
+    ): TransitionResult {
+        $idempotencyKey = $this->scopedIdempotencyKey('rollback', $enrollment, $idempotencyKey);
+        $this->ensurePolicyRuntime($enrollment);
+
+        $existing = EnrollmentWorkflowEvent::query()->where('idempotency_key', $idempotencyKey)->first();
+        if ($existing) {
+            return new TransitionResult(
+                true,
+                $existing->from_step_key,
+                $existing->to_step_key,
+                $existing->terminal_outcome,
+                message: 'This step rollback was already processed.',
+            );
+        }
+
+        return DB::transaction(function () use ($enrollment, $actor, $targetStepKey, $reason, $idempotencyKey): TransitionResult {
+            $locked = StudentEnrollment::query()->lockForUpdate()->findOrFail($enrollment->id);
+            $this->ensurePolicyRuntime($locked);
+
+            if ($locked->terminal_outcome !== null) {
+                throw new EnrollmentTransitionException('Terminal enrollments must be reopened rather than rolled back.');
+            }
+
+            $snapshot = $locked->policySnapshot()->firstOrFail();
+            $steps = collect(data_get($snapshot->configuration, 'workflow.steps', []));
+            $fromStepKey = (string) ($locked->current_step_key ?? '');
+
+            $target = null;
+            if ($targetStepKey !== null && $targetStepKey !== '') {
+                $target = $steps->firstWhere('key', $targetStepKey);
+            } else {
+                $previousEvent = EnrollmentWorkflowEvent::query()
+                    ->where('student_enrollment_id', $locked->id)
+                    ->where('event_type', 'transition_succeeded')
+                    ->where('to_step_key', $fromStepKey)
+                    ->latest('id')
+                    ->first();
+
+                if ($previousEvent?->from_step_key) {
+                    $target = $steps->firstWhere('key', $previousEvent->from_step_key);
+                }
+
+                $target ??= $steps->firstWhere('entry', true);
+            }
+
+            if (! is_array($target) || ($target['terminal'] ?? false) === true) {
+                throw new EnrollmentTransitionException('Rollback target must be a valid non-terminal workflow step.');
+            }
+
+            if ((string) $target['key'] === $fromStepKey) {
+                throw new EnrollmentTransitionException('Enrollment is already at the earliest workflow step.');
+            }
+
+            $locked->forceFill([
+                'current_step_key' => (string) $target['key'],
+                'status' => (string) ($target['status'] ?? $locked->status),
+                'terminal_outcome' => null,
+            ])->save();
+
+            EnrollmentWorkflowEvent::query()->create([
+                'student_enrollment_id' => $locked->id,
+                'enrollment_policy_snapshot_id' => $snapshot->id,
+                'actor_id' => $actor->id,
+                'event_type' => 'step_reverted',
+                'from_step_key' => $fromStepKey,
+                'to_step_key' => (string) $target['key'],
+                'status' => $locked->status,
+                'idempotency_key' => $idempotencyKey,
+                'reason' => $reason,
+                'result' => ['reverted_from' => $fromStepKey, 'reverted_to' => (string) $target['key']],
+            ]);
+
+            return new TransitionResult(
+                true,
+                $fromStepKey,
+                (string) $target['key'],
+                null,
+                message: 'Enrollment reverted to previous workflow step.',
+            );
         }, 3);
     }
 

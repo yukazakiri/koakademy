@@ -77,6 +77,7 @@ final class StudentScheduleService
             ?? $class->shsSubject;
 
         $schedules = $class->schedules
+            ->filter(static fn ($schedule): bool => ! in_array(mb_strtolower((string) ($schedule->status ?? 'published')), ['draft', 'cancelled'], true))
             ->map(function ($schedule): array {
                 $startTime = $schedule->start_time?->format('H:i');
                 $endTime = $schedule->end_time?->format('H:i');

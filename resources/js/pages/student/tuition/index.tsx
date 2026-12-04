@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { Head, Link, router, usePage } from "@inertiajs/react";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
     ArrowRight,
     ArrowUpRight,
@@ -16,6 +16,7 @@ import {
     CheckCircle2,
     Clock,
     CreditCard,
+    Download,
     FileQuestion,
     FileText,
     GraduationCap,
@@ -24,11 +25,8 @@ import {
     Loader2,
     Printer,
     Receipt,
-    ShieldAlert,
     Sparkles,
     Wallet,
-    Wrench,
-    X,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -90,13 +88,14 @@ interface Props {
         school_year: string;
     };
     history: HistoryItem[];
+    assessment_download_url?: string | null;
 }
 
 const dashboardCardClass =
     "border-border/60 bg-card/75 rounded-lg shadow-sm transition-all duration-200 hover:border-primary/30 hover:bg-card hover:shadow-md";
 const dashboardPanelClass = "border-border/60 bg-card/75 rounded-lg shadow-sm";
 
-export default function TuitionIndex({ auth, tuition, transactions, filters, history }: Props) {
+export default function TuitionIndex({ auth, tuition, transactions, filters, history, assessment_download_url }: Props) {
     const { props } = usePage<{ branding?: Branding }>();
     const currency = props.branding?.currency || "PHP";
     const currencySymbol = currency === "USD" ? "$" : "₱";
@@ -220,6 +219,19 @@ export default function TuitionIndex({ auth, tuition, transactions, filters, his
                                 )}
                             </div>
 
+                            {assessment_download_url && (
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="inline-flex h-10 w-full rounded-lg shadow-sm sm:h-7 sm:w-auto"
+                                    onClick={() => {
+                                        window.open(assessment_download_url, "_blank");
+                                    }}
+                                >
+                                    <Download className="mr-2 h-4 w-4" />
+                                    Assessment PDF
+                                </Button>
+                            )}
                             {tuition && (
                                 <Button
                                     variant="outline"
@@ -377,7 +389,7 @@ export default function TuitionIndex({ auth, tuition, transactions, filters, his
                                                                 </p>
                                                             </div>
                                                         </div>
-                                                        <div className="text-right font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                                                        <div className="text-right font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
                                                             {tuition.discount >= 100
                                                                 ? "100% Waived"
                                                                 : `-₱${((tuition.overall_tuition / (1 - tuition.discount / 100)) * (tuition.discount / 100)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}

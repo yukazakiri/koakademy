@@ -29,7 +29,8 @@ final readonly class TermOfferingGeneratorService
         $classification = (string) ($params['classification'] ?? 'college');
         $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $params['school_year']);
         $semesterRaw = $params['semester'] ?? 1;
-        $numericSemester = is_numeric($semesterRaw) ? (int) $semesterRaw : 1;
+        $normalizedSemester = $this->normalizeSemester($semesterRaw);
+        $subjectSemesterValues = $normalizedSemester === 'summer' ? ['summer', 3] : [$normalizedSemester];
         $sections = array_values(array_unique(array_filter(array_map(strval(...), (array) ($params['sections'] ?? ['A'])))));
         $maximumSlots = isset($params['maximum_slots']) ? max(1, (int) $params['maximum_slots']) : 40;
         $deliveryMode = ScheduleDelivery::canonicalize($params['delivery_mode'] ?? Classes::DELIVERY_FACE_TO_FACE);
@@ -48,7 +49,7 @@ final readonly class TermOfferingGeneratorService
             $subjects = StrandSubject::query()
                 ->where('strand_id', $strandId)
                 ->where('grade_year', $gradeYear)
-                ->where('semester', $numericSemester)
+                ->whereIn('semester', $subjectSemesterValues)
                 ->orderBy('code')
                 ->get();
 
@@ -63,7 +64,7 @@ final readonly class TermOfferingGeneratorService
             $existing = Classes::query()
                 ->where('classification', 'shs')
                 ->whereIn('school_year', $schoolYearVariants)
-                ->where('semester', $numericSemester)
+                ->where('semester', $normalizedSemester)
                 ->where('shs_strand_id', $strandId)
                 ->where('grade_level', $gradeLevel)
                 ->get(['id', 'subject_code', 'section']);
@@ -73,7 +74,7 @@ final readonly class TermOfferingGeneratorService
                 $sections,
                 $existing,
                 $schoolYear,
-                $numericSemester,
+                $normalizedSemester,
                 $trackId,
                 $strandId,
                 $gradeLevel,
@@ -106,7 +107,7 @@ final readonly class TermOfferingGeneratorService
                             'grade_level' => $gradeLevel,
                             'subject_code' => $subject->code,
                             'school_year' => $schoolYear,
-                            'semester' => $numericSemester,
+                            'semester' => $normalizedSemester,
                             'section' => $section,
                             'maximum_slots' => $maximumSlots,
                             'delivery_mode' => $deliveryMode,
@@ -134,13 +135,13 @@ final readonly class TermOfferingGeneratorService
         $subjects = Subject::query()
             ->where('course_id', $courseId)
             ->where('academic_year', $academicYear)
-            ->where('semester', $numericSemester)
+            ->whereIn('semester', $subjectSemesterValues)
             ->orderBy('code')
             ->get();
 
         if ($subjects->isEmpty()) {
             return [
-                'created' => collect(),
+                'created' => new Collection,
                 'skipped_count' => 0,
                 'subjects_found' => 0,
             ];
@@ -149,8 +150,8 @@ final readonly class TermOfferingGeneratorService
         $existing = Classes::query()
             ->where('classification', 'college')
             ->whereIn('school_year', $schoolYearVariants)
-            ->where('semester', $numericSemester)
-            ->get(['id', 'subject_id', 'subject_ids', 'subject_code', 'section']);
+            ->where('semester', $normalizedSemester)
+            ->get(['id', 'subject_id', 'subject_ids', 'course_codes', 'subject_code', 'section']);
 
         return DB::transaction(function () use (
             $subjects,
@@ -159,7 +160,7 @@ final readonly class TermOfferingGeneratorService
             $courseId,
             $academicYear,
             $schoolYear,
-            $numericSemester,
+            $normalizedSemester,
             $maximumSlots,
             $deliveryMode,
             $roomId,
@@ -170,7 +171,7 @@ final readonly class TermOfferingGeneratorService
 
             foreach ($subjects as $subject) {
                 foreach ($sections as $section) {
-                    $alreadyExists = $existing->contains(function (Classes $c) use ($subject, $section): bool {
+                    $alreadyExists = $existing->contains(function (Classes $c) use ($subject, $section, $courseId): bool {
                         if ((string) $c->section !== $section) {
                             return false;
                         }
@@ -184,7 +185,15 @@ final readonly class TermOfferingGeneratorService
                             return true;
                         }
 
-                        return (string) $c->subject_code === (string) $subject->code;
+                        if ((string) $c->subject_code !== (string) $subject->code) {
+                            return false;
+                        }
+
+                        $existingCourseIds = is_array($c->course_codes)
+                            ? array_values(array_filter(array_map(intval(...), $c->course_codes)))
+                            : [];
+
+                        return $existingCourseIds === [] || in_array($courseId, $existingCourseIds, true);
                     });
 
                     if ($alreadyExists) {
@@ -202,7 +211,7 @@ final readonly class TermOfferingGeneratorService
                         'subject_code' => $subject->code,
                         'academic_year' => $academicYear,
                         'school_year' => $schoolYear,
-                        'semester' => $numericSemester,
+                        'semester' => $normalizedSemester,
                         'section' => $section,
                         'maximum_slots' => $maximumSlots,
                         'delivery_mode' => $deliveryMode,
@@ -237,11 +246,11 @@ final readonly class TermOfferingGeneratorService
     ): array {
         $normalizedFromSy = GeneralSettingsService::normalizeSchoolYear($fromSchoolYear);
         $fromSyVariants = array_values(array_unique([$fromSchoolYear, $normalizedFromSy, str_replace(' ', '', $normalizedFromSy)]));
-        $fromSem = is_numeric($fromSemester) ? (int) $fromSemester : 1;
+        $fromSem = $this->normalizeSemester($fromSemester);
 
         $normalizedToSy = GeneralSettingsService::normalizeSchoolYear($toSchoolYear);
         $toSyVariants = array_values(array_unique([$toSchoolYear, $normalizedToSy, str_replace(' ', '', $normalizedToSy)]));
-        $toSem = is_numeric($toSemester) ? (int) $toSemester : 1;
+        $toSem = $this->normalizeSemester($toSemester);
 
         $sourceClasses = Classes::query()
             ->with('schedules')
@@ -252,18 +261,43 @@ final readonly class TermOfferingGeneratorService
         $existingTarget = Classes::query()
             ->whereIn('school_year', $toSyVariants)
             ->where('semester', $toSem)
-            ->get(['id', 'subject_code', 'section', 'classification']);
+            ->get(['id', 'subject_id', 'subject_code', 'course_codes', 'shs_strand_id', 'grade_level', 'section', 'classification']);
 
         return DB::transaction(function () use ($sourceClasses, $existingTarget, $normalizedToSy, $toSem, $copySchedules): array {
             $created = new Collection;
             $skippedCount = 0;
 
             foreach ($sourceClasses as $source) {
-                $exists = $existingTarget->contains(
-                    fn (Classes $c): bool => (string) $c->subject_code === (string) $source->subject_code
-                        && (string) $c->section === (string) $source->section
-                        && (string) $c->classification === (string) $source->classification
-                );
+                $sourceCourseCodes = is_array($source->course_codes)
+                    ? array_values(array_filter(array_map(intval(...), $source->course_codes)))
+                    : [];
+                sort($sourceCourseCodes);
+
+                $exists = $existingTarget->contains(function (Classes $c) use ($source, $sourceCourseCodes): bool {
+                    if (
+                        (string) $c->subject_code !== (string) $source->subject_code
+                        || (string) $c->section !== (string) $source->section
+                        || (string) $c->classification !== (string) $source->classification
+                    ) {
+                        return false;
+                    }
+
+                    if ($source->classification === 'shs') {
+                        return (int) $c->shs_strand_id === (int) $source->shs_strand_id
+                            && (string) $c->grade_level === (string) $source->grade_level;
+                    }
+
+                    if ($source->subject_id !== null && $c->subject_id !== null && (int) $c->subject_id !== (int) $source->subject_id) {
+                        return false;
+                    }
+
+                    $targetCourseCodes = is_array($c->course_codes)
+                        ? array_values(array_filter(array_map(intval(...), $c->course_codes)))
+                        : [];
+                    sort($targetCourseCodes);
+
+                    return $sourceCourseCodes === [] || $targetCourseCodes === [] || $sourceCourseCodes === $targetCourseCodes;
+                });
 
                 if ($exists) {
                     $skippedCount++;
@@ -288,5 +322,19 @@ final readonly class TermOfferingGeneratorService
                 'skipped_count' => $skippedCount,
             ];
         });
+    }
+
+    private function normalizeSemester(int|string $raw): int|string
+    {
+        if (is_int($raw)) {
+            return $raw;
+        }
+
+        $trimmed = mb_strtolower(mb_trim($raw));
+        if ($trimmed === 'summer') {
+            return 'summer';
+        }
+
+        return is_numeric($trimmed) ? (int) $trimmed : 1;
     }
 }

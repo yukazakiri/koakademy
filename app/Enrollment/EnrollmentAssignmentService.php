@@ -15,6 +15,7 @@ use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Services\ClassEnrollmentService;
+use App\Support\ScheduleDelivery;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
@@ -147,7 +148,7 @@ final readonly class EnrollmentAssignmentService
             return ActionResult::failure('Subjects must be assigned before classes can be assigned.');
         }
 
-        $forceOverload = (bool) ($payload['force_overload'] ?? $configuration['force_overload'] ?? false);
+        $forceOverload = (bool) ($payload['force_overload'] ?? $configuration['force_overload'] ?? ($context->facts['force_overload'] ?? false));
         Student::query()->whereKey($enrollment->student_id)->lockForUpdate()->firstOrFail();
         $assigned = [];
         foreach ($subjectEnrollments as $subjectEnrollment) {
@@ -307,16 +308,35 @@ final readonly class EnrollmentAssignmentService
                     $query->orWhere('subject_code', $code);
                 }
             })
+            ->with(['schedules'])
             ->withCount(['class_enrollments as active_enrollment_count' => fn (Builder $query): Builder => $query->where('status', true)])
             ->orderBy('id')
             ->get();
+
+        // Prefer classes explicitly tagged for this enrollment's course when available.
+        if ($enrollment->course_id !== null) {
+            $courseMatched = $candidates->filter(function (Classes $class) use ($enrollment): bool {
+                $codes = array_map(static fn (mixed $v): string => (string) $v, (array) ($class->course_codes ?? []));
+
+                return $codes === [] || in_array((string) $enrollment->course_id, $codes, true);
+            });
+            if ($courseMatched->isNotEmpty()) {
+                $candidates = $courseMatched;
+            }
+        }
 
         if ($preferLeastFilled) {
             $candidates = $candidates->sortByDesc(static fn (Classes $class): float => (int) $class->maximum_slots <= 0
                 ? INF
                 : (float) $class->maximum_slots - (float) $class->getAttribute('active_enrollment_count'));
         }
-        foreach ($candidates as $candidate) {
+
+        $occupiedIntervals = $this->studentOccupiedScheduleIntervals($enrollment);
+        [$conflictFree, $conflicting] = $candidates->partition(
+            fn (Classes $candidate): bool => ! $this->classConflictsWithIntervals($candidate, $occupiedIntervals)
+        );
+
+        foreach ($conflictFree->concat($conflicting) as $candidate) {
             $candidateId = $candidate->id;
             $class = Classes::query()->lockForUpdate()->find($candidateId);
             if ($class instanceof Classes && ! $this->classIsFull($class, (int) $enrollment->student_id)) {
@@ -325,6 +345,84 @@ final readonly class EnrollmentAssignmentService
         }
 
         return null;
+    }
+
+    /** @return array<string, list<array{start: int, end: int}>> */
+    private function studentOccupiedScheduleIntervals(StudentEnrollment $enrollment): array
+    {
+        $policy = ScheduleDelivery::policy();
+        $assignedClasses = Classes::query()
+            ->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester)
+            ->when($enrollment->school_id !== null, fn (Builder $query): Builder => $query->where('school_id', $enrollment->school_id))
+            ->whereHas('class_enrollments', fn (Builder $query): Builder => $query
+                ->where('student_id', $enrollment->student_id)
+                ->where('status', true))
+            ->with('schedules')
+            ->get();
+
+        $intervals = [];
+        foreach ($assignedClasses as $class) {
+            foreach ($class->schedules as $schedule) {
+                if (mb_strtolower((string) ($schedule->status ?? 'published')) === 'draft') {
+                    continue;
+                }
+                if (! ScheduleDelivery::checksStudentCohortConflicts($schedule->delivery_mode ?? $class->delivery_mode, $policy)) {
+                    continue;
+                }
+                if ($schedule->start_time === null || $schedule->end_time === null) {
+                    continue;
+                }
+
+                $day = mb_strtolower(mb_trim((string) $schedule->day_of_week));
+                $start = $schedule->start_time->hour * 60 + $schedule->start_time->minute;
+                $end = $schedule->end_time->hour * 60 + $schedule->end_time->minute;
+                if ($day !== '' && $end > $start) {
+                    $intervals[$day][] = ['start' => $start, 'end' => $end];
+                }
+            }
+        }
+
+        return $intervals;
+    }
+
+    /** @param array<string, list<array{start: int, end: int}>> $occupiedIntervals */
+    private function classConflictsWithIntervals(Classes $candidate, array $occupiedIntervals): bool
+    {
+        if ($occupiedIntervals === []) {
+            return false;
+        }
+
+        $policy = ScheduleDelivery::policy();
+        foreach ($candidate->schedules as $schedule) {
+            if (mb_strtolower((string) ($schedule->status ?? 'published')) === 'draft') {
+                continue;
+            }
+            if (! ScheduleDelivery::checksStudentCohortConflicts($schedule->delivery_mode ?? $candidate->delivery_mode, $policy)) {
+                continue;
+            }
+            if ($schedule->start_time === null || $schedule->end_time === null) {
+                continue;
+            }
+
+            $day = mb_strtolower(mb_trim((string) $schedule->day_of_week));
+            if (! isset($occupiedIntervals[$day])) {
+                continue;
+            }
+
+            $start = $schedule->start_time->hour * 60 + $schedule->start_time->minute;
+            $end = $schedule->end_time->hour * 60 + $schedule->end_time->minute;
+            if ($end <= $start) {
+                continue;
+            }
+
+            foreach ($occupiedIntervals[$day] as $occupied) {
+                if ($start < $occupied['end'] && $end > $occupied['start']) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private function classMatches(Classes $class, StudentEnrollment $enrollment, SubjectEnrollment $subjectEnrollment): bool

@@ -28,6 +28,7 @@ use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
 use App\Settings\SiteSettings;
+use BackedEnum;
 use Exception;
 use Filament\Notifications\Notification as FilamentNotification;
 use Illuminate\Http\JsonResponse;
@@ -588,6 +589,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $latestEnrollment = StudentEnrollment::withoutSchoolScope()
+            ->with(['policySnapshot', 'requirements'])
             ->where('student_id', $student->id)
             ->latest('created_at')
             ->first();
@@ -599,15 +601,29 @@ final class EnrollmentRegistrationController extends Controller
         $enrollmentStatus = $latestEnrollment?->status
             ? mb_strtolower((string) $latestEnrollment->status)
             : null;
+        $terminalOutcome = $latestEnrollment?->terminal_outcome
+            ? mb_strtolower((string) $latestEnrollment->terminal_outcome)
+            : null;
 
         $isCancelledOrRejected = in_array($studentStatusValue, [
             StudentStatus::Rejected->value,
             StudentStatus::Withdrawn->value,
             StudentStatus::Dropped->value,
-        ], true) || in_array($enrollmentStatus, ['cancelled', 'rejected', 'dropped'], true);
+        ], true)
+            || in_array($terminalOutcome, ['cancelled', 'rejected', 'withdrawn'], true)
+            || in_array($enrollmentStatus, ['cancelled', 'rejected', 'dropped'], true);
 
-        $isEnrolled = $studentStatusValue === StudentStatus::Enrolled->value
-            || in_array($enrollmentStatus, ['enrolled', 'completed', 'officially_enrolled'], true);
+        $isEnrolled = ! $isCancelledOrRejected && (
+            $studentStatusValue === StudentStatus::Enrolled->value
+            || in_array($terminalOutcome, ['completed', 'enrolled'], true)
+            || in_array($enrollmentStatus, [
+                'enrolled',
+                'completed',
+                'officially_enrolled',
+                'officially enrolled',
+                mb_strtolower(\App\Enums\EnrollStat::VerifiedByCashier->value),
+            ], true)
+        );
 
         $isApprovedStage = ! $isCancelledOrRejected && (
             $isEnrolled
@@ -615,40 +631,70 @@ final class EnrollmentRegistrationController extends Controller
             || in_array($studentStatusValue, StudentStatus::registerableValues(), true)
         );
 
-        $timeline = [
-            [
-                'key' => 'submitted',
-                'label' => 'Submitted',
-                'description' => 'Your online enrollment application was received.',
-                'state' => 'completed',
-            ],
-            [
-                'key' => 'under_review',
-                'label' => 'Under Review',
-                'description' => 'Admissions and registrar staff are reviewing your submission.',
-                'state' => $isCancelledOrRejected
-                    ? 'halted'
-                    : ($isApprovedStage ? 'completed' : 'current'),
-            ],
-            [
-                'key' => 'approved_requirements',
-                'label' => 'Approved / Requirements',
-                'description' => 'Submit required documents and complete registrar & billing verification.',
-                'state' => $isCancelledOrRejected
-                    ? 'upcoming'
-                    : ($isEnrolled ? 'completed' : ($isApprovedStage ? 'current' : 'upcoming')),
-            ],
-            [
-                'key' => 'enrolled',
-                'label' => 'Enrolled',
-                'description' => 'Officially enrolled with access to your Student Portal.',
-                'state' => $isEnrolled ? 'completed' : 'upcoming',
-            ],
-        ];
+        $policySteps = $latestEnrollment?->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1
+            ? collect(data_get($latestEnrollment->policySnapshot?->configuration, 'workflow.steps', []))
+                ->filter(static fn (mixed $step): bool => is_array($step) && filled($step['key'] ?? null))
+                ->values()
+            : collect();
+
+        if ($policySteps->isNotEmpty()) {
+            $currentIndex = $policySteps->search(
+                static fn (array $step): bool => (string) ($step['key'] ?? '') === (string) ($latestEnrollment?->current_step_key ?? ''),
+            );
+            $timeline = $policySteps->values()->map(function (array $step, int $index) use ($currentIndex, $isCancelledOrRejected, $isEnrolled): array {
+                $state = match (true) {
+                    $isCancelledOrRejected && $currentIndex !== false && $index === $currentIndex => 'halted',
+                    $isCancelledOrRejected && ($currentIndex === false || $index > $currentIndex) => 'upcoming',
+                    $isEnrolled => 'completed',
+                    $currentIndex !== false && $index < $currentIndex => 'completed',
+                    $currentIndex !== false && $index === $currentIndex => 'current',
+                    default => 'upcoming',
+                };
+
+                return [
+                    'key' => (string) $step['key'],
+                    'label' => (string) ($step['label'] ?? ucwords(str_replace('_', ' ', (string) $step['key']))),
+                    'description' => (string) ($step['status'] ?? ''),
+                    'state' => $state,
+                ];
+            })->all();
+        } else {
+            $timeline = [
+                [
+                    'key' => 'submitted',
+                    'label' => 'Submitted',
+                    'description' => 'Your online enrollment application was received.',
+                    'state' => 'completed',
+                ],
+                [
+                    'key' => 'under_review',
+                    'label' => 'Under Review',
+                    'description' => 'Admissions and registrar staff are reviewing your submission.',
+                    'state' => $isCancelledOrRejected
+                        ? 'halted'
+                        : ($isApprovedStage ? 'completed' : 'current'),
+                ],
+                [
+                    'key' => 'approved_requirements',
+                    'label' => 'Approved / Requirements',
+                    'description' => 'Submit required documents and complete registrar & billing verification.',
+                    'state' => $isCancelledOrRejected
+                        ? 'upcoming'
+                        : ($isEnrolled ? 'completed' : ($isApprovedStage ? 'current' : 'upcoming')),
+                ],
+                [
+                    'key' => 'enrolled',
+                    'label' => 'Enrolled',
+                    'description' => 'Officially enrolled with access to your Student Portal.',
+                    'state' => $isEnrolled ? 'completed' : 'upcoming',
+                ],
+            ];
+        }
 
         $statusLabel = match (true) {
             $isCancelledOrRejected => 'Application Closed / Cancelled',
             $isEnrolled => 'Enrolled',
+            $latestEnrollment?->status !== null && $latestEnrollment->status !== '' => (string) $latestEnrollment->status,
             $isApprovedStage => 'Approved / Requirements Verification',
             default => 'Under Review',
         };
@@ -893,6 +939,12 @@ final class EnrollmentRegistrationController extends Controller
             'subjects.min' => 'Please select at least one subject to enroll in.',
         ]);
 
+        if (! Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class) && ! Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class)) {
+            return back()->with('flash', [
+                'error' => 'Online enrollment is currently unavailable. Please contact the registrar.',
+            ]);
+        }
+
         $studentNumber = mb_trim($validated['student_id']);
 
         $student = Student::query()
@@ -907,9 +959,32 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
+        $studentStatusValue = $student->status instanceof StudentStatus
+            ? $student->status->value
+            : (string) ($student->status ?? '');
+        if (in_array($studentStatusValue, [
+            StudentStatus::Rejected->value,
+            StudentStatus::Withdrawn->value,
+            StudentStatus::Dropped->value,
+            StudentStatus::Graduated->value,
+            StudentStatus::Transferred->value,
+        ], true)) {
+            return back()->with('flash', [
+                'error' => 'Your student status is not eligible for online re-enrollment. Please contact the registrar.',
+            ]);
+        }
+
         if (! $student->course_id) {
             return back()->with('flash', [
                 'error' => 'Your student record has no course on file. Please contact the registrar.',
+            ]);
+        }
+
+        $blockingHolds = app(\App\Services\StudentHoldService::class)
+            ->blockingEnrollmentHoldsForStudent((int) $student->id);
+        if ($blockingHolds->isNotEmpty()) {
+            return back()->with('flash', [
+                'error' => 'You currently have an active clearance/account hold that prevents online re-enrollment. Please settle it with the registrar or finance office.',
             ]);
         }
 
@@ -933,11 +1008,43 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
+        $systemSchoolYearStart = $settings->getSystemDefaultSchoolYearStart();
+        $schoolYear = $systemSchoolYearStart.' - '.($systemSchoolYearStart + 1);
+        $semester = (int) ($validated['semester'] ?? $settings->getSystemDefaultSemester());
+
+        $periodService = app(\App\Services\EnrollmentPeriodService::class);
+        $periodStatus = $periodService->describe($schoolYear, $semester);
+        if (($periodStatus['has_configured_period'] ?? false) === true && ($periodStatus['is_open'] ?? true) === false) {
+            return back()->with('flash', [
+                'error' => (string) ($periodStatus['message'] ?? 'The enrollment window for this term is currently closed.'),
+            ]);
+        }
+
+        $policyBillingConfig = [];
+        if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class)) {
+            $previewContext = new EnrollmentContext(
+                schoolId: $student->school_id !== null ? (int) $student->school_id : null,
+                studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (is_string($student->student_type) ? $student->student_type : null),
+                courseId: (int) $student->course_id,
+                schoolYear: $schoolYear,
+                semester: $semester,
+                yearLevel: (int) $validated['academic_year'],
+                channel: 'continuing',
+                student: $student,
+            );
+            $policyBillingConfig = data_get(
+                app(EnrollmentPolicyResolver::class)->resolve($previewContext)->configuration,
+                'billing.configuration',
+                [],
+            );
+        }
+
         $feeCalculator = app(EnrollmentFeeCalculator::class);
         $feeConfiguration = [
             ...EnrollmentFeeCalculator::Defaults,
-            'course_lecture_rate_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
-            'course_laboratory_rate_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
+            ...(is_array($policyBillingConfig) ? $policyBillingConfig : []),
+            'course_lecture_rate_per_unit' => data_get($policyBillingConfig, 'course_lecture_rate_per_unit') ?? (float) ($student->Course?->lec_per_unit ?? 0),
+            'course_laboratory_rate_per_unit' => data_get($policyBillingConfig, 'course_laboratory_rate_per_unit') ?? (float) ($student->Course?->lab_per_unit ?? 0),
         ];
 
         $computedSubjects = collect($validated['subjects'])
@@ -959,19 +1066,10 @@ final class EnrollmentRegistrationController extends Controller
             ->values()
             ->all();
 
-        // Always write under the GLOBAL current term on the public flow, never a
-        // per-user override. The public form has no authenticated session, but we
-        // use the system-default helpers explicitly so this cannot drift even if
-        // per-user semester overrides are ever resolved here. This also keeps the
-        // record visible to admins regardless of their own SemesterSelector
-        // preference (which only affects *their* view, not what gets saved).
-        $systemSchoolYearStart = $settings->getSystemDefaultSchoolYearStart();
-        $schoolYear = $systemSchoolYearStart.' - '.($systemSchoolYearStart + 1);
-        $semester = (int) ($validated['semester'] ?? $settings->getSystemDefaultSemester());
-
         $semesterLabel = match ($semester) {
             1 => '1st Semester',
             2 => '2nd Semester',
+            3 => 'Summer',
             default => 'Semester '.$semester,
         };
 
@@ -1075,8 +1173,15 @@ final class EnrollmentRegistrationController extends Controller
             });
 
             try {
+                $enrollmentSchoolId = $enrollment->school_id;
                 $admins = User::query()
                     ->whereNotNull('role')
+                    ->when($enrollmentSchoolId !== null, function ($query) use ($enrollmentSchoolId): void {
+                        $query->where(function ($schoolQuery) use ($enrollmentSchoolId): void {
+                            $schoolQuery->where('school_id', $enrollmentSchoolId)
+                                ->orWhereNull('school_id');
+                        });
+                    })
                     ->where(function ($query): void {
                         $query->whereIn('role', [
                             'developer',
@@ -1386,20 +1491,26 @@ final class EnrollmentRegistrationController extends Controller
 
     private function findOpenClassForSubject(Subject $subject, string $schoolYear, int $semester): ?Classes
     {
-        $schoolYearVariants = [
+        $normalizedSchoolYear = GeneralSettingsService::normalizeSchoolYear($schoolYear);
+        $configuredSchoolYear = app(GeneralSettingsService::class)->getGlobalSettingsModel()?->getSchoolYearString();
+        $schoolYearVariants = array_values(array_unique(array_filter([
             $schoolYear,
-            str_replace(' ', '', $schoolYear),
+            $normalizedSchoolYear,
+            str_replace(' ', '', $normalizedSchoolYear),
             preg_replace('/\s*[-–]\s*/', '-', $schoolYear) ?? $schoolYear,
-        ];
+            $configuredSchoolYear,
+            is_string($configuredSchoolYear) ? str_replace(' ', '', $configuredSchoolYear) : null,
+        ])));
+
+        $subjectCode = mb_strtolower(mb_trim((string) $subject->code));
 
         $baseQuery = Classes::query()
-            ->whereIn('school_year', array_values(array_unique($schoolYearVariants)))
+            ->whereIn('school_year', $schoolYearVariants)
             ->where('semester', $semester)
-            ->where(function ($query) use ($subject): void {
+            ->where(function ($query) use ($subject, $subjectCode): void {
                 $query->whereJsonContains('subject_ids', (int) $subject->id)
                     ->orWhereJsonContains('subject_ids', (string) $subject->id)
-                    ->orWhereRaw('LOWER(TRIM(subject_code)) = LOWER(TRIM(?))', [(string) $subject->code])
-                    ->orWhereRaw('LOWER(subject_code) LIKE LOWER(?)', ['%'.$subject->code.'%']);
+                    ->orWhereRaw('LOWER(TRIM(subject_code)) = ?', [$subjectCode]);
             })
             ->orderBy('id');
 
@@ -1411,20 +1522,7 @@ final class EnrollmentRegistrationController extends Controller
             ->get();
 
         if ($classes->isEmpty()) {
-            $classes = Classes::query()
-                ->where('semester', $semester)
-                ->where(function ($query) use ($subject): void {
-                    $query->whereJsonContains('course_codes', (int) $subject->course_id)
-                        ->orWhereJsonContains('course_codes', (string) $subject->course_id);
-                })
-                ->where(function ($query) use ($subject): void {
-                    $query->whereJsonContains('subject_ids', (int) $subject->id)
-                        ->orWhereJsonContains('subject_ids', (string) $subject->id)
-                        ->orWhereRaw('LOWER(TRIM(subject_code)) = LOWER(TRIM(?))', [(string) $subject->code])
-                        ->orWhereRaw('LOWER(subject_code) LIKE LOWER(?)', ['%'.$subject->code.'%']);
-                })
-                ->orderBy('id')
-                ->get();
+            $classes = $baseQuery->get();
         }
 
         foreach ($classes as $class) {
@@ -1434,7 +1532,10 @@ final class EnrollmentRegistrationController extends Controller
                 return $class;
             }
 
-            $enrolledCount = ClassEnrollment::query()->where('class_id', $class->id)->count();
+            $enrolledCount = ClassEnrollment::query()
+                ->where('class_id', $class->id)
+                ->where('status', true)
+                ->count();
 
             if ($enrolledCount < $maxSlots) {
                 return $class;

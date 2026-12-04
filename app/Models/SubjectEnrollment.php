@@ -154,11 +154,6 @@ final class SubjectEnrollment extends Model
     {
         parent::boot();
 
-        self::creating(function ($model): void {
-            $highestId = self::query()->max('id');
-            $model->id = $highestId ? $highestId + 1 : 1;
-        });
-
         self::updating(function ($model): void {
             // Check if class_id has changed
             if ($model->isDirty('class_id') && $model->getOriginal('class_id') !== null) {

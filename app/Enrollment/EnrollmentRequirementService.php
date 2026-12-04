@@ -52,12 +52,20 @@ final readonly class EnrollmentRequirementService
         }
     }
 
-    public function assertSatisfiedForStep(StudentEnrollment $enrollment, string $targetStepKey): void
-    {
-        $blocked = $enrollment->requirements()
+    public function assertSatisfiedForStep(
+        StudentEnrollment $enrollment,
+        string $targetStepKey,
+        bool $isTerminalCompletion = false,
+    ): void {
+        $query = $enrollment->requirements()
             ->where('is_required', true)
-            ->where('enforcement_step_key', $targetStepKey)
-            ->whereNotIn('status', [EnrollmentRequirement::Verified, EnrollmentRequirement::Waived])
+            ->whereNotIn('status', [EnrollmentRequirement::Verified, EnrollmentRequirement::Waived]);
+
+        if (! $isTerminalCompletion) {
+            $query->where('enforcement_step_key', $targetStepKey);
+        }
+
+        $blocked = $query
             ->orderBy('id')
             ->pluck('label');
 

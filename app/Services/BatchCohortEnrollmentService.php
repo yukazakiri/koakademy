@@ -16,6 +16,7 @@ use App\Models\StudentEnrollment;
 use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\User;
+use BackedEnum;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -278,9 +279,40 @@ final readonly class BatchCohortEnrollmentService
                     $availableClasses = $autoAssign
                         ? $this->findMatchingClassesForSubjects($subjects, $course->id, $schoolYear, $targetSemester)
                         : collect();
+                    if ($availableClasses->isNotEmpty()) {
+                        $availableClasses->loadMissing('schedules');
+                    }
+
+                    $feeCalculator = app(EnrollmentFeeCalculator::class);
+                    $policyBillingConfig = [];
+                    if (\Laravel\Pennant\Feature::active(\App\Features\DynamicEnrollmentPolicies::class)) {
+                        $previewContext = new \App\Data\Enrollment\EnrollmentContext(
+                            schoolId: $student->school_id !== null ? (int) $student->school_id : null,
+                            studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (is_string($student->student_type) ? $student->student_type : null),
+                            courseId: $course->id,
+                            schoolYear: $schoolYear,
+                            semester: $targetSemester,
+                            yearLevel: $targetYearLevel,
+                            channel: 'administrator',
+                            student: $student,
+                            actor: $actor,
+                        );
+                        $policyBillingConfig = data_get(
+                            app(\App\Enrollment\EnrollmentPolicyResolver::class)->resolve($previewContext)->configuration,
+                            'billing.configuration',
+                            [],
+                        );
+                    }
+                    $feeConfiguration = [
+                        ...EnrollmentFeeCalculator::Defaults,
+                        ...(is_array($policyBillingConfig) ? $policyBillingConfig : []),
+                        'course_lecture_rate_per_unit' => data_get($policyBillingConfig, 'course_lecture_rate_per_unit') ?? $lecRate,
+                        'course_laboratory_rate_per_unit' => data_get($policyBillingConfig, 'course_laboratory_rate_per_unit') ?? $labRate,
+                    ];
 
                     $subjectRows = [];
                     $classAssignments = [];
+                    $assignedClasses = collect();
                     $assignedCount = 0;
                     $unassignedCount = 0;
 
@@ -288,11 +320,12 @@ final readonly class BatchCohortEnrollmentService
                         $lecUnits = (int) ($subject->lecture ?? 0);
                         $labUnits = (int) ($subject->laboratory ?? 0);
                         $pickedClass = $autoAssign
-                            ? $this->pickClassForSubject($availableClasses, $subject, $blockSection, $forceOverload)
+                            ? $this->pickClassForSubject($availableClasses, $subject, $blockSection, $forceOverload, $assignedClasses)
                             : null;
 
                         if ($pickedClass instanceof Classes) {
                             $assignedCount++;
+                            $assignedClasses->push($pickedClass);
                             $classAssignments[] = [
                                 'subject_id' => $subject->id,
                                 'class_id' => $pickedClass->id,
@@ -301,13 +334,14 @@ final readonly class BatchCohortEnrollmentService
                             $unassignedCount++;
                         }
 
+                        $computedFees = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
                         $subjectRows[] = [
                             'subject_id' => $subject->id,
                             'class_id' => $pickedClass?->id,
                             'is_modular' => false,
                             'exclude_from_tuition' => false,
-                            'lecture_fee' => round($lecUnits * $lecRate, 2),
-                            'laboratory_fee' => round($labUnits * $labRate, 2),
+                            'lecture_fee' => $computedFees['lecture_fee'],
+                            'laboratory_fee' => $computedFees['laboratory_fee'],
                             'enrolled_lecture_units' => $lecUnits,
                             'enrolled_laboratory_units' => $labUnits,
                         ];
@@ -543,12 +577,14 @@ final readonly class BatchCohortEnrollmentService
 
     /**
      * @param  Collection<int, Classes>  $availableClasses
+     * @param  Collection<int, Classes>|null  $alreadyAssigned
      */
     private function pickClassForSubject(
         Collection $availableClasses,
         Subject $subject,
         ?string $blockSection,
         bool $forceOverload,
+        ?Collection $alreadyAssigned = null,
     ): ?Classes {
         $candidates = $this->classesForSubject($availableClasses, $subject);
         if ($candidates->isEmpty()) {
@@ -559,18 +595,73 @@ final readonly class BatchCohortEnrollmentService
             || (int) ($class->maximum_slots ?? 0) <= 0
             || (int) ($class->class_enrollments_count ?? 0) < (int) $class->maximum_slots;
 
+        $eligible = $candidates->filter($hasSeat);
+        if ($eligible->isEmpty()) {
+            return null;
+        }
+
+        $conflictFree = $alreadyAssigned instanceof Collection && $alreadyAssigned->isNotEmpty()
+            ? $eligible->reject(fn (Classes $candidate): bool => $this->conflictsWithAssignedClasses($candidate, $alreadyAssigned))
+            : $eligible;
+        $pool = $conflictFree->isNotEmpty() ? $conflictFree : $eligible;
+
         if ($blockSection !== null) {
-            $preferred = $candidates->first(
-                fn (Classes $class): bool => mb_strtolower(mb_trim((string) $class->section)) === mb_strtolower($blockSection) && $hasSeat($class),
+            $preferred = $pool->first(
+                fn (Classes $class): bool => mb_strtolower(mb_trim((string) $class->section)) === mb_strtolower($blockSection),
             );
             if ($preferred instanceof Classes) {
                 return $preferred;
             }
         }
 
-        return $candidates
-            ->filter($hasSeat)
+        return $pool
             ->sortBy(fn (Classes $class): int => (int) ($class->class_enrollments_count ?? 0))
             ->first();
+    }
+
+    /** @param Collection<int, Classes> $alreadyAssigned */
+    private function conflictsWithAssignedClasses(Classes $candidate, Collection $alreadyAssigned): bool
+    {
+        $policy = \App\Support\ScheduleDelivery::policy();
+        $candidateBlocks = $candidate->schedules->filter(
+            static fn ($schedule): bool => mb_strtolower((string) ($schedule->status ?? 'published')) !== 'draft'
+                && \App\Support\ScheduleDelivery::checksStudentCohortConflicts($schedule->delivery_mode ?? $candidate->delivery_mode, $policy)
+                && $schedule->start_time !== null
+                && $schedule->end_time !== null
+        );
+        if ($candidateBlocks->isEmpty()) {
+            return false;
+        }
+
+        foreach ($alreadyAssigned as $assigned) {
+            foreach ($assigned->schedules as $existing) {
+                if (mb_strtolower((string) ($existing->status ?? 'published')) === 'draft') {
+                    continue;
+                }
+                if (! \App\Support\ScheduleDelivery::checksStudentCohortConflicts($existing->delivery_mode ?? $assigned->delivery_mode, $policy)) {
+                    continue;
+                }
+                if ($existing->start_time === null || $existing->end_time === null) {
+                    continue;
+                }
+
+                $existingDay = mb_strtolower(mb_trim((string) $existing->day_of_week));
+                $existingStart = $existing->start_time->hour * 60 + $existing->start_time->minute;
+                $existingEnd = $existing->end_time->hour * 60 + $existing->end_time->minute;
+
+                foreach ($candidateBlocks as $block) {
+                    if (mb_strtolower(mb_trim((string) $block->day_of_week)) !== $existingDay) {
+                        continue;
+                    }
+                    $start = $block->start_time->hour * 60 + $block->start_time->minute;
+                    $end = $block->end_time->hour * 60 + $block->end_time->minute;
+                    if ($start < $existingEnd && $end > $existingStart) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 }

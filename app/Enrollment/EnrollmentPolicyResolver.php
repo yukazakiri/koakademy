@@ -22,13 +22,16 @@ final readonly class EnrollmentPolicyResolver
 
     public function resolve(EnrollmentContext $context): CompiledEnrollmentPolicy
     {
+        $schoolYearVariants = $this->schoolYearVariants($context->schoolYear);
         $policies = EnrollmentPolicy::query()
             ->enabled()
             ->with('activeVersion')
             ->where(fn ($query) => $query->whereNull('school_id')->orWhere('school_id', $context->schoolId))
             ->where(fn ($query) => $query->whereNull('student_type')->orWhere('student_type', $context->studentType))
             ->where(fn ($query) => $query->whereNull('course_id')->orWhere('course_id', $context->courseId))
-            ->where(fn ($query) => $query->whereNull('school_year')->orWhere('school_year', $context->schoolYear))
+            ->where(fn ($query) => $schoolYearVariants === []
+                ? $query->whereNull('school_year')
+                : $query->whereNull('school_year')->orWhereIn('school_year', $schoolYearVariants))
             ->where(fn ($query) => $query->whereNull('semester')->orWhere('semester', $context->semester))
             ->get()
             ->filter(fn (EnrollmentPolicy $policy): bool => $policy->activeVersion !== null)
@@ -95,9 +98,21 @@ final readonly class EnrollmentPolicyResolver
             return $configuration;
         }
 
-        data_set($configuration, 'billing.configuration.course_lecture_rate_per_unit', (float) ($course->lec_per_unit ?? 0));
-        data_set($configuration, 'billing.configuration.course_laboratory_rate_per_unit', (float) ($course->lab_per_unit ?? 0));
-        data_set($configuration, 'billing.configuration.course_miscellaneous_fee', (float) (data_get($configuration, 'billing.configuration.miscellaneous_fee_override') ?? $course->getMiscellaneousFee()));
+        if (data_get($configuration, 'billing.configuration.course_lecture_rate_per_unit') === null) {
+            data_set($configuration, 'billing.configuration.course_lecture_rate_per_unit', (float) ($course->lec_per_unit ?? 0));
+        }
+
+        if (data_get($configuration, 'billing.configuration.course_laboratory_rate_per_unit') === null) {
+            data_set($configuration, 'billing.configuration.course_laboratory_rate_per_unit', (float) ($course->lab_per_unit ?? 0));
+        }
+
+        if (data_get($configuration, 'billing.configuration.course_miscellaneous_fee') === null) {
+            data_set(
+                $configuration,
+                'billing.configuration.course_miscellaneous_fee',
+                (float) (data_get($configuration, 'billing.configuration.miscellaneous_fee_override') ?? $course->getMiscellaneousFee()),
+            );
+        }
 
         return $configuration;
     }
@@ -107,23 +122,50 @@ final readonly class EnrollmentPolicyResolver
         return ($policy->school_id === null || $policy->school_id === $context->schoolId)
             && ($policy->student_type === null || $policy->student_type === $context->studentType)
             && ($policy->course_id === null || $policy->course_id === $context->courseId)
-            && ($policy->school_year === null || $policy->school_year === $context->schoolYear)
+            && ($policy->school_year === null || $this->normalizeSchoolYear($policy->school_year) === $this->normalizeSchoolYear($context->schoolYear))
             && ($policy->semester === null || $policy->semester === $context->semester);
     }
 
     /** @return \Illuminate\Support\Collection<int, EnrollmentPolicy> */
     private function matchingPolicies(EnrollmentContext $context): \Illuminate\Support\Collection
     {
+        $schoolYearVariants = $this->schoolYearVariants($context->schoolYear);
+
         return EnrollmentPolicy::query()
             ->enabled()
             ->with('activeVersion')
             ->where(fn ($query) => $query->whereNull('school_id')->orWhere('school_id', $context->schoolId))
             ->where(fn ($query) => $query->whereNull('student_type')->orWhere('student_type', $context->studentType))
             ->where(fn ($query) => $query->whereNull('course_id')->orWhere('course_id', $context->courseId))
-            ->where(fn ($query) => $query->whereNull('school_year')->orWhere('school_year', $context->schoolYear))
+            ->where(fn ($query) => $schoolYearVariants === []
+                ? $query->whereNull('school_year')
+                : $query->whereNull('school_year')->orWhereIn('school_year', $schoolYearVariants))
             ->where(fn ($query) => $query->whereNull('semester')->orWhere('semester', $context->semester))
             ->get()
             ->filter(fn (EnrollmentPolicy $policy): bool => $policy->activeVersion !== null);
+    }
+
+    /** @return list<string> */
+    private function schoolYearVariants(?string $schoolYear): array
+    {
+        if ($schoolYear === null || mb_trim($schoolYear) === '') {
+            return [];
+        }
+
+        $trimmed = mb_trim($schoolYear);
+        $compact = preg_replace('/\s*-\s*/', '-', $trimmed) ?? $trimmed;
+        $spaced = preg_replace('/\s*-\s*/', ' - ', $trimmed) ?? $trimmed;
+
+        return array_values(array_unique(array_filter([$trimmed, $compact, $spaced])));
+    }
+
+    private function normalizeSchoolYear(?string $schoolYear): ?string
+    {
+        if ($schoolYear === null || mb_trim($schoolYear) === '') {
+            return null;
+        }
+
+        return preg_replace('/\s*-\s*/', '-', mb_trim($schoolYear)) ?? mb_trim($schoolYear);
     }
 
     /** @return array<string, mixed> */

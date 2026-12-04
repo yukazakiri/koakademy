@@ -64,8 +64,12 @@ final class StatementOfAccountIssuanceController extends Controller
         $user = $request->user();
 
         return Student::query()
-            ->where('user_id', $user->id)
-            ->orWhere('email', $user->email)
+            ->where(function ($query) use ($user): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere(function ($emailQuery) use ($user): void {
+                        $emailQuery->whereNull('user_id')->where('email', $user->email);
+                    });
+            })
             ->firstOrFail();
     }
 

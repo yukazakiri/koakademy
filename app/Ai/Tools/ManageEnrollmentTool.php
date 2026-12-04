@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace App\Ai\Tools;
 
+use App\Data\Enrollment\EnrollmentSubmissionData;
+use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Models\Course;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
+use App\Services\EnrollmentPipelineService;
 use App\Services\GeneralSettingsService;
 use App\Services\StudentDataTransferService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Laravel\Ai\Approvals\Approval;
 use Laravel\Ai\Concerns\InteractsWithApprovals;
 use Laravel\Ai\Contracts\Approvable;
@@ -258,40 +261,32 @@ final class ManageEnrollmentTool implements Approvable, Tool
             $courseId = $student->course_id;
         }
 
-        $status = (string) ($request['status'] ?: 'enrolled');
+        $pendingStatus = app(EnrollmentPipelineService::class)->getPendingStatus();
         $academicYear = (int) ($request['academic_year'] ?: ($student->academic_year ?: 1));
         $downpayment = (float) ($request['downpayment'] ?: 0.0);
         $remarks = (string) ($request['remarks'] ?? 'Created via AI ManageEnrollmentTool.');
 
         $schoolId = $student->school_id ?: 1;
 
-        $enrollment = DB::transaction(function () use ($student, $schoolId, $courseId, $schoolYear, $semester, $academicYear, $status, $downpayment, $remarks, $actor): StudentEnrollment {
-            $created = StudentEnrollment::query()->create([
-                'student_id' => (string) $student->id,
+        $submission = new EnrollmentSubmissionData(
+            enrollmentAttributes: [
+                'student_id' => $student->id,
                 'school_id' => $schoolId,
                 'course_id' => $courseId,
                 'school_year' => $schoolYear,
                 'semester' => $semester,
                 'academic_year' => $academicYear,
-                'status' => $status,
+                'status' => $pendingStatus,
                 'downpayment' => $downpayment,
                 'remarks' => $remarks,
-                'current_step_key' => 'registration',
-                'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
-            ]);
+            ],
+            billingOverrides: ['downpayment' => $downpayment],
+            channel: 'administrator',
+            idempotencyKey: 'ai-enrollment:'.$student->id.':'.$schoolYear.':'.$semester.':'.Str::uuid(),
+            actor: $actor,
+        );
 
-            EnrollmentWorkflowEvent::query()->create([
-                'student_enrollment_id' => $created->id,
-                'actor_id' => $actor->id,
-                'event_type' => 'enrollment_created',
-                'reason' => 'Official enrollment created via AI copilot.',
-                'from_step_key' => null,
-                'to_step_key' => 'registration',
-                'status' => $status,
-            ]);
-
-            return $created;
-        });
+        $enrollment = app(EnrollmentWorkflowCoordinator::class)->submit($submission);
 
         return json_encode([
             'success' => true,
@@ -369,6 +364,13 @@ final class ManageEnrollmentTool implements Approvable, Tool
         $enrollment = StudentEnrollment::query()->find($enrollmentId);
         if (! $enrollment instanceof StudentEnrollment) {
             return json_encode(['error' => true, 'message' => "Enrollment #{$enrollmentId} not found."]);
+        }
+
+        if ($enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+            return json_encode([
+                'error' => true,
+                'message' => 'Policy-governed enrollment statuses cannot be overwritten directly. Advance or cancel the enrollment through the configured workflow transitions.',
+            ]);
         }
 
         $oldStatus = $enrollment->status;

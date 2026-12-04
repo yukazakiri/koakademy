@@ -42,7 +42,7 @@ final class UpdateHandler extends Handlers
             return self::sendNotFoundResponse();
         }
 
-        $allowed = [
+        $payload = $request->safe()->only([
             'course_id',
             'status',
             'semester',
@@ -50,9 +50,21 @@ final class UpdateHandler extends Handlers
             'school_year',
             'downpayment',
             'remarks',
-        ];
+        ]);
 
-        $model->fill($request->safe()->only($allowed));
+        if ($model->workflow_runtime === \App\Models\StudentEnrollment::WorkflowRuntimePolicyV1) {
+            $blockedWorkflowFields = array_intersect(array_keys($payload), ['status', 'course_id', 'semester', 'school_year']);
+            foreach ($blockedWorkflowFields as $field) {
+                if ((string) $payload[$field] !== (string) $model->getAttribute($field)) {
+                    return response()->json([
+                        'message' => 'Policy-governed enrollment status, program, and academic period must be changed through workflow transitions or transfer actions.',
+                        'errors' => [$field => ['Direct mutation is not permitted for policy-governed enrollments.']],
+                    ], 422);
+                }
+            }
+        }
+
+        $model->fill($payload);
 
         $model->save();
 

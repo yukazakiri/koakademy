@@ -9,6 +9,12 @@ use App\Contracts\Enrollment\EnrollmentRuleHandler;
 use App\Data\Enrollment\EnrollmentContext;
 use App\Data\Enrollment\RuleResult;
 use App\Enrollment\EnrollmentMinimumPayment;
+use App\Models\ClassEnrollment;
+use App\Models\EnrollmentRequirement;
+use App\Models\StudentEnrollment;
+use App\Models\SubjectEnrollment;
+use App\Services\EnrollmentBillingService;
+use App\Services\StudentHoldService;
 use Carbon\CarbonImmutable;
 
 final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperatorSchemaProvider, EnrollmentRuleHandler
@@ -139,7 +145,7 @@ final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperat
 
     private function duplicateEnrollment(EnrollmentContext $context): RuleResult
     {
-        if (! $context->enrollment instanceof \App\Models\StudentEnrollment) {
+        if (! $context->enrollment instanceof StudentEnrollment) {
             return RuleResult::pass();
         }
 
@@ -173,13 +179,130 @@ final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperat
         $factKey = (string) ($configuration['fact_key'] ?? str_replace('.', '_', $this->handlerKey));
         $expected = $configuration['expected'] ?? true;
 
-        if (! array_key_exists($factKey, $context->facts)) {
-            return RuleResult::fail("Required eligibility fact [{$factKey}] is unavailable.");
+        if (array_key_exists($factKey, $context->facts)) {
+            return $context->facts[$factKey] === $expected
+                ? RuleResult::pass(['fact' => $factKey])
+                : RuleResult::fail((string) ($configuration['message'] ?? "Eligibility requirement [{$this->label}] was not satisfied."));
         }
 
-        return $context->facts[$factKey] === $expected
-            ? RuleResult::pass(['fact' => $factKey])
-            : RuleResult::fail((string) ($configuration['message'] ?? "Eligibility requirement [{$this->label}] was not satisfied."));
+        $recordResult = $this->evaluateFromServerRecords($context, $configuration);
+        if ($recordResult instanceof RuleResult) {
+            return $recordResult;
+        }
+
+        return RuleResult::fail("Required eligibility fact [{$factKey}] is unavailable.");
+    }
+
+    /** @param array<string, mixed> $configuration */
+    private function evaluateFromServerRecords(EnrollmentContext $context, array $configuration): ?RuleResult
+    {
+        $enrollment = $context->enrollment;
+        if (! $enrollment instanceof StudentEnrollment || ! $enrollment->exists) {
+            return null;
+        }
+
+        return match ($this->handlerKey) {
+            'eligibility.clearance' => $this->evaluateClearance($enrollment),
+            'eligibility.documents' => $this->evaluateDocuments($enrollment),
+            'eligibility.prerequisites' => app(EnrollmentPrerequisiteRule::class)->evaluate($context, [
+                'accept_credited' => (bool) ($configuration['accept_credited'] ?? false),
+            ]),
+            'eligibility.grades' => $this->evaluateGrades($enrollment),
+            'eligibility.outstanding_balance' => (new EnrollmentRecordLimitRule(
+                'billing.maximum_other_assessment_balance',
+                app(EnrollmentBillingService::class),
+            ))->evaluate($context, ['maximum' => (float) ($configuration['maximum'] ?? $configuration['max_balance'] ?? 0)]),
+            'eligibility.unit_limit' => (new EnrollmentRecordLimitRule(
+                'academics.maximum_assigned_units',
+                app(EnrollmentBillingService::class),
+            ))->evaluate($context, ['maximum' => (float) ($configuration['maximum'] ?? $configuration['max_units'] ?? 24)]),
+            'eligibility.class_capacity' => $this->evaluateClassCapacity($enrollment),
+            'eligibility.schedule_conflict' => (new EnrollmentScheduleRule)->evaluate($context, [
+                'minimum_gap_minutes' => (int) ($configuration['minimum_gap_minutes'] ?? 0),
+                'missing_schedule' => (string) ($configuration['missing_schedule'] ?? 'allow'),
+            ]),
+            default => null,
+        };
+    }
+
+    private function evaluateClearance(StudentEnrollment $enrollment): RuleResult
+    {
+        $blockingHolds = app(StudentHoldService::class)
+            ->blockingEnrollmentHoldsForStudent((int) $enrollment->student_id);
+
+        if ($blockingHolds->isNotEmpty()) {
+            return RuleResult::fail('Student has active blocking holds preventing clearance.', [
+                'blocking_hold_count' => $blockingHolds->count(),
+                'source' => 'server_records',
+            ]);
+        }
+
+        return RuleResult::pass(['source' => 'server_records']);
+    }
+
+    private function evaluateDocuments(StudentEnrollment $enrollment): RuleResult
+    {
+        $missing = $enrollment->requirements()
+            ->where('is_required', true)
+            ->whereNotIn('status', [EnrollmentRequirement::Verified, EnrollmentRequirement::Waived])
+            ->pluck('label');
+
+        if ($missing->isNotEmpty()) {
+            return RuleResult::fail('Required enrollment documents are pending verification: '.$missing->join(', ').'.', [
+                'missing_requirements' => $missing->all(),
+                'source' => 'server_records',
+            ]);
+        }
+
+        return RuleResult::pass(['source' => 'server_records']);
+    }
+
+    private function evaluateGrades(StudentEnrollment $enrollment): RuleResult
+    {
+        $failedCount = SubjectEnrollment::query()
+            ->where('student_id', $enrollment->student_id)
+            ->where('enrollment_id', '!=', $enrollment->id)
+            ->whereIn('grade_outcome', ['fail', 'failed', 'inc', 'incomplete'])
+            ->whereHas('enrollment', fn ($query) => $query->where('school_id', $enrollment->school_id)->where('terminal_outcome', 'completed'))
+            ->count();
+
+        return $failedCount === 0
+            ? RuleResult::pass(['source' => 'server_records'])
+            : RuleResult::fail('Student has unresolved failing or incomplete grades from prior terms.', [
+                'failed_count' => $failedCount,
+                'source' => 'server_records',
+            ]);
+    }
+
+    private function evaluateClassCapacity(StudentEnrollment $enrollment): RuleResult
+    {
+        $assigned = $enrollment->subjectsEnrolled()->with('class')->whereNotNull('class_id')->get();
+        foreach ($assigned as $row) {
+            $class = $row->class;
+            if (! $class || (int) $class->maximum_slots <= 0) {
+                continue;
+            }
+
+            $enrolledCount = ClassEnrollment::query()
+                ->where('class_id', $class->id)
+                ->where('status', true)
+                ->count();
+
+            $alreadyInClass = ClassEnrollment::query()
+                ->where('class_id', $class->id)
+                ->where('student_id', $enrollment->student_id)
+                ->where('status', true)
+                ->exists();
+
+            if (! $alreadyInClass && $enrolledCount >= (int) $class->maximum_slots) {
+                return RuleResult::fail("Class section [{$class->section}] has no available seats.", [
+                    'class_id' => $class->id,
+                    'source' => 'server_records',
+                ]);
+            }
+        }
+
+        return RuleResult::pass(['source' => 'server_records']);
     }
 
     /** @param array<int, array<string, mixed>> $fields @return array{description:string, fields:array<int, array<string, mixed>>} */

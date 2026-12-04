@@ -53,17 +53,69 @@ final readonly class SchoolBrandingService
 
     private function embedLogo(?string $storedPath, string $resolvedUrl): string
     {
-        if (is_string($storedPath) && mb_trim($storedPath) !== '' && ! filter_var($storedPath, FILTER_VALIDATE_URL) && ! str_starts_with($storedPath, '/')) {
-            try {
-                $contents = Storage::disk('supabase')->get($storedPath);
-                $mime = Storage::disk('supabase')->mimeType($storedPath) ?: 'image/png';
+        if (is_string($storedPath) && mb_trim($storedPath) !== '' && ! filter_var($storedPath, FILTER_VALIDATE_URL)) {
+            $normalizedPath = mb_ltrim(mb_trim($storedPath), '/');
 
-                return 'data:'.$mime.';base64,'.base64_encode((string) $contents);
-            } catch (Throwable) {
-                // The PDF renderer can still load the public URL.
+            if (! str_starts_with(mb_trim($storedPath), '/')) {
+                foreach (array_values(array_unique(['supabase', (string) config('filesystems.default'), 'public'])) as $disk) {
+                    if ($disk === '') {
+                        continue;
+                    }
+
+                    try {
+                        $storage = Storage::disk($disk);
+                        if (! $storage->exists($normalizedPath)) {
+                            continue;
+                        }
+
+                        $contents = $storage->get($normalizedPath);
+                        if (! is_string($contents) || $contents === '') {
+                            continue;
+                        }
+
+                        $mime = $storage->mimeType($normalizedPath) ?: 'image/png';
+
+                        return 'data:'.$mime.';base64,'.base64_encode($contents);
+                    } catch (Throwable) {
+                        continue;
+                    }
+                }
+            }
+
+            $publicDataUri = $this->embedPublicFile($normalizedPath);
+            if ($publicDataUri !== null) {
+                return $publicDataUri;
             }
         }
 
+        $fallbackDataUri = $this->embedPublicFile('logo.png');
+        if ($fallbackDataUri !== null && ($storedPath === null || mb_trim($storedPath) === '' || str_ends_with($resolvedUrl, '/logo.png'))) {
+            return $fallbackDataUri;
+        }
+
         return $resolvedUrl;
+    }
+
+    private function embedPublicFile(string $relativePath): ?string
+    {
+        $publicRoot = realpath(public_path());
+        $candidate = realpath(public_path($relativePath));
+
+        if ($publicRoot === false || $candidate === false || ! is_file($candidate)) {
+            return null;
+        }
+
+        if (! str_starts_with($candidate, $publicRoot.DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+
+        $contents = @file_get_contents($candidate);
+        if (! is_string($contents) || $contents === '') {
+            return null;
+        }
+
+        $mime = mime_content_type($candidate) ?: 'image/png';
+
+        return 'data:'.$mime.';base64,'.base64_encode($contents);
     }
 }

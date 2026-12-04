@@ -16,9 +16,11 @@ final readonly class LaravelAssessmentFormPdfRenderer implements AssessmentFormP
 
     public function render(StudentEnrollment $enrollment, string $outputPath): void
     {
-        $this->pdfs->generatePdfFromView('pdf.assesment-form', $this->formData->buildViewData($enrollment), $outputPath, [
-            'landscape' => true,
-            'print-background' => true,
-        ]);
+        $this->pdfs->generatePdfFromView(
+            'pdf.assesment-form',
+            $this->formData->buildViewData($enrollment),
+            $outputPath,
+            PdfGenerationService::assessmentPdfOptions(),
+        );
     }
 }

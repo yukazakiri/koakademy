@@ -549,15 +549,17 @@ final class StudentEnrollment extends Model
         return Attribute::make(get: function (): string {
             $resource = $this->resources()
                 ->where('type', 'assessment')
-                ->latest()
+                ->latest('id')
                 ->first();
             if (! $resource) {
                 return '';
             }
 
-            // Use asset helper instead of Storage::url
             try {
-                return asset('storage/'.mb_ltrim($resource->file_path, '/'));
+                return route('assessment.download', [
+                    'record' => $this->id,
+                    'resource' => $resource->id,
+                ]);
             } catch (Exception) {
                 return '';
             }

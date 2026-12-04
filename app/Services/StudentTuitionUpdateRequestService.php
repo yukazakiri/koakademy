@@ -943,6 +943,32 @@ final class StudentTuitionUpdateRequestService
         });
     }
 
+    public function studentFor(User $user): ?Student
+    {
+        return Student::query()
+            ->where(function (Builder $query) use ($user): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere('email', $user->email);
+            })
+            ->first();
+    }
+
+    public function sendReviewedNotification(StudentTuitionUpdateRequest $request): void
+    {
+        $request->loadMissing(['submitter', 'student']);
+        $recipient = $request->submitter;
+        if (! $recipient instanceof User && $request->student?->user_id) {
+            $recipient = User::query()->find($request->student->user_id);
+        }
+
+        if ($recipient instanceof User) {
+            $recipient->notify(new StudentTuitionUpdateRequestReviewedNotification($request));
+        } elseif (filled($request->student?->email)) {
+            Notification::route('mail', $request->student->email)
+                ->notify(new StudentTuitionUpdateRequestReviewedNotification($request));
+        }
+    }
+
     private function resolvePaymentMethod(?string $raw): PaymentMethod
     {
         $normalized = mb_trim((string) $raw);
@@ -975,32 +1001,6 @@ final class StudentTuitionUpdateRequestService
         }
 
         return PaymentMethod::OnlinePayment;
-    }
-
-    public function studentFor(User $user): ?Student
-    {
-        return Student::query()
-            ->where(function (Builder $query) use ($user): void {
-                $query->where('user_id', $user->id)
-                    ->orWhere('email', $user->email);
-            })
-            ->first();
-    }
-
-    public function sendReviewedNotification(StudentTuitionUpdateRequest $request): void
-    {
-        $request->loadMissing(['submitter', 'student']);
-        $recipient = $request->submitter;
-        if (! $recipient instanceof User && $request->student?->user_id) {
-            $recipient = User::query()->find($request->student->user_id);
-        }
-
-        if ($recipient instanceof User) {
-            $recipient->notify(new StudentTuitionUpdateRequestReviewedNotification($request));
-        } elseif (filled($request->student?->email)) {
-            Notification::route('mail', $request->student->email)
-                ->notify(new StudentTuitionUpdateRequestReviewedNotification($request));
-        }
     }
 
     /** @return array{0: StudentEnrollment|null, 1: StudentTuition|null} */

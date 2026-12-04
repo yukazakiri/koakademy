@@ -218,6 +218,7 @@ return [
         'administrators.students.bulk-manage-clearance',
         'administrators.students.bulk-portal-accounts',
         'administrators.students.bulk-promote',
+        'administrators.students.bulk-publish-grades',
         'administrators.students.bulk-restore',
         'administrators.students.bulk-update-status',
         'administrators.students.change-course',

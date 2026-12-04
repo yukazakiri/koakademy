@@ -105,7 +105,7 @@ it('authorizes own private user channel via pusher broadcast auth and rejects ot
         'broadcasting.connections.pusher.app_id' => '123456',
         'broadcasting.connections.pusher.options.cluster' => 'ap1',
     ]);
-    \Illuminate\Support\Facades\Broadcast::purge();
+    Illuminate\Support\Facades\Broadcast::purge();
     require base_path('routes/channels.php');
 
     $token = $student->createToken('KoAkademy Android', ['mobile:read', 'mobile:write'])->plainTextToken;

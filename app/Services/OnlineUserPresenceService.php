@@ -248,11 +248,11 @@ final class OnlineUserPresenceService
             if ($isMobile) {
                 $mobileSet[$uid] = true;
                 $dailyMobile[$date][$uid] = true;
-                $ver = trim((string) ($row->app_version ?? ''));
+                $ver = mb_trim((string) ($row->app_version ?? ''));
                 if ($ver !== '') {
                     $versionUsers[$ver][$uid] = true;
                 }
-                $variant = trim((string) ($row->app_variant ?? 'official')) ?: 'official';
+                $variant = mb_trim((string) ($row->app_variant ?? 'official')) ?: 'official';
                 $variantUsers[$variant][$uid] = true;
             } else {
                 $webSet[$uid] = true;
@@ -310,7 +310,7 @@ final class OnlineUserPresenceService
 
     private function normalizePlatform(string $platform): string
     {
-        return match (mb_strtolower(trim($platform))) {
+        return match (mb_strtolower(mb_trim($platform))) {
             'android', 'mobile_android', 'mobile' => self::PLATFORM_MOBILE_ANDROID,
             'ios', 'mobile_ios' => self::PLATFORM_MOBILE_IOS,
             default => self::PLATFORM_WEB,

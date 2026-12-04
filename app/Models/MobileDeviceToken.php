@@ -40,13 +40,9 @@ final class MobileDeviceToken extends Model
         'last_seen_at',
     ];
 
-    protected function casts(): array
+    public static function hashToken(string $token): string
     {
-        return [
-            'class_reminders_enabled' => 'boolean',
-            'reminder_minutes_before' => 'integer',
-            'last_seen_at' => 'datetime',
-        ];
+        return hash('sha256', mb_trim($token));
     }
 
     /** @return BelongsTo<User, $this> */
@@ -55,8 +51,12 @@ final class MobileDeviceToken extends Model
         return $this->belongsTo(User::class);
     }
 
-    public static function hashToken(string $token): string
+    protected function casts(): array
     {
-        return hash('sha256', mb_trim($token));
+        return [
+            'class_reminders_enabled' => 'boolean',
+            'reminder_minutes_before' => 'integer',
+            'last_seen_at' => 'datetime',
+        ];
     }
 }

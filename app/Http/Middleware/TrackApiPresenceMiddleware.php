@@ -28,7 +28,7 @@ final readonly class TrackApiPresenceMiddleware
             return $response;
         }
 
-        $clientHeader = mb_strtolower(trim((string) $request->header('X-KoAkademy-Client', '')));
+        $clientHeader = mb_strtolower(mb_trim((string) $request->header('X-KoAkademy-Client', '')));
         $userAgent = (string) $request->userAgent();
 
         $platform = match (true) {
@@ -37,12 +37,12 @@ final readonly class TrackApiPresenceMiddleware
             default => OnlineUserPresenceService::PLATFORM_WEB,
         };
 
-        $version = trim((string) $request->header('X-KoAkademy-App-Version', ''));
+        $version = mb_trim((string) $request->header('X-KoAkademy-App-Version', ''));
         if ($version === '' && preg_match('/KoAkademyMobile\/([0-9A-Za-z._-]+)/', $userAgent, $m) === 1) {
             $version = $m[1];
         }
 
-        $variant = mb_strtolower(trim((string) $request->header('X-KoAkademy-App-Variant', '')));
+        $variant = mb_strtolower(mb_trim((string) $request->header('X-KoAkademy-App-Variant', '')));
         if (! in_array($variant, ['official', 'whitelabel', 'web'], true)) {
             $variant = $platform === OnlineUserPresenceService::PLATFORM_WEB ? 'web' : 'official';
         }

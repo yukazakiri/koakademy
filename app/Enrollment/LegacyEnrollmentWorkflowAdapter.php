@@ -419,8 +419,8 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $tuition = $studentEnrollment->studentTuition->refresh();
 
                 $tuition->update([
-                    'semester' => $generalSettings?->semester,
-                    'school_year' => $generalSettings?->getSchoolYearString(),
+                    'semester' => $studentEnrollment->semester ?: $generalSettings?->semester,
+                    'school_year' => $studentEnrollment->school_year ?: $generalSettings?->getSchoolYearString(),
                     'academic_year' => $studentEnrollment->academic_year,
                 ]);
 

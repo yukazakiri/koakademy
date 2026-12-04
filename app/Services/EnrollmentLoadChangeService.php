@@ -8,6 +8,7 @@ use App\Enrollment\EnrollmentCancellationService;
 use App\Enrollment\EnrollmentDiscountCalculation;
 use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentFeePolicy;
+use App\Jobs\GenerateAssessmentPdfJob;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentClassWaitlist;
@@ -48,34 +49,55 @@ final readonly class EnrollmentLoadChangeService
             ? $enrollment->subjectsEnrolled->firstWhere('id', (int) $data['dropped_subject_enrollment_id'])
             : null;
 
-        $lecRate = (float) ($enrollment->course?->lec_per_unit ?? 0);
-        $labRate = (float) ($enrollment->course?->lab_per_unit ?? 0);
+        $feeConfiguration = $this->resolveFeeConfiguration($enrollment);
         $discountPct = (float) ($enrollment->studentTuition?->discount ?? 0);
-        $discountFactor = max(0.0, 1.0 - ($discountPct / 100.0));
+        $discountScope = (string) ($feeConfiguration['discount_scope'] ?? 'lecture_only');
+        $discountCalculator = new EnrollmentDiscountCalculation;
 
         $addedUnits = 0;
+        $addedLecture = 0.0;
+        $addedLaboratory = 0.0;
         $addedGross = 0.0;
         if (in_array($changeType, [EnrollmentLoadChange::TypeAdd, EnrollmentLoadChange::TypeSwap], true) && $addedSubject instanceof Subject) {
             $lecU = (int) ($addedSubject->lecture ?? 0);
             $labU = (int) ($addedSubject->laboratory ?? 0);
             $addedUnits = $lecU + $labU;
-            $addedGross = round(($lecU * $lecRate) + ($labU * $labRate), 2);
+            $addedFees = $this->feeCalculator->subject($addedSubject->toArray(), $feeConfiguration, false);
+            $addedLecture = $addedFees['lecture_fee'];
+            $addedLaboratory = $addedFees['laboratory_fee'];
+            $addedGross = round($addedLecture + $addedLaboratory + $addedFees['modular_fee'], 2);
         }
 
         $droppedUnits = 0;
+        $droppedLecture = 0.0;
+        $droppedLaboratory = 0.0;
+        $droppedModular = 0.0;
         $droppedGross = 0.0;
         if (in_array($changeType, [EnrollmentLoadChange::TypeDrop, EnrollmentLoadChange::TypeSwap], true) && $droppedEnrollment instanceof SubjectEnrollment) {
             $droppedLecU = (int) ($droppedEnrollment->enrolled_lecture_units ?? $droppedEnrollment->subject?->lecture ?? 0);
             $droppedLabU = (int) ($droppedEnrollment->enrolled_laboratory_units ?? $droppedEnrollment->subject?->laboratory ?? 0);
             $droppedUnits = $droppedLecU + $droppedLabU;
-            $droppedGross = $droppedEnrollment->exclude_from_tuition
-                ? 0.0
-                : round((float) ($droppedEnrollment->lecture_fee ?? ($droppedLecU * $lecRate)) + (float) ($droppedEnrollment->laboratory_fee ?? ($droppedLabU * $labRate)), 2);
+            if (! $droppedEnrollment->exclude_from_tuition) {
+                $droppedFees = $this->feeCalculator->subject(
+                    $droppedEnrollment->subject?->toArray() ?? [],
+                    $feeConfiguration,
+                    (bool) $droppedEnrollment->is_modular,
+                    $droppedEnrollment->toArray(),
+                );
+                $droppedLecture = $droppedFees['lecture_fee'];
+                $droppedLaboratory = $droppedFees['laboratory_fee'];
+                $droppedModular = $droppedFees['modular_fee'];
+                $droppedGross = round($droppedLecture + $droppedLaboratory + $droppedModular, 2);
+            }
         }
 
         $previousTotal = (float) ($enrollment->studentTuition?->overall_tuition ?? 0);
-        $grossDelta = round($addedGross - $droppedGross, 2);
-        $tuitionDelta = round($grossDelta * $discountFactor, 2);
+        $addedNet = $discountCalculator->calculate($addedLecture, $addedLaboratory, (int) round($discountPct), $discountScope);
+        $droppedNet = $discountCalculator->calculate($droppedLecture, $droppedLaboratory, (int) round($discountPct), $discountScope);
+        $tuitionDelta = round(
+            ($addedNet['lecture'] + $addedNet['laboratory']) - ($droppedNet['lecture'] + $droppedNet['laboratory'] + $droppedModular),
+            2,
+        );
         $newTotal = max(0.0, round($previousTotal + $tuitionDelta, 2));
 
         $periodStatus = $this->periodService->describe($enrollment->school_year, $enrollment->semester);
@@ -301,10 +323,10 @@ final readonly class EnrollmentLoadChangeService
                     }
                 }
 
-                $lecRate = (float) ($enrollment->course?->lec_per_unit ?? 0);
-                $labRate = (float) ($enrollment->course?->lab_per_unit ?? 0);
+                $feeConfiguration = $this->resolveFeeConfiguration($enrollment);
                 $lecUnits = (int) ($subject->lecture ?? 0);
                 $labUnits = (int) ($subject->laboratory ?? 0);
+                $computedSubjectFees = $this->feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
 
                 $createdSubjectEnrollment = $enrollment->subjectsEnrolled()->create([
                     'subject_id' => $subject->id,
@@ -316,8 +338,8 @@ final readonly class EnrollmentLoadChangeService
                     'semester' => $enrollment->semester,
                     'enrolled_lecture_units' => $lecUnits,
                     'enrolled_laboratory_units' => $labUnits,
-                    'lecture_fee' => round($lecUnits * $lecRate, 2),
-                    'laboratory_fee' => round($labUnits * $labRate, 2),
+                    'lecture_fee' => $computedSubjectFees['lecture_fee'],
+                    'laboratory_fee' => $computedSubjectFees['laboratory_fee'],
                     'is_modular' => false,
                     'exclude_from_tuition' => false,
                 ]);
@@ -358,6 +380,17 @@ final readonly class EnrollmentLoadChangeService
                 'approved_by' => $actor->id,
                 'approved_at' => now(),
             ])->save();
+
+            DB::afterCommit(static function () use ($enrollment): void {
+                if ($enrollment->resources()->where('type', 'assessment')->exists()) {
+                    GenerateAssessmentPdfJob::dispatch(
+                        $enrollment->id,
+                        createNewFile: false,
+                        forceRegenerate: true,
+                        notifyOnCompletion: false,
+                    );
+                }
+            });
 
             return $change->fresh(['requestedBy', 'approvedBy', 'rejectedBy', 'addedClass']);
         });
@@ -400,7 +433,7 @@ final readonly class EnrollmentLoadChangeService
         $recordedPaid = $this->billingService->totalPaid($tuition);
         $alreadyPaid = $recordedPaid > 0 ? $recordedPaid : $impliedPaid;
 
-        $configuration = $this->feePolicy->forEnrollment($enrollment);
+        $configuration = $this->resolveFeeConfiguration($enrollment);
         $totalLecture = 0.0;
         $totalLaboratory = 0.0;
         $totalModularFee = 0.0;
@@ -507,5 +540,23 @@ final readonly class EnrollmentLoadChangeService
                 'loadChange' => $change->id,
             ]),
         ];
+    }
+
+    /**
+     * Resolve effective subject fee configuration, preserving legacy per-unit behavior
+     * for non-policy_v1 enrollments while strictly applying pinned policy_v1 settings.
+     *
+     * @return array<string, mixed>
+     */
+    private function resolveFeeConfiguration(StudentEnrollment $enrollment): array
+    {
+        $configuration = $this->feePolicy->forEnrollment($enrollment);
+
+        if ($enrollment->workflow_runtime !== StudentEnrollment::WorkflowRuntimePolicyV1) {
+            $configuration['lecture_fee_basis'] = 'lecture_units';
+            $configuration['laboratory_fee_basis'] = 'lab_units';
+        }
+
+        return $configuration;
     }
 }

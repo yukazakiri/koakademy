@@ -10,7 +10,12 @@ use App\Services\ObservabilityToolsSettingsService;
 use App\Support\ObservabilityRuntimeOverrides;
 use App\Support\SystemManagementPermissions;
 use Astro\Trail\Capture\Sampler;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Inertia\Testing\AssertableInertia;
 use MohammedMojaly\Laralyze\Recorders\Cache as LaralyzeCacheRecorder;
@@ -633,8 +638,42 @@ it('keeps observability overrides and decrypted secrets out of config:cache outp
     $_ENV['APP_CONFIG_CACHE'] = $relativeCacheFile;
     $_SERVER['APP_CONFIG_CACHE'] = $relativeCacheFile;
 
+    $originalApp = $this->app;
+    $restoreOriginalApp = static function () use ($originalApp): void {
+        Container::setInstance($originalApp);
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($originalApp);
+        Model::setConnectionResolver($originalApp->make('db'));
+        Model::setEventDispatcher($originalApp->make('events'));
+    };
+
+    $bootFreshConfig = static function () use ($restoreOriginalApp): array {
+        $bootedApp = null;
+
+        try {
+            $bootedApp = require base_path('bootstrap/app.php');
+            $bootedApp->setBasePath(base_path());
+            $bootedApp->make(Kernel::class)->bootstrap();
+
+            return [
+                'cached' => $bootedApp->configurationIsCached(),
+                'enabled' => $bootedApp['config']->get('nightwatch.enabled'),
+                'token' => $bootedApp['config']->get('nightwatch.token'),
+            ];
+        } finally {
+            $bootedApp?->flush();
+            $restoreOriginalApp();
+        }
+    };
+
     try {
-        $exitCode = Illuminate\Support\Facades\Artisan::call('config:cache');
+        try {
+            $exitCode = Artisan::call('config:cache');
+        } finally {
+            // ConfigCacheCommand::getFreshConfiguration() boots an inner Application
+            // which overwrites global Container/Facade/Model singletons.
+            $restoreOriginalApp();
+        }
 
         expect($exitCode)->toBe(0)
             ->and(is_file($cacheFile))->toBeTrue();
@@ -647,23 +686,20 @@ it('keeps observability overrides and decrypted secrets out of config:cache outp
         expect($cachedConfig['nightwatch']['token'] ?? null)->not->toBe('nw-never-serialize-into-config-cache');
 
         // Normal boot reading the cached config must still overlay runtime overrides dynamically.
-        $freshApp = require base_path('bootstrap/app.php');
-        $freshApp->setBasePath(base_path());
-        $freshApp->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+        $booted = $bootFreshConfig();
 
-        expect($freshApp->configurationIsCached())->toBeTrue()
-            ->and($freshApp['config']->get('nightwatch.enabled'))->toBeTrue()
-            ->and($freshApp['config']->get('nightwatch.token'))->toBe('nw-never-serialize-into-config-cache');
+        expect($booted['cached'])->toBeTrue()
+            ->and($booted['enabled'])->toBeTrue()
+            ->and($booted['token'])->toBe('nw-never-serialize-into-config-cache');
 
         // After resetting overrides, a fresh boot reading the same cached config returns to deployment defaults.
-        app(ObservabilityToolsSettingsService::class)->resetToDefaults($user);
+        $originalApp->make(ObservabilityToolsSettingsService::class)->resetToDefaults($user);
 
-        $resetApp = require base_path('bootstrap/app.php');
-        $resetApp->setBasePath(base_path());
-        $resetApp->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+        $afterReset = $bootFreshConfig();
 
-        expect($resetApp['config']->get('nightwatch.token'))->not->toBe('nw-never-serialize-into-config-cache');
+        expect($afterReset['token'])->not->toBe('nw-never-serialize-into-config-cache');
     } finally {
+        $restoreOriginalApp();
         @unlink($cacheFile);
         if ($previousCacheEnv === false) {
             putenv('APP_CONFIG_CACHE');

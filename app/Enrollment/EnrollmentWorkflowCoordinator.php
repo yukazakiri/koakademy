@@ -203,6 +203,24 @@ final readonly class EnrollmentWorkflowCoordinator
             && $this->legacyPipeline->isPending($enrollment->status)) {
             $this->verifyAcademic($enrollment, $actor, "{$idempotencyKey}:academic");
             $enrollment->refresh();
+        } elseif ($enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+            $hops = 0;
+            while ($hops < 5 && $enrollment->terminal_outcome === null && ! $enrollment->hasConfiguredTransitionAction('enrollment.verify_payment')) {
+                $available = $this->engine->availableTransitions($enrollment, $actor);
+                if (count($available) !== 1) {
+                    break;
+                }
+
+                $this->engine->transition(
+                    $enrollment,
+                    $actor,
+                    (string) ($available[0]['key'] ?? ''),
+                    ['reason' => $reason],
+                    "{$idempotencyKey}:step:{$hops}",
+                );
+                $enrollment->refresh();
+                $hops++;
+            }
         }
 
         return $this->verifyPayment($enrollment, $actor, [
@@ -210,6 +228,28 @@ final readonly class EnrollmentWorkflowCoordinator
             'reason' => $reason,
             'remarks' => $reason,
         ], "{$idempotencyKey}:payment");
+    }
+
+    public function undoAcademicVerification(
+        StudentEnrollment $enrollment,
+        User $actor,
+        string $reason,
+        ?string $idempotencyKey = null,
+    ): TransitionResult {
+        if ($enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+            if ($enrollment->terminal_outcome !== null) {
+                return $this->engine->reopen($enrollment, $actor, null, $reason, $idempotencyKey ?? (string) Str::uuid());
+            }
+
+            return $this->engine->rollbackToStep($enrollment, $actor, null, $reason, $idempotencyKey ?? (string) Str::uuid());
+        }
+
+        $successful = $this->legacyEnrollmentService->undoHeadDeptVerification($enrollment);
+        if (! $successful) {
+            throw new EnrollmentTransitionException('The legacy academic verification could not be undone.');
+        }
+
+        return new TransitionResult(true, null, null, null, message: 'Academic verification undone.');
     }
 
     public function reopen(StudentEnrollment $enrollment, ?User $actor, ?string $targetStepKey, string $reason, ?string $idempotencyKey = null): TransitionResult

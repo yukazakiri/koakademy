@@ -19,7 +19,14 @@ final class StudentTuitionController extends Controller
     {
         $user = $request->user();
         /** @var Student|null $student */
-        $student = Student::where('email', $user->email)->orWhere('user_id', $user->id)->first();
+        $student = Student::query()
+            ->where(function ($query) use ($user): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere(function ($emailQuery) use ($user): void {
+                        $emailQuery->whereNull('user_id')->where('email', $user->email);
+                    });
+            })
+            ->first();
 
         // Handle case where no student record exists
         if (! $student) {
@@ -154,6 +161,19 @@ final class StudentTuitionController extends Controller
                 'label' => $h->school_year.' - '.($h->semester === 1 ? '1st' : '2nd').' Sem',
             ]);
 
+        $termEnrollment = $tuition?->enrollment
+            ?? StudentEnrollment::query()
+                ->where('student_id', $student->id)
+                ->where('semester', $semester)
+                ->where('school_year', $schoolYear)
+                ->latest('id')
+                ->first();
+
+        $assessmentDownloadUrl = $termEnrollment instanceof StudentEnrollment
+            && $termEnrollment->resources()->where('type', 'assessment')->exists()
+            ? route('student.enrollments.assessment.download', ['enrollment' => $termEnrollment->id])
+            : null;
+
         return Inertia::render('student/tuition/index', [
             'tuition' => $tuition,
             'transactions' => $mappedTransactions,
@@ -162,6 +182,7 @@ final class StudentTuitionController extends Controller
                 'school_year' => $schoolYear,
             ],
             'history' => $history,
+            'assessment_download_url' => $assessmentDownloadUrl,
         ]);
     }
 
@@ -172,7 +193,14 @@ final class StudentTuitionController extends Controller
     {
         $user = $request->user();
         /** @var Student|null $student */
-        $student = Student::with(['course'])->where('email', $user->email)->orWhere('user_id', $user->id)->first();
+        $student = Student::with(['course'])
+            ->where(function ($query) use ($user): void {
+                $query->where('user_id', $user->id)
+                    ->orWhere(function ($emailQuery) use ($user): void {
+                        $emailQuery->whereNull('user_id')->where('email', $user->email);
+                    });
+            })
+            ->first();
 
         // Handle case where no student record exists
         if (! $student) {

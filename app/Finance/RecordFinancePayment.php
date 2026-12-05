@@ -99,6 +99,7 @@ final readonly class RecordFinancePayment
             ->unique()
             ->values();
         $enrollments = StudentEnrollment::query()
+            ->with('policySnapshot')
             ->whereIn('id', $enrollmentIds)
             ->lockForUpdate()
             ->get()
@@ -145,6 +146,15 @@ final readonly class RecordFinancePayment
                 }
                 if ($enrollment instanceof StudentEnrollment && (int) $enrollment->student_id !== $student->id) {
                     $this->fail("items.{$index}.tuition_id", 'The selected tuition enrollment does not belong to this student.');
+                }
+                if ($enrollment instanceof StudentEnrollment && in_array(mb_strtolower((string) ($enrollment->terminal_outcome ?? '')), ['cancelled', 'rejected'], true)) {
+                    $this->fail("items.{$index}.tuition_id", 'Payments cannot be recorded against a cancelled or rejected enrollment.');
+                }
+                if ($enrollment instanceof StudentEnrollment && $enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+                    $allowedMethods = data_get($enrollment->policySnapshot?->configuration, 'billing.allowed_payment_methods', []);
+                    if (is_array($allowedMethods) && $allowedMethods !== [] && ! in_array($paymentMethod->value, $allowedMethods, true)) {
+                        $this->fail('payment_method', 'The selected payment method is not allowed by this enrollment policy.');
+                    }
                 }
 
                 $amount = $this->money($item['amount'] ?? null, "items.{$index}.amount");
@@ -216,11 +226,22 @@ final readonly class RecordFinancePayment
             $this->fail('items', 'The payment total must be greater than zero.');
         }
 
+        $explicitSource = is_string($payload['source'] ?? null) && mb_trim($payload['source']) !== ''
+            ? mb_trim($payload['source'])
+            : (is_string($payload['transaction_type'] ?? null) && mb_trim($payload['transaction_type']) !== ''
+                ? mb_trim($payload['transaction_type'])
+                : null);
+        $allInventoryItems = collect($items)->every(
+            static fn (mixed $item): bool => is_array($item) && ($item['type'] ?? null) === 'item',
+        );
+        $resolvedTransactionType = $explicitSource ?? ($allInventoryItems ? 'campus_store' : 'cashier_web');
+
         $transaction = Transaction::query()->create([
             'description' => filled($payload['remarks'] ?? null)
                 ? Str::limit((string) $payload['remarks'], 2000)
                 : Str::limit('Payment for '.implode(', ', array_unique($lineLabels)), 2000),
             'payment_method' => $paymentMethod->value,
+            'transaction_type' => $resolvedTransactionType,
             'status' => 'paid',
             'transaction_date' => now(),
             'settlements' => $settlements,

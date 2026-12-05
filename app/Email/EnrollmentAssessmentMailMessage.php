@@ -19,6 +19,7 @@ final readonly class EnrollmentAssessmentMailMessage
      * @param  array<string, mixed>  $configuration
      * @param  array<string, mixed>  $siteSettings
      * @param  array{has_account: bool, student_id_display: ?string, student_email: ?string, signup_url: ?string}  $portalAccount
+     * @param  array<string, mixed>  $enrollmentSummary
      */
     public function build(
         array $tokens,
@@ -27,12 +28,16 @@ final readonly class EnrollmentAssessmentMailMessage
         ?string $logoUrl,
         array $portalAccount,
         bool $pdfAttached = false,
+        array $enrollmentSummary = [],
     ): MailMessage {
+        $intro = $this->renderer->intro('assessment', $tokens, $configuration);
+        $intro = preg_replace('/\bSemester\s+((?:1st|2nd|3rd)\s+Semester|Summer)\b/i', '$1', $intro) ?? $intro;
+
         return (new MailMessage)
             ->subject($this->renderer->subject('assessment', $tokens, $configuration))
             ->markdown('emails.enrollment.official_enrollment', [
                 'student_name' => $tokens['student_name'],
-                'intro' => $this->renderer->intro('assessment', $tokens, $configuration),
+                'intro' => $intro,
                 'school_year' => mb_convert_encoding($tokens['school_year'], 'UTF-8', 'auto'),
                 'semester' => mb_convert_encoding($tokens['semester'], 'UTF-8', 'auto'),
                 'siteSettings' => $siteSettings,
@@ -42,6 +47,7 @@ final readonly class EnrollmentAssessmentMailMessage
                 'student_email' => $portalAccount['student_email'],
                 'signup_url' => $portalAccount['signup_url'],
                 'pdfAttached' => $pdfAttached,
+                'enrollmentSummary' => $enrollmentSummary,
             ]);
     }
 }

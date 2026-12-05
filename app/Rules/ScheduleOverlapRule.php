@@ -85,7 +85,8 @@ final class ScheduleOverlapRule implements DataAwareRule, ValidationRule
                 $roomConflict = $this->buildOverlapBaseQuery($schedule, $schoolYearVariants, $semester, $scheduleIdForExclusion)
                     ->where('delivery_mode', Classes::DELIVERY_FACE_TO_FACE)
                     ->where('room_id', $schedule['room_id'])
-                    ->first();
+                    ->get()
+                    ->first(fn (Schedule $existing): bool => $this->timesOverlap($existing, $schedule));
 
                 if ($roomConflict instanceof Schedule) {
                     $this->conflictingSchedule = $roomConflict;
@@ -100,7 +101,8 @@ final class ScheduleOverlapRule implements DataAwareRule, ValidationRule
                     ->whereHas('class', function (Builder $query) use ($facultyId): void {
                         $query->where('faculty_id', $facultyId);
                     })
-                    ->first();
+                    ->get()
+                    ->first(fn (Schedule $existing): bool => $this->timesOverlap($existing, $schedule));
 
                 if ($facultyConflict instanceof Schedule) {
                     $this->conflictingSchedule = $facultyConflict;
@@ -116,7 +118,8 @@ final class ScheduleOverlapRule implements DataAwareRule, ValidationRule
                         ->where('section', $class->section)
                         ->where('classification', $class->classification))
                     ->get()
-                    ->first(fn (Schedule $existing): bool => $existing->class instanceof Classes
+                    ->first(fn (Schedule $existing): bool => $this->timesOverlap($existing, $schedule)
+                        && $existing->class instanceof Classes
                         && app(ScheduleConflictService::class)->sharesStudentCohort($class, $existing->class));
 
                 if ($cohortConflict instanceof Schedule) {
@@ -210,27 +213,13 @@ final class ScheduleOverlapRule implements DataAwareRule, ValidationRule
     ): Builder {
         $query = Schedule::with(['class', 'room'])
             ->where('day_of_week', $schedule['day_of_week'])
+            ->where(static function (Builder $statusQuery): void {
+                $statusQuery->whereNull('status')
+                    ->orWhereRaw('LOWER(status) NOT IN (?, ?)', ['draft', 'cancelled']);
+            })
             ->whereHas('class', function (Builder $query) use ($schoolYearVariants, $semester): void {
                 $query->whereIn('school_year', $schoolYearVariants)
                     ->where('semester', $semester);
-            })
-            ->where(function ($query) use ($schedule): void {
-                $query
-                    ->where(function ($subQuery) use ($schedule): void {
-                        $subQuery
-                            ->where('start_time', '<=', $schedule['start_time'])
-                            ->where('end_time', '>', $schedule['start_time']);
-                    })
-                    ->orWhere(function ($subQuery) use ($schedule): void {
-                        $subQuery
-                            ->where('start_time', '<', $schedule['end_time'])
-                            ->where('end_time', '>=', $schedule['end_time']);
-                    })
-                    ->orWhere(function ($subQuery) use ($schedule): void {
-                        $subQuery
-                            ->where('start_time', '>=', $schedule['start_time'])
-                            ->where('end_time', '<=', $schedule['end_time']);
-                    });
             });
 
         if ($scheduleIdForExclusion !== null) {
@@ -242,6 +231,38 @@ final class ScheduleOverlapRule implements DataAwareRule, ValidationRule
         }
 
         return $query;
+    }
+
+    /**
+     * Exact minute-level overlap comparison immune to HH:MM vs HH:MM:SS string drift across SQLite/MySQL/Postgres.
+     *
+     * @param  array<string, mixed>  $incoming
+     */
+    private function timesOverlap(Schedule $existing, array $incoming): bool
+    {
+        if ($existing->start_time === null || $existing->end_time === null) {
+            return false;
+        }
+
+        $existingStart = ($existing->start_time->hour * 60) + $existing->start_time->minute;
+        $existingEnd = ($existing->end_time->hour * 60) + $existing->end_time->minute;
+        $incomingStart = $this->parseTimeToMinutes((string) ($incoming['start_time'] ?? ''));
+        $incomingEnd = $this->parseTimeToMinutes((string) ($incoming['end_time'] ?? ''));
+
+        if ($incomingStart === null || $incomingEnd === null) {
+            return false;
+        }
+
+        return $existingStart < $incomingEnd && $existingEnd > $incomingStart;
+    }
+
+    private function parseTimeToMinutes(string $value): ?int
+    {
+        if (preg_match('/^(\d{1,2}):(\d{2})(?::\d{2})?$/', mb_trim($value), $matches) !== 1) {
+            return null;
+        }
+
+        return ((int) $matches[1] * 60) + (int) $matches[2];
     }
 
     private function resolveScheduleIdForExclusion(mixed $scheduleId): ?int

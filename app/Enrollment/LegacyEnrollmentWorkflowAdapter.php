@@ -327,6 +327,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $separateTransaction = Transaction::query()->create([
                     'description' => 'Payment for '.$separateTransactionFee->fee_name,
                     'payment_method' => $paymentMethod,
+                    'transaction_type' => 'enrollment',
                     'settlements' => ['others' => $separateTransactionFee->amount], // Put in 'others' category
                     'status' => 'Paid',
                     'transaction_date' => $transactionDate,
@@ -366,6 +367,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             $transaction = Transaction::query()->create([
                 'description' => 'Downpayment for student Tuition', // Consider making this more dynamic
                 'payment_method' => $paymentMethod,
+                'transaction_type' => 'enrollment',
                 'settlements' => $settlements,
                 'status' => 'Paid', // Assuming paid upon verification
                 'transaction_date' => $transactionDate,
@@ -419,8 +421,8 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $tuition = $studentEnrollment->studentTuition->refresh();
 
                 $tuition->update([
-                    'semester' => $generalSettings?->semester,
-                    'school_year' => $generalSettings?->getSchoolYearString(),
+                    'semester' => $studentEnrollment->semester ?: $generalSettings?->semester,
+                    'school_year' => $studentEnrollment->school_year ?: $generalSettings?->getSchoolYearString(),
                     'academic_year' => $studentEnrollment->academic_year,
                 ]);
 

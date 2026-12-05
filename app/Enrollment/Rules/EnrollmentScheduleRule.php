@@ -63,7 +63,10 @@ final readonly class EnrollmentScheduleRule implements EnrollmentOperatorSchemaP
         $events = [];
         $unchecked = [];
         foreach ($classes as $class) {
-            if ($class->schedules->isEmpty()) {
+            $activeSchedules = $class->schedules->filter(
+                static fn ($schedule): bool => ! in_array(mb_strtolower((string) ($schedule->status ?? 'published')), ['draft', 'cancelled'], true)
+            );
+            if ($activeSchedules->isEmpty()) {
                 if (ScheduleDelivery::checksStudentCohortConflicts($class->delivery_mode, $policy)) {
                     $unchecked[] = (int) $class->id;
                 }
@@ -72,7 +75,7 @@ final readonly class EnrollmentScheduleRule implements EnrollmentOperatorSchemaP
             }
 
             $valid = 0;
-            foreach ($class->schedules as $schedule) {
+            foreach ($activeSchedules as $schedule) {
                 if (! ScheduleDelivery::checksStudentCohortConflicts($schedule->delivery_mode, $policy)) {
                     $valid++;
 

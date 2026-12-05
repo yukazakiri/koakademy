@@ -154,9 +154,6 @@ final class Subject extends Model
         // self::observe(SubjectObserver::class);
 
         self::creating(function ($model): void {
-            $ids = self::withoutSchoolScope()->pluck('id')->toArray();
-            $model->id = empty($ids) ? 1 : max($ids) + 1;
-
             if (empty($model->school_id) && $model->course_id) {
                 $courseSchoolId = Course::withoutSchoolScope()->where('id', $model->course_id)->value('school_id');
                 if ($courseSchoolId) {
@@ -192,12 +189,12 @@ final class Subject extends Model
 
     protected function lectureFee(): Attribute
     {
-        return Attribute::make(get: fn (): int|float => $this->lecture * $this->course->lab_per_unit);
+        return Attribute::make(get: fn (): int|float => (float) $this->lecture * (float) ($this->course?->lec_per_unit ?? 0));
     }
 
     protected function laboratoryFee(): Attribute
     {
-        return Attribute::make(get: fn (): int|float => $this->laboratory * $this->course->lab_per_unit);
+        return Attribute::make(get: fn (): int|float => (float) $this->laboratory * (float) ($this->course?->lab_per_unit ?? 0));
     }
 
     protected function casts(): array

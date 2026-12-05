@@ -72,6 +72,7 @@ use App\Services\TenantContext;
 use App\Services\TuitionAdjustmentRecalculationService;
 use App\Settings\SiteSettings;
 use App\Support\ScheduleDelivery;
+use BackedEnum;
 use Closure;
 use Exception;
 use FPDF;
@@ -1039,6 +1040,29 @@ final class AdministratorEnrollmentManagementController extends Controller
         $action = $validated['action'];
         $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
 
+        if ($action === 'delete') {
+            abort_unless(
+                $user->hasRole('super_admin')
+                || $user->can('Delete:StudentEnrollment')
+                || $this->canManageEnrollment($user, 'update'),
+                403
+            );
+        } elseif ($action === 'restore') {
+            abort_unless(
+                $user->hasRole('super_admin')
+                || $user->can('Restore:StudentEnrollment')
+                || $this->canManageEnrollment($user, 'update'),
+                403
+            );
+        } elseif ($action === 'resend_assessment') {
+            abort_unless(
+                $user->hasRole('super_admin')
+                || $user->can('View:StudentEnrollment')
+                || $this->canManageEnrollment($user, 'update'),
+                403
+            );
+        }
+
         $records = StudentEnrollment::withTrashed()
             ->with(['policySnapshot'])
             ->whereIn('id', $ids)
@@ -1106,7 +1130,10 @@ final class AdministratorEnrollmentManagementController extends Controller
                         $skipped++;
                     }
                 } elseif ($action === 'delete') {
-                    if ($record->trashed()) {
+                    if (
+                        $record->trashed()
+                        || ! ($user->can('delete', $record) || $user->can('Delete:StudentEnrollment') || $this->canManageEnrollment($user, 'update', $record))
+                    ) {
                         $skipped++;
 
                         continue;
@@ -1115,7 +1142,10 @@ final class AdministratorEnrollmentManagementController extends Controller
                     $record->delete();
                     $processed++;
                 } elseif ($action === 'restore') {
-                    if (! $record->trashed()) {
+                    if (
+                        ! $record->trashed()
+                        || ! ($user->can('restore', $record) || $user->can('Restore:StudentEnrollment') || $this->canManageEnrollment($user, 'update', $record))
+                    ) {
                         $skipped++;
 
                         continue;
@@ -2403,7 +2433,7 @@ final class AdministratorEnrollmentManagementController extends Controller
         $reason = mb_trim((string) $request->input('reason', 'Academic verification correction.')) ?: 'Academic verification correction.';
 
         try {
-            $this->workflowCoordinator->reopen($enrollment, $user, null, $reason);
+            $this->workflowCoordinator->undoAcademicVerification($enrollment, $user, $reason);
 
             activity('enrollment')
                 ->performedOn($enrollment)
@@ -3640,9 +3670,29 @@ final class AdministratorEnrollmentManagementController extends Controller
                     );
                 }
 
-                $feeConfig = array_merge(EnrollmentFeeCalculator::Defaults, [
-                    'course_lecture_rate_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
-                    'course_laboratory_rate_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
+                $previewPolicyConfig = [];
+                if (Feature::active(DynamicEnrollmentPolicies::class)) {
+                    $previewContext = new EnrollmentContext(
+                        schoolId: $student->school_id !== null ? (int) $student->school_id : null,
+                        studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (is_string($student->student_type) ? $student->student_type : null),
+                        courseId: $student->course_id !== null ? (int) $student->course_id : null,
+                        schoolYear: $schoolYear,
+                        semester: (int) $validated['semester'],
+                        yearLevel: (int) $validated['academic_year'],
+                        channel: 'administrator',
+                        student: $student,
+                        actor: $actor,
+                    );
+                    $previewPolicyConfig = data_get(
+                        app(EnrollmentPolicyResolver::class)->resolve($previewContext)->configuration,
+                        'billing.configuration',
+                        [],
+                    );
+                }
+
+                $feeConfig = array_merge(EnrollmentFeeCalculator::Defaults, is_array($previewPolicyConfig) ? $previewPolicyConfig : [], [
+                    'course_lecture_rate_per_unit' => data_get($previewPolicyConfig, 'course_lecture_rate_per_unit') ?? (float) ($student->Course?->lec_per_unit ?? 0),
+                    'course_laboratory_rate_per_unit' => data_get($previewPolicyConfig, 'course_laboratory_rate_per_unit') ?? (float) ($student->Course?->lab_per_unit ?? 0),
                 ]);
                 $normalizedSubjects = $this->resolveSubjectFeesForPersistence(
                     $validated['subjects'],

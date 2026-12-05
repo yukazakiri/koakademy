@@ -4,9 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Data\Enrollment\EnrollmentContext;
+use App\Data\Enrollment\EnrollmentSubmissionData;
+use App\Enrollment\EnrollmentFeeCalculator;
+use App\Enrollment\EnrollmentPolicyResolver;
+use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\ApplicantCancellationReason;
 use App\Enums\ScholarshipType;
 use App\Enums\StudentStatus;
+use App\Features\DynamicEnrollmentPolicies;
 use App\Http\Requests\Administrators\ApplicantBulkActionRequest;
 use App\Models\DocumentLocation;
 use App\Models\Student;
@@ -15,14 +21,19 @@ use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantApprovedForRequirements;
 use App\Services\ApplicantCancellationService;
+use App\Services\EnrollmentPeriodService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
 use App\Services\StudentHoldService;
+use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Laravel\Pennant\Feature;
 use RuntimeException;
+use Throwable;
 
 final class AdministratorApplicantBulkActionController extends Controller
 {
@@ -96,6 +107,16 @@ final class AdministratorApplicantBulkActionController extends Controller
             $schoolYear = $this->settingsService->getCurrentSchoolYearString();
             $semester = $this->settingsService->getCurrentSemester();
             $pendingStatus = $this->enrollmentPipelineService->getPendingStatus();
+            $periodService = app(EnrollmentPeriodService::class);
+            $periodStatus = $periodService->assertEnrollmentAllowed(
+                overrideWindow: (bool) ($validated['override_window'] ?? false),
+                schoolYear: $schoolYear,
+                semester: $semester,
+            );
+            $lateFees = $periodService->appendLateFeeIfApplicable([], $periodStatus);
+            $feeCalculator = app(EnrollmentFeeCalculator::class);
+            $workflowCoordinator = app(EnrollmentWorkflowCoordinator::class);
+            $policyResolver = app(EnrollmentPolicyResolver::class);
 
             foreach ($applicants as $student) {
                 if ($student->status !== StudentStatus::Applicant || $student->trashed() || ! $student->course_id) {
@@ -123,71 +144,117 @@ final class AdministratorApplicantBulkActionController extends Controller
                     continue;
                 }
 
-                DB::transaction(function () use ($student, $schoolYear, $semester, $pendingStatus): void {
-                    $yearLevel = max(1, (int) ($student->academic_year ?? 1));
+                try {
+                    DB::transaction(function () use ($student, $schoolYear, $semester, $pendingStatus, $lateFees, $feeCalculator, $workflowCoordinator, $policyResolver, $actor): void {
+                        $yearLevel = max(1, (int) ($student->academic_year ?? 1));
 
-                    $enrollment = StudentEnrollment::query()->create([
-                        'student_id' => $student->id,
-                        'course_id' => $student->course_id,
-                        'status' => $pendingStatus,
-                        'school_year' => $schoolYear,
-                        'semester' => $semester,
-                        'academic_year' => $yearLevel,
-                        'downpayment' => 0,
-                        'submission_channel' => 'administrator',
-                        'workflow_runtime' => StudentEnrollment::WorkflowRuntimeLegacy,
-                    ]);
+                        $curriculumSubjects = Subject::query()
+                            ->where('course_id', $student->course_id)
+                            ->where('academic_year', $yearLevel)
+                            ->where('semester', $semester)
+                            ->get();
 
-                    $curriculumSubjects = Subject::query()
-                        ->where('course_id', $student->course_id)
-                        ->where('academic_year', $yearLevel)
-                        ->where('semester', $semester)
-                        ->get();
+                        $policyBillingConfig = [];
+                        if (Feature::active(DynamicEnrollmentPolicies::class)) {
+                            $previewContext = new EnrollmentContext(
+                                schoolId: $student->school_id !== null ? (int) $student->school_id : null,
+                                studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (is_string($student->student_type) ? $student->student_type : null),
+                                courseId: (int) $student->course_id,
+                                schoolYear: $schoolYear,
+                                semester: $semester,
+                                yearLevel: $yearLevel,
+                                channel: 'administrator',
+                                student: $student,
+                                actor: $actor,
+                            );
+                            $policyBillingConfig = data_get(
+                                $policyResolver->resolve($previewContext)->configuration,
+                                'billing.configuration',
+                                [],
+                            );
+                        }
 
-                    $subjectPayloads = [];
-
-                    foreach ($curriculumSubjects as $subject) {
-                        $lecRate = (float) ($student->Course?->lec_per_unit ?? 0);
-                        $labRate = (float) ($student->Course?->lab_per_unit ?? 0);
-                        $lectureFee = round(((int) ($subject->lecture ?? 0)) * $lecRate, 2);
-                        $laboratoryFee = round(((int) ($subject->laboratory ?? 0)) * $labRate, 2);
-
-                        $enrollment->subjectsEnrolled()->create([
-                            'subject_id' => $subject->id,
-                            'student_id' => $student->id,
-                            'academic_year' => $yearLevel,
-                            'school_year' => $schoolYear,
-                            'semester' => $semester,
-                            'enrolled_lecture_units' => (int) ($subject->lecture ?? 0),
-                            'enrolled_laboratory_units' => (int) ($subject->laboratory ?? 0),
-                            'lecture_fee' => $lectureFee,
-                            'laboratory_fee' => $laboratoryFee,
-                            'is_modular' => false,
-                            'exclude_from_tuition' => false,
+                        $feeConfig = array_merge(EnrollmentFeeCalculator::Defaults, is_array($policyBillingConfig) ? $policyBillingConfig : [], [
+                            'course_lecture_rate_per_unit' => data_get($policyBillingConfig, 'course_lecture_rate_per_unit') ?? (float) ($student->Course?->lec_per_unit ?? 0),
+                            'course_laboratory_rate_per_unit' => data_get($policyBillingConfig, 'course_laboratory_rate_per_unit') ?? (float) ($student->Course?->lab_per_unit ?? 0),
                         ]);
 
-                        $subjectPayloads[] = [
-                            'subject_id' => $subject->id,
-                            'lecture_fee' => $lectureFee,
-                            'laboratory_fee' => $laboratoryFee,
-                            'is_modular' => false,
-                            'exclude_from_tuition' => false,
-                        ];
-                    }
+                        $subjectPayloads = [];
+                        foreach ($curriculumSubjects as $subject) {
+                            $fees = $feeCalculator->subject($subject->toArray(), $feeConfig, false);
+                            $subjectPayloads[] = [
+                                'subject_id' => $subject->id,
+                                'enrolled_lecture_units' => (int) ($subject->lecture ?? 0),
+                                'enrolled_laboratory_units' => (int) ($subject->laboratory ?? 0),
+                                'lecture_fee' => $fees['lecture_fee'],
+                                'laboratory_fee' => $fees['laboratory_fee'],
+                                'is_modular' => false,
+                                'exclude_from_tuition' => false,
+                            ];
+                        }
 
-                    if (! $enrollment->studentTuition()->exists()) {
-                        app(EnrollmentService::class)->createStudentTuition($enrollment, [
-                            'subjectsEnrolled' => $subjectPayloads,
-                            'discount' => 0,
-                            'downpayment' => 0,
-                            'additionalFees' => [],
-                        ]);
-                    }
+                        $submission = new EnrollmentSubmissionData(
+                            enrollmentAttributes: [
+                                'student_id' => $student->id,
+                                'course_id' => $student->course_id,
+                                'school_id' => $student->school_id,
+                                'status' => $pendingStatus,
+                                'school_year' => $schoolYear,
+                                'semester' => $semester,
+                                'academic_year' => $yearLevel,
+                                'downpayment' => 0,
+                            ],
+                            subjects: $subjectPayloads,
+                            additionalFees: $lateFees,
+                            billingOverrides: [
+                                'discount_percentage' => 0,
+                                'downpayment' => 0,
+                            ],
+                            channel: 'administrator',
+                            idempotencyKey: 'applicant-convert:'.$student->id.':'.$schoolYear.':'.$semester.':'.Str::uuid(),
+                            actor: $actor,
+                        );
 
-                    $this->syncApplicantDocumentsToLocation($student);
-                });
+                        $workflowCoordinator->submit(
+                            $submission,
+                            function (StudentEnrollment $legacyEnrollment) use ($subjectPayloads, $lateFees, $student, $yearLevel, $schoolYear, $semester): void {
+                                foreach ($subjectPayloads as $payload) {
+                                    $legacyEnrollment->subjectsEnrolled()->create([
+                                        ...$payload,
+                                        'student_id' => $student->id,
+                                        'school_id' => $student->school_id,
+                                        'academic_year' => $yearLevel,
+                                        'school_year' => $schoolYear,
+                                        'semester' => $semester,
+                                    ]);
+                                }
 
-                $processed++;
+                                foreach ($lateFees as $fee) {
+                                    $legacyEnrollment->additionalFees()->create([
+                                        'fee_name' => $fee['fee_name'],
+                                        'amount' => $fee['amount'],
+                                    ]);
+                                }
+
+                                if (! $legacyEnrollment->studentTuition()->exists()) {
+                                    app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
+                                        'subjectsEnrolled' => $subjectPayloads,
+                                        'discount' => 0,
+                                        'downpayment' => 0,
+                                        'additionalFees' => $lateFees,
+                                    ]);
+                                }
+                            },
+                        );
+
+                        $this->syncApplicantDocumentsToLocation($student);
+                    });
+
+                    $processed++;
+                } catch (Throwable $exception) {
+                    $skipped++;
+                    $errors[] = sprintf('%s: %s', $student->full_name, $exception->getMessage());
+                }
             }
 
             $message = sprintf(

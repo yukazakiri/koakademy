@@ -747,7 +747,7 @@ final class ViewStudentEnrollment extends ViewRecord
                     ): void {
                         $actor = Auth::user();
                         $success = $record->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1 && $actor instanceof \App\Models\User
-                            ? app(\App\Enrollment\EnrollmentWorkflowCoordinator::class)->reopen($record, $actor, null, 'Academic verification correction.')->successful
+                            ? app(\App\Enrollment\EnrollmentWorkflowCoordinator::class)->undoAcademicVerification($record, $actor, 'Academic verification correction.')->successful
                             : $enrollmentService->undoHeadDeptVerification($record);
                         if (! $success) {
                             $this->halt();
@@ -923,11 +923,12 @@ final class ViewStudentEnrollment extends ViewRecord
                             // Generate unique job ID
                             $jobId = uniqid('pdf_', true);
 
-                            // Dispatch the PDF generation job with a flag to create new file
+                            // Dispatch the PDF generation job with forceRegenerate so a brand-new PDF is always rendered
                             \App\Jobs\GenerateAssessmentPdfJob::dispatch(
                                 $record,
                                 $jobId,
-                                true
+                                createNewFile: true,
+                                forceRegenerate: true,
                             );
 
                             Notification::make()

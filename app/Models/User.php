@@ -152,6 +152,7 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
         'remember_token',
         'app_authentication_secret',
         'app_authentication_recovery_codes',
+        'google_calendar_marker',
     ];
 
     #[Override]

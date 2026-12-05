@@ -29,6 +29,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -236,7 +237,12 @@ final class AdministratorSchedulingAnalyticsController extends Controller
         ClassCurriculumPlacementService $curriculumPlacement,
         ScheduleConflictService $conflictService,
     ): JsonResponse {
+        $this->assertScheduleBelongsToTenant($schedule);
+
         $validated = $request->validated();
+        if (isset($validated['room_id']) && $validated['room_id'] !== null) {
+            $this->assertRoomBelongsToTenant((int) $validated['room_id']);
+        }
         $actor = Auth::user() instanceof User ? Auth::user() : null;
 
         $schedule = $schedulingService->updateScheduleBlock(
@@ -294,6 +300,8 @@ final class AdministratorSchedulingAnalyticsController extends Controller
         ClassCurriculumPlacementService $curriculumPlacement,
         ScheduleConflictService $conflictService,
     ): JsonResponse {
+        $this->assertScheduleBelongsToTenant($schedule);
+
         $class = $schedule->class;
         $actor = Auth::user() instanceof User ? Auth::user() : null;
 
@@ -449,6 +457,10 @@ final class AdministratorSchedulingAnalyticsController extends Controller
                 : 'Sunday scheduling is disabled. Enable Sunday scheduling in Scheduling Rules to schedule on Sunday.',
         ]);
 
+        if (array_key_exists('room_id', $validated) && $validated['room_id'] !== null) {
+            $this->assertRoomBelongsToTenant((int) $validated['room_id']);
+        }
+
         $actor = Auth::user() instanceof User ? Auth::user() : null;
 
         $schedulingService->placeSchedulePattern(
@@ -493,6 +505,7 @@ final class AdministratorSchedulingAnalyticsController extends Controller
         GeneralSettingsService $settingsService,
     ): JsonResponse {
         abort_unless($request->user()?->isAdministrative() ?? false, 403);
+        $this->assertScheduleBelongsToTenant($schedule);
 
         $schedule->loadMissing(['class', 'room']);
         $class = $schedule->class;
@@ -531,6 +544,8 @@ final class AdministratorSchedulingAnalyticsController extends Controller
 
         /** @var list<array<string, mixed>> $operations */
         $operations = array_values($validated['operations']);
+
+        $this->assertBatchOperationsBelongToTenant($operations);
 
         $updatedSchedules = $schedulingService->batchUpdateScheduleBlocks($operations, $actor);
 
@@ -1056,6 +1071,51 @@ final class AdministratorSchedulingAnalyticsController extends Controller
                 'status' => $schedule->status ?? 'published',
             ]),
         ];
+    }
+
+    private function assertScheduleBelongsToTenant(Schedule $schedule): void
+    {
+        abort_unless(
+            $schedule->class_id !== null && Classes::query()->whereKey($schedule->class_id)->exists(),
+            404,
+        );
+    }
+
+    private function assertRoomBelongsToTenant(int $roomId, string $field = 'room_id'): void
+    {
+        if (! Room::query()->whereKey($roomId)->exists()) {
+            throw ValidationException::withMessages([
+                $field => 'The selected room does not belong to the active school.',
+            ]);
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $operations
+     */
+    private function assertBatchOperationsBelongToTenant(array $operations): void
+    {
+        $scheduleIds = collect($operations)
+            ->pluck('schedule_id')
+            ->filter(static fn (mixed $id): bool => is_numeric($id))
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->values();
+
+        if ($scheduleIds->isNotEmpty()) {
+            $ownedCount = Schedule::query()
+                ->whereIn('id', $scheduleIds)
+                ->whereHas('class')
+                ->count();
+
+            abort_unless($ownedCount === $scheduleIds->count(), 404);
+        }
+
+        foreach ($operations as $index => $operation) {
+            if (isset($operation['room_id']) && $operation['room_id'] !== null && $operation['room_id'] !== '') {
+                $this->assertRoomBelongsToTenant((int) $operation['room_id'], "operations.{$index}.room_id");
+            }
+        }
     }
 
     private function normalizeSemesterValue(mixed $semester): int|string

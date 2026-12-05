@@ -14,6 +14,24 @@ use Spatie\LaravelPdf\PdfBuilder;
 final class PdfGenerationService
 {
     /**
+     * Canonical PDF page options for all Assessment Form PDF renders.
+     *
+     * @return array<string, mixed>
+     */
+    public static function assessmentPdfOptions(): array
+    {
+        return [
+            'format' => 'A4',
+            'landscape' => true,
+            'print_background' => true,
+            'margin_top' => '8mm',
+            'margin_right' => '8mm',
+            'margin_bottom' => '8mm',
+            'margin_left' => '8mm',
+        ];
+    }
+
+    /**
      * Generate PDF from HTML using spatie/laravel-pdf.
      *
      * @param  array<string, mixed>  $options
@@ -289,6 +307,18 @@ final class PdfGenerationService
 
         if (isset($normalizedOptions['page-ranges']) && is_string($normalizedOptions['page-ranges'])) {
             $pdfBuilder->pageRanges($normalizedOptions['page-ranges']);
+        }
+
+        $effectiveDriver = isset($normalizedOptions['driver']) && is_string($normalizedOptions['driver'])
+            ? $normalizedOptions['driver']
+            : (string) config('laravel-pdf.driver', 'gotenberg');
+
+        if (($normalizedOptions['print-background'] ?? false) === true && $effectiveDriver === 'browsershot') {
+            $pdfBuilder->withBrowsershot(static function (mixed $browsershot): void {
+                if (is_object($browsershot) && method_exists($browsershot, 'showBackground')) {
+                    $browsershot->showBackground();
+                }
+            });
         }
     }
 

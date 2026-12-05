@@ -243,6 +243,7 @@ final class StudentTuitionUpdateRequestService
             $payload = [
                 'student_id' => $locked->student_id,
                 'payment_method' => $paymentData['payment_method'],
+                'source' => 'tuition_request',
                 'reference_number' => $referenceNumber ?: null,
                 'remarks' => Str::limit("Tuition request #{$locked->id}: {$note}", 2000),
                 'items' => [
@@ -768,6 +769,7 @@ final class StudentTuitionUpdateRequestService
                 $recorded = $payments->record($actor, [
                     'student_id' => $locked->student_id,
                     'payment_method' => $resolvedMethod->value,
+                    'source' => 'tuition_request',
                     'reference_number' => $trimmedRef !== '' ? $trimmedRef : null,
                     'remarks' => Str::limit("Tuition request #{$locked->id}: {$finalNote}", 2000),
                     'items' => [

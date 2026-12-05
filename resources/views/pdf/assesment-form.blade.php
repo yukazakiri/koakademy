@@ -7,7 +7,7 @@
     <style>
         @page {
             size: A4 landscape;
-            margin: 6mm;
+            margin: 8mm;
         }
 
         * {
@@ -21,31 +21,38 @@
             color: #111827;
             background: #ffffff;
             font-family: DejaVu Sans, Arial, sans-serif;
-            font-size: 6pt;
-            line-height: 1.14;
+            font-size: 6.8pt;
+            line-height: 1.2;
         }
 
         .header {
             display: table;
             width: 100%;
-            margin-bottom: 5px;
-            padding-bottom: 4px;
+            table-layout: fixed;
+            margin-bottom: 6px;
+            padding-bottom: 5px;
             border-bottom: 1.5px solid #111827;
         }
 
         .logo-cell,
-        .header-text {
+        .header-text,
+        .header-status-cell {
             display: table-cell;
             vertical-align: middle;
         }
 
         .logo-cell {
-            width: 50px;
+            width: 150px;
+        }
+
+        .header-status-cell {
+            width: 150px;
+            text-align: right;
         }
 
         .logo {
-            width: 40px;
-            max-height: 40px;
+            width: 42px;
+            max-height: 42px;
             object-fit: contain;
         }
 
@@ -55,22 +62,55 @@
 
         .school-name {
             margin: 0 0 1px;
-            font-size: 10.5pt;
+            font-size: 11pt;
             font-weight: 700;
             text-transform: uppercase;
+            letter-spacing: 0.3px;
         }
 
         .school-details {
             margin: 0 0 2px;
             color: #374151;
-            font-size: 5.6pt;
+            font-size: 6.2pt;
         }
 
         .document-title {
             margin: 0;
-            font-size: 8.5pt;
+            font-size: 9pt;
             font-weight: 700;
             text-transform: uppercase;
+            letter-spacing: 0.6px;
+        }
+
+        .status-badge {
+            display: inline-block;
+            white-space: nowrap;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 5.8pt;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            border: 1px solid #1e40af;
+        }
+
+        .status-badge-official {
+            background: #dcfce7;
+            color: #166534;
+            border-color: #16a34a;
+        }
+
+        .status-badge-preliminary {
+            background: #fef3c7;
+            color: #92400e;
+            border-color: #d97706;
+        }
+
+        .ref-meta {
+            margin-top: 3px;
+            color: #4b5563;
+            font-size: 5.6pt;
+            line-height: 1.25;
         }
 
         .layout {
@@ -87,13 +127,13 @@
 
         .left-column {
             width: 69%;
-            padding-right: 6px;
+            padding-right: 7px;
         }
 
         .right-column {
             width: 31%;
-            padding-left: 6px;
-            border-left: 1px solid #d1d5db;
+            padding-left: 7px;
+            border-left: 1.5px solid #d1d5db;
         }
 
         .student-info,
@@ -104,39 +144,46 @@
         }
 
         .student-info {
-            margin-bottom: 5px;
-            padding: 4px 6px;
+            margin-bottom: 6px;
+            padding: 5px 7px;
+            background: #f3f4f6;
+            font-size: 6.5pt;
         }
 
         .student-info p {
-            margin: 0 0 1px;
+            margin: 0 0 1.5px;
+        }
+
+        .student-info p:last-child {
+            margin-bottom: 0;
         }
 
         table {
             width: 100%;
-            margin-bottom: 5px;
+            margin-bottom: 6px;
             border-collapse: collapse;
             table-layout: fixed;
         }
 
         th {
-            padding: 2px 4px;
+            padding: 3px 4px;
             border: 1px solid #1e3a8a;
             color: #ffffff;
             background: #1e40af;
-            font-size: 5.6pt;
+            font-size: 6.1pt;
             font-weight: 700;
             text-align: left;
         }
 
         td {
-            padding: 2px 4px;
+            padding: 2.5px 4px;
             border: 1px solid #d1d5db;
             background: #ffffff;
             vertical-align: top;
             overflow-wrap: anywhere;
             word-break: normal;
             white-space: normal;
+            font-size: 6.3pt;
         }
 
         .text-center {
@@ -147,12 +194,16 @@
             text-align: right;
         }
 
+        .tabular {
+            font-variant-numeric: tabular-nums;
+        }
+
         .subjects-table .code-column {
-            width: 15%;
+            width: 14%;
         }
 
         .subjects-table .title-column {
-            width: 37%;
+            width: 38%;
         }
 
         .subjects-table .type-column {
@@ -160,23 +211,35 @@
         }
 
         .subjects-table .units-column {
-            width: 7%;
+            width: 9%;
         }
 
         .subjects-table .fee-column {
-            width: 15%;
+            width: 14%;
+        }
+
+        .subject-submeta {
+            display: block;
+            margin-top: 1px;
+            color: #4b5563;
+            font-size: 5.4pt;
         }
 
         .schedule-table {
-            font-size: 5.1pt;
+            font-size: 5.7pt;
+        }
+
+        .schedule-table th {
+            font-size: 5.8pt;
+        }
+
+        .schedule-table td {
+            font-size: 5.6pt;
+            padding: 2.5px 3.5px;
         }
 
         .schedule-table .subject-column {
             width: 20%;
-        }
-
-        .schedule-table .day-column {
-            width: 13.333%;
         }
 
         .subject-code {
@@ -189,7 +252,7 @@
             display: block;
             margin-top: 1px;
             color: #374151;
-            line-height: 1.1;
+            line-height: 1.15;
         }
 
         .schedule-cell-filled {
@@ -197,7 +260,7 @@
         }
 
         .schedule-entry {
-            padding: 1px 0;
+            padding: 1.5px 0;
             border-bottom: 1px solid #bfdbfe;
         }
 
@@ -209,16 +272,18 @@
         .schedule-section,
         .schedule-room {
             display: block;
-            line-height: 1.1;
+            line-height: 1.15;
         }
 
         .schedule-time {
             font-weight: 700;
+            color: #111827;
         }
 
         .schedule-room {
             margin-top: 1px;
             color: #1e3a8a;
+            font-weight: 600;
         }
 
         .muted {
@@ -234,7 +299,7 @@
             display: inline-block;
             padding: 1px 4px;
             border-radius: 3px;
-            font-size: 5.1pt;
+            font-size: 5.6pt;
             font-weight: 700;
         }
 
@@ -244,89 +309,197 @@
 
         .badge-modular {
             color: #6b21a8;
-            background: #f3e8ff;
+            background: #e9d5ff;
+        }
+
+        .badge-excluded {
+            color: #9a3412;
+            background: #ffedd5;
         }
 
         .modular-note td {
             color: #6b21a8;
             background: #faf5ff;
-            font-size: 5.2pt;
+            font-size: 5.8pt;
+            font-style: italic;
         }
 
         .fees-panel {
-            padding: 5px;
+            padding: 6px;
         }
 
         .fees-title {
-            margin: 0 0 5px;
+            margin: 0 0 6px;
             padding-bottom: 3px;
-            border-bottom: 1.5px solid #1e40af;
-            font-size: 7.5pt;
+            border-bottom: 2px solid #1e40af;
+            font-size: 8pt;
             font-weight: 700;
+            color: #111827;
         }
 
         .fee-box,
         .summary-box {
             margin-bottom: 5px;
-            padding: 5px;
+            padding: 5px 6px;
             border: 1px solid #d1d5db;
             border-radius: 3px;
             background: #ffffff;
+            font-size: 6.2pt;
         }
 
         .summary-box {
-            border-color: #93c5fd;
+            border: 1.5px solid #93c5fd;
             background: #eff6ff;
         }
 
-        .fee-box p,
-        .summary-box p {
-            margin: 0 0 1px;
-        }
-
         .box-title {
-            margin-bottom: 2px;
+            margin: 0 0 3px;
             padding-bottom: 2px;
             border-bottom: 1px solid #e5e7eb;
+            font-size: 6.6pt;
             font-weight: 700;
+            color: #111827;
         }
 
-        .fee-total,
-        .grand-total {
-            margin-top: 3px;
+        .summary-box .box-title {
+            border-bottom-color: #bfdbfe;
+        }
+
+        .kv-table {
+            width: 100%;
+            margin: 0;
+            border-collapse: collapse;
+        }
+
+        .kv-table td {
+            padding: 1px 0;
+            border: 0;
+            background: transparent;
+            font-size: 6.1pt;
+            vertical-align: top;
+        }
+
+        .kv-table td.val {
+            text-align: right;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+            width: 42%;
+        }
+
+        .kv-table tr.divider-row td {
             padding-top: 3px;
             border-top: 1px solid #d1d5db;
             font-weight: 700;
         }
 
-        .balance {
+        .summary-box .kv-table tr.grand-total-row td {
+            padding-top: 3px;
+            border-top: 1.5px solid #3b82f6;
+            font-weight: 700;
+            font-size: 6.5pt;
+        }
+
+        .kv-table tr.balance-row td {
+            padding-top: 2px;
             color: #1e40af;
             font-size: 7.5pt;
             font-weight: 700;
         }
 
+        .kv-table tr.credit-row td {
+            padding-top: 2px;
+            color: #166534;
+            font-size: 7pt;
+            font-weight: 700;
+        }
+
+        .discount-text {
+            color: #166534;
+        }
+
+        .modular-text {
+            color: #6b21a8;
+        }
+
+        .sub-note {
+            display: block;
+            color: #4b5563;
+            font-size: 5.3pt;
+            font-weight: 400;
+        }
+
         .required-tag {
             color: #dc2626;
-            font-size: 5pt;
+            font-size: 5.4pt;
+            font-weight: 600;
+        }
+
+        .payment-status-pill {
+            margin-top: 4px;
+            padding: 2px 5px;
+            border-radius: 3px;
+            text-align: center;
+            font-size: 5.8pt;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+
+        .payment-status-paid {
+            background: #dcfce7;
+            color: #166534;
+            border: 1px solid #86efac;
+        }
+
+        .payment-status-partial {
+            background: #fef3c7;
+            color: #92400e;
+            border: 1px solid #fcd34d;
+        }
+
+        .payment-status-pending {
+            background: #fee2e2;
+            color: #991b1b;
+            border: 1px solid #fca5a5;
         }
 
         .signatures {
-            margin-top: 8px;
+            margin-top: 7px;
+            width: 100%;
+            border-collapse: collapse;
         }
 
-        .signature-line {
-            margin-bottom: 9px;
+        .signatures td {
+            border: 0;
+            background: transparent;
+            padding: 0 6px 8px 0;
+            width: 50%;
+            vertical-align: top;
         }
 
-        .signature-line div {
-            width: 120px;
+        .signatures td:nth-child(2n) {
+            padding-right: 0;
+            padding-left: 6px;
+        }
+
+        .signature-line-bar {
+            height: 14px;
             border-bottom: 1px solid #111827;
+            margin-bottom: 2px;
         }
 
-        .signature-line p {
-            margin: 2px 0 0;
+        .signature-label {
+            margin: 0;
             color: #374151;
+            font-size: 5.6pt;
+            font-weight: 600;
+        }
+
+        .signature-person {
+            margin: 0;
+            color: #111827;
             font-size: 5.5pt;
+            font-weight: 700;
         }
     </style>
 </head>
@@ -335,45 +508,123 @@
         $assessment = $assessment ?? [];
         $subjects = collect(data_get($assessment, 'subjects', []));
         $additionalFees = collect(data_get($assessment, 'additional_fees', []));
-        $tuition = data_get($assessment, 'tuition');
+        $tuitionData = data_get($assessment, 'tuition');
         $school = data_get($assessment, 'school', []);
         $totals = data_get($assessment, 'totals', []);
-        $daysOfWeek = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-        $dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        $money = fn ($amount): string => 'PHP '.number_format((float) ($amount ?? 0), 2);
-        $studentName = data_get($assessment, 'student.full_name', 'N/A');
-        $studentId = data_get($assessment, 'student.student_id', 'N/A');
-        $courseCode = data_get($assessment, 'student.course_code', 'N/A');
-        $semesterLabel = data_get($assessment, 'enrollment.semester_label', $semester ?? '');
-        $schoolYear = data_get($assessment, 'enrollment.school_year', $school_year ?? '');
+        $signatories = data_get($assessment, 'signatories', []);
+
+        $hasSunday = (bool) data_get($assessment, 'has_sunday_schedule', false);
+        $daysOfWeek = $hasSunday
+            ? ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+            : ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+        $dayLabels = $hasSunday
+            ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+            : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        $dayColWidth = number_format(80 / count($daysOfWeek), 3);
+
+        $currencySymbol = (string) (data_get($assessment, 'currency_symbol') ?: ($currency_symbol ?? '₱'));
+        $money = static fn ($amount): string => $currencySymbol.number_format((float) ($amount ?? 0), 2);
+        $signedMoney = static function ($amount) use ($currencySymbol): string {
+            $val = (float) ($amount ?? 0);
+            $prefix = $val < 0 ? '-'.$currencySymbol : ($val > 0 ? '+'.$currencySymbol : $currencySymbol);
+
+            return $prefix.number_format(abs($val), 2);
+        };
+
+        $studentName = (string) data_get($assessment, 'student.full_name', 'N/A');
+        $studentId = (string) data_get($assessment, 'student.student_id', 'N/A');
+        $courseCode = (string) data_get($assessment, 'student.course_code', 'N/A');
+        $courseTitle = (string) data_get($assessment, 'student.course_title', '');
+        $yearLevelLabel = (string) data_get($assessment, 'student.year_level_label', '');
+        $scholarship = data_get($assessment, 'student.scholarship');
+        $semesterLabel = (string) data_get($assessment, 'enrollment.semester_label', $semester ?? '');
+        $schoolYear = (string) data_get($assessment, 'enrollment.school_year', $school_year ?? '');
+        $documentNumber = (string) data_get($assessment, 'enrollment.document_number', '');
+        $isOfficial = (bool) data_get($assessment, 'enrollment.is_official', false);
+        $generatedAt = (string) data_get($assessment, 'generated_at', now()->format('M d, Y h:i A'));
+
+        $logoSrc = data_get($school, 'logo_embedded') ?: data_get($school, 'logo', asset('logo.png'));
+
+        $modularSubjects = (int) data_get($totals, 'modular_subjects', 0);
+        $modularFee = (float) data_get($totals, 'modular_fee', 0);
+        $modularRate = (float) data_get($totals, 'modular_fee_per_subject', 0);
+
+        $grossLecture = (float) data_get($totals, 'lecture', 0);
+        $netLecture = (float) data_get($tuitionData, 'total_lectures', $grossLecture);
+        $netLab = (float) data_get($tuitionData, 'total_laboratory', data_get($totals, 'laboratory', 0));
+        $miscFee = (float) data_get($tuitionData, 'total_miscelaneous_fees', 0);
+        $additionalFeesTotal = (float) data_get($assessment, 'additional_fees_total', 0);
+        $adjustment = (float) data_get($tuitionData, 'assessment_adjustment', 0);
+        $adjustmentNote = data_get($tuitionData, 'adjustment_note');
+        $overallTuition = (float) data_get($tuitionData, 'overall_tuition', data_get($assessment, 'total_amount', 0));
+        $downpayment = (float) data_get($tuitionData, 'downpayment', 0);
+        $totalPaid = (float) data_get($tuitionData, 'total_paid', 0);
+        $balanceDue = (float) data_get($tuitionData, 'total_balance', max(0, $overallTuition - $totalPaid));
+        $credit = (float) data_get($tuitionData, 'credit', 0);
+        $paymentStatus = (string) data_get($tuitionData, 'payment_status', $balanceDue <= 0 ? 'Paid' : ($totalPaid > 0 ? 'Partially Paid' : 'Pending'));
+
+        $discountPercent = (float) data_get($tuitionData, 'discount', 0);
+        $discountName = data_get($tuitionData, 'discount_name');
+        $discountAmount = (float) data_get($tuitionData, 'discount_amount', 0);
+        $discountScope = (string) data_get($tuitionData, 'discount_scope', 'lecture_only');
+        $discountScopeLabel = $discountScope === 'lecture_and_laboratory' ? 'lecture & lab' : 'lecture only';
+
+        $installments = collect(data_get($tuitionData, 'installments', []));
+        $sigRows = array_chunk(
+            $signatories !== [] ? $signatories : [
+                ['role' => 'Assessed By', 'name' => ''],
+                ['role' => 'Student Signature', 'name' => $studentName],
+                ['role' => 'Registrar', 'name' => ''],
+                ['role' => 'Cashier', 'name' => ''],
+            ],
+            2
+        );
     @endphp
 
     <div class="header">
         <div class="logo-cell">
-            <img src="{{ data_get($school, 'logo', asset('logo.png')) }}" alt="School Logo" class="logo">
+            @if (! empty($logoSrc))
+                <img src="{{ $logoSrc }}" alt="School Logo" class="logo">
+            @endif
         </div>
         <div class="header-text">
             <h1 class="school-name">{{ data_get($school, 'name', config('app.name')) }}</h1>
             <p class="school-details">
                 {{ data_get($school, 'address', '') }}
                 @if(data_get($school, 'contact'))
-                    | Tel: {{ data_get($school, 'contact') }}
+                    @if(data_get($school, 'address')) | @endif Tel: {{ data_get($school, 'contact') }}
                 @endif
                 @if(data_get($school, 'email'))
-                    | Email: {{ data_get($school, 'email') }}
+                    @if(data_get($school, 'address') || data_get($school, 'contact')) | @endif Email: {{ data_get($school, 'email') }}
                 @endif
             </p>
             <p class="document-title">Assessment Form</p>
+        </div>
+        <div class="header-status-cell">
+            <span class="status-badge {{ $isOfficial ? 'status-badge-official' : 'status-badge-preliminary' }}">
+                {{ $isOfficial ? 'Official Assessment' : 'Preliminary Assessment' }}
+            </span>
+            @if($documentNumber !== '')
+                <div class="ref-meta">{{ $documentNumber }}</div>
+            @endif
         </div>
     </div>
 
     <div class="layout">
         <div class="left-column">
             <div class="student-info">
-                <p><strong>Course:</strong> {{ $courseCode }}</p>
-                <p><strong>Full Name:</strong> {{ $studentName }} | <strong>ID:</strong> {{ $studentId }}</p>
-                <p><strong>Semester/School Year:</strong> {{ $semesterLabel }} {{ $schoolYear }}</p>
-                <p><strong>Date Generated:</strong> {{ data_get($assessment, 'generated_at', now()->format('m-d-Y')) }}</p>
+                <p>
+                    <strong>Course:</strong> {{ $courseCode }}@if($courseTitle !== '') — {{ $courseTitle }}@endif
+                    @if($yearLevelLabel !== '') | <strong>Year Level:</strong> {{ $yearLevelLabel }}@endif
+                </p>
+                <p>
+                    <strong>Full Name:</strong> {{ $studentName }} | <strong>ID:</strong> {{ $studentId }}
+                    @if(! empty($scholarship)) | <strong>Scholarship:</strong> {{ $scholarship }}@endif
+                </p>
+                <p>
+                    <strong>Semester/School Year:</strong> {{ $semesterLabel }} {{ $schoolYear }}
+                    | <strong>Date Generated:</strong> {{ $generatedAt }}
+                </p>
             </div>
 
             <table class="subjects-table">
@@ -389,31 +640,53 @@
                 </thead>
                 <tbody>
                     @foreach ($subjects as $subject)
+                        @php
+                            $lecUnits = (int) data_get($subject, 'lec_units', 0);
+                            $labUnits = (int) data_get($subject, 'lab_units', 0);
+                            $section = (string) data_get($subject, 'section', '');
+                            $instructor = (string) data_get($subject, 'instructor', '');
+                        @endphp
                         <tr>
-                            <td>{{ data_get($subject, 'code', 'N/A') }}</td>
-                            <td>{{ data_get($subject, 'title', 'Unknown Subject') }}</td>
+                            <td><strong>{{ data_get($subject, 'code', 'N/A') }}</strong></td>
+                            <td>
+                                {{ data_get($subject, 'title', 'Unknown Subject') }}
+                                @if($section !== '' || $instructor !== '')
+                                    <span class="subject-submeta">
+                                        @if($section !== '')Sec: {{ $section }}@endif
+                                        @if($section !== '' && $instructor !== '') · @endif
+                                        @if($instructor !== ''){{ $instructor }}@endif
+                                    </span>
+                                @endif
+                            </td>
                             <td class="text-center">
-                                @if(data_get($subject, 'is_modular'))
+                                @if(data_get($subject, 'exclude_from_tuition'))
+                                    <span class="badge badge-excluded">Excluded</span>
+                                @elseif(data_get($subject, 'is_modular'))
                                     <span class="badge badge-modular">Modular</span>
                                 @else
                                     <span class="badge-regular">Regular</span>
                                 @endif
                             </td>
-                            <td class="text-center">{{ data_get($subject, 'units', 0) }}</td>
-                            <td class="text-right">{{ number_format((float) data_get($subject, 'lecture_fee', 0), 2) }}</td>
-                            <td class="text-right">{{ number_format((float) data_get($subject, 'laboratory_fee', 0), 2) }}</td>
+                            <td class="text-center tabular">
+                                {{ data_get($subject, 'units', 0) }}
+                                @if($lecUnits > 0 || $labUnits > 0)
+                                    <span class="subject-submeta">({{ $lecUnits }}/{{ $labUnits }})</span>
+                                @endif
+                            </td>
+                            <td class="text-right tabular">{{ $money(data_get($subject, 'lecture_fee', 0)) }}</td>
+                            <td class="text-right tabular">{{ $money(data_get($subject, 'laboratory_fee', 0)) }}</td>
                         </tr>
                     @endforeach
                     <tr class="total-row">
-                        <td colspan="3">TOTAL</td>
-                        <td class="text-center">{{ data_get($totals, 'units', 0) }}</td>
-                        <td class="text-right">{{ number_format((float) data_get($totals, 'lecture', 0), 2) }}</td>
-                        <td class="text-right">{{ number_format((float) data_get($totals, 'laboratory', 0), 2) }}</td>
+                        <td colspan="3">TOTAL ({{ $subjects->count() }} {{ $subjects->count() === 1 ? 'Subject' : 'Subjects' }})</td>
+                        <td class="text-center tabular">{{ data_get($totals, 'units', 0) }}</td>
+                        <td class="text-right tabular">{{ $money($grossLecture) }}</td>
+                        <td class="text-right tabular">{{ $money(data_get($totals, 'laboratory', 0)) }}</td>
                     </tr>
-                    @if((int) data_get($totals, 'modular_subjects', 0) > 0)
+                    @if($modularSubjects > 0)
                         <tr class="modular-note">
                             <td colspan="6">
-                                * {{ data_get($totals, 'modular_subjects', 0) }} Modular Subject(s) @ {{ $money(2400) }} each = {{ $money(data_get($totals, 'modular_fee', 0)) }}
+                                * {{ $modularSubjects }} Modular Subject(s) @ {{ $money($modularRate) }} each = {{ $money($modularFee) }}
                             </td>
                         </tr>
                     @endif
@@ -425,7 +698,7 @@
                     <tr>
                         <th class="subject-column">Subject</th>
                         @foreach ($dayLabels as $dayLabel)
-                            <th class="day-column text-center">{{ $dayLabel }}</th>
+                            <th class="text-center" style="width: {{ $dayColWidth }}%;">{{ $dayLabel }}</th>
                         @endforeach
                     </tr>
                 </thead>
@@ -442,12 +715,18 @@
                                 @endphp
                                 <td class="{{ $entries->isNotEmpty() ? 'schedule-cell-filled' : 'text-center muted' }}">
                                     @forelse ($entries as $entry)
+                                        @php
+                                            $location = data_get($entry, 'location')
+                                                ?: (data_get($entry, 'is_online')
+                                                    ? data_get($entry, 'room', 'Online')
+                                                    : 'Room: '.data_get($entry, 'room', 'TBA'));
+                                        @endphp
                                         <div class="schedule-entry">
                                             <span class="schedule-time">{{ data_get($entry, 'time', 'TBA') }}</span>
                                             @if(data_get($entry, 'section'))
                                                 <span class="schedule-section">Sec: {{ data_get($entry, 'section') }}</span>
                                             @endif
-                                            <span class="schedule-room">Room: {{ data_get($entry, 'room', 'TBA') }}</span>
+                                            <span class="schedule-room">{{ $location }}</span>
                                         </div>
                                     @empty
                                         -
@@ -466,62 +745,164 @@
 
                 <div class="fee-box">
                     <p class="box-title">Tuition Fee Details</p>
-                    <p>Sub-Total (Tuition): {{ $money(data_get($totals, 'lecture', 0)) }}</p>
-                    <p>Discount: {{ data_get($tuition, 'discount', 0) }}%</p>
-                    <p class="fee-total">Total Tuition: {{ $money(data_get($tuition, 'total_lectures', 0)) }}</p>
+                    <table class="kv-table">
+                        <tr>
+                            <td>Sub-Total (Tuition)</td>
+                            <td class="val">{{ $money($grossLecture) }}</td>
+                        </tr>
+                        <tr class="{{ $discountPercent > 0 ? 'discount-text' : '' }}">
+                            <td>
+                                Discount ({{ rtrim(rtrim(number_format($discountPercent, 2), '0'), '.') }}%)
+                                <span class="sub-note">
+                                    @if(! empty($discountName)){{ $discountName }} · @endif{{ $discountScopeLabel }}
+                                </span>
+                            </td>
+                            <td class="val">{{ $discountAmount > 0 ? '-'.$money($discountAmount) : $money(0) }}</td>
+                        </tr>
+                        <tr class="divider-row">
+                            <td>Total Tuition</td>
+                            <td class="val">{{ $money($netLecture) }}</td>
+                        </tr>
+                    </table>
                 </div>
 
                 <div class="fee-box">
                     <p class="box-title">Additional Fees</p>
-                    <p>Laboratory Fee: {{ $money(data_get($tuition, 'total_laboratory', 0)) }}</p>
-                    <p>Miscellaneous Fee: {{ $money(data_get($tuition, 'total_miscelaneous_fees', 0)) }}</p>
-                    @if((int) data_get($totals, 'modular_subjects', 0) > 0)
-                        <p>Modular Fee ({{ data_get($totals, 'modular_subjects', 0) }} subjects): {{ $money(data_get($totals, 'modular_fee', 0)) }}</p>
-                    @endif
-                    @foreach($additionalFees as $fee)
-                        <p>
-                            {{ data_get($fee, 'name', 'Additional Fee') }}: {{ $money(data_get($fee, 'amount', 0)) }}
-                            @if(data_get($fee, 'is_required'))
-                                <span class="required-tag">(Required)</span>
-                            @endif
-                        </p>
-                    @endforeach
+                    <table class="kv-table">
+                        <tr>
+                            <td>Laboratory Fee</td>
+                            <td class="val">{{ $money($netLab) }}</td>
+                        </tr>
+                        <tr>
+                            <td>Miscellaneous Fee</td>
+                            <td class="val">{{ $money($miscFee) }}</td>
+                        </tr>
+                        @if($modularSubjects > 0)
+                            <tr class="modular-text">
+                                <td>Modular Fee ({{ $modularSubjects }} × {{ $money($modularRate) }})</td>
+                                <td class="val">{{ $money($modularFee) }}</td>
+                            </tr>
+                        @endif
+                        @foreach($additionalFees as $fee)
+                            <tr>
+                                <td>
+                                    {{ data_get($fee, 'name', 'Additional Fee') }}
+                                    @if(data_get($fee, 'is_required'))
+                                        <span class="required-tag">(Required)</span>
+                                    @endif
+                                </td>
+                                <td class="val">{{ $money(data_get($fee, 'amount', 0)) }}</td>
+                            </tr>
+                        @endforeach
+                    </table>
                 </div>
 
                 <div class="summary-box">
                     <p class="box-title">Payment Summary</p>
-                    <p>Tuition Fee: {{ $money(data_get($tuition, 'total_lectures', 0)) }}</p>
-                    <p>Laboratory Fee: {{ $money(data_get($tuition, 'total_laboratory', 0)) }}</p>
-                    <p>Miscellaneous Fee: {{ $money(data_get($tuition, 'total_miscelaneous_fees', 0)) }}</p>
-                    @if((float) data_get($assessment, 'additional_fees_total', 0) > 0)
-                        <p>Additional Fees: {{ $money(data_get($assessment, 'additional_fees_total', 0)) }}</p>
-                    @endif
-                    @if(abs((float) data_get($tuition, 'assessment_adjustment', 0)) > 0.00001)
-                        <p>Finance Adjustment: {{ $money(data_get($tuition, 'assessment_adjustment', 0)) }}</p>
-                    @endif
-                    <p class="grand-total">Total Amount: {{ $money(data_get($tuition, 'overall_tuition', data_get($assessment, 'total_amount', 0))) }}</p>
-                    <p>Downpayment: {{ $money(data_get($tuition, 'downpayment', 0)) }}</p>
-                    <p class="balance">Balance: {{ $money(data_get($tuition, 'total_balance', 0)) }}</p>
+                    <table class="kv-table">
+                        <tr>
+                            <td>Tuition Fee</td>
+                            <td class="val">{{ $money($netLecture) }}</td>
+                        </tr>
+                        <tr>
+                            <td>Laboratory Fee</td>
+                            <td class="val">{{ $money($netLab) }}</td>
+                        </tr>
+                        <tr>
+                            <td>Miscellaneous Fee</td>
+                            <td class="val">{{ $money($miscFee) }}</td>
+                        </tr>
+                        @if($modularFee > 0)
+                            <tr class="modular-text">
+                                <td>Modular Fee ({{ $modularSubjects }})</td>
+                                <td class="val">{{ $money($modularFee) }}</td>
+                            </tr>
+                        @endif
+                        @if($additionalFeesTotal > 0)
+                            <tr>
+                                <td>Additional Fees</td>
+                                <td class="val">{{ $money($additionalFeesTotal) }}</td>
+                            </tr>
+                        @endif
+                        @if(abs($adjustment) > 0.00001)
+                            <tr>
+                                <td>
+                                    Finance Adjustment
+                                    @if(! empty($adjustmentNote))
+                                        <span class="sub-note">{{ $adjustmentNote }}</span>
+                                    @endif
+                                </td>
+                                <td class="val">{{ $signedMoney($adjustment) }}</td>
+                            </tr>
+                        @endif
+                        <tr class="grand-total-row">
+                            <td>Total Amount</td>
+                            <td class="val">{{ $money($overallTuition) }}</td>
+                        </tr>
+                        <tr>
+                            <td>Downpayment</td>
+                            <td class="val">{{ $money($downpayment) }}</td>
+                        </tr>
+                        @if($totalPaid > 0 && abs($totalPaid - $downpayment) > 0.009)
+                            <tr>
+                                <td>Total Payments Posted</td>
+                                <td class="val">{{ $money($totalPaid) }}</td>
+                            </tr>
+                        @endif
+                        <tr class="balance-row">
+                            <td>Balance</td>
+                            <td class="val">{{ $money($balanceDue) }}</td>
+                        </tr>
+                        @if($credit > 0.009)
+                            <tr class="credit-row">
+                                <td>Credit Balance</td>
+                                <td class="val">{{ $money($credit) }}</td>
+                            </tr>
+                        @endif
+                    </table>
+
+                    @php
+                        $pillClass = $balanceDue <= 0.009
+                            ? 'payment-status-paid'
+                            : ($totalPaid > 0 ? 'payment-status-partial' : 'payment-status-pending');
+                    @endphp
+                    <div class="payment-status-pill {{ $pillClass }}">
+                        {{ $paymentStatus }}
+                    </div>
                 </div>
 
-                <div class="signatures">
-                    <div class="signature-line">
-                        <div></div>
-                        <p>Assessed By</p>
+                @if($installments->isNotEmpty())
+                    <div class="fee-box">
+                        <p class="box-title">Payment Schedule</p>
+                        <table class="kv-table">
+                            @foreach($installments as $installment)
+                                <tr>
+                                    <td>
+                                        {{ data_get($installment, 'term', 'Installment') }}
+                                        ({{ rtrim(rtrim(number_format((float) data_get($installment, 'percentage', 0), 2), '0'), '.') }}%)
+                                    </td>
+                                    <td class="val">{{ $money(data_get($installment, 'amount', 0)) }}</td>
+                                </tr>
+                            @endforeach
+                        </table>
                     </div>
-                    <div class="signature-line">
-                        <div></div>
-                        <p>Student Signature</p>
-                    </div>
-                    <div class="signature-line">
-                        <div></div>
-                        <p>Registrar</p>
-                    </div>
-                    <div class="signature-line">
-                        <div></div>
-                        <p>Cashier</p>
-                    </div>
-                </div>
+                @endif
+
+                <table class="signatures">
+                    @foreach($sigRows as $pair)
+                        <tr>
+                            @foreach($pair as $sig)
+                                <td>
+                                    <div class="signature-line-bar"></div>
+                                    @if(! empty(data_get($sig, 'name')))
+                                        <p class="signature-person">{{ data_get($sig, 'name') }}</p>
+                                    @endif
+                                    <p class="signature-label">{{ data_get($sig, 'role', '') }}</p>
+                                </td>
+                            @endforeach
+                        </tr>
+                    @endforeach
+                </table>
             </div>
         </div>
     </div>

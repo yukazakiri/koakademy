@@ -16,11 +16,13 @@ use Google\Service\Calendar\Event;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Str;
 use Laravel\Socialite\Facades\Socialite;
+use RuntimeException;
 
 final class GoogleCalendarController extends Controller
 {
+    private const string OWNER_PROPERTY = 'koakademy_schedule_owner';
+
     public function connect()
     {
         $settings = app(ApplicationIntegrationSettingsService::class);
@@ -99,6 +101,7 @@ final class GoogleCalendarController extends Controller
 
             // Fetch schedules based on user role
             $schedules = $this->getUserSchedules($user);
+            $ownerMarker = $schedules === [] ? null : $this->calendarOwnerMarker($user);
 
             $calendarId = 'primary';
             $insertedCount = 0;
@@ -125,7 +128,7 @@ final class GoogleCalendarController extends Controller
                     'recurrence' => ['RRULE:FREQ=WEEKLY;COUNT=18'], // Assuming ~18 weeks semester
                     'extendedProperties' => [
                         'private' => [
-                            'app_event_type' => $this->eventType(),
+                            self::OWNER_PROPERTY => $ownerMarker,
                         ],
                     ],
                 ]);
@@ -159,50 +162,60 @@ final class GoogleCalendarController extends Controller
             return response()->json(['message' => 'Not connected'], 400);
         }
 
+        $ownerMarker = $user->google_calendar_marker;
+        if (! is_string($ownerMarker) || $ownerMarker === '') {
+            return response()->json(['message' => 'No synced events found to remove.']);
+        }
+
         try {
             $client = $this->getGoogleClient($account);
             $service = new Calendar($client);
             $calendarId = 'primary';
-            $deletedCount = 0;
+            $eventIds = [];
+            $pageToken = null;
+            $seenPageTokens = [];
 
-            // 1. Try to delete events with our extended property (Safe & Robust)
-            $events = $service->events->listEvents($calendarId, [
-                'privateExtendedProperty' => 'app_event_type='.$this->eventType(),
-                'singleEvents' => false, // Delete the series
-            ]);
-
-            foreach ($events->getItems() as $event) {
-                $service->events->delete($calendarId, $event->getId());
-                $deletedCount++;
-            }
-
-            // 2. Fallback: If no tagged events found, try to find legacy events by pattern (Best Effort)
-            // Only do this if we deleted nothing, to avoid over-deleting if we have a mix.
-            // Or maybe do it anyway? Let's do it if deletedCount is low, but safer to only do it if count is 0
-            // to assume this is a legacy cleanup run.
-            if ($deletedCount === 0) {
-                // List all events (this matches the simplified logic in sync which doesn't check for duplicates)
-                // We need to iterate and check properties manually since we can't search by description easily in API
-                // unless we use 'q' which searches everything.
-                $optParams = [
+            // Finish listing before deleting: deleting during pagination can change the result set.
+            do {
+                $options = [
+                    'privateExtendedProperty' => self::OWNER_PROPERTY.'='.$ownerMarker,
                     'singleEvents' => false,
-                    'q' => 'Class: ', // Filter by prefix
                 ];
-                $events = $service->events->listEvents($calendarId, $optParams);
+                if ($pageToken !== null) {
+                    $options['pageToken'] = $pageToken;
+                }
 
-                foreach ($events->getItems() as $event) {
-                    $summary = $event->getSummary();
-                    $description = $event->getDescription();
+                $events = $service->events->listEvents($calendarId, $options);
+                foreach ($events->getItems() ?? [] as $event) {
+                    $properties = $event->getExtendedProperties()?->getPrivate() ?? [];
+                    $marker = $properties[self::OWNER_PROPERTY] ?? null;
+                    $eventId = $event->getId();
 
-                    // Strict check on title prefix and description format used in sync
                     if (
-                        (str_starts_with((string) $summary, 'Class: ') || str_starts_with((string) $summary, 'Teaching: ')) &&
-                        str_contains((string) $description, 'Section: ')
+                        is_string($marker)
+                        && hash_equals($ownerMarker, $marker)
+                        && is_string($eventId)
+                        && $eventId !== ''
+                        && ! $event->getRecurringEventId()
+                        && $event->getStatus() !== 'cancelled'
                     ) {
-                        $service->events->delete($calendarId, $event->getId());
-                        $deletedCount++;
+                        $eventIds[] = $eventId;
                     }
                 }
+
+                $pageToken = $events->getNextPageToken() ?: null;
+                if ($pageToken !== null && isset($seenPageTokens[$pageToken])) {
+                    throw new RuntimeException('Google Calendar returned a repeated page token.');
+                }
+                if ($pageToken !== null) {
+                    $seenPageTokens[$pageToken] = true;
+                }
+            } while ($pageToken !== null);
+
+            $deletedCount = 0;
+            foreach (array_unique($eventIds) as $eventId) {
+                $service->events->delete($calendarId, $eventId);
+                $deletedCount++;
             }
 
             if ($deletedCount === 0) {
@@ -214,7 +227,7 @@ final class GoogleCalendarController extends Controller
         } catch (Exception $e) {
             Log::error('Google Calendar Unsync Error: '.$e->getMessage());
 
-            return response()->json(['message' => 'Failed to unsync calendar.'], 500);
+            return response()->json(['message' => 'Failed to finish unsyncing. Some events may have been removed; please try again.'], 500);
         }
     }
 
@@ -222,7 +235,7 @@ final class GoogleCalendarController extends Controller
     {
         app(ApplicationIntegrationSettingsService::class)->applyRuntimeConfig();
 
-        $client = new Client();
+        $client = app(Client::class);
         $client->setClientId(config('services.google.client_id'));
         $client->setClientSecret(config('services.google.client_secret'));
         $client->setAccessToken($account->token);
@@ -244,14 +257,20 @@ final class GoogleCalendarController extends Controller
         return $client;
     }
 
-    /**
-     * Derive the private extended-property event type used to tag the
-     * synced events, based on the configured application name (APP_NAME).
-     * Google extended property values cannot contain spaces, hence the slug.
-     */
-    private function eventType(): string
+    private function calendarOwnerMarker(User $user): string
     {
-        return Str::slug((string) config('app.name')).'_schedule';
+        // The conditional update keeps concurrent first syncs from replacing each other's marker.
+        $user->newQuery()->whereKey($user->getKey())->whereNull('google_calendar_marker')
+            ->update(['google_calendar_marker' => bin2hex(random_bytes(32))]);
+
+        $marker = $user->newQuery()->whereKey($user->getKey())->value('google_calendar_marker');
+        if (! is_string($marker) || $marker === '') {
+            throw new RuntimeException('Could not establish Google Calendar event ownership.');
+        }
+
+        $user->setAttribute('google_calendar_marker', $marker);
+
+        return $marker;
     }
 
     private function getUserSchedules(User $user)

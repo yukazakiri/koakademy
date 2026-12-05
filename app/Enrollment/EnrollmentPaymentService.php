@@ -264,6 +264,7 @@ final readonly class EnrollmentPaymentService
         $transaction = Transaction::query()->create([
             'description' => $description,
             'payment_method' => $paymentMethod,
+            'transaction_type' => 'enrollment',
             'settlements' => $settlements,
             'status' => 'Paid',
             'transaction_date' => now(),

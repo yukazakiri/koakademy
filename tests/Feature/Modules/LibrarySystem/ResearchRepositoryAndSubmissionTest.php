@@ -8,6 +8,7 @@ use App\Models\Student;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Modules\LibrarySystem\Models\ResearchPaper;
 
@@ -82,6 +83,8 @@ it('lists only approved public research papers on the repository and streams PDF
 });
 
 it('supports student self-submission on private disk and librarian revision/approval workflow', function (): void {
+    Queue::fake();
+
     $studentUser = User::factory()->create([
         'name' => 'Ana Reyes',
         'email' => 'ana.reyes@school.test',

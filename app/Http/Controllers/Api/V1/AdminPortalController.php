@@ -101,15 +101,17 @@ final class AdminPortalController extends Controller
         $livePresence = $presence->liveBreakdown();
         $onlineIds = array_values(array_unique(array_merge($onlineIds, $livePresence['all_ids'])));
         $onlineIdLookup = array_fill_keys($onlineIds, true);
-        $onlineWebLookup = array_fill_keys($livePresence['web_ids'], true);
-        $onlineMobileLookup = array_fill_keys($livePresence['mobile_ids'], true);
+        $livePresenceSnapshot = $presence->livePresenceSnapshot();
         $platformUsage7d = $presence->popularitySummary(7);
         $platformUsage30d = $presence->popularitySummary(30);
 
-        $onlineStudents = 0;
-        $onlineFaculty = 0;
-        $onlineAdmins = 0;
-        if ($onlineIds !== []) {
+        $onlineStudents = (int) $livePresenceSnapshot['online_students'];
+        $onlineFaculty = (int) $livePresenceSnapshot['online_faculty'];
+        $onlineAdmins = (int) $livePresenceSnapshot['online_admins'];
+        if (count($onlineIds) > count($livePresence['all_ids'])) {
+            $onlineStudents = 0;
+            $onlineFaculty = 0;
+            $onlineAdmins = 0;
             try {
                 $onlineUsers = User::query()->whereIn('id', $onlineIds)->get(['id', 'role']);
                 foreach ($onlineUsers as $onlineUser) {
@@ -842,6 +844,7 @@ final class AdminPortalController extends Controller
                     'memory_mb' => (int) round(memory_get_usage(true) / (1024 * 1024)),
                 ],
                 'activity_series' => $activitySeries,
+                'live_presence' => $livePresenceSnapshot,
                 'platform_usage' => $platformUsage7d,
                 'platform_usage_30d' => $platformUsage30d,
                 'analytics' => [
@@ -884,6 +887,42 @@ final class AdminPortalController extends Controller
                 'upcoming_events' => $upcomingEvents,
                 'roster' => $roster,
             ],
+        ]);
+    }
+
+    /**
+     * Lightweight real-time endpoint for Admin Mobile Active Users (Mobile & Web) analytics.
+     * Always returns fresh online user counts, active versions of currently online users,
+     * online user roster, and deduplicated 7D/30D platform adoption summaries.
+     */
+    public function presence(Request $request, OnlineUserPresenceService $presence): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $liveSnapshot = $presence->livePresenceSnapshot();
+        $platformUsage7d = $presence->popularitySummary(7);
+        $platformUsage30d = $presence->popularitySummary(30);
+
+        return response()->json([
+            'data' => [
+                'server_metrics_presence' => [
+                    'online_total' => $liveSnapshot['online_total'],
+                    'online_web' => $liveSnapshot['online_web'],
+                    'online_mobile' => $liveSnapshot['online_mobile'],
+                    'online_both' => $liveSnapshot['online_both'],
+                    'online_students' => $liveSnapshot['online_students'],
+                    'online_faculty' => $liveSnapshot['online_faculty'],
+                    'online_admins' => $liveSnapshot['online_admins'],
+                ],
+                'live_presence' => $liveSnapshot,
+                'platform_usage' => $platformUsage7d,
+                'platform_usage_30d' => $platformUsage30d,
+            ],
+        ], 200, [
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
         ]);
     }
 

@@ -60,20 +60,36 @@ final class StudentPortalController extends Controller
         $user = $request->user();
         abort_unless($user instanceof User && $user->isStudentRole(), 403);
 
+        $studentRelations = [
+            'Course' => static fn ($query) => $query->withoutSchoolScope(),
+            'shsStrand',
+        ];
+
         $student = Student::withoutSchoolScope()
-            ->with([
-                'Course' => static fn ($query) => $query->withoutSchoolScope(),
-                'shsStrand',
-            ])
-            ->where(function ($query) use ($user): void {
-                $query->where('user_id', $user->id)
-                    ->orWhere(function ($unclaimed) use ($user): void {
-                        $unclaimed->whereNull('user_id')
-                            ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))]);
-                    });
-            })
-            ->orderByRaw('CASE WHEN user_id = ? THEN 0 ELSE 1 END', [$user->id])
+            ->with($studentRelations)
+            ->where('user_id', $user->id)
             ->first();
+
+        if (! $student instanceof Student && filled($user->email)) {
+            $normalizedEmail = mb_strtolower(mb_trim((string) $user->email));
+            $unclaimedQuery = Student::withoutSchoolScope()
+                ->with($studentRelations)
+                ->whereNull('user_id')
+                ->whereRaw('LOWER(email) = ?', [$normalizedEmail]);
+
+            if ($user->school_id !== null) {
+                $unclaimedQuery->where(static function ($schoolScope) use ($user): void {
+                    $schoolScope->where('school_id', $user->school_id)
+                        ->orWhereNull('school_id');
+                });
+            }
+
+            $unclaimed = $unclaimedQuery->first();
+            if ($unclaimed instanceof Student) {
+                $unclaimed->forceFill(['user_id' => $user->id])->saveQuietly();
+                $student = $unclaimed;
+            }
+        }
 
         if (! $student instanceof Student) {
             return response()->json([

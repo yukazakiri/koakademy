@@ -1045,3 +1045,61 @@ it('exposes additional fees, partial installment progress, downpayment, finance 
         ->and($holds[0]['blocks_enrollment'])->toBeTrue()
         ->and($holds[0]['blocks_grade_release'])->toBeTrue();
 });
+
+it('blocks cross-school unclaimed student lookup and binds same-school unclaimed student by user_id', function (): void {
+    $schoolA = School::factory()->create(['code' => 'SCHA', 'name' => 'School A', 'is_active' => true]);
+    $schoolB = School::factory()->create(['code' => 'SCHB', 'name' => 'School B', 'is_active' => true]);
+
+    $victimInSchoolB = Student::withoutSchoolScope()->create([
+        'school_id' => $schoolB->id,
+        'institution_id' => $schoolB->id,
+        'user_id' => null,
+        'student_id' => '20268801',
+        'first_name' => 'SchoolB',
+        'last_name' => 'Student',
+        'birth_date' => '2004-06-10',
+        'gender' => 'female',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'shared.crossschool@student.koakademy.edu',
+        'academic_year' => 2,
+    ]);
+
+    $userInSchoolA = User::factory()->create([
+        'email' => 'shared.crossschool@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $schoolA->id,
+    ]);
+
+    Sanctum::actingAs($userInSchoolA, ['mobile:read']);
+
+    // Cross-school unclaimed student must not be exposed
+    $this->getJson('/api/v1/student/portal')->assertNotFound();
+    expect($victimInSchoolB->fresh()?->user_id)->toBeNull();
+
+    // Same-school unclaimed student resolves and permanently binds user_id
+    $sameSchoolUser = User::factory()->create([
+        'email' => 'same.school.bind@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $schoolA->id,
+    ]);
+    $sameSchoolStudent = Student::withoutSchoolScope()->create([
+        'school_id' => $schoolA->id,
+        'institution_id' => $schoolA->id,
+        'user_id' => null,
+        'student_id' => '20268802',
+        'first_name' => 'SameSchool',
+        'last_name' => 'Student',
+        'birth_date' => '2004-06-11',
+        'gender' => 'male',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'same.school.bind@student.koakademy.edu',
+        'academic_year' => 2,
+    ]);
+
+    Sanctum::actingAs($sameSchoolUser, ['mobile:read']);
+    $this->getJson('/api/v1/student/portal')
+        ->assertOk()
+        ->assertJsonPath('data.student.student_id', '20268802');
+
+    expect($sameSchoolStudent->fresh()?->user_id)->toBe($sameSchoolUser->id);
+});

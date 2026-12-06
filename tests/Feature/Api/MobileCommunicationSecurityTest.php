@@ -255,3 +255,14 @@ it('forwards cryptographic nonce to GoogleIdTokenVerifier on native Google sign-
         'device_name' => 'KoAkademy Android',
     ])->assertOk()->assertJsonPath('data.user.email', 'nonce.student@example.com');
 });
+
+it('applies API rate limiting headers to public settings endpoint', function (): void {
+    GeneralSetting::firstOrCreateGlobal([
+        'site_name' => 'KoAkademy',
+    ]);
+
+    $response = $this->getJson('/api/v1/public/settings');
+
+    $response->assertOk();
+    expect($response->headers->get('X-RateLimit-Limit'))->not->toBeNull();
+});

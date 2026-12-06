@@ -252,6 +252,8 @@ it('returns real enrolled courses, schedule sessions, and tuition data without q
         ->assertHeader('ETag')
         ->assertJson([
             'data' => [
+                'term_start_date' => '2026-08-01',
+                'term_end_date' => '2027-05-31',
                 'student' => [
                     'student_id' => '20260099',
                     'full_name' => 'Santos, Elena Reyes',
@@ -1042,4 +1044,187 @@ it('exposes additional fees, partial installment progress, downpayment, finance 
         ->and($holds[0]['severity'])->toBe('blocking')
         ->and($holds[0]['blocks_enrollment'])->toBeTrue()
         ->and($holds[0]['blocks_grade_release'])->toBeTrue();
+});
+
+it('blocks cross-school unclaimed student lookup and binds same-school unclaimed student by user_id', function (): void {
+    $schoolA = School::factory()->create(['code' => 'SCHA', 'name' => 'School A', 'is_active' => true]);
+    $schoolB = School::factory()->create(['code' => 'SCHB', 'name' => 'School B', 'is_active' => true]);
+
+    $victimInSchoolB = Student::withoutSchoolScope()->create([
+        'school_id' => $schoolB->id,
+        'institution_id' => $schoolB->id,
+        'user_id' => null,
+        'student_id' => '20268801',
+        'first_name' => 'SchoolB',
+        'last_name' => 'Student',
+        'birth_date' => '2004-06-10',
+        'gender' => 'female',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'shared.crossschool@student.koakademy.edu',
+        'academic_year' => 2,
+    ]);
+
+    $userInSchoolA = User::factory()->create([
+        'email' => 'shared.crossschool@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $schoolA->id,
+    ]);
+
+    Sanctum::actingAs($userInSchoolA, ['mobile:read']);
+
+    // Cross-school unclaimed student must not be exposed
+    $this->getJson('/api/v1/student/portal')->assertNotFound();
+    expect($victimInSchoolB->fresh()?->user_id)->toBeNull();
+
+    // Same-school unclaimed student resolves and permanently binds user_id
+    $sameSchoolUser = User::factory()->create([
+        'email' => 'same.school.bind@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $schoolA->id,
+    ]);
+    $sameSchoolStudent = Student::withoutSchoolScope()->create([
+        'school_id' => $schoolA->id,
+        'institution_id' => $schoolA->id,
+        'user_id' => null,
+        'student_id' => '20268802',
+        'first_name' => 'SameSchool',
+        'last_name' => 'Student',
+        'birth_date' => '2004-06-11',
+        'gender' => 'male',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => 'same.school.bind@student.koakademy.edu',
+        'academic_year' => 2,
+    ]);
+
+    Sanctum::actingAs($sameSchoolUser, ['mobile:read']);
+    $this->getJson('/api/v1/student/portal')
+        ->assertOk()
+        ->assertJsonPath('data.student.student_id', '20268802');
+
+    expect($sameSchoolStudent->fresh()?->user_id)->toBe($sameSchoolUser->id);
+});
+
+it('batches attendance and tuition installment queries and exposes student avatar_url', function (): void {
+    $school = School::factory()->create(['code' => 'PERF', 'name' => 'Perf Campus', 'is_active' => true]);
+    GeneralSetting::firstOrCreateGlobal([
+        'site_name' => 'KoAkademy',
+        'school_starting_date' => '2026-08-01',
+        'school_ending_date' => '2027-05-31',
+        'semester' => 1,
+    ]);
+    $course = Course::query()->firstOrCreate(
+        ['code' => 'BSCS-PERF'],
+        ['title' => 'BS Computer Science', 'department' => 'CS', 'school_id' => $school->id],
+    );
+
+    $user = User::factory()->create([
+        'email' => 'perf.student@student.koakademy.edu',
+        'role' => UserRole::Student,
+        'school_id' => $school->id,
+        'avatar_url' => 'https://cdn.koakademy.edu/avatars/perf.jpg',
+    ]);
+    $student = Student::withoutSchoolScope()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'user_id' => $user->id,
+        'student_id' => '20267701',
+        'first_name' => 'Perf',
+        'last_name' => 'Student',
+        'birth_date' => '2004-02-02',
+        'gender' => 'female',
+        'status' => StudentStatus::Enrolled->value,
+        'email' => $user->email,
+        'course_id' => $course->id,
+        'academic_year' => 2,
+    ]);
+
+    for ($i = 1; $i <= 6; $i++) {
+        $subject = Subject::withoutSchoolScope()->create([
+            'code' => "CS-30{$i}",
+            'course_id' => $course->id,
+            'school_id' => $school->id,
+            'classification' => SubjectEnrolledEnum::INTERNAL,
+            'title' => "Computer Science {$i}",
+            'units' => 3,
+            'lecture' => 3,
+            'laboratory' => 0,
+            'academic_year' => 2,
+            'semester' => 1,
+        ]);
+        $class = Classes::query()->create([
+            'subject_code' => $subject->code,
+            'section' => 'CS-2A',
+            'school_year' => '2026-2027',
+            'semester' => 1,
+            'academic_year' => '2',
+            'school_id' => $school->id,
+            'subject_id' => $subject->id,
+        ]);
+        $enrollment = ClassEnrollment::query()->create([
+            'class_id' => $class->id,
+            'student_id' => $student->id,
+            'status' => true,
+            'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
+            'school_id' => $school->id,
+        ]);
+        $session = ClassAttendanceSession::query()->create([
+            'class_id' => $class->id,
+            'session_date' => "2026-08-1{$i}",
+        ]);
+        ClassAttendanceRecord::query()->create([
+            'class_attendance_session_id' => $session->id,
+            'class_enrollment_id' => $enrollment->id,
+            'class_id' => $class->id,
+            'student_id' => $student->id,
+            'status' => $i % 2 === 0 ? AttendanceStatus::Present : AttendanceStatus::Absent,
+        ]);
+    }
+
+    foreach ([1, 2] as $sem) {
+        $t = StudentTuition::query()->create([
+            'student_id' => $student->id,
+            'semester' => $sem,
+            'school_year' => '2026-2027',
+            'academic_year' => 2,
+            'total_tuition' => 20000,
+            'overall_tuition' => 20000,
+            'downpayment' => 5000,
+            'paid' => 5000,
+            'total_balance' => 15000,
+            'status' => 'partial',
+        ]);
+        StudentTuitionInstallment::query()->create([
+            'student_tuition_id' => $t->id,
+            'term' => 'prelim',
+            'sequence' => 1,
+            'percentage' => 50,
+            'amount' => 7500,
+            'source' => 'generated',
+        ]);
+    }
+
+    Sanctum::actingAs($user, ['mobile:read']);
+
+    $attendanceQueries = 0;
+    $installmentQueries = 0;
+    DB::listen(static function ($query) use (&$attendanceQueries, &$installmentQueries): void {
+        $sql = mb_strtolower($query->sql);
+        if (str_contains($sql, 'sqlite_master') || str_contains($sql, 'pragma') || str_contains($sql, 'information_schema')) {
+            return;
+        }
+        if (str_contains($sql, 'class_attendance_records')) {
+            $attendanceQueries++;
+        }
+        if (str_contains($sql, 'student_tuition_installments')) {
+            $installmentQueries++;
+        }
+    });
+
+    $response = $this->getJson('/api/v1/student/portal')
+        ->assertOk()
+        ->assertJsonPath('data.student.avatar_url', 'https://cdn.koakademy.edu/avatars/perf.jpg');
+
+    expect($response->json('data.courses'))->toHaveCount(6)
+        ->and($attendanceQueries)->toBeLessThanOrEqual(1)
+        ->and($installmentQueries)->toBeLessThanOrEqual(2);
 });

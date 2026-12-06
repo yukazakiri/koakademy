@@ -465,4 +465,53 @@ final class ProfileApiTest extends TestCase
         $this->assertNull($user->fresh()?->avatar_url);
         $this->assertNull($faculty->fresh()?->photo_url);
     }
+
+    public function test_unlinked_user_cannot_claim_existing_unclaimed_student_email_and_email_change_revokes_peer_tokens(): void
+    {
+        Notification::fake();
+
+        $school = School::factory()->create();
+        Student::withoutSchoolScope()->create([
+            'school_id' => $school->id,
+            'institution_id' => $school->id,
+            'user_id' => null,
+            'student_id' => '20269991',
+            'first_name' => 'Victim',
+            'last_name' => 'Student',
+            'birth_date' => '2004-04-04',
+            'gender' => 'female',
+            'status' => StudentStatus::Enrolled->value,
+            'email' => 'victim.unclaimed@student.koakademy.edu',
+            'academic_year' => 2,
+        ]);
+
+        $attacker = User::factory()->create([
+            'name' => 'Unlinked Student',
+            'email' => 'unlinked.student@student.koakademy.edu',
+            'role' => UserRole::Student,
+            'school_id' => $school->id,
+        ]);
+
+        $currentToken = $attacker->createToken('Current Phone', ['mobile:read', 'mobile:write']);
+        $otherToken = $attacker->createToken('Stale Tablet', ['mobile:read', 'mobile:write']);
+
+        // Attempting to change email to an unclaimed student's email (even uppercase) must be rejected.
+        $this->withToken($currentToken->plainTextToken)
+            ->putJson('/api/v1/profile/me', [
+                'email' => 'VICTIM.UNCLAIMED@STUDENT.KOAKADEMY.EDU',
+            ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['email']);
+
+        // Changing to an unused email succeeds, keeps the current token active, and revokes peer tokens.
+        $this->withToken($currentToken->plainTextToken)
+            ->putJson('/api/v1/profile/me', [
+                'email' => 'brand.new.safe@student.koakademy.edu',
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.user.email', 'brand.new.safe@student.koakademy.edu');
+
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $currentToken->accessToken->id]);
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $otherToken->accessToken->id]);
+    }
 }

@@ -43,6 +43,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Modules\Announcement\Services\AnnouncementDataService;
 use Throwable;
 
@@ -61,20 +62,36 @@ final class StudentPortalController extends Controller
         $user = $request->user();
         abort_unless($user instanceof User && $user->isStudentRole(), 403);
 
+        $studentRelations = [
+            'Course' => static fn ($query) => $query->withoutSchoolScope(),
+            'shsStrand',
+        ];
+
         $student = Student::withoutSchoolScope()
-            ->with([
-                'Course' => static fn ($query) => $query->withoutSchoolScope(),
-                'shsStrand',
-            ])
-            ->where(function ($query) use ($user): void {
-                $query->where('user_id', $user->id)
-                    ->orWhere(function ($unclaimed) use ($user): void {
-                        $unclaimed->whereNull('user_id')
-                            ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))]);
-                    });
-            })
-            ->orderByRaw('CASE WHEN user_id = ? THEN 0 ELSE 1 END', [$user->id])
+            ->with($studentRelations)
+            ->where('user_id', $user->id)
             ->first();
+
+        if (! $student instanceof Student && filled($user->email)) {
+            $normalizedEmail = mb_strtolower(mb_trim((string) $user->email));
+            $unclaimedQuery = Student::withoutSchoolScope()
+                ->with($studentRelations)
+                ->whereNull('user_id')
+                ->whereRaw('LOWER(email) = ?', [$normalizedEmail]);
+
+            if ($user->school_id !== null) {
+                $unclaimedQuery->where(static function ($schoolScope) use ($user): void {
+                    $schoolScope->where('school_id', $user->school_id)
+                        ->orWhereNull('school_id');
+                });
+            }
+
+            $unclaimed = $unclaimedQuery->first();
+            if ($unclaimed instanceof Student) {
+                $unclaimed->forceFill(['user_id' => $user->id])->saveQuietly();
+                $student = $unclaimed;
+            }
+        }
 
         if (! $student instanceof Student) {
             return response()->json([
@@ -132,13 +149,20 @@ final class StudentPortalController extends Controller
         $termGwaEntries = [];
         $enrolledClassIds = [];
 
+        $enrolledClassIds = $enrollments
+            ->map(static fn (ClassEnrollment $enrollment): ?int => $enrollment->class !== null ? (int) $enrollment->class->id : null)
+            ->filter(static fn (?int $id): bool => $id !== null)
+            ->unique()
+            ->values()
+            ->all();
+        $attendancePercentMap = $this->computeAttendancePercentMap($student, $enrolledClassIds);
+
         foreach ($enrollments as $enrollment) {
             $class = $enrollment->class;
             if ($class === null) {
                 continue;
             }
 
-            $enrolledClassIds[] = (int) $class->id;
             $subject = $class->subject ?? $class->subjectByCode ?? $class->subjectByCodeFallback ?? $class->shsSubject;
             $subjectId = $subject?->id !== null ? (int) $subject->id : null;
             $courseCode = (string) ($class->subject_code ?? $subject?->code ?? 'COURSE');
@@ -198,7 +222,7 @@ final class StudentPortalController extends Controller
                 'midterm_rating' => $this->formatGrade($enrollment->midterm_grade),
                 'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null),
                 'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null),
-                'attendance_percent' => $this->computeAttendancePercent($student, (int) $class->id),
+                'attendance_percent' => $attendancePercentMap[(int) $class->id] ?? 100,
             ];
         }
 
@@ -240,6 +264,8 @@ final class StudentPortalController extends Controller
             $settings?->school_starting_date,
             $settings?->school_ending_date,
         );
+        $termStartDate = $this->formatIsoDate($settings?->school_starting_date);
+        $termEndDate = $this->formatIsoDate($settings?->school_ending_date);
 
         $monday = now()->startOfWeek(Carbon::MONDAY);
         $dayDates = [
@@ -257,6 +283,7 @@ final class StudentPortalController extends Controller
                 'student_id' => (string) $student->student_id,
                 'full_name' => (string) ($student->full_name ?: $user->name),
                 'email' => (string) ($student->email ?: $user->email),
+                'avatar_url' => $this->resolvePublicAssetUrl($user->avatar_url),
                 'program' => $programName,
                 'year_level' => $yearLevel,
                 'section' => $firstSection,
@@ -265,6 +292,8 @@ final class StudentPortalController extends Controller
             'term_short' => $termShort,
             'term_week' => $termWeek,
             'term_weeks' => $termWeeks,
+            'term_start_date' => $termStartDate,
+            'term_end_date' => $termEndDate,
             'month_label' => now()->format('F'),
             'day_dates' => $dayDates,
             'hold_note' => $holdNote,
@@ -757,12 +786,20 @@ final class StudentPortalController extends Controller
         array $gradeClearanceMap = [],
     ): array {
         try {
+            $hasInstallmentsTable = Schema::hasTable('student_tuition_installments');
+            $withRelations = [
+                'enrollment' => static fn ($query) => $query->withoutSchoolScope()->with('resources'),
+                'enrollmentDiscount',
+            ];
+            if ($hasInstallmentsTable) {
+                $withRelations['installments'] = static fn ($query) => $query
+                    ->orderBy('sequence')
+                    ->select(['id', 'student_tuition_id', 'term', 'sequence', 'amount']);
+            }
+
             $allTuitions = StudentTuition::query()
                 ->where('student_id', $student->id)
-                ->with([
-                    'enrollment' => static fn ($query) => $query->withoutSchoolScope()->with('resources'),
-                    'enrollmentDiscount',
-                ])
+                ->with($withRelations)
                 ->orderByDesc('school_year')
                 ->orderByDesc('semester')
                 ->orderByDesc('id')
@@ -772,7 +809,6 @@ final class StudentPortalController extends Controller
                 return [];
             }
 
-            $hasInstallmentsTable = Schema::hasTable('student_tuition_installments');
             $terms = [];
 
             $billing = app(EnrollmentBillingService::class);
@@ -809,9 +845,11 @@ final class StudentPortalController extends Controller
                 $installments = [];
                 if ($hasInstallmentsTable) {
                     try {
-                        $rows = $row->installments()
-                            ->orderBy('sequence')
-                            ->get(['term', 'sequence', 'amount']);
+                        $rows = $row->relationLoaded('installments')
+                            ? $row->installments
+                            : $row->installments()
+                                ->orderBy('sequence')
+                                ->get(['term', 'sequence', 'amount']);
                         $remainingPaid = max(0.0, $paid - (float) ($row->downpayment ?? 0.0));
                         foreach ($rows as $inst) {
                             $instAmount = round((float) ($inst->amount ?? 0.0), 2);
@@ -916,9 +954,11 @@ final class StudentPortalController extends Controller
 
         try {
             if (Schema::hasTable('student_tuition_installments')) {
-                $installments = $tuition->installments()
-                    ->orderBy('sequence')
-                    ->get(['term', 'sequence', 'amount']);
+                $installments = $tuition->relationLoaded('installments')
+                    ? $tuition->installments
+                    : $tuition->installments()
+                        ->orderBy('sequence')
+                        ->get(['term', 'sequence', 'amount']);
 
                 if ($installments->isNotEmpty()) {
                     $remainingPaid = max(0.0, $tuitionPaid - (float) ($tuition->downpayment ?? 0.0));
@@ -1039,41 +1079,100 @@ final class StudentPortalController extends Controller
         }
     }
 
-    private function computeAttendancePercent(Student $student, int $classId): int
+    /**
+     * Batch-compute attendance percentages for all enrolled classes in a single query.
+     *
+     * @param  list<int>  $classIds
+     * @return array<int, int>
+     */
+    private function computeAttendancePercentMap(Student $student, array $classIds): array
     {
-        if (! class_exists(ClassAttendanceRecord::class)) {
-            return 100;
+        if ($classIds === [] || ! class_exists(ClassAttendanceRecord::class)) {
+            return [];
         }
 
         try {
             if (! Schema::hasTable('class_attendance_records')) {
-                return 100;
+                return [];
             }
 
             $records = ClassAttendanceRecord::query()
+                ->with('session:id,class_id')
                 ->where('student_id', $student->id)
-                ->where(static function ($query) use ($classId): void {
-                    $query->where('class_id', $classId)
-                        ->orWhereHas('session', static fn ($sessionQuery) => $sessionQuery->where('class_id', $classId));
+                ->where(static function ($query) use ($classIds): void {
+                    $query->whereIn('class_id', $classIds)
+                        ->orWhereHas('session', static fn ($sessionQuery) => $sessionQuery->whereIn('class_id', $classIds));
                 })
-                ->get(['status']);
+                ->get(['class_id', 'class_attendance_session_id', 'status']);
 
             if ($records->isEmpty()) {
-                return 100;
+                return [];
             }
 
-            $present = $records->filter(static function (ClassAttendanceRecord $record): bool {
+            $totals = [];
+            $attended = [];
+
+            foreach ($records as $record) {
+                $resolvedClassId = (int) ($record->class_id ?: ($record->session?->class_id ?? 0));
+                if ($resolvedClassId <= 0 || ! in_array($resolvedClassId, $classIds, true)) {
+                    continue;
+                }
+
+                $totals[$resolvedClassId] = ($totals[$resolvedClassId] ?? 0) + 1;
+
                 $rawStatus = $record->status instanceof BackedEnum
                     ? (string) $record->status->value
                     : (string) ($record->status ?? '');
 
-                return in_array(mb_strtolower($rawStatus), ['present', 'late', 'excused'], true);
-            })->count();
+                if (in_array(mb_strtolower($rawStatus), ['present', 'late', 'excused'], true)) {
+                    $attended[$resolvedClassId] = ($attended[$resolvedClassId] ?? 0) + 1;
+                }
+            }
 
-            return (int) round(($present / $records->count()) * 100);
+            $percentages = [];
+            foreach ($totals as $classId => $count) {
+                $percentages[$classId] = $count > 0
+                    ? (int) round((($attended[$classId] ?? 0) / $count) * 100)
+                    : 100;
+            }
+
+            return $percentages;
         } catch (Throwable) {
-            return 100;
+            return [];
         }
+    }
+
+    private function resolvePublicAssetUrl(?string $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $trimmed = mb_trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (str_starts_with($trimmed, 'http://') || str_starts_with($trimmed, 'https://')) {
+            return $trimmed;
+        }
+
+        if (str_starts_with($trimmed, '/')) {
+            return url($trimmed);
+        }
+
+        $defaultDisk = (string) config('filesystems.default', 'public');
+        $r2BaseUrl = mb_rtrim((string) config('filesystems.disks.r2.url', ''), '/');
+        if ($defaultDisk === 'r2' && $r2BaseUrl !== '') {
+            return $r2BaseUrl.'/'.mb_ltrim($trimmed, '/');
+        }
+
+        $storageUrl = Storage::url($trimmed);
+        if (str_starts_with($storageUrl, 'http://') || str_starts_with($storageUrl, 'https://')) {
+            return $storageUrl;
+        }
+
+        return url($storageUrl);
     }
 
     /**
@@ -1174,6 +1273,22 @@ final class StudentPortalController extends Controller
                 return mb_trim($title.($reason !== '' ? ': '.$reason : ''));
             })
             ->implode(' · ');
+    }
+
+    private function formatIsoDate(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        try {
+            if ($value instanceof DateTimeInterface) {
+                return Carbon::instance($value)->format('Y-m-d');
+            }
+
+            return Carbon::parse((string) $value)->format('Y-m-d');
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function resolveCurrencyCode(GeneralSettingsService $generalSettings): string

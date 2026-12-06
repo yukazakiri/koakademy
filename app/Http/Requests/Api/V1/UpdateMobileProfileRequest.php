@@ -7,6 +7,7 @@ namespace App\Http\Requests\Api\V1;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\User;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -43,7 +44,7 @@ final class UpdateMobileProfileRequest extends FormRequest
             $emailRules[] = $studentId !== null
                 ? Rule::unique('students', 'email')->ignore($studentId)
                 : Rule::unique('students', 'email');
-            $emailRules[] = static function (string $attribute, mixed $value, \Closure $fail) use ($studentId): void {
+            $emailRules[] = static function (string $attribute, mixed $value, Closure $fail) use ($studentId): void {
                 if (! is_string($value) || mb_trim($value) === '') {
                     return;
                 }
@@ -75,7 +76,7 @@ final class UpdateMobileProfileRequest extends FormRequest
             $emailRules[] = $facultyId !== null
                 ? Rule::unique('faculty', 'email')->ignore($facultyId)
                 : Rule::unique('faculty', 'email');
-            $emailRules[] = static function (string $attribute, mixed $value, \Closure $fail) use ($facultyId): void {
+            $emailRules[] = static function (string $attribute, mixed $value, Closure $fail) use ($facultyId): void {
                 if (! is_string($value) || mb_trim($value) === '') {
                     return;
                 }

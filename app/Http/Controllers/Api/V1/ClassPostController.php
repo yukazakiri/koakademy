@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\ClassPostFormRequest;
 use App\Http\Resources\ClassPostResource;
@@ -40,28 +39,20 @@ final class ClassPostController extends Controller
 
         $query = ClassPost::with(['class'])->orderBy('created_at', 'desc');
 
-        $isPrivileged = $user->can('ViewAny:ClassPost')
-            || in_array($user->role, [
-                UserRole::Developer,
-                UserRole::SuperAdmin,
-                UserRole::Admin,
-                UserRole::Registrar,
-                UserRole::AssistantRegistrar,
-            ], true);
+        $policy = app(ClassPostPolicy::class);
 
-        if (! $isPrivileged) {
-            $policy = app(ClassPostPolicy::class);
+        if ($user->isStudentRole()) {
+            $student = $policy->resolveAuthenticatedStudent($user);
+            if ($student) {
+                $policy->scopeVisibleToStudent($query, $student);
+            } else {
+                $query->whereRaw('0 = 1');
+            }
+        } elseif (! $policy->hasBroadListAccess($user)) {
             if ($user->isFaculty()) {
                 $faculty = $policy->resolveAuthenticatedFaculty($user);
                 if ($faculty) {
                     $query->whereHas('class', fn ($q) => $q->where('faculty_id', $faculty->id));
-                } else {
-                    $query->whereRaw('0 = 1');
-                }
-            } elseif ($user->isStudentRole()) {
-                $student = $policy->resolveAuthenticatedStudent($user);
-                if ($student) {
-                    $query->whereHas('class.class_enrollments', fn ($q) => $q->where('student_id', $student->id));
                 } else {
                     $query->whereRaw('0 = 1');
                 }
@@ -324,17 +315,8 @@ final class ClassPostController extends Controller
         $class = Classes::findOrFail($classId);
         $policy = app(ClassPostPolicy::class);
 
-        $isPrivileged = $user->can('ViewAny:ClassPost')
-            || in_array($user->role, [
-                UserRole::Developer,
-                UserRole::SuperAdmin,
-                UserRole::Admin,
-                UserRole::Registrar,
-                UserRole::AssistantRegistrar,
-            ], true);
-
         abort_unless(
-            $isPrivileged
+            $policy->hasBroadListAccess($user)
             || ($user->isFaculty() && $policy->ownsClass($user, $class))
             || ($user->isStudentRole() && $policy->isEnrolledInClass($user, $classId)),
             403
@@ -343,6 +325,15 @@ final class ClassPostController extends Controller
         $query = ClassPost::where('class_id', $classId)
             ->with(['class'])
             ->orderBy('created_at', 'desc');
+
+        if ($user->isStudentRole()) {
+            $student = $policy->resolveAuthenticatedStudent($user);
+            if ($student) {
+                $policy->scopeVisibleToStudent($query, $student);
+            } else {
+                $query->whereRaw('0 = 1');
+            }
+        }
 
         // Filter by type if provided
         if ($request->has('type')) {

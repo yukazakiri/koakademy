@@ -97,7 +97,7 @@ final class MobileTokenAuthService
         );
 
         app(UserSecurityActivityService::class)->signedIn($user, 'sanctum');
-        app(OnlineUserPresenceService::class)->recordActivity($user->id);
+        app(OnlineUserPresenceService::class)->recordFromApiRequest((int) $user->id, request());
 
         return response()->json([
             'message' => $statusMessage ?? 'Authenticated successfully.',

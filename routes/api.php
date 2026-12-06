@@ -95,6 +95,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/portal', AdminPortalController::class)->name('portal');
+        Route::get('/presence', [AdminPortalController::class, 'presence'])->name('presence');
         Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
         Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->name('broadcasts.store');
         Route::prefix('push-notifications')->name('push-notifications.')->group(function (): void {

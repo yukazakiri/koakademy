@@ -252,6 +252,8 @@ it('returns real enrolled courses, schedule sessions, and tuition data without q
         ->assertHeader('ETag')
         ->assertJson([
             'data' => [
+                'term_start_date' => '2026-08-01',
+                'term_end_date' => '2027-05-31',
                 'student' => [
                     'student_id' => '20260099',
                     'full_name' => 'Santos, Elena Reyes',

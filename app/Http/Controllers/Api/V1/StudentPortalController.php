@@ -239,6 +239,8 @@ final class StudentPortalController extends Controller
             $settings?->school_starting_date,
             $settings?->school_ending_date,
         );
+        $termStartDate = $this->formatIsoDate($settings?->school_starting_date);
+        $termEndDate = $this->formatIsoDate($settings?->school_ending_date);
 
         $monday = now()->startOfWeek(Carbon::MONDAY);
         $dayDates = [
@@ -264,6 +266,8 @@ final class StudentPortalController extends Controller
             'term_short' => $termShort,
             'term_week' => $termWeek,
             'term_weeks' => $termWeeks,
+            'term_start_date' => $termStartDate,
+            'term_end_date' => $termEndDate,
             'month_label' => now()->format('F'),
             'day_dates' => $dayDates,
             'hold_note' => $holdNote,
@@ -1172,6 +1176,22 @@ final class StudentPortalController extends Controller
                 return mb_trim($title.($reason !== '' ? ': '.$reason : ''));
             })
             ->implode(' · ');
+    }
+
+    private function formatIsoDate(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        try {
+            if ($value instanceof DateTimeInterface) {
+                return Carbon::instance($value)->format('Y-m-d');
+            }
+
+            return Carbon::parse((string) $value)->format('Y-m-d');
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     private function resolveCurrencyCode(GeneralSettingsService $generalSettings): string

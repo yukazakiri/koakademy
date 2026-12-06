@@ -34,49 +34,49 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/user', function (Request $request) {
     return $request->user();
-})->middleware(['auth:sanctum', 'api.ability']);
+})->middleware(['auth:sanctum', 'api.ability', 'throttle:60,1']);
 
 Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::prefix('public')->name('public.')->group(function (): void {
         Route::get('/mobile-config', PublicMobileConfigController::class)->middleware('throttle:60,1')->name('mobile-config');
-        Route::get('/settings', [GeneralSettingController::class, 'publicWebsiteSettings'])->name('settings');
+        Route::get('/settings', [GeneralSettingController::class, 'publicWebsiteSettings'])->middleware('throttle:60,1')->name('settings');
     });
 
-    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('profile')->name('profile.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('profile')->name('profile.')->group(function (): void {
         Route::get('/me', [ProfileController::class, 'show'])->name('me');
         Route::match(['put', 'patch'], '/me', [ProfileController::class, 'update'])->name('me.update');
-        Route::post('/avatar', [ProfileController::class, 'uploadAvatar'])->name('avatar.store');
+        Route::post('/avatar', [ProfileController::class, 'uploadAvatar'])->middleware('throttle:15,1')->name('avatar.store');
         Route::delete('/avatar', [ProfileController::class, 'deleteAvatar'])->name('avatar.destroy');
         Route::match(['put', 'patch'], '/student', [ProfileController::class, 'updateStudent'])->name('student.update');
         Route::match(['put', 'patch'], '/faculty', [ProfileController::class, 'updateFaculty'])->name('faculty.update');
     });
 
-    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('student')->name('student.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('student')->name('student.')->group(function (): void {
         Route::get('/portal', StudentPortalController::class)->name('portal');
         Route::get('/documents', [StudentDocumentApiController::class, 'index'])->name('documents.index');
-        Route::post('/documents', [StudentDocumentApiController::class, 'store'])->name('documents.store');
+        Route::post('/documents', [StudentDocumentApiController::class, 'store'])->middleware('throttle:20,1')->name('documents.store');
         Route::delete('/documents/{documentType}', [StudentDocumentApiController::class, 'destroy'])->name('documents.destroy');
-        Route::get('/documents/{documentType}/file', [StudentDocumentApiController::class, 'download'])->name('documents.file');
+        Route::get('/documents/{documentType}/file', [StudentDocumentApiController::class, 'download'])->middleware('throttle:30,1')->name('documents.file');
         Route::get('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
-        Route::post('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'store'])->name('tuition-update-requests.store');
+        Route::post('/tuition-update-requests', [StudentTuitionUpdateRequestApiController::class, 'store'])->middleware('throttle:20,1')->name('tuition-update-requests.store');
         Route::delete('/tuition-update-requests/{tuitionUpdateRequest}', [StudentTuitionUpdateRequestApiController::class, 'destroy'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.destroy');
-        Route::get('/tuition-update-requests/receipts/{receipt}', [StudentTuitionUpdateRequestApiController::class, 'showReceipt'])->whereNumber('receipt')->name('tuition-update-requests.receipts.show');
+        Route::get('/tuition-update-requests/receipts/{receipt}', [StudentTuitionUpdateRequestApiController::class, 'showReceipt'])->whereNumber('receipt')->middleware('throttle:30,1')->name('tuition-update-requests.receipts.show');
         Route::prefix('finance')->name('finance.')->group(function (): void {
             Route::post('/soa/issue', [StudentFinanceDocumentApiController::class, 'issueSoa'])->middleware('throttle:15,1')->name('soa.issue');
-            Route::get('/soa/{issuance}/download', [StudentFinanceDocumentApiController::class, 'downloadSoa'])->name('soa.download');
-            Route::get('/assessment/download', [StudentFinanceDocumentApiController::class, 'downloadAssessment'])->name('assessment.download');
-            Route::get('/receipts/{transaction}/download', [StudentFinanceDocumentApiController::class, 'downloadReceipt'])->whereNumber('transaction')->name('receipts.download');
+            Route::get('/soa/{issuance}/download', [StudentFinanceDocumentApiController::class, 'downloadSoa'])->middleware('throttle:30,1')->name('soa.download');
+            Route::get('/assessment/download', [StudentFinanceDocumentApiController::class, 'downloadAssessment'])->middleware('throttle:30,1')->name('assessment.download');
+            Route::get('/receipts/{transaction}/download', [StudentFinanceDocumentApiController::class, 'downloadReceipt'])->whereNumber('transaction')->middleware('throttle:30,1')->name('receipts.download');
         });
     });
 
-    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('help')->name('help.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('help')->name('help.')->group(function (): void {
         Route::get('/tickets', [HelpTicketApiController::class, 'index'])->name('tickets.index');
         Route::post('/tickets', [HelpTicketApiController::class, 'store'])->middleware('throttle:20,1')->name('tickets.store');
         Route::get('/tickets/{ticket}', [HelpTicketApiController::class, 'show'])->whereNumber('ticket')->name('tickets.show');
         Route::post('/tickets/{ticket}/reply', [HelpTicketApiController::class, 'reply'])->whereNumber('ticket')->middleware('throttle:30,1')->name('tickets.reply');
     });
 
-    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('notifications')->name('notifications.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('notifications')->name('notifications.')->group(function (): void {
         Route::get('/', [NotificationApiController::class, 'index'])->name('index');
         Route::delete('/', [NotificationApiController::class, 'clear'])->name('clear');
         Route::post('/read-all', [NotificationApiController::class, 'markAllAsRead'])->name('read-all');
@@ -93,11 +93,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         ->middleware(['auth:sanctum', 'api.ability:mobile:read', 'throttle:60,1'])
         ->name('broadcasting.auth');
 
-    Route::middleware(['auth:sanctum', 'api.ability'])->prefix('admin')->name('admin.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:120,1'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/portal', AdminPortalController::class)->name('portal');
         Route::get('/presence', [AdminPortalController::class, 'presence'])->name('presence');
         Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
-        Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->name('broadcasts.store');
+        Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->middleware('throttle:20,1')->name('broadcasts.store');
         Route::prefix('push-notifications')->name('push-notifications.')->group(function (): void {
             Route::get('/', [AdminPushNotificationApiController::class, 'index'])->name('index');
             Route::post('/send', [AdminPushNotificationApiController::class, 'send'])->middleware('throttle:20,1')->name('send');
@@ -126,7 +126,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/students/{student}/holds', [AdminPortalController::class, 'placeStudentHold'])->whereNumber('student')->name('students.holds.store');
         Route::get('/classes', [AdminPortalController::class, 'searchClasses'])->name('classes.index');
         Route::post('/incidents', [AdminPortalController::class, 'createIncidentReport'])->name('incidents.store');
-        Route::post('/ai/ask', [AdminPortalController::class, 'askAssistant'])->name('ai.ask');
+        Route::post('/ai/ask', [AdminPortalController::class, 'askAssistant'])->middleware('throttle:20,1')->name('ai.ask');
         Route::get('/grade-releases', [AdminPortalController::class, 'gradeReleaseSummary'])->name('grade-releases.index');
         Route::post('/grade-releases/{classId}/publish', [AdminPortalController::class, 'publishClassGrades'])->whereNumber('classId')->name('grade-releases.publish');
         Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
@@ -211,7 +211,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 });
 
 // General Settings API Routes
-Route::middleware(['auth:sanctum', 'api.ability'])->prefix('settings')->name('api.settings.')->group(function (): void {
+Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('settings')->name('api.settings.')->group(function (): void {
     // Standard CRUD operations
     Route::get('/', [GeneralSettingController::class, 'index'])->name('index');
     Route::post('/', [GeneralSettingController::class, 'store'])->name('store');
@@ -238,7 +238,7 @@ Route::middleware(['auth:sanctum', 'api.ability'])->prefix('settings')->name('ap
 });
 
 // Student Enrollment API Routes
-Route::middleware(['auth:sanctum', 'api.ability'])->prefix('enrollments')->name('api.enrollments.')->group(function (): void {
+Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('enrollments')->name('api.enrollments.')->group(function (): void {
     // Standard CRUD operations
     Route::get('/', [StudentEnrollmentController::class, 'index'])->name('index');
     Route::post('/', [StudentEnrollmentController::class, 'store'])->name('store');
@@ -260,7 +260,7 @@ Route::middleware(['auth:sanctum', 'api.ability'])->prefix('enrollments')->name(
 });
 
 // Class Enrollment API Routes
-Route::middleware(['auth:sanctum', 'api.ability'])->prefix('class-enrollments')->name('api.class-enrollments.')->group(function (): void {
+Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('class-enrollments')->name('api.class-enrollments.')->group(function (): void {
     // Standard CRUD operations
     Route::get('/', [ClassEnrollmentController::class, 'index'])->name('index');
     Route::post('/', [ClassEnrollmentController::class, 'store'])->name('store');
@@ -285,7 +285,7 @@ Route::middleware(['auth:sanctum', 'api.ability'])->prefix('class-enrollments')-
 });
 
 // Class Posts API Routes
-Route::middleware(['auth:sanctum', 'api.ability'])->prefix('class-posts')->name('api.class-posts.')->group(function (): void {
+Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('class-posts')->name('api.class-posts.')->group(function (): void {
     // Standard CRUD operations
     Route::get('/', [ClassPostController::class, 'index'])->name('index');
     Route::post('/', [ClassPostController::class, 'store'])->name('store');
@@ -330,7 +330,7 @@ Route::middleware(['auth:sanctum', 'api.ability'])->prefix('students')->name('ap
 });
 
 // Faculty Mobile App API Routes
-Route::middleware(['auth:sanctum', 'api.ability'])->prefix('faculty')->name('api.faculty.')->group(function (): void {
+Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('faculty')->name('api.faculty.')->group(function (): void {
     Route::get('/profile', [FacultyController::class, 'profile'])->name('profile');
     Route::match(['put', 'patch'], '/profile', [FacultyController::class, 'updateProfile'])->name('update-profile');
 

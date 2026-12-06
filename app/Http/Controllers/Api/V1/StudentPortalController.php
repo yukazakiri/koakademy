@@ -22,6 +22,7 @@ use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Policies\ClassPostPolicy;
 use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
@@ -205,7 +206,7 @@ final class StudentPortalController extends Controller
         $finance = $financeEnabled
             ? $this->buildFinancePayload($student, $currencyCode, $originResolver)
             : $this->buildDisabledFinancePayload($currencyCode);
-        $announcements = $this->buildAnnouncements($enrolledClassIds);
+        $announcements = $this->buildAnnouncements($student, $enrolledClassIds);
         $holdNote = $this->resolveHoldNote($student);
         $checklist = $this->buildChecklistPayload(
             $student,
@@ -859,7 +860,7 @@ final class StudentPortalController extends Controller
      * @param  array<int, int>  $classIds
      * @return array<int, array<string, string>>
      */
-    private function buildAnnouncements(array $classIds): array
+    private function buildAnnouncements(Student $student, array $classIds): array
     {
         $items = [];
 
@@ -889,12 +890,13 @@ final class StudentPortalController extends Controller
         if ($classIds !== []) {
             try {
                 if (Schema::hasTable('class_posts')) {
-                    $posts = ClassPost::query()
+                    $query = ClassPost::query()
                         ->whereIn('class_id', $classIds)
                         ->with(['class' => static fn ($query) => $query->withoutSchoolScope()->select('id', 'subject_code')])
-                        ->latest('created_at')
-                        ->limit(6)
-                        ->get();
+                        ->latest('created_at');
+
+                    app(ClassPostPolicy::class)->scopeVisibleToStudent($query, $student);
+                    $posts = $query->limit(6)->get();
 
                     foreach ($posts as $post) {
                         $items[] = [

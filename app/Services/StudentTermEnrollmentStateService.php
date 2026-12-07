@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\EmploymentStatus;
 use App\Enums\EnrollStat;
 use App\Enums\StudentStatus;
 use App\Features\Toggles\OnlineCollegeEnrollment;
@@ -39,6 +40,8 @@ final class StudentTermEnrollmentStateService
     public const string STATE_CLOSED = 'closed';
 
     public const string STATE_ON_LEAVE = 'on_leave';
+
+    public const string STATE_GRADUATED = 'graduated';
 
     public const string STATE_FORMER = 'former';
 
@@ -124,8 +127,11 @@ final class StudentTermEnrollmentStateService
         $studentStatusValue = $studentStatusEnum?->value ?? mb_strtolower(mb_trim((string) ($student->status ?? 'enrolled')));
         $studentStatusLabel = $studentStatusEnum?->getLabel() ?? ucfirst(str_replace('_', ' ', $studentStatusValue ?: 'Enrolled'));
 
-        $isFormer = $studentStatusEnum?->isFormer()
-            ?? in_array($studentStatusValue, ['graduated', 'transferred', 'withdrawn', 'dropped'], true);
+        $isGraduated = $studentStatusEnum === StudentStatus::Graduated || $studentStatusValue === 'graduated';
+        $isFormer = ! $isGraduated && (
+            $studentStatusEnum?->isFormer()
+            ?? in_array($studentStatusValue, ['transferred', 'withdrawn', 'dropped'], true)
+        );
         $isOnLeave = $studentStatusEnum === StudentStatus::OnLeave || $studentStatusValue === 'on_leave';
 
         // Enrollment window / period status
@@ -133,12 +139,13 @@ final class StudentTermEnrollmentStateService
 
         // Active holds, prior unpaid balances, and missing Registrar documents
         $currency = $currencySymbol ?? $this->resolveCurrencySymbol($settings);
-        $blockers = $this->collectBlockers($student, $schoolYearVariants, $semester, $currency, $isEnrolledCurrentTerm || $isFormer);
+        $blockers = $this->collectBlockers($student, $schoolYearVariants, $semester, $currency, $isEnrolledCurrentTerm || $isGraduated || $isFormer);
         $hasHardBlocker = collect($blockers)->contains(static fn (array $b): bool => (bool) ($b['blocking'] ?? false));
 
         // Canonical enrollment state
         $state = match (true) {
             $isEnrolledCurrentTerm => self::STATE_ENROLLED,
+            $isGraduated => self::STATE_GRADUATED,
             $isFormer => self::STATE_FORMER,
             $isInProgressRecord => self::STATE_IN_PROGRESS,
             $isOnLeave => self::STATE_ON_LEAVE,
@@ -157,15 +164,19 @@ final class StudentTermEnrollmentStateService
             currency: $currency,
         );
 
+        $alumniSummary = $isGraduated ? $this->buildAlumniSummary($student, $currency) : null;
+        $yearGraduated = $alumniSummary['year_graduated'] ?? null;
+
         // Digital ID validity: active students enrolled this term (or legacy records with no term history yet)
         $digitalIdValid = match (true) {
-            $isEnrolledCurrentTerm && ! $isFormer && ! $isOnLeave => true,
-            $isFormer || $isOnLeave || $isInProgressRecord => false,
+            $isEnrolledCurrentTerm && ! $isGraduated && ! $isFormer && ! $isOnLeave => true,
+            $isGraduated || $isFormer || $isOnLeave || $isInProgressRecord => false,
             $hasAnyPastHistory => false,
             default => $studentStatusEnum === StudentStatus::Enrolled || $studentStatusValue === 'enrolled',
         };
         $digitalIdBadge = match (true) {
             $digitalIdValid => 'Enrolled',
+            $isGraduated => $yearGraduated !== null ? "Alumni · Class of {$yearGraduated}" : 'Alumni',
             $isFormer => $studentStatusLabel,
             $isOnLeave => 'On Leave',
             $isInProgressRecord => 'Enrollment In Progress',
@@ -177,6 +188,7 @@ final class StudentTermEnrollmentStateService
             termShort: $termShort,
             termLabel: $termLabel,
             studentStatusLabel: $studentStatusLabel,
+            yearGraduated: $yearGraduated,
             journey: $journey,
             period: $periodInfo,
             blockers: $blockers,
@@ -200,6 +212,7 @@ final class StudentTermEnrollmentStateService
             'journey' => $journey,
             'period' => $periodInfo,
             'blockers' => $blockers,
+            'alumni' => $alumniSummary,
             'digital_id_valid' => $digitalIdValid,
             'digital_id_badge' => $digitalIdBadge,
         ];
@@ -210,6 +223,87 @@ final class StudentTermEnrollmentStateService
         $resolved = $this->resolve($student);
 
         return (bool) ($resolved['digital_id_valid'] ?? false);
+    }
+
+    /**
+     * Build the structured Alumni / Graduation metadata payload for graduated students.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildAlumniSummary(Student $student, ?string $currencySymbol = null): array
+    {
+        $currency = $currencySymbol ?? $this->resolveCurrencySymbol($this->generalSettings->getGlobalSettingsModel());
+        $gradSchoolYearRaw = mb_trim((string) ($student->graduation_school_year ?? ''));
+        $gradSchoolYear = $gradSchoolYearRaw !== ''
+            ? GeneralSettingsService::normalizeSchoolYear($gradSchoolYearRaw)
+            : null;
+        $gradSemester = $student->graduation_semester !== null ? (int) $student->graduation_semester : null;
+
+        $yearGraduated = $student->year_graduated !== null ? (int) $student->year_graduated : null;
+        if ($yearGraduated === null && $gradSchoolYear !== null && preg_match('/(\d{4})\s*$/', $gradSchoolYear, $matches) === 1) {
+            $yearGraduated = (int) $matches[1];
+        }
+
+        $gradTermLabel = null;
+        if ($gradSchoolYear !== null && $gradSemester !== null) {
+            $gradTermLabel = $this->semesterLabel($gradSemester)." · A.Y. {$gradSchoolYear}";
+        } elseif ($gradSchoolYear !== null) {
+            $gradTermLabel = "A.Y. {$gradSchoolYear}";
+        } elseif ($yearGraduated !== null) {
+            $gradTermLabel = "Class of {$yearGraduated}";
+        }
+
+        $employmentEnum = $student->employment_status instanceof EmploymentStatus
+            ? $student->employment_status
+            : EmploymentStatus::tryFrom(mb_strtolower(mb_trim((string) ($student->employment_status ?? ''))));
+        $employmentValue = $employmentEnum?->value;
+        $employmentLabel = $employmentEnum !== null && $employmentEnum !== EmploymentStatus::NotApplicable
+            ? $employmentEnum->getLabel()
+            : null;
+
+        $employerName = mb_trim((string) ($student->employer_name ?? ''));
+        $employmentDate = $student->employment_date instanceof Carbon
+            ? $student->employment_date->format('Y-m-d')
+            : (is_string($student->employment_date) && mb_trim($student->employment_date) !== ''
+                ? mb_substr(mb_trim($student->employment_date), 0, 10)
+                : null);
+
+        $unpaidBalance = 0.0;
+        try {
+            $unpaidBalance = round(max(0.0, (float) StudentTuition::query()
+                ->where('student_id', $student->id)
+                ->where('total_balance', '>', 0)
+                ->sum('total_balance')), 2);
+        } catch (Throwable) {
+            $unpaidBalance = 0.0;
+        }
+
+        $hasActiveHolds = false;
+        try {
+            $hasActiveHolds = $this->holdService->activeHoldsForStudent((int) $student->id)->isNotEmpty();
+        } catch (Throwable) {
+            $hasActiveHolds = false;
+        }
+
+        $clearanceStatus = mb_trim((string) ($student->clearance_status ?? ''));
+
+        return [
+            'year_graduated' => $yearGraduated,
+            'graduation_school_year' => $gradSchoolYear,
+            'graduation_semester' => $gradSemester,
+            'graduation_term_label' => $gradTermLabel,
+            'employment_status' => $employmentValue !== EmploymentStatus::NotApplicable->value ? $employmentValue : null,
+            'employment_status_label' => $employmentLabel,
+            'employer_name' => $employerName !== '' ? $employerName : null,
+            'employment_date' => $employmentDate,
+            'employed_by_institution' => (bool) ($student->employed_by_institution ?? false),
+            'clearance_status' => $clearanceStatus !== '' ? $clearanceStatus : null,
+            'unpaid_balance' => $unpaidBalance,
+            'unpaid_balance_formatted' => $currency.number_format($unpaidBalance, 2),
+            'has_unpaid_balance' => $unpaidBalance > 0.01,
+            'has_active_holds' => $hasActiveHolds,
+            'career_profile_complete' => $employmentEnum !== null && $employmentEnum !== EmploymentStatus::NotApplicable,
+        ];
     }
 
     /**
@@ -624,6 +718,7 @@ final class StudentTermEnrollmentStateService
         string $termShort,
         string $termLabel,
         string $studentStatusLabel,
+        ?int $yearGraduated,
         ?array $journey,
         array $period,
         array $blockers,
@@ -651,6 +746,10 @@ final class StudentTermEnrollmentStateService
             self::STATE_ON_LEAVE => [
                 'On Leave of Absence',
                 "You are not enrolled for {$termLabel}. Your academic history, SOAs, and documents remain accessible.",
+            ],
+            self::STATE_GRADUATED => [
+                $yearGraduated !== null ? "Class of {$yearGraduated} · Alumni" : 'Graduated · Alumni',
+                'Your permanent academic record, official SOAs, and alumni credential services remain available here.',
             ],
             self::STATE_FORMER => [
                 "{$studentStatusLabel} · Academic Archive",

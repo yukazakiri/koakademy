@@ -179,6 +179,14 @@ export type StudentDetail = {
     status: string | null;
     graduation_school_year: string | null;
     graduation_semester: number | null;
+    year_graduated?: number | null;
+    graduation_date?: string | null;
+    honors_received?: string | null;
+    employment_status?: string | null;
+    employment_status_label?: string | null;
+    employer_name?: string | null;
+    employment_date?: string | null;
+    employed_by_institution?: boolean;
     academic_year: string;
     academic_year_value: number | null;
     custom_fields?: { key: string; label: string; value: string | number | null }[];

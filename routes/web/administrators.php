@@ -8,6 +8,7 @@ use App\Http\Controllers\AdministratorBatchEnrollmentController;
 use App\Http\Controllers\AdministratorClassManagementController;
 use App\Http\Controllers\AdministratorClassWorkspaceController;
 use App\Http\Controllers\AdministratorCourseSchedulePdfController;
+use App\Http\Controllers\AdministratorCredentialRequestController;
 use App\Http\Controllers\AdministratorCurriculumImportController;
 use App\Http\Controllers\AdministratorCurriculumManagementController;
 use App\Http\Controllers\AdministratorDashboardController;
@@ -18,6 +19,7 @@ use App\Http\Controllers\AdministratorEnrollmentPeriodController;
 use App\Http\Controllers\AdministratorEnrollmentPolicyController;
 use App\Http\Controllers\AdministratorEnrollmentTransferController;
 use App\Http\Controllers\AdministratorEnrollmentWaitlistController;
+use App\Http\Controllers\AdministratorEventController;
 use App\Http\Controllers\AdministratorFacultyCustomFieldController;
 use App\Http\Controllers\AdministratorFacultyImportController;
 use App\Http\Controllers\AdministratorFacultyManagementController;
@@ -122,6 +124,22 @@ Route::middleware(['auth', 'administrators.only'])
         Route::get('/registrar/reports/ched/export', [AdministratorRegistrarInsightsController::class, 'chedExport'])->name('registrar.reports.ched.export');
         Route::get('/registrar/documents/preview', [AdministratorRegistrarDocumentController::class, 'preview'])->name('registrar.documents.preview');
         Route::get('/registrar/documents/pdf', [AdministratorRegistrarDocumentController::class, 'pdf'])->name('registrar.documents.pdf');
+
+        // Official Registrar Credential & Document Requests
+        Route::get('/document-requests', [AdministratorCredentialRequestController::class, 'index'])->name('document-requests.index');
+        Route::patch('/document-requests/{credentialRequest}', [AdministratorCredentialRequestController::class, 'update'])
+            ->whereNumber('credentialRequest')
+            ->name('document-requests.update');
+
+        // Campus & Alumni Events Management
+        Route::get('/events', [AdministratorEventController::class, 'index'])->name('events.index');
+        Route::post('/events', [AdministratorEventController::class, 'store'])->name('events.store');
+        Route::put('/events/{event}', [AdministratorEventController::class, 'update'])
+            ->whereNumber('event')
+            ->name('events.update');
+        Route::delete('/events/{event}', [AdministratorEventController::class, 'destroy'])
+            ->whereNumber('event')
+            ->name('events.destroy');
         Route::get('/enrollments/create', [AdministratorEnrollmentManagementController::class, 'create'])->name('enrollments.create');
         Route::get('/enrollments/batch', [AdministratorBatchEnrollmentController::class, 'index'])->name('enrollments.batch.index');
         Route::get('/enrollments/batch/preview', [AdministratorBatchEnrollmentController::class, 'preview'])->name('enrollments.batch.preview');

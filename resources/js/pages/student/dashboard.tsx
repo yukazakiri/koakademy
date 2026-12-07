@@ -112,11 +112,21 @@ interface StudentDashboardProps {
             school_year: string;
             semester: number;
             has_current_enrollment: boolean;
-            state?: "enrolled" | "in_progress" | "eligible" | "blocked" | "closed" | "on_leave" | "former";
+            state?: "enrolled" | "in_progress" | "eligible" | "blocked" | "closed" | "on_leave" | "graduated" | "former";
             is_enrolled_current_term?: boolean;
             can_self_enroll?: boolean;
             headline?: string;
             message?: string;
+            alumni?: {
+                year_graduated: number | null;
+                graduation_school_year: string | null;
+                graduation_term_label: string | null;
+                employment_status: string | null;
+                employment_status_label: string | null;
+                employer_name: string | null;
+                has_unpaid_balance: boolean;
+                unpaid_balance_formatted: string;
+            } | null;
             journey?: {
                 enrollment_id: number;
                 status: string;
@@ -1248,7 +1258,9 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                                             </span>
                                         </h1>
                                         <p className="text-muted-foreground hidden max-w-xl text-sm leading-relaxed sm:block sm:text-base">
-                                            Your academic status, upcoming class, grades, and announcements are grouped here for the current term.
+                                            {student_data.enrollment_journey?.state === "graduated"
+                                                ? "Your permanent academic record, official Registrar credentials, and alumni services are grouped here."
+                                                : "Your academic status, upcoming class, grades, and announcements are grouped here for the current term."}
                                         </p>
                                     </div>
                                 </div>
@@ -1327,16 +1339,17 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                         {student_data.enrollment_journey && (() => {
                             const ej = student_data.enrollment_journey;
                             const isEnrolledNow = ej.is_enrolled_current_term ?? ej.has_current_enrollment;
+                            const isGraduated = ej.state === "graduated";
                             const isInProgress = ej.state === "in_progress";
                             const canSelfEnroll = ej.can_self_enroll ?? (!ej.has_current_enrollment && ej.state === "eligible");
-                            const badgeVariant = isEnrolledNow ? "secondary" : "outline";
+                            const badgeVariant = isEnrolledNow || isGraduated ? "secondary" : "outline";
 
                             return (
                                 <Card className={`${dashboardCardClass} lg:col-span-2`}>
                                     <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                                         <div className="min-w-0 space-y-1.5">
                                             <p className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">
-                                                Enrollment Status
+                                                {isGraduated ? "Alumni Status" : "Enrollment Status"}
                                             </p>
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <span className="text-foreground text-sm font-semibold">
@@ -1346,7 +1359,11 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                                                             : `Status: ${ej.student_status.replace(/_/g, " ")}`)}
                                                 </span>
                                                 <Badge variant={badgeVariant} className="text-[11px]">
-                                                    {ej.school_year} · Sem {ej.semester}
+                                                    {isGraduated
+                                                        ? ej.alumni?.year_graduated
+                                                            ? `Class of ${ej.alumni.year_graduated}`
+                                                            : "Alumni"
+                                                        : `${ej.school_year} · Sem ${ej.semester}`}
                                                 </Badge>
                                             </div>
                                             {ej.message && (
@@ -1376,6 +1393,11 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                                         {canSelfEnroll && (
                                             <Button render={<a href={ej.period?.web_enrollment_url || "/enrollment"} />} nativeButton={false} size="sm" variant="outline" className="shrink-0">
                                                 Enroll for Term
+                                            </Button>
+                                        )}
+                                        {isGraduated && (
+                                            <Button render={<Link href="/student/services" />} nativeButton={false} size="sm" variant="outline" className="shrink-0">
+                                                Alumni &amp; Registrar Services
                                             </Button>
                                         )}
                                         {isInProgress && (ej.journey?.downpayment_remaining ?? 0) > 0 && (
@@ -1447,40 +1469,42 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                     />
                 </section>
 
-                <section data-tour="up-next">
-                    <Card className={`${dashboardCardClass} group relative overflow-hidden`}>
-                        <CardContent className="relative grid gap-4 p-4 pr-14 md:grid-cols-[1fr_auto] md:items-center md:p-5 md:pr-24">
-                            <Calendar className="text-primary pointer-events-none absolute top-4 right-4 h-12 w-12 opacity-15 transition-all duration-200 group-hover:scale-105 group-hover:opacity-25 md:right-5 md:h-20 md:w-20" />
-                            <div className="min-w-0">
-                                <p className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase sm:text-xs">Up Next</p>
-                                {nextClass ? (
-                                    <div className="mt-2 space-y-2">
-                                        <h2 className="text-foreground truncate text-lg leading-tight font-semibold md:text-xl">
-                                            {nextClass.classItem.subject_title}
-                                        </h2>
-                                        <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-                                            <span className="flex items-center gap-1.5">
-                                                <Clock className="h-3.5 w-3.5" />
-                                                {nextClass.day}, {nextClass.segment.timeString}
-                                            </span>
-                                            <span className="flex items-center gap-1.5">
-                                                <MapPin className="h-3.5 w-3.5" />
-                                                {nextClass.classItem.room}
-                                            </span>
+                {student_data.enrollment_journey?.state !== "graduated" && (
+                    <section data-tour="up-next">
+                        <Card className={`${dashboardCardClass} group relative overflow-hidden`}>
+                            <CardContent className="relative grid gap-4 p-4 pr-14 md:grid-cols-[1fr_auto] md:items-center md:p-5 md:pr-24">
+                                <Calendar className="text-primary pointer-events-none absolute top-4 right-4 h-12 w-12 opacity-15 transition-all duration-200 group-hover:scale-105 group-hover:opacity-25 md:right-5 md:h-20 md:w-20" />
+                                <div className="min-w-0">
+                                    <p className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase sm:text-xs">Up Next</p>
+                                    {nextClass ? (
+                                        <div className="mt-2 space-y-2">
+                                            <h2 className="text-foreground truncate text-lg leading-tight font-semibold md:text-xl">
+                                                {nextClass.classItem.subject_title}
+                                            </h2>
+                                            <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                                                <span className="flex items-center gap-1.5">
+                                                    <Clock className="h-3.5 w-3.5" />
+                                                    {nextClass.day}, {nextClass.segment.timeString}
+                                                </span>
+                                                <span className="flex items-center gap-1.5">
+                                                    <MapPin className="h-3.5 w-3.5" />
+                                                    {nextClass.classItem.room}
+                                                </span>
+                                            </div>
                                         </div>
-                                    </div>
-                                ) : (
-                                    <p className="text-muted-foreground mt-2 text-sm">No scheduled classes yet.</p>
+                                    ) : (
+                                        <p className="text-muted-foreground mt-2 text-sm">No scheduled classes yet.</p>
+                                    )}
+                                </div>
+                                {nextClass && (
+                                    <Badge variant="outline" className="border-border/60 bg-background/60 hidden rounded-full px-3 py-1 md:inline-flex">
+                                        {nextClass.classItem.subject_code}
+                                    </Badge>
                                 )}
-                            </div>
-                            {nextClass && (
-                                <Badge variant="outline" className="border-border/60 bg-background/60 hidden rounded-full px-3 py-1 md:inline-flex">
-                                    {nextClass.classItem.subject_code}
-                                </Badge>
-                            )}
-                        </CardContent>
-                    </Card>
-                </section>
+                            </CardContent>
+                        </Card>
+                    </section>
+                )}
 
                 <section className="grid gap-6 lg:grid-cols-[1fr_360px]">
                     <div className="min-w-0 space-y-6">
@@ -1520,10 +1544,36 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                                         <Card className={`${dashboardPanelClass} border-dashed`}>
                                             <CardContent className="flex flex-col items-center justify-center p-10 text-center">
                                                 <BookOpen className="text-muted-foreground h-9 w-9" />
-                                                <h3 className="mt-3 font-semibold">No enrolled subjects</h3>
-                                                <p className="text-muted-foreground mt-1 text-sm">
-                                                    Once enrollment is finalized, your subjects will appear here.
-                                                </p>
+                                                {student_data.enrollment_journey?.state === "graduated" ? (
+                                                    <>
+                                                        <h3 className="mt-3 font-semibold">
+                                                            Program Completed
+                                                            {student_data.enrollment_journey.alumni?.year_graduated
+                                                                ? ` · Class of ${student_data.enrollment_journey.alumni.year_graduated}`
+                                                                : ""}
+                                                        </h3>
+                                                        <p className="text-muted-foreground mt-1 max-w-sm text-sm">
+                                                            Your degree has been conferred. Request official credentials, update your graduate
+                                                            tracer profile, or RSVP for campus events anytime.
+                                                        </p>
+                                                        <Button
+                                                            render={<Link href="/student/services" />}
+                                                            nativeButton={false}
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="mt-4"
+                                                        >
+                                                            Open Alumni &amp; Registrar Services
+                                                        </Button>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <h3 className="mt-3 font-semibold">No enrolled subjects</h3>
+                                                        <p className="text-muted-foreground mt-1 text-sm">
+                                                            Once enrollment is finalized, your subjects will appear here.
+                                                        </p>
+                                                    </>
+                                                )}
                                             </CardContent>
                                         </Card>
                                     )}

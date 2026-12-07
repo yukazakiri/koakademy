@@ -60,11 +60,14 @@ final class DigitalIdCardService
         $currentSemester = $generalSettings?->getSemester() ?? '1st Semester';
         $termState = app(StudentTermEnrollmentStateService::class)->resolve($student, null, $generalSettings);
         $isValid = (bool) ($termState['digital_id_valid'] ?? ($student->status === StudentStatus::Enrolled));
+        $isGraduated = ($termState['state'] ?? null) === StudentTermEnrollmentStateService::STATE_GRADUATED;
+        $yearGraduated = $termState['alumni']['year_graduated'] ?? $student->year_graduated;
 
         $photo = $student->picture1x1 ?? $student->profile_url ?? null;
 
         $idData = [
             'type' => 'student',
+            'pass_type' => $isGraduated ? 'alumni' : 'student',
             'id' => $student->student_id,
             'record_id' => $student->id,
             'name' => $student->full_name,
@@ -72,10 +75,14 @@ final class DigitalIdCardService
             'course' => $student->Course instanceof Course ? $student->Course->code : 'N/A',
             'course_title' => $student->Course instanceof Course ? $student->Course->title : 'N/A',
             'year_level' => $student->academic_year,
+            'year_graduated' => $yearGraduated,
             'student_type' => $student->student_type?->value ?? 'College',
             'status' => $student->status?->value ?? 'Enrolled',
             'term_enrollment_state' => $termState['state'] ?? 'enrolled',
             'term_enrollment_badge' => $termState['digital_id_badge'] ?? ($isValid ? 'Enrolled' : 'Not Enrolled (Current Term)'),
+            'scanner_note' => $isGraduated
+                ? 'Alumni pass — valid for Registrar, Library, and Campus Events (not an active student gate pass).'
+                : null,
             'school_year' => $currentSchoolYear,
             'semester' => $currentSemester,
             'issued_at' => now()->toIso8601String(),
@@ -202,17 +209,23 @@ final class DigitalIdCardService
                 if ($student instanceof Student && (string) $student->student_id === (string) $data['id']) {
                     $termState = app(StudentTermEnrollmentStateService::class)->resolve($student);
                     $isValid = (bool) ($termState['digital_id_valid'] ?? ($student->status === StudentStatus::Enrolled));
+                    $isGraduated = ($termState['state'] ?? null) === StudentTermEnrollmentStateService::STATE_GRADUATED;
                     $course = $student->Course;
                     $personData = [
                         'type' => 'student',
+                        'pass_type' => $isGraduated ? 'alumni' : 'student',
                         'id' => $student->student_id,
                         'name' => $student->full_name,
                         'email' => $student->email,
                         'course' => $course instanceof Course ? $course->code : 'N/A',
                         'year_level' => $student->academic_year,
+                        'year_graduated' => $termState['alumni']['year_graduated'] ?? $student->year_graduated,
                         'status' => $student->status?->value ?? 'Unknown',
                         'term_enrollment_state' => $termState['state'] ?? null,
                         'term_enrollment_badge' => $termState['digital_id_badge'] ?? null,
+                        'scanner_note' => $isGraduated
+                            ? 'Alumni pass — valid for Registrar, Library, and Campus Events (not an active student gate pass).'
+                            : null,
                         'photo_url' => $student->picture1x1 ?? $student->profile_url ?? null,
                     ];
                 }

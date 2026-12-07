@@ -31,6 +31,7 @@ use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
 use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
+use App\Services\StudentCredentialRequestService;
 use App\Services\StudentFinanceAccessService;
 use App\Services\StudentHoldService;
 use App\Services\StudentTermEnrollmentStateService;
@@ -225,6 +226,7 @@ final class StudentPortalController extends Controller
             ? $this->buildFinancePayload($student, $currencyCode, $originResolver)
             : $this->buildDisabledFinancePayload($currencyCode);
         $announcements = $this->buildAnnouncements($student, $enrolledClassIds);
+        $events = app(StudentCredentialRequestService::class)->upcomingEventsForUser($user);
         $activeHolds = $this->resolveActiveHolds($student);
         $holdNote = $this->formatHoldNoteFromActiveHolds($activeHolds);
         $checklist = $this->buildChecklistPayload(
@@ -242,8 +244,10 @@ final class StudentPortalController extends Controller
             ?? 'College Program'
         );
         $yearLevel = $this->resolveYearLevel($student);
+        $yearGraduated = $enrollmentStatus['alumni']['year_graduated'] ?? $student->year_graduated;
         $unenrolledSectionLabel = match ($enrollmentStatus['state'] ?? '') {
-            StudentTermEnrollmentStateService::STATE_FORMER => (string) ($enrollmentStatus['student_status_label'] ?? 'Alumni'),
+            StudentTermEnrollmentStateService::STATE_GRADUATED => $yearGraduated !== null ? "Class of {$yearGraduated}" : 'Alumni',
+            StudentTermEnrollmentStateService::STATE_FORMER => (string) ($enrollmentStatus['student_status_label'] ?? 'Former Student'),
             StudentTermEnrollmentStateService::STATE_ON_LEAVE => 'On Leave',
             StudentTermEnrollmentStateService::STATE_IN_PROGRESS => 'In Progress',
             default => 'Not Enrolled',
@@ -300,6 +304,7 @@ final class StudentPortalController extends Controller
             'is_enrolled_current_term' => (bool) $enrollmentStatus['is_enrolled_current_term'],
             'enrollment_state' => (string) $enrollmentStatus['state'],
             'enrollment_status' => $enrollmentStatus,
+            'alumni' => $enrollmentStatus['alumni'] ?? null,
             'term_gwa' => $termGwa['gwa_formatted'],
             'term_graded_units' => $termGwa['graded_units'],
             'term_gwa_is_historical' => $termGwaIsHistorical,
@@ -310,6 +315,7 @@ final class StudentPortalController extends Controller
             'finance_enabled' => $financeEnabled,
             'finance' => $finance,
             'announcements' => $announcements,
+            'events' => $events,
         ];
 
         $etag = '"'.hash('sha256', (string) json_encode($payloadData)).'"';

@@ -11,6 +11,7 @@ use App\Http\Controllers\StudentDashboardController;
 use App\Http\Controllers\StudentDocumentController;
 use App\Http\Controllers\StudentGlobalSearchController;
 use App\Http\Controllers\StudentGlobalSearchResultsController;
+use App\Http\Controllers\StudentServicesController;
 use App\Http\Controllers\StudentTuitionUpdateRequestController;
 use App\Http\Controllers\UserSettingController;
 use Illuminate\Support\Facades\Route;
@@ -114,4 +115,20 @@ Route::middleware(['auth', 'student.only', 'ensure.feature'])->prefix('student')
         ->middleware('throttle:20,1')
         ->name('documents.store');
     Route::get('/documents/{documentType}/download', [StudentDocumentController::class, 'download'])->name('documents.download');
+
+    // Alumni & Registrar Student Services (Credentials, Career Tracer, Campus Events)
+    Route::get('/services', [StudentServicesController::class, 'index'])->name('services.index');
+    Route::post('/services/credentials', [StudentServicesController::class, 'storeCredentialRequest'])
+        ->middleware('throttle:20,1')
+        ->name('services.credentials.store');
+    Route::delete('/services/credentials/{credentialRequest}', [StudentServicesController::class, 'cancelCredentialRequest'])
+        ->whereNumber('credentialRequest')
+        ->name('services.credentials.cancel');
+    Route::patch('/services/career', [StudentServicesController::class, 'updateCareer'])
+        ->middleware('throttle:20,1')
+        ->name('services.career.update');
+    Route::post('/services/events/{event}/rsvp', [StudentServicesController::class, 'toggleEventRsvp'])
+        ->whereNumber('event')
+        ->middleware('throttle:30,1')
+        ->name('services.events.rsvp');
 });

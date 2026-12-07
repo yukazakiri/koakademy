@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
+use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
@@ -24,6 +25,8 @@ use App\Http\Controllers\Api\V1\HelpTicketApiController;
 use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
+use App\Http\Controllers\Api\V1\StudentAlumniController;
+use App\Http\Controllers\Api\V1\StudentCredentialRequestApiController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
 use App\Http\Controllers\Api\V1\StudentEnrollmentApiController;
 use App\Http\Controllers\Api\V1\StudentFinanceDocumentApiController;
@@ -54,6 +57,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('student')->name('student.')->group(function (): void {
         Route::get('/portal', StudentPortalController::class)->name('portal');
+        Route::match(['put', 'patch'], '/alumni/career', [StudentAlumniController::class, 'updateCareer'])->middleware('throttle:20,1')->name('alumni.career.update');
+        Route::post('/events/{event}/rsvp', [StudentAlumniController::class, 'toggleEventRsvp'])->whereNumber('event')->middleware('throttle:30,1')->name('events.rsvp');
+        Route::get('/credential-requests', [StudentCredentialRequestApiController::class, 'index'])->name('credential-requests.index');
+        Route::post('/credential-requests', [StudentCredentialRequestApiController::class, 'store'])->middleware('throttle:20,1')->name('credential-requests.store');
+        Route::delete('/credential-requests/{credentialRequest}', [StudentCredentialRequestApiController::class, 'destroy'])->whereNumber('credentialRequest')->name('credential-requests.destroy');
         Route::get('/enrollment/options', [StudentEnrollmentApiController::class, 'options'])->name('enrollment.options');
         Route::post('/enrollment/submit', [StudentEnrollmentApiController::class, 'submit'])->middleware('throttle:10,1')->name('enrollment.submit');
         Route::get('/documents', [StudentDocumentApiController::class, 'index'])->name('documents.index');
@@ -137,6 +145,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/reject', [AdminTuitionUpdateRequestApiController::class, 'reject'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.reject');
+        Route::get('/credential-requests', [AdminCredentialRequestApiController::class, 'index'])->name('credential-requests.index');
+        Route::match(['put', 'patch'], '/credential-requests/{credentialRequest}', [AdminCredentialRequestApiController::class, 'update'])->whereNumber('credentialRequest')->name('credential-requests.update');
 
         // Admin Transactions Provenance & Analytics
         Route::prefix('transactions')->name('transactions.')->group(function (): void {

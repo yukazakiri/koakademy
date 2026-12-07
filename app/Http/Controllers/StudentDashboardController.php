@@ -180,6 +180,7 @@ final class StudentDashboardController extends Controller
                 'journey' => $enrollmentState['journey'],
                 'period' => $enrollmentState['period'],
                 'blockers' => $enrollmentState['blockers'],
+                'alumni' => $enrollmentState['alumni'] ?? null,
                 'digital_id_valid' => (bool) $enrollmentState['digital_id_valid'],
                 'digital_id_badge' => $enrollmentState['digital_id_badge'],
             ];

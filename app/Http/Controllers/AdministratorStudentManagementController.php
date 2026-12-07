@@ -699,7 +699,7 @@ final class AdministratorStudentManagementController extends Controller
             ->where('academic_year', $currentSchoolYear)
             ->where('semester', $currentSemester)
             ->first();
-        $studentStatus = $currentStatusRecord?->status;
+        $studentStatus = $currentStatusRecord?->status ?? $student->status;
 
         // Construct checklist data (supports both College Course subjects and SHS StrandSubject curricula)
         $checklist = [];
@@ -1075,6 +1075,18 @@ final class AdministratorStudentManagementController extends Controller
                 'status' => $studentStatus instanceof StudentStatus ? $studentStatus->value : (is_string($studentStatus) ? $studentStatus : null),
                 'graduation_school_year' => $student->graduation_school_year,
                 'graduation_semester' => $student->graduation_semester,
+                'year_graduated' => $student->year_graduated,
+                'graduation_date' => $student->graduation_date?->format('F j, Y'),
+                'honors_received' => $student->honors_received,
+                'employment_status' => $student->employment_status instanceof EmploymentStatus
+                    ? $student->employment_status->value
+                    : (is_string($student->employment_status) ? $student->employment_status : null),
+                'employment_status_label' => $student->employment_status instanceof EmploymentStatus
+                    ? $student->employment_status->getLabel()
+                    : (is_string($student->employment_status) ? EmploymentStatus::tryFrom($student->employment_status)?->getLabel() : null),
+                'employer_name' => $student->employer_name,
+                'employment_date' => $student->employment_date?->format('F j, Y'),
+                'employed_by_institution' => (bool) $student->employed_by_institution,
                 'academic_year' => $student->formatted_academic_year,
                 // Raw year level, needed by the inline editor to reconcile optimistic updates.
                 'academic_year_value' => $student->academic_year,

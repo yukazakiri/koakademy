@@ -248,7 +248,7 @@ it('reports closed state when enrollment period is manually closed', function ()
         ->and($response->json('data.enrollment_status.period.is_open'))->toBeFalse();
 });
 
-it('reports on_leave and former states cleanly without blockers or self-enroll CTA', function (): void {
+it('reports on_leave, former, and graduated states distinctly without blockers or self-enroll CTA', function (): void {
     $loaCtx = seedUnenrolledPortalContext([], StudentStatus::OnLeave->value);
     Sanctum::actingAs($loaCtx['user'], ['mobile:read']);
 
@@ -258,27 +258,51 @@ it('reports on_leave and former states cleanly without blockers or self-enroll C
         ->and($loaResp->json('data.enrollment_status.digital_id_valid'))->toBeFalse()
         ->and($loaResp->json('data.enrollment_status.digital_id_badge'))->toBe('On Leave');
 
+    $withdrawnCtx = seedUnenrolledPortalContext([], StudentStatus::Withdrawn->value);
+    Sanctum::actingAs($withdrawnCtx['user'], ['mobile:read']);
+
+    $withdrawnResp = $this->getJson('/api/v1/student/portal')->assertOk();
+    expect($withdrawnResp->json('data.enrollment_state'))->toBe('former')
+        ->and($withdrawnResp->json('data.enrollment_status.can_self_enroll'))->toBeFalse()
+        ->and($withdrawnResp->json('data.enrollment_status.digital_id_valid'))->toBeFalse()
+        ->and($withdrawnResp->json('data.enrollment_status.digital_id_badge'))->toBe('Withdrawn')
+        ->and($withdrawnResp->json('data.enrollment_status.blockers'))->toBe([])
+        ->and($withdrawnResp->json('data.alumni'))->toBeNull();
+
     $gradCtx = seedUnenrolledPortalContext([], StudentStatus::Graduated->value);
+    $gradCtx['student']->forceFill([
+        'year_graduated' => 2025,
+        'graduation_school_year' => '2024-2025',
+        'graduation_semester' => 2,
+    ])->save();
     Sanctum::actingAs($gradCtx['user'], ['mobile:read']);
 
     $gradResp = $this->getJson('/api/v1/student/portal')->assertOk();
-    expect($gradResp->json('data.enrollment_state'))->toBe('former')
+    expect($gradResp->json('data.enrollment_state'))->toBe('graduated')
         ->and($gradResp->json('data.enrollment_status.can_self_enroll'))->toBeFalse()
         ->and($gradResp->json('data.enrollment_status.digital_id_valid'))->toBeFalse()
-        ->and($gradResp->json('data.enrollment_status.blockers'))->toBe([]);
+        ->and($gradResp->json('data.enrollment_status.digital_id_badge'))->toBe('Alumni · Class of 2025')
+        ->and($gradResp->json('data.student.section'))->toBe('Class of 2025')
+        ->and($gradResp->json('data.enrollment_status.blockers'))->toBe([])
+        ->and($gradResp->json('data.alumni.year_graduated'))->toBe(2025)
+        ->and($gradResp->json('data.alumni.graduation_term_label'))->toBe('Second Semester · A.Y. 2024 - 2025');
 });
 
-it('exposes aligned enrollment_journey state on the web student dashboard', function (): void {
+it('exposes aligned graduated enrollment_journey state on the web student dashboard', function (): void {
     $gradCtx = seedUnenrolledPortalContext([], StudentStatus::Graduated->value);
+    $gradCtx['student']->forceFill(['year_graduated' => 2025])->save();
 
     $this->actingAs($gradCtx['user'])
         ->get(route('student.dashboard'))
         ->assertOk()
         ->assertInertia(fn ($page) => $page
             ->component('student/dashboard')
-            ->where('student_data.enrollment_journey.state', 'former')
+            ->where('student_data.enrollment_journey.state', 'graduated')
             ->where('student_data.enrollment_journey.can_self_enroll', false)
             ->where('student_data.enrollment_journey.is_enrolled_current_term', false)
+            ->where('student_data.enrollment_journey.alumni.year_graduated', 2025)
             ->where('id_card.is_valid', false)
+            ->where('id_card.card_data.pass_type', 'alumni')
+            ->where('id_card.card_data.term_enrollment_state', 'graduated')
         );
 });

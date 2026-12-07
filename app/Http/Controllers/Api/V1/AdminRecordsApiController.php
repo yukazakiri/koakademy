@@ -22,6 +22,7 @@ use App\Models\Schedule;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentContact;
+use App\Models\StudentCredentialRequest;
 use App\Models\StudentDocumentRecord;
 use App\Models\StudentEducationInfo;
 use App\Models\StudentEnrollment;
@@ -70,6 +71,9 @@ final class AdminRecordsApiController extends Controller
                     })->count()),
                     'pending_documents' => $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
                         ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
+                        : 0),
+                    'open_credential_requests' => $this->safeCount(static fn (): int => Schema::hasTable('student_credential_requests')
+                        ? StudentCredentialRequest::query()->open()->count()
                         : 0),
                     'active_holds' => $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count()),
                     'payments_today' => $this->safeCount(static fn (): int => StudentTransaction::query()->whereDate('created_at', now()->toDateString())->count()),

@@ -78,6 +78,7 @@ interface AdminSidebarCounts {
     classes?: number;
     rooms?: number;
     departments?: number;
+    credential_requests?: number;
 }
 
 // Section icons mapping
@@ -398,6 +399,8 @@ export function AdministratorSidebar({ user }: { user: User }) {
             "admin-campus-rooms": adminSidebarCounts?.rooms,
             "admin-departments": adminSidebarCounts?.departments,
             "admin-academic-departments": adminSidebarCounts?.departments,
+            "admin-document-requests":
+                (adminSidebarCounts?.credential_requests ?? 0) > 0 ? adminSidebarCounts?.credential_requests : undefined,
             "admin-help-tickets": unresolvedHelpTicketsCount > 0 ? unresolvedHelpTicketsCount : undefined,
         }),
         [adminSidebarCounts, unresolvedHelpTicketsCount],
@@ -447,7 +450,7 @@ export function AdministratorSidebar({ user }: { user: User }) {
         (routeId: string, badge?: AdminRoute["badge"], isActive = false) => {
             const countBadge = renderCountBadge(routeCountMap[routeId], {
                 isActive,
-                isAttention: routeId === "admin-help-tickets",
+                isAttention: routeId === "admin-help-tickets" || routeId === "admin-document-requests",
             });
             const routeBadge = badge ? (
                 typeof badge === "string" ? (

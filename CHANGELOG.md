@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.34.0](https://github.com/yukazakiri/koakademy/compare/v1.33.0...v1.34.0) (2026-12-07)
+
+
+### Features
+
+* **alumni:** add Alumni Mode, Registrar Credential Requests, Student Services portal, and Events Manager ([4ccad9e](https://github.com/yukazakiri/koakademy/commit/4ccad9e987824d42186478da6476ca3091a99d5b))
+* **api:** enrich student portal finance payload with fees, partial installments, allocations, clearance, and holds ([b77c5b7](https://github.com/yukazakiri/koakademy/commit/b77c5b700d2e59128105776f5c2a51ecd8d68eda))
+* **api:** expose semester start and end dates on student portal payload ([c2ff7b3](https://github.com/yukazakiri/koakademy/commit/c2ff7b3e9d7c7ff44e12660c8bde9fed9f49d579))
+* **student:** add continuing student re-enrollment options and submission API ([4cec109](https://github.com/yukazakiri/koakademy/commit/4cec109f483455401ec9c0efca03725910d88385))
+* **student:** resolve authoritative current-term enrollment state across portal API, web dashboard, and digital ID ([63ff0b8](https://github.com/yukazakiri/koakademy/commit/63ff0b89a683563b25d375b9f8816a38e47dff51))
+
+
+### Bug Fixes
+
+* **class-posts:** enforce student audience and draft visibility ([#713](https://github.com/yukazakiri/koakademy/issues/713)) ([bc72ed2](https://github.com/yukazakiri/koakademy/commit/bc72ed2e70962e4e021be7137cb03e92c29cceed))
+* **deps:** update pki-framework, cbor-php, and webauthn-lib for security advisories ([6fd73c4](https://github.com/yukazakiri/koakademy/commit/6fd73c44bd08b70c9655cf223c5ae559aa7037a6))
+* **enrollment:** fix assessment PDF downloads and hide mobile nav on print preview ([#717](https://github.com/yukazakiri/koakademy/issues/717)) ([c023e4d](https://github.com/yukazakiri/koakademy/commit/c023e4de7b91ce057b31e225e3a37a35d91d4b18))
+* **enrollment:** restore missing transaction type column ([#714](https://github.com/yukazakiri/koakademy/issues/714)) ([1fa5559](https://github.com/yukazakiri/koakademy/commit/1fa5559d229604185fe503b0bbd4bf3a97153d09))
+* **presence:** refresh active Mobile and Web user versions in real time and add admin presence API ([97e93ed](https://github.com/yukazakiri/koakademy/commit/97e93edda9c681c236d99d9cf588b8471f266da5))
+* **security:** prevent student email takeover and revoke peer tokens on email change ([d51119e](https://github.com/yukazakiri/koakademy/commit/d51119ee0663cfde9df5866612d2e4d245a34954))
+* **student:** refine unenrolled enrollment copy and status section labels ([61a949d](https://github.com/yukazakiri/koakademy/commit/61a949d9868e665a41c2182d51e8b46d17f5b823))
+
+
+### Performance Improvements
+
+* **api:** batch student portal queries and add route rate limiting ([6316e7b](https://github.com/yukazakiri/koakademy/commit/6316e7bc52e8c829101acf6bdfa64120851c3aab))
+
 ## [1.33.0](https://github.com/yukazakiri/koakademy/compare/v1.32.0...v1.33.0) (2026-12-04)
 
 

@@ -71,6 +71,7 @@ return [
         'administrators.enrollments.applicants.document',
         'administrators.enrollments.applicants.notify-approval',
         'administrators.enrollments.applicants.show',
+        'administrators.enrollments.assessment-download',
         'administrators.enrollments.assessment-preview',
         'administrators.enrollments.cancel',
         'administrators.enrollments.class-schedule-changes.notify',

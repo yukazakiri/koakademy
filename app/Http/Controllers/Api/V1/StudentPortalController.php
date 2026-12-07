@@ -220,9 +220,15 @@ final class StudentPortalController extends Controller
             ?? 'College Program'
         );
         $yearLevel = $this->resolveYearLevel($student);
+        $unenrolledSectionLabel = match ($enrollmentStatus['state'] ?? '') {
+            StudentTermEnrollmentStateService::STATE_FORMER => (string) ($enrollmentStatus['student_status_label'] ?? 'Alumni'),
+            StudentTermEnrollmentStateService::STATE_ON_LEAVE => 'On Leave',
+            StudentTermEnrollmentStateService::STATE_IN_PROGRESS => 'In Progress',
+            default => 'Not Enrolled',
+        };
         $firstSection = isset($courses[0]['section']) && mb_trim((string) $courses[0]['section']) !== ''
             ? (string) $courses[0]['section']
-            : ((bool) $enrollmentStatus['is_enrolled_current_term'] ? 'Block A' : 'Not Enrolled');
+            : ((bool) $enrollmentStatus['is_enrolled_current_term'] ? 'Block A' : $unenrolledSectionLabel);
         $termShort = match ($semester) {
             1 => 'First Semester',
             2 => 'Second Semester',

@@ -174,6 +174,7 @@ final class StudentTermEnrollmentStateService
 
         [$headline, $message] = $this->buildStateCopy(
             state: $state,
+            termShort: $termShort,
             termLabel: $termLabel,
             studentStatusLabel: $studentStatusLabel,
             journey: $journey,
@@ -620,6 +621,7 @@ final class StudentTermEnrollmentStateService
      */
     private function buildStateCopy(
         string $state,
+        string $termShort,
         string $termLabel,
         string $studentStatusLabel,
         ?array $journey,
@@ -628,7 +630,7 @@ final class StudentTermEnrollmentStateService
     ): array {
         return match ($state) {
             self::STATE_ENROLLED => [
-                "Officially enrolled · {$termLabel}",
+                "Officially enrolled · {$termShort}",
                 'Your class schedule, grades, and billing are active for this term.',
             ],
             self::STATE_IN_PROGRESS => [
@@ -655,13 +657,15 @@ final class StudentTermEnrollmentStateService
                 'Your completed grades, curriculum checklist, official SOAs, and payment receipts remain available here.',
             ],
             self::STATE_CLOSED => [
-                "Not enrolled · {$termLabel}",
+                "Enrollment closed for {$termShort}",
                 (string) ($period['summary_text'] ?: 'Registration for this term is currently closed. Contact the Registrar for assistance.'),
             ],
             default => [
-                "Not yet enrolled · {$termLabel}",
                 (bool) ($period['online_enrollment_enabled'] ?? false)
-                    ? 'Review your past grades or submit your continuing enrollment subjects for advising.'
+                    ? "Ready to enroll for {$termShort}"
+                    : "Not yet enrolled for {$termShort}",
+                (bool) ($period['online_enrollment_enabled'] ?? false)
+                    ? 'Review your past records or submit your continuing enrollment subjects for advising.'
                     : 'Visit the Registrar or Department Head counter to enroll for this term. Your history and finance records remain accessible.',
             ],
         };

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.34.0](https://github.com/yukazakiri/koakademy/compare/v1.33.0...v1.34.0) (2026-12-07)
+
+
+### Features
+
+* **alumni & registrar-services:** added end-to-end **Alumni Mode**, first-class **Registrar Document & Credential Requests**, **Student Services & Events Portal**, and **Campus & Alumni Events Manager** ([4ccad9e9](https://github.com/yukazakiri/koakademy/commit/4ccad9e987824d42186478da6476ca3091a99d5b)):
+  * **First-Class Credential Requests Workflow:** added `student_credential_requests` table, enums (`CredentialType`, `CredentialRequestStatus`, `CredentialReleaseMethod`), `StudentCredentialRequestService`, real-time student & registrar notifications (`StudentCredentialRequestSubmittedNotification`, `StudentCredentialRequestStatusNotification`), and full REST APIs (`/api/v1/student/credential-requests`, `/api/v1/admin/credential-requests`) supporting Official TOR, Diploma Replacement, Honorable Dismissal, Good Moral, Graduation Certificate, Enrollment Certification, and CHED CAV with clearance snapshots, reference numbers (`CR-YYYY-NNNNN`), fee/OR tracking, estimated release dates, pickup instructions, and self-service cancellation.
+  * **Registrar Document Requests & Events Workspaces:** enabled **Document Requests** (`/administrators/document-requests`) with clickable KPI status filters, clearance/alumni badges, live sidebar open-request badge, and 1-click Manage & Notify modal; enabled **Events & Calendar** (`/administrators/events`) with audience targeting (`All / Students / Alumni / Faculty`), capacity tracking, live attendee RSVP roster modal, and delete confirmation; and enriched graduated student admin profiles (`/administrators/students/{id}`) with Graduation Status fallback, Alumni & Graduate Tracer card, and direct Credential Requests lookup.
+  * **Student & Alumni Web Portal:** added `/student/services` (`Services & Events`) with responsive `Credentials · Career · Events` tabs, 5-step request status stepper, 7-document request catalog, live Graduate Career & Employment Tracer form, 1-tap Event RSVP, graduation-aware Student Dashboard hero, and Alumni Digital ID card styling.
+
 ## [1.33.0](https://github.com/yukazakiri/koakademy/compare/v1.32.0...v1.33.0) (2026-12-04)
 
 

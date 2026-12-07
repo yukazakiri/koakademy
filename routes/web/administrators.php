@@ -215,6 +215,7 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/enrollments/{enrollment}/class-schedule-changes/notify', [AdministratorEnrollmentManagementController::class, 'notifyClassScheduleChanges'])->whereNumber('enrollment')->middleware('throttle:6,1')->name('enrollments.class-schedule-changes.notify');
         Route::get('/enrollments/{enrollment}/assessment-preview-data', [AdministratorEnrollmentManagementController::class, 'assessmentPreviewData'])->whereNumber('enrollment')->name('enrollments.assessment-preview-data');
         Route::get('/enrollments/{enrollment}/assessment-preview', [AdministratorEnrollmentManagementController::class, 'assessmentPreview'])->whereNumber('enrollment')->name('enrollments.assessment-preview');
+        Route::get('/enrollments/{enrollment}/assessment-download', [AdministratorEnrollmentManagementController::class, 'downloadAssessment'])->whereNumber('enrollment')->withTrashed()->name('enrollments.assessment-download');
         Route::get('/enrollments/{enrollment}/edit', [AdministratorEnrollmentManagementController::class, 'edit'])->whereNumber('enrollment')->name('enrollments.edit');
         Route::put('/enrollments/{enrollment}', [AdministratorEnrollmentManagementController::class, 'updateEnrollment'])->whereNumber('enrollment')->name('enrollments.update');
         Route::post('/enrollments/{enrollment}/quick-enroll', [AdministratorEnrollmentManagementController::class, 'quickEnroll'])->whereNumber('enrollment')->name('enrollments.quick-enroll');

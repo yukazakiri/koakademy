@@ -174,13 +174,14 @@ interface AssessmentData {
 interface PageProps {
     data: AssessmentData;
     enrollmentId: number;
+    assessmentDownloadUrl?: string;
 }
 
 interface Branding {
     currency: string;
 }
 
-export default function AssessmentPreview({ data, enrollmentId }: PageProps) {
+export default function AssessmentPreview({ data, enrollmentId, assessmentDownloadUrl }: PageProps) {
     const { props } = usePage<{ branding?: Branding }>();
     const currencyCode = data.currency_code || props.branding?.currency || "PHP";
     const currencySymbol = data.currency_symbol || (currencyCode === "USD" ? "$" : currencyCode === "EUR" ? "€" : "₱");
@@ -210,8 +211,11 @@ export default function AssessmentPreview({ data, enrollmentId }: PageProps) {
     }, []);
 
     const handleDownloadPdf = useCallback(() => {
-        window.open(route("assessment.download", { record: enrollmentId }), "_blank");
-    }, [enrollmentId]);
+        const downloadUrl =
+            assessmentDownloadUrl ||
+            route("administrators.enrollments.assessment-download", { enrollment: enrollmentId }, false);
+        window.open(downloadUrl, "_blank", "noopener,noreferrer");
+    }, [assessmentDownloadUrl, enrollmentId]);
 
     const handleBack = useCallback(() => {
         if (window.history.length > 1) {

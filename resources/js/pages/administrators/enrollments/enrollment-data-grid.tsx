@@ -393,7 +393,11 @@ export function EnrollmentDataGrid({
                                     {statusMeta.isCompleted && (
                                         <DropdownMenuItem
                                             onClick={() => {
-                                                window.open(route("assessment.download", { record: enrollment.id }), "_blank");
+                                                window.open(
+                                                    route("administrators.enrollments.assessment-download", { enrollment: enrollment.id }, false),
+                                                    "_blank",
+                                                    "noopener,noreferrer",
+                                                );
                                             }}
                                         >
                                             <Download className="mr-2 size-4" />

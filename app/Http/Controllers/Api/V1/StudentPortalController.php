@@ -29,6 +29,7 @@ use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
 use App\Services\StudentFinanceAccessService;
 use App\Services\StudentHoldService;
+use App\Services\StudentTermEnrollmentStateService;
 use App\Services\TransactionOriginResolver;
 use App\Settings\SiteSettings;
 use BackedEnum;
@@ -52,6 +53,7 @@ final class StudentPortalController extends Controller
         GradeEvaluationService $gradeEvaluator,
         StudentFinanceAccessService $studentFinanceAccess,
         TransactionOriginResolver $originResolver,
+        StudentTermEnrollmentStateService $enrollmentStateService,
     ): JsonResponse|Response {
         /** @var User|null $user */
         $user = $request->user();
@@ -81,14 +83,46 @@ final class StudentPortalController extends Controller
         }
 
         $settings = $generalSettings->getGlobalSettingsModel();
-        $semester = (int) ($settings?->semester ?? $generalSettings->getCurrentSemester());
-        $schoolYear = $generalSettings->getCurrentSchoolYearString();
+        $currencyCode = $this->resolveCurrencyCode($generalSettings);
+        $currencySymbol = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
 
-        $enrollments = $student->getCurrentClasses();
-        if ($enrollments->isNotEmpty()) {
-            $enrollments->loadMissing(['class.schedules.room']);
-        } else {
-            $allEnrollments = ClassEnrollment::withoutSchoolScope()
+        $currentEnrollments = $student->getCurrentClasses();
+        if ($currentEnrollments->isNotEmpty()) {
+            $currentEnrollments->loadMissing(['class.schedules.room']);
+        }
+
+        $enrollmentStatus = $enrollmentStateService->resolve(
+            student: $student,
+            currentClassEnrollments: $currentEnrollments,
+            settings: $settings,
+            currencySymbol: $currencySymbol,
+        );
+        $schoolYear = (string) ($enrollmentStatus['current_term']['school_year'] ?? $generalSettings->getCurrentSchoolYearString());
+        $semester = (int) ($enrollmentStatus['current_term']['semester'] ?? $settings?->semester ?? $generalSettings->getCurrentSemester());
+
+        $publishedGrades = $this->resolvePublishedGrades($gradeReleases, $student);
+        $gradingConfig = $gradingSystem->getConfig($student->school);
+
+        $serializedCurrent = $this->serializeClassEnrollments(
+            enrollments: $currentEnrollments,
+            student: $student,
+            gradeReleases: $gradeReleases,
+            publishedGrades: $publishedGrades,
+            gradingSystem: $gradingSystem,
+            gradingConfig: $gradingConfig,
+        );
+        $courses = $serializedCurrent['courses'];
+        $termGwaEntries = $serializedCurrent['gwa_entries'];
+        $enrolledClassIds = $serializedCurrent['class_ids'];
+
+        $termGwa = $gradingSystem->computeGwa($termGwaEntries, $gradingConfig, $gradeEvaluator);
+        $termGwaIsHistorical = false;
+        $previousTermLabel = null;
+        $previousTermCourses = [];
+        $lastCompletedTerm = null;
+
+        if ($currentEnrollments->isEmpty()) {
+            $historicalEnrollments = ClassEnrollment::withoutSchoolScope()
                 ->where('student_id', $student->id)
                 ->with([
                     'class' => static fn ($query) => $query->withoutSchoolScope()->with([
@@ -104,103 +138,67 @@ final class StudentPortalController extends Controller
                 ->latest('id')
                 ->get()
                 ->filter(static fn (ClassEnrollment $enrollment): bool => $enrollment->class !== null)
-                ->values();
-
-            if ($allEnrollments->isNotEmpty()) {
-                $latestClass = $allEnrollments->first()->class;
-                $targetSy = (string) ($latestClass?->school_year ?? $schoolYear);
-                $targetSem = (int) ($latestClass?->semester ?? $semester);
-                $schoolYear = $targetSy;
-                $semester = $targetSem;
-
-                $enrollments = $allEnrollments
-                    ->filter(
-                        static fn (ClassEnrollment $enrollment): bool => (string) $enrollment->class?->school_year === $targetSy
-                            && (int) $enrollment->class?->semester === $targetSem
-                    )
-                    ->values();
-            }
-        }
-
-        $publishedGrades = $this->resolvePublishedGrades($gradeReleases, $student);
-        $gradingConfig = $gradingSystem->getConfig($student->school);
-        $courses = [];
-        $termGwaEntries = [];
-        $enrolledClassIds = [];
-
-        foreach ($enrollments as $enrollment) {
-            $class = $enrollment->class;
-            if ($class === null) {
-                continue;
-            }
-
-            $enrolledClassIds[] = (int) $class->id;
-            $subject = $class->subject ?? $class->subjectByCode ?? $class->subjectByCodeFallback ?? $class->shsSubject;
-            $subjectId = $subject?->id !== null ? (int) $subject->id : null;
-            $courseCode = (string) ($class->subject_code ?? $subject?->code ?? 'COURSE');
-            $courseTitle = (string) ($subject?->title ?? $class->subject_code ?? 'Untitled Subject');
-            $courseUnits = max(0, (int) ($subject?->units ?? 0));
-            $published = $this->resolvePublishedClass($gradeReleases, $enrollment, $publishedGrades, $student);
-            $excludedFromGwa = $gradingSystem->isSubjectExcluded($subjectId, $courseCode, $courseTitle, $gradingConfig)
-                || ((bool) ($gradingConfig['exclude_zero_unit_subjects'] ?? true) && $courseUnits <= 0);
-            $schedules = $class->relationLoaded('schedules')
-                ? $class->schedules
-                : $class->schedules()->with('room')->get();
-
-            $sessions = $schedules
-                ->map(function ($schedule) use ($class): ?array {
-                    $dayShort = $this->normalizeDayShort((string) ($schedule->day_of_week ?? ''));
-                    if ($dayShort === null) {
-                        return null;
-                    }
-
-                    $startTime = $this->formatTimeValue($schedule->start_time, '8:00 AM');
-                    $endTime = $this->formatTimeValue($schedule->end_time, '9:00 AM');
-                    $roomName = (string) ($schedule->room?->name ?? $class->room?->name ?? 'TBA');
+                ->sortByDesc(static function (ClassEnrollment $enrollment): array {
+                    $class = $enrollment->class;
 
                     return [
-                        'day' => $dayShort,
-                        'start' => $startTime,
-                        'end' => $endTime,
-                        'room' => $roomName !== '' ? $roomName : 'TBA',
+                        GeneralSettingsService::normalizeSchoolYear((string) ($class?->school_year ?? '')),
+                        (int) ($class?->semester ?? 0),
+                        (int) $enrollment->id,
                     ];
                 })
-                ->filter()
-                ->values()
-                ->all();
+                ->values();
 
-            $termGwaEntries[] = [
-                'subject_id' => $subjectId,
-                'code' => $courseCode,
-                'title' => $courseTitle,
-                'units' => $courseUnits,
-                'grade' => $published['total_average'] ?? null,
-                'grade_symbol' => $published['grade_symbol'] ?? null,
-                'grade_outcome' => $published['grade_outcome'] ?? null,
-                'classification' => 'internal',
-                'is_enrolled' => true,
-            ];
+            if ($historicalEnrollments->isNotEmpty()) {
+                $latestClass = $historicalEnrollments->first()->class;
+                $prevSyRaw = (string) ($latestClass?->school_year ?? '');
+                $prevSy = GeneralSettingsService::normalizeSchoolYear($prevSyRaw);
+                $prevSem = (int) ($latestClass?->semester ?? 1);
 
-            $courses[] = [
-                'id' => (int) $class->id,
-                'subject_id' => $subjectId,
-                'code' => $courseCode,
-                'title' => $courseTitle,
-                'units' => $courseUnits,
-                'excluded_from_gwa' => $excludedFromGwa,
-                'section' => (string) ($class->section ?? 'TBA'),
-                'instructor' => (string) ($class->faculty?->full_name ?? 'TBA'),
-                'sessions' => $sessions,
-                'midterm_rating' => $this->formatGrade($enrollment->midterm_grade),
-                'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null),
-                'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null),
-                'attendance_percent' => $this->computeAttendancePercent($student, (int) $class->id),
-            ];
+                $prevTermEnrollments = $historicalEnrollments
+                    ->filter(
+                        static fn (ClassEnrollment $enrollment): bool => GeneralSettingsService::normalizeSchoolYear((string) ($enrollment->class?->school_year ?? '')) === $prevSy
+                            && (int) ($enrollment->class?->semester ?? 0) === $prevSem
+                    )
+                    ->values();
+
+                $serializedPrev = $this->serializeClassEnrollments(
+                    enrollments: $prevTermEnrollments,
+                    student: $student,
+                    gradeReleases: $gradeReleases,
+                    publishedGrades: $publishedGrades,
+                    gradingSystem: $gradingSystem,
+                    gradingConfig: $gradingConfig,
+                );
+                $previousTermCourses = $serializedPrev['courses'];
+                $prevTermGwa = $gradingSystem->computeGwa($serializedPrev['gwa_entries'], $gradingConfig, $gradeEvaluator);
+                $prevTermShort = match ($prevSem) {
+                    1 => 'First Semester',
+                    2 => 'Second Semester',
+                    default => 'Summer Term',
+                };
+                $previousTermLabel = $prevSy !== '' ? "{$prevTermShort} · A.Y. {$prevSy}" : $prevTermShort;
+
+                $lastCompletedTerm = [
+                    'school_year' => $prevSy,
+                    'semester' => $prevSem,
+                    'term_short' => $prevTermShort,
+                    'term_label' => $previousTermLabel,
+                    'subjects_count' => count($previousTermCourses),
+                    'units' => array_sum(array_map(static fn (array $course): int => (int) ($course['units'] ?? 0), $previousTermCourses)),
+                    'term_gwa' => $prevTermGwa['gwa_formatted'],
+                    'graded_units' => $prevTermGwa['graded_units'],
+                ];
+
+                if ($termGwa['gwa_formatted'] === null && $prevTermGwa['gwa_formatted'] !== null) {
+                    $termGwa = $prevTermGwa;
+                    $termGwaIsHistorical = true;
+                }
+            }
         }
 
-        $termGwa = $gradingSystem->computeGwa($termGwaEntries, $gradingConfig, $gradeEvaluator);
+        $enrollmentStatus['last_completed_term'] = $lastCompletedTerm;
 
-        $currencyCode = $this->resolveCurrencyCode($generalSettings);
         $financeEnabled = $studentFinanceAccess->isEnabledForUser($user);
         $finance = $financeEnabled
             ? $this->buildFinancePayload($student, $currencyCode, $originResolver)
@@ -224,7 +222,7 @@ final class StudentPortalController extends Controller
         $yearLevel = $this->resolveYearLevel($student);
         $firstSection = isset($courses[0]['section']) && mb_trim((string) $courses[0]['section']) !== ''
             ? (string) $courses[0]['section']
-            : 'Block A';
+            : ((bool) $enrollmentStatus['is_enrolled_current_term'] ? 'Block A' : 'Not Enrolled');
         $termShort = match ($semester) {
             1 => 'First Semester',
             2 => 'Second Semester',
@@ -265,9 +263,15 @@ final class StudentPortalController extends Controller
             'hold_note' => $holdNote,
             'school_year' => $schoolYear,
             'semester' => $semester,
+            'is_enrolled_current_term' => (bool) $enrollmentStatus['is_enrolled_current_term'],
+            'enrollment_state' => (string) $enrollmentStatus['state'],
+            'enrollment_status' => $enrollmentStatus,
             'term_gwa' => $termGwa['gwa_formatted'],
             'term_graded_units' => $termGwa['graded_units'],
+            'term_gwa_is_historical' => $termGwaIsHistorical,
             'courses' => $courses,
+            'previous_term_label' => $previousTermLabel,
+            'previous_term_courses' => $previousTermCourses,
             'checklist' => $checklist,
             'finance_enabled' => $financeEnabled,
             'finance' => $finance,
@@ -287,6 +291,101 @@ final class StudentPortalController extends Controller
             'ETag' => $etag,
             'Cache-Control' => 'private, no-cache',
         ]);
+    }
+
+    /**
+     * @param  Collection<int, ClassEnrollment>  $enrollments
+     * @param  Collection<string, mixed>  $publishedGrades
+     * @param  array<string, mixed>  $gradingConfig
+     * @return array{courses: list<array<string, mixed>>, gwa_entries: list<array<string, mixed>>, class_ids: list<int>}
+     */
+    private function serializeClassEnrollments(
+        Collection $enrollments,
+        Student $student,
+        GradeReleaseService $gradeReleases,
+        Collection $publishedGrades,
+        GradingSystemService $gradingSystem,
+        array $gradingConfig,
+    ): array {
+        $courses = [];
+        $gwaEntries = [];
+        $classIds = [];
+
+        foreach ($enrollments as $enrollment) {
+            $class = $enrollment->class;
+            if ($class === null) {
+                continue;
+            }
+
+            $classIds[] = (int) $class->id;
+            $subject = $class->subject ?? $class->subjectByCode ?? $class->subjectByCodeFallback ?? $class->shsSubject;
+            $subjectId = $subject?->id !== null ? (int) $subject->id : null;
+            $courseCode = (string) ($class->subject_code ?? $subject?->code ?? 'COURSE');
+            $courseTitle = (string) ($subject?->title ?? $class->subject_code ?? 'Untitled Subject');
+            $courseUnits = max(0, (int) ($subject?->units ?? 0));
+            $published = $this->resolvePublishedClass($gradeReleases, $enrollment, $publishedGrades, $student);
+            $excludedFromGwa = $gradingSystem->isSubjectExcluded($subjectId, $courseCode, $courseTitle, $gradingConfig)
+                || ((bool) ($gradingConfig['exclude_zero_unit_subjects'] ?? true) && $courseUnits <= 0);
+            $schedules = $class->relationLoaded('schedules')
+                ? $class->schedules
+                : $class->schedules()->with('room')->get();
+
+            $sessions = $schedules
+                ->map(function ($schedule) use ($class): ?array {
+                    $dayShort = $this->normalizeDayShort((string) ($schedule->day_of_week ?? ''));
+                    if ($dayShort === null) {
+                        return null;
+                    }
+
+                    $startTime = $this->formatTimeValue($schedule->start_time, '8:00 AM');
+                    $endTime = $this->formatTimeValue($schedule->end_time, '9:00 AM');
+                    $roomName = (string) ($schedule->room?->name ?? $class->room?->name ?? 'TBA');
+
+                    return [
+                        'day' => $dayShort,
+                        'start' => $startTime,
+                        'end' => $endTime,
+                        'room' => $roomName !== '' ? $roomName : 'TBA',
+                    ];
+                })
+                ->filter()
+                ->values()
+                ->all();
+
+            $gwaEntries[] = [
+                'subject_id' => $subjectId,
+                'code' => $courseCode,
+                'title' => $courseTitle,
+                'units' => $courseUnits,
+                'grade' => $published['total_average'] ?? null,
+                'grade_symbol' => $published['grade_symbol'] ?? null,
+                'grade_outcome' => $published['grade_outcome'] ?? null,
+                'classification' => 'internal',
+                'is_enrolled' => true,
+            ];
+
+            $courses[] = [
+                'id' => (int) $class->id,
+                'subject_id' => $subjectId,
+                'code' => $courseCode,
+                'title' => $courseTitle,
+                'units' => $courseUnits,
+                'excluded_from_gwa' => $excludedFromGwa,
+                'section' => (string) ($class->section ?? 'TBA'),
+                'instructor' => (string) ($class->faculty?->full_name ?? 'TBA'),
+                'sessions' => $sessions,
+                'midterm_rating' => $this->formatGrade($enrollment->midterm_grade),
+                'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null),
+                'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null),
+                'attendance_percent' => $this->computeAttendancePercent($student, (int) $class->id),
+            ];
+        }
+
+        return [
+            'courses' => $courses,
+            'gwa_entries' => $gwaEntries,
+            'class_ids' => $classIds,
+        ];
     }
 
     /**

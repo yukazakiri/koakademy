@@ -14,6 +14,7 @@ use App\Services\GradeReleaseService;
 use App\Services\StudentConfigurationService;
 use App\Services\StudentHoldService;
 use App\Services\StudentProfileCompletionService;
+use App\Services\StudentTermEnrollmentStateService;
 use DateTimeInterface;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -158,14 +159,29 @@ final class StudentDashboardController extends Controller
                 'missing' => $missingDocs,
             ];
 
+            $enrollmentState = app(StudentTermEnrollmentStateService::class)->resolve(
+                student: $student,
+                currentClassEnrollments: $currentClasses,
+                settings: $settings,
+            );
+
             $studentData['enrollment_journey'] = [
                 'student_status' => is_object($student->status) ? $student->status->value : (string) ($student->status ?? 'enrolled'),
                 'latest_status' => $latestEnrollment?->status,
-                'school_year' => $latestEnrollment?->school_year ?? $studentData['school_year'],
-                'semester' => $latestEnrollment?->semester ?? $studentData['semester'],
-                'has_current_enrollment' => $latestEnrollment !== null
-                    && $latestEnrollment->school_year === $studentData['school_year']
-                    && (int) $latestEnrollment->semester === (int) $studentData['semester'],
+                'school_year' => $enrollmentState['current_term']['school_year'] ?? $studentData['school_year'],
+                'semester' => $enrollmentState['current_term']['semester'] ?? $studentData['semester'],
+                'has_current_enrollment' => (bool) $enrollmentState['is_enrolled_current_term']
+                    || $enrollmentState['state'] === StudentTermEnrollmentStateService::STATE_IN_PROGRESS,
+                'state' => $enrollmentState['state'],
+                'is_enrolled_current_term' => (bool) $enrollmentState['is_enrolled_current_term'],
+                'can_self_enroll' => (bool) $enrollmentState['can_self_enroll'],
+                'headline' => $enrollmentState['headline'],
+                'message' => $enrollmentState['message'],
+                'journey' => $enrollmentState['journey'],
+                'period' => $enrollmentState['period'],
+                'blockers' => $enrollmentState['blockers'],
+                'digital_id_valid' => (bool) $enrollmentState['digital_id_valid'],
+                'digital_id_badge' => $enrollmentState['digital_id_badge'],
             ];
         }
 

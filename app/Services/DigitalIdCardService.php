@@ -58,6 +58,8 @@ final class DigitalIdCardService
         $generalSettings = GeneralSetting::query()->first();
         $currentSchoolYear = $generalSettings?->getSchoolYearString() ?? 'N/A';
         $currentSemester = $generalSettings?->getSemester() ?? '1st Semester';
+        $termState = app(StudentTermEnrollmentStateService::class)->resolve($student, null, $generalSettings);
+        $isValid = (bool) ($termState['digital_id_valid'] ?? ($student->status === StudentStatus::Enrolled));
 
         $photo = $student->picture1x1 ?? $student->profile_url ?? null;
 
@@ -72,6 +74,8 @@ final class DigitalIdCardService
             'year_level' => $student->academic_year,
             'student_type' => $student->student_type?->value ?? 'College',
             'status' => $student->status?->value ?? 'Enrolled',
+            'term_enrollment_state' => $termState['state'] ?? 'enrolled',
+            'term_enrollment_badge' => $termState['digital_id_badge'] ?? ($isValid ? 'Enrolled' : 'Not Enrolled (Current Term)'),
             'school_year' => $currentSchoolYear,
             'semester' => $currentSemester,
             'issued_at' => now()->toIso8601String(),
@@ -88,7 +92,7 @@ final class DigitalIdCardService
             'card_data' => $idData,
             'photo_url' => $photo,
             'qr_code' => $qrCode,
-            'is_valid' => $student->status === StudentStatus::Enrolled,
+            'is_valid' => $isValid,
         ];
     }
 
@@ -196,7 +200,8 @@ final class DigitalIdCardService
             if ($data['type'] === 'student') {
                 $student = Student::find($data['record_id']);
                 if ($student instanceof Student && (string) $student->student_id === (string) $data['id']) {
-                    $isValid = $student->status === StudentStatus::Enrolled;
+                    $termState = app(StudentTermEnrollmentStateService::class)->resolve($student);
+                    $isValid = (bool) ($termState['digital_id_valid'] ?? ($student->status === StudentStatus::Enrolled));
                     $course = $student->Course;
                     $personData = [
                         'type' => 'student',
@@ -206,6 +211,8 @@ final class DigitalIdCardService
                         'course' => $course instanceof Course ? $course->code : 'N/A',
                         'year_level' => $student->academic_year,
                         'status' => $student->status?->value ?? 'Unknown',
+                        'term_enrollment_state' => $termState['state'] ?? null,
+                        'term_enrollment_badge' => $termState['digital_id_badge'] ?? null,
                         'photo_url' => $student->picture1x1 ?? $student->profile_url ?? null,
                     ];
                 }

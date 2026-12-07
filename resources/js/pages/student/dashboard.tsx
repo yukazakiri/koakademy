@@ -112,6 +112,41 @@ interface StudentDashboardProps {
             school_year: string;
             semester: number;
             has_current_enrollment: boolean;
+            state?: "enrolled" | "in_progress" | "eligible" | "blocked" | "closed" | "on_leave" | "former";
+            is_enrolled_current_term?: boolean;
+            can_self_enroll?: boolean;
+            headline?: string;
+            message?: string;
+            journey?: {
+                enrollment_id: number;
+                status: string;
+                status_label: string;
+                current_step: number;
+                total_steps: number;
+                subjects_count: number;
+                downpayment_remaining: number;
+                downpayment_formatted: string | null;
+                submitted_label: string;
+                steps: Array<{ key: string; label: string; completed: boolean; current: boolean }>;
+            } | null;
+            period?: {
+                is_open: boolean;
+                online_enrollment_enabled: boolean;
+                phase_label: string;
+                summary_text: string;
+                web_enrollment_url: string | null;
+            } | null;
+            blockers?: Array<{
+                type: string;
+                office: string;
+                title: string;
+                detail: string;
+                action_target: string;
+                action_label: string;
+                blocking: boolean;
+            }>;
+            digital_id_valid?: boolean;
+            digital_id_badge?: string;
         } | null;
     };
     id_card: {
@@ -1289,30 +1324,69 @@ export default function StudentDashboard({ user, is_new_user, student_data, id_c
                             );
                         })()}
 
-                        {student_data.enrollment_journey && (
-                            <Card className={`${dashboardCardClass} lg:col-span-2`}>
-                                <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                                    <div className="space-y-1">
-                                        <p className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">Enrollment Journey</p>
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <span className="text-foreground text-sm font-semibold capitalize">
-                                                {student_data.enrollment_journey.has_current_enrollment
-                                                    ? `Current Term: ${student_data.enrollment_journey.latest_status?.replace(/_/g, " ") || "Enrolled"}`
-                                                    : `Status: ${student_data.enrollment_journey.student_status.replace(/_/g, " ")}`}
-                                            </span>
-                                            <Badge variant={student_data.enrollment_journey.has_current_enrollment ? "secondary" : "outline"} className="text-[11px]">
-                                                {student_data.enrollment_journey.school_year} · Sem {student_data.enrollment_journey.semester}
-                                            </Badge>
+                        {student_data.enrollment_journey && (() => {
+                            const ej = student_data.enrollment_journey;
+                            const isEnrolledNow = ej.is_enrolled_current_term ?? ej.has_current_enrollment;
+                            const isInProgress = ej.state === "in_progress";
+                            const canSelfEnroll = ej.can_self_enroll ?? (!ej.has_current_enrollment && ej.state === "eligible");
+                            const badgeVariant = isEnrolledNow ? "secondary" : "outline";
+
+                            return (
+                                <Card className={`${dashboardCardClass} lg:col-span-2`}>
+                                    <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                                        <div className="min-w-0 space-y-1.5">
+                                            <p className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">
+                                                Enrollment Status
+                                            </p>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span className="text-foreground text-sm font-semibold">
+                                                    {ej.headline ||
+                                                        (ej.has_current_enrollment
+                                                            ? `Current Term: ${ej.latest_status?.replace(/_/g, " ") || "Enrolled"}`
+                                                            : `Status: ${ej.student_status.replace(/_/g, " ")}`)}
+                                                </span>
+                                                <Badge variant={badgeVariant} className="text-[11px]">
+                                                    {ej.school_year} · Sem {ej.semester}
+                                                </Badge>
+                                            </div>
+                                            {ej.message && (
+                                                <p className="text-muted-foreground text-xs leading-relaxed">
+                                                    {ej.message}
+                                                </p>
+                                            )}
+                                            {isInProgress && ej.journey?.steps && (
+                                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                                    {ej.journey.steps.map((step) => (
+                                                        <span
+                                                            key={step.key}
+                                                            className={
+                                                                step.completed
+                                                                    ? "rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                                                                    : step.current
+                                                                        ? "bg-primary/12 text-primary rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                                                        : "bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-[11px]"
+                                                            }
+                                                        >
+                                                            {step.label}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
-                                    </div>
-                                    {!student_data.enrollment_journey.has_current_enrollment && (
-                                        <Button render={<a href="/enrollment" />} nativeButton={false} size="sm" variant="outline" className="shrink-0">
-                                            Continue Enrollment
-                                        </Button>
-                                    )}
-                                </CardContent>
-                            </Card>
-                        )}
+                                        {canSelfEnroll && (
+                                            <Button render={<a href={ej.period?.web_enrollment_url || "/enrollment"} />} nativeButton={false} size="sm" variant="outline" className="shrink-0">
+                                                Enroll for Term
+                                            </Button>
+                                        )}
+                                        {isInProgress && (ej.journey?.downpayment_remaining ?? 0) > 0 && (
+                                            <Button render={<Link href="/student/tuition" />} nativeButton={false} size="sm" variant="outline" className="shrink-0">
+                                                Settle Downpayment
+                                            </Button>
+                                        )}
+                                    </CardContent>
+                                </Card>
+                            );
+                        })()}
 
                         {student_data.document_summary && (
                             <Card className={dashboardCardClass}>

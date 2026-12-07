@@ -25,6 +25,7 @@ use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
+use App\Http\Controllers\Api\V1\StudentEnrollmentApiController;
 use App\Http\Controllers\Api\V1\StudentFinanceDocumentApiController;
 use App\Http\Controllers\Api\V1\StudentPortalController;
 use App\Http\Controllers\Api\V1\StudentTuitionUpdateRequestApiController;
@@ -53,6 +54,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
     Route::middleware(['auth:sanctum', 'api.ability'])->prefix('student')->name('student.')->group(function (): void {
         Route::get('/portal', StudentPortalController::class)->name('portal');
+        Route::get('/enrollment/options', [StudentEnrollmentApiController::class, 'options'])->name('enrollment.options');
+        Route::post('/enrollment/submit', [StudentEnrollmentApiController::class, 'submit'])->middleware('throttle:10,1')->name('enrollment.submit');
         Route::get('/documents', [StudentDocumentApiController::class, 'index'])->name('documents.index');
         Route::post('/documents', [StudentDocumentApiController::class, 'store'])->name('documents.store');
         Route::delete('/documents/{documentType}', [StudentDocumentApiController::class, 'destroy'])->name('documents.destroy');

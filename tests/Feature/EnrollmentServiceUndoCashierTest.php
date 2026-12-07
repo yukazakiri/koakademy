@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Enrollment\Exceptions\EnrollmentTransitionException;
 use App\Enrollment\LegacyEnrollmentWorkflowAdapter;
 use App\Enums\EnrollStat;
 use App\Enums\FinancialDeliveryStatus;
@@ -22,11 +23,19 @@ use App\Models\User;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\FinancialDocumentViewDataService;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Schema;
 use Inertia\Testing\AssertableInertia;
 
 it('legacy cashier verification links the full mixed-settlement receipt amount', function (): void {
+    // Exercise an upgraded installation where the original create-table
+    // migration skipped an existing table without this column.
+    Schema::table('transactions', fn (Blueprint $table) => $table->dropColumn('transaction_type'));
+    $repair = require database_path('migrations/2026_12_07_000001_restore_transaction_type_to_transactions.php');
+    $repair->up();
+
     GeneralSetting::factory()->create([
         'school_starting_date' => '2026-06-01',
         'school_ending_date' => '2027-03-31',
@@ -95,6 +104,8 @@ it('legacy cashier verification links the full mixed-settlement receipt amount',
         ->where('transaction_id', $transaction->id)
         ->sole();
     expect($result)->toBeTrue()
+        ->and($transaction->transaction_type)->toBe('enrollment')
+        ->and($separateTransaction->transaction_type)->toBe('enrollment')
         ->and((float) StudentTransaction::query()->where('transaction_id', $transaction->id)->value('amount'))->toBe(700.0)
         ->and((float) AdminTransaction::query()->where('transaction_id', $transaction->id)->value('amount'))->toBe(700.0)
         ->and((float) collect($receipt->snapshot['items'])->sum())->toBe(700.0)
@@ -259,7 +270,7 @@ it('fails closed when a legacy payment cannot be attributed to one enrollment', 
     ]);
 
     expect(fn () => app(EnrollmentService::class)->undoCashierVerification($enrollment->id))
-        ->toThrow(App\Enrollment\Exceptions\EnrollmentTransitionException::class);
+        ->toThrow(EnrollmentTransitionException::class);
 
     expect($enrollment->refresh()->status)->toBe($pipeline->getCashierVerifiedStatus())
         ->and(Transaction::query()->whereKey($transaction->id)->exists())->toBeTrue();

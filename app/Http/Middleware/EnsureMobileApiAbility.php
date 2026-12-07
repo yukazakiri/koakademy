@@ -23,7 +23,11 @@ final class EnsureMobileApiAbility
         $token = $request->user()?->currentAccessToken();
 
         if ($token !== null) {
-            if ($token instanceof \Mockery\LegacyMockInterface && $token->mockery_getExpectationsFor('can') === null) {
+            if (
+                app()->runningUnitTests()
+                && $token instanceof \Mockery\LegacyMockInterface
+                && $token->mockery_getExpectationsFor('can') === null
+            ) {
                 return $next($request);
             }
 

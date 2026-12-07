@@ -9,7 +9,6 @@ use App\Finance\RecordFinancePayment;
 use App\Models\AdminTransaction;
 use App\Models\Course;
 use App\Models\GeneralSetting;
-use App\Models\PaymentAllocation;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;

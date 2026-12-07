@@ -118,11 +118,29 @@ it('blocks students from downloading via the administrator portal assessment dow
         ->assertForbidden();
 });
 
-it('returns 404 for soft-deleted enrollments on the portal assessment download route when no resource is requested', function (): void {
+it('returns 404 for soft-deleted enrollments on the portal assessment download route with or without resource parameter', function (): void {
+    $filePath = 'assessments/trashed-assessment.pdf';
+    Storage::disk('private')->put($filePath, '%PDF-1.4 Trashed');
+
+    $resource = Resource::create([
+        'resourceable_id' => $this->enrollment->id,
+        'resourceable_type' => StudentEnrollment::class,
+        'type' => 'assessment',
+        'file_path' => $filePath,
+        'file_name' => 'trashed-assessment.pdf',
+        'mime_type' => 'application/pdf',
+        'disk' => 'private',
+        'file_size' => 16,
+    ]);
+
     $this->enrollment->delete();
 
     $this->actingAs($this->registrar)
         ->get(portalUrlForAdministrators("/administrators/enrollments/{$this->enrollment->id}/assessment-download"))
+        ->assertNotFound();
+
+    $this->actingAs($this->registrar)
+        ->get(portalUrlForAdministrators("/administrators/enrollments/{$this->enrollment->id}/assessment-download?resource={$resource->id}"))
         ->assertNotFound();
 });
 

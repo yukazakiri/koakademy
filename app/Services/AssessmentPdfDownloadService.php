@@ -26,6 +26,10 @@ final readonly class AssessmentPdfDownloadService
 
     public function download(StudentEnrollment $enrollment, ?int $resourceId = null): Response
     {
+        if ($enrollment->trashed()) {
+            abort(404, 'Assessment file not found');
+        }
+
         if ($resourceId !== null && $resourceId > 0) {
             $resource = $enrollment->resources()->whereKey($resourceId)->first();
 
@@ -40,10 +44,6 @@ final readonly class AssessmentPdfDownloadService
             }
 
             return $this->streamFromDisk($enrollment, $resource, $located['disk'], $located['path']);
-        }
-
-        if ($enrollment->trashed()) {
-            abort(404, 'Assessment file not found');
         }
 
         $resource = $enrollment
@@ -145,6 +145,8 @@ final readonly class AssessmentPdfDownloadService
 
         Storage::disk($storageDisk)->makeDirectory($storageDirectory);
 
+        $uploadedToStorage = false;
+
         try {
             $this->renderer->render($enrollment, $temporaryPath);
 
@@ -153,6 +155,7 @@ final readonly class AssessmentPdfDownloadService
             }
 
             StreamedStorage::putFileFromPath($storageDisk, $storagePath, $temporaryPath, ['visibility' => 'private']);
+            $uploadedToStorage = true;
 
             $schoolYear = (string) ($enrollment->school_year ?: ($this->generalSettingsService->getCurrentSchoolYearString() ?? ''));
             $semesterNumber = (int) ($enrollment->semester ?: $this->generalSettingsService->getCurrentSemester());
@@ -185,6 +188,14 @@ final readonly class AssessmentPdfDownloadService
                 ],
             ]);
         } catch (Throwable $exception) {
+            if ($uploadedToStorage) {
+                try {
+                    Storage::disk($storageDisk)->delete($storagePath);
+                } catch (Throwable) {
+                    // Preserve original failure while best-effort cleaning up orphaned file.
+                }
+            }
+
             Log::error('Failed to generate assessment PDF on demand', [
                 'enrollment_id' => $enrollment->id,
                 'error' => $exception->getMessage(),

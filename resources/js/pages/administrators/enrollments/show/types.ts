@@ -353,6 +353,7 @@ export interface HoldOfficeOption {
 
 export interface DocumentLinks {
     assessment_preview_url: string;
+    assessment_download_url?: string | null;
     cor_pdf_url: string | null;
     reg_form_student_url: string | null;
     reg_form_adviser_url: string | null;

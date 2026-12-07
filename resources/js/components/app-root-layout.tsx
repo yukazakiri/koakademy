@@ -33,7 +33,8 @@ export default function AppRootLayout({ children }: { children: React.ReactNode 
     const isAuthPath = ["/login", "/signup", "/forgot-password", "/reset-password", "/two-factor-challenge"].includes(pathname);
     const isAuthPage = isAuthComponent || isAuthPath;
     const isStandaloneFormPage = ["Forms/PublicShow", "Forms/Thanks"].includes(component);
-    const hideMobileNavigation = props.hideMobileNavigation === true || isStandaloneFormPage;
+    const isStandalonePrintPage = ["administrators/enrollments/assessment-preview", "administrators/finance/receipt"].includes(component);
+    const hideMobileNavigation = props.hideMobileNavigation === true || isStandaloneFormPage || isStandalonePrintPage;
     const isPortalUser = user ? isFacultyPortalRole(user.role) || isStudentPortalRole(user.role) || isAdministratorPortalRole(user.role) : false;
 
     return (

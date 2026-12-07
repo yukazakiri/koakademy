@@ -325,7 +325,11 @@ export const createColumns = (actions?: EnrollmentActions, currency: string = "P
                                 <DropdownMenuItem
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        window.open(route("assessment.download", { record: enrollment.id }), "_blank");
+                                        window.open(
+                                            route("administrators.enrollments.assessment-download", { enrollment: enrollment.id }, false),
+                                            "_blank",
+                                            "noopener,noreferrer",
+                                        );
                                     }}
                                 >
                                     <FileText className="mr-2 h-4 w-4" />

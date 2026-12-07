@@ -10,6 +10,7 @@ use App\Models\Faculty;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\GeneralSettingsService;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Permission;
@@ -23,7 +24,12 @@ function createClassPostVisibilityContext(): array
     Storage::fake('private');
 
     $school = School::factory()->create();
-    $class = Classes::factory()->create(['school_id' => $school->id]);
+    $generalSettings = app(GeneralSettingsService::class);
+    $class = Classes::factory()->create([
+        'school_id' => $school->id,
+        'school_year' => $generalSettings->getCurrentSchoolYearString(),
+        'semester' => $generalSettings->getCurrentSemester(),
+    ]);
 
     $makeStudent = function (string $email) use ($school): array {
         $student = Student::factory()->create([

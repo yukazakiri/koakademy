@@ -661,7 +661,10 @@ export function EnrollmentDetailSheet({
                         </Button>
                         {statusMeta.isCompleted && enrollmentId && (
                             <a
-                                href={detail?.enrollment.assessment_download_url ?? route("assessment.download", { record: enrollmentId }, false)}
+                                href={
+                                    detail?.enrollment.assessment_download_url ??
+                                    route("administrators.enrollments.assessment-download", { enrollment: enrollmentId }, false)
+                                }
                                 target="_blank"
                                 rel="noreferrer"
                                 className={buttonVariants({ variant: "outline", size: "xs", className: "h-7 gap-1.5 text-xs" })}

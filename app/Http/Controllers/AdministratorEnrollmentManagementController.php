@@ -55,6 +55,7 @@ use App\Services\ApplicantCancellationService;
 use App\Services\ApplicantDirectoryService;
 use App\Services\AssessmentExportPayloadService;
 use App\Services\AssessmentFormDataService;
+use App\Services\AssessmentPdfDownloadService;
 use App\Services\ClassScheduleChangeNotificationService;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\EnrollmentBillingService;
@@ -80,6 +81,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -945,7 +947,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                 'is_trashed' => $record->trashed(),
                 'show_url' => route('administrators.enrollments.show', $record->id),
                 'edit_url' => route('administrators.enrollments.edit', $record->id),
-                'assessment_download_url' => route('assessment.download', ['record' => $record->id]),
+                'assessment_download_url' => route('administrators.enrollments.assessment-download', $record->id, false),
                 'assessment_preview_url' => route('administrators.enrollments.assessment-preview', $record->id),
             ],
             'student' => [
@@ -1896,7 +1898,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                     'file_name' => $res->file_name,
                     'file_size' => $res->file_size,
                     'created_at' => $res->created_at?->toDateTimeString(),
-                    'download_url' => route('assessment.download', ['record' => $enrollment->id, 'resource' => $res->id], false),
+                    'download_url' => route('administrators.enrollments.assessment-download', ['enrollment' => $enrollment->id, 'resource' => $res->id], false),
                 ])->values(),
                 'requirements' => $enrollment->requirements->map(fn ($requirement): array => [
                     'id' => $requirement->id,
@@ -1943,6 +1945,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             ),
             'document_links' => [
                 'assessment_preview_url' => route('administrators.enrollments.assessment-preview', $enrollment->id, false),
+                'assessment_download_url' => route('administrators.enrollments.assessment-download', $enrollment->id, false),
                 'cor_pdf_url' => $enrollment->student_id ? route('administrators.registrar.documents.pdf', [
                     'template' => 'certificate_of_enrollment',
                     'variant' => 'full_certificate',
@@ -2681,7 +2684,25 @@ final class AdministratorEnrollmentManagementController extends Controller
         return Inertia::render('administrators/enrollments/assessment-preview', [
             'data' => $assessmentFormDataService->build($enrollment),
             'enrollmentId' => $enrollment->id,
+            'assessmentDownloadUrl' => route('administrators.enrollments.assessment-download', $enrollment->id, false),
+            'hideMobileNavigation' => true,
         ]);
+    }
+
+    /**
+     * Download the assessment PDF for an enrollment (serving stored PDF or generating on demand).
+     */
+    public function downloadAssessment(
+        Request $request,
+        StudentEnrollment $enrollment,
+        AssessmentPdfDownloadService $assessmentPdfDownloadService,
+    ): HttpResponse {
+        $user = Auth::user();
+        abort_unless($user instanceof User && $this->canViewEnrollment($user, $enrollment), 403);
+
+        $resourceId = $request->integer('resource');
+
+        return $assessmentPdfDownloadService->download($enrollment, $resourceId > 0 ? $resourceId : null);
     }
 
     public function quickEnroll(Request $request, StudentEnrollment $enrollment): RedirectResponse

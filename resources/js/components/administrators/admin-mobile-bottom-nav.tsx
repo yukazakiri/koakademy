@@ -180,7 +180,7 @@ export function AdminMobileBottomNav() {
                 initial={false}
                 animate={{ y: visible ? 0 : 100 }}
                 transition={{ type: "spring", stiffness: 400, damping: 32 }}
-                className="fixed right-0 bottom-0 left-0 isolate z-50 md:hidden"
+                className="fixed right-0 bottom-0 left-0 isolate z-50 md:hidden print:hidden"
                 onTouchStart={handleTouchStart}
                 onTouchEnd={handleTouchEnd}
             >
@@ -260,7 +260,7 @@ export function AdminMobileBottomNav() {
                         animate={{ y: 0 }}
                         exit={{ y: "100%" }}
                         transition={{ type: "spring", stiffness: 400, damping: 35 }}
-                        className="bg-background/95 fixed inset-x-0 bottom-0 z-[60] rounded-t-2xl border-t backdrop-blur-2xl md:hidden"
+                        className="bg-background/95 fixed inset-x-0 bottom-0 z-[60] rounded-t-2xl border-t backdrop-blur-2xl md:hidden print:hidden"
                         onTouchStart={(e) => {
                             const t = e.touches[0];
                             touchStart.current = { x: t.clientX, y: t.clientY, time: Date.now() };

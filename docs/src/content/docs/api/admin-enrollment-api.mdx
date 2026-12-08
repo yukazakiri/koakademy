@@ -1,0 +1,232 @@
+---
+title: Admin Enrollment & Documents API
+description: Authenticated Sanctum REST API for administrative enrollment workflows, document streaming, waitlists, batch cohorts, and configurable document templates.
+---
+
+# Admin Enrollment & Documents API
+
+These endpoints power KoAkademy administrative clients (including the KoAkademy Desktop application) for end-to-end enrollment management, student intake, PDF document preview/download, waitlist operations, background job tracking, and configurable document template administration.
+
+## Authentication & Tenancy Headers
+
+Every route under `/api/v1/admin/*` requires a valid **Laravel Sanctum** bearer token issued to an administrative account (`canAccessAdminPortal()`):
+
+```http
+Authorization: Bearer YOUR_SANCTUM_TOKEN
+Accept: application/json
+X-KoAkademy-School: 1
+```
+
+| Header | Required | Purpose |
+| --- | --- | --- |
+| `Authorization` | Yes | `Bearer <token>` issued via `/api/v1/auth/login` or Sanctum token management |
+| `Accept` | Yes | `application/json` (or `application/pdf` / `*/*` for streamed binary documents) |
+| `X-KoAkademy-School` | Optional | Selects the active tenant school context for multi-school administrators |
+
+### RBAC & Integrity Enforcement
+
+- **School Isolation:** Non-platform administrators can only access enrollments, documents, waitlists, and students belonging to their assigned school (`403` otherwise).
+- **Fee & Discount Stripping:** On enrollment creation (`POST /api/v1/admin/enrollments`), tuition/fee/discount override fields are honored only when the actor holds `manage_tuition_fees` (or is SuperAdmin / Developer / Cashier / Accounting / Bursar).
+- **Seat Capacity & Conflict Guards:** Enrollment creation and waitlist promotion acquire row-level database locks (`lockForUpdate()`) and validate schedule clashes via `ScheduleConflictService` unless an authorized explicit override flag is supplied.
+
+---
+
+## Intake Procedure Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/admin/enrollments/intake/students` | Live server-side student search by ID, name, or email (`?search=&limit=`) |
+| `GET` | `/api/v1/admin/enrollments/intake/student-context/{student}` | Returns student academic profile, holds, prior enrollments, and eligibility context |
+| `GET` | `/api/v1/admin/enrollments/intake/subjects` | Lists curriculum subjects for a course/year/semester with prerequisite status |
+| `GET` | `/api/v1/admin/enrollments/intake/subject-sections` | Lists active class sections, seat counts, rooms, and structured schedules (`H:i` times) |
+| `POST` | `/api/v1/admin/enrollments/intake/calculate-fees` | Computes itemized lecture, lab, modular, misc, discount, and installment breakdown |
+
+---
+
+## Enrollment Lifecycle & Management Endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/admin/enrollments` | Paginated enrollment listing (`?page=&per_page=&search=&status=&course_id=`) |
+| `GET` | `/api/v1/admin/enrollments/options` | Filter catalogs, courses, discounts, year levels, and workflow steps |
+| `POST` | `/api/v1/admin/enrollments` | Create a new enrollment with subject load, class sections, and assessment |
+| `GET` | `/api/v1/admin/enrollments/{enrollmentId}` | Full enrollment dossier including schedules, requirements, transactions, installments, and documents |
+| `POST` | `/api/v1/admin/enrollments/bulk-action` | Bulk cancel, advance, or resend assessments for selected enrollments |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/transition` | Execute a named workflow transition |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/advance` | Advance to the next pipeline step |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/verify-payment` | Record cashier verification and payment confirmation |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/undo-academic` | Revert academic verification step |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/undo-cashier` | Revert cashier verification step |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/cancel` | Cancel an enrollment with reason |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/reopen` | Reopen a cancelled enrollment (alias: `POST .../undo-cancellation`) |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/resend-assessment` | Queue resending the student's assessment email & PDF |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/requirements/{requirement}/review` | Approve, reject, or waive an enrollment requirement |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/holds` | Place an administrative/financial/registrar hold |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/holds/{hold}/release` | Release an active hold |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/holds/{hold}/override` | Override a hold with audited reason |
+| `DELETE` | `/api/v1/admin/enrollments/{enrollment}` | Soft-delete an enrollment |
+| `POST` | `/api/v1/admin/enrollments/{enrollmentId}/restore` | Restore a soft-deleted enrollment |
+
+---
+
+## Enrollment & Student Documents Streaming API
+
+All document streaming endpoints enforce administrative portal access, school scoping, private-storage resolution, and emit audit records (`activity_log` under `document_issuance`).
+
+| Method | Path | Query Parameters | Response |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/documents/assessment` | `disposition=inline\|attachment`, `preview=1`, `resource={id}` | `application/pdf` (generates on demand if missing) |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/documents/assessment/regenerate` | — | `202 Accepted` JSON; queues fresh `GenerateAssessmentPdfJob` |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/documents/cor` | `variant=full_certificate\|verification_letter\|units_certificate`, `purpose=...`, `disposition=inline\|attachment`, `preview=1` | `application/pdf` (requires completed enrollment; attaches QR verification) |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/documents/registration-form` | `variant=student_copy\|adviser_copy\|receipt_copy`, `disposition=inline\|attachment`, `preview=1` | `application/pdf` with QR verification |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/documents/grade-report` | `variant=official_record\|transcript_style\|grade_slip`, `disposition=inline\|attachment`, `preview=1` | `application/pdf` with QR verification |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/documents/receipt/{transactionId}` | `disposition=inline\|attachment`, `preview=1` | `application/pdf` official eReceipt |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/requirements/{requirement}/document` | `preview=1` | Uploaded evidence file (`inline` when `preview=1`, `attachment` otherwise) |
+| `GET` | `/api/v1/admin/students/{student}/documents/fixed/{documentType}/file` | `preview=1` | Student fixed vault file (e.g., `birth_certificate`, `form_137`, `good_moral`) |
+| `GET` | `/api/v1/admin/students/{student}/documents/export-zip` | — | `application/zip` archive of all uploaded student vault documents |
+
+### Document Provenance Response Headers
+
+Streamed PDF responses include provenance and security headers:
+
+```http
+Content-Type: application/pdf
+Content-Disposition: inline; filename="cor-20261208-a1b2c3d4e5-full_certificate-2026-00142.pdf"
+Cache-Control: private, no-store
+X-Content-Type-Options: nosniff
+X-Document-Number: COR-20261208-A1B2C3D4E5
+X-Document-Template: koakademy_builtin:koakademy_assessment
+```
+
+### Example: Preview Certificate of Enrollment (COR)
+
+```http
+GET /api/v1/admin/enrollments/142/documents/cor?variant=full_certificate&disposition=inline
+Authorization: Bearer YOUR_SANCTUM_TOKEN
+Accept: application/pdf
+```
+
+---
+
+## Term Operations, Waitlists, Batch & Load Changes
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/admin/enrollments/period` | Retrieve active enrollment window settings |
+| `PUT` | `/api/v1/admin/enrollments/period` | Update active enrollment window dates & rules |
+| `GET` | `/api/v1/admin/enrollments/waitlists` | List unassigned subject seats and active waitlist queue |
+| `POST` | `/api/v1/admin/enrollments/waitlists` | Add a student/enrollment to a full class section waitlist |
+| `POST` | `/api/v1/admin/enrollments/waitlists/auto-assign` | Auto-assign unassigned subject enrollments into available sections |
+| `POST` | `/api/v1/admin/enrollments/waitlists/{subjectEnrollment}/assign` | Assign a specific section (supports `force_overload`) |
+| `POST` | `/api/v1/admin/enrollments/waitlists/{waitlist}/promote` | Promote a waitlisted student into an open seat with lock + clash checks |
+| `DELETE` | `/api/v1/admin/enrollments/waitlists/{waitlist}` | Remove an entry from the waitlist queue |
+| `GET` | `/api/v1/admin/enrollments/batch/preview` | Preview eligible cohort students for batch enrollment |
+| `POST` | `/api/v1/admin/enrollments/batch` | Execute batch cohort enrollment |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/load-changes` | List add/drop/change-of-load requests |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/load-changes/preview` | Preview tuition & schedule impact of a load change |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/load-changes` | Submit a load change request |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/load-changes/{loadChange}/approve` | Approve a load change request |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/load-changes/{loadChange}/reject` | Reject a load change request |
+| `GET` | `/api/v1/admin/enrollments/{enrollment}/transfers` | List section/program transfer history |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/transfers/preview` | Preview transfer impact |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/transfers/section` | Execute a section transfer |
+| `POST` | `/api/v1/admin/enrollments/{enrollment}/transfers/program` | Execute a program shift |
+
+---
+
+## Background Job Tracking API (Sanctum)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/admin/jobs` | List active & recent assessment export/generation jobs |
+| `GET` | `/api/v1/admin/jobs/{assessmentExport}` | Inspect status and progress of a single job |
+| `POST` | `/api/v1/admin/jobs/{assessmentExport}/retry` | Retry a failed job |
+| `POST` | `/api/v1/admin/jobs/{assessmentExport}/cancel` | Cancel an active job |
+| `DELETE` | `/api/v1/admin/jobs/{assessmentExport}` | Dismiss a completed/failed job record |
+
+---
+
+## Document Template Provider & Audit API
+
+Administrators with `View:SystemManagementDocumentTemplates` / `Update:SystemManagementDocumentTemplates` (or SuperAdmin / Developer) can inspect and configure the institutional PDF template provider via System Settings (`/administrators/system-management/document-templates`) or via the Sanctum API:
+
+| Method | Path | Permission | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/admin/settings/document-templates` | `View:SystemManagementDocumentTemplates` | Returns active config, available providers & designs, document types, and recent audit logs |
+| `PUT` | `/api/v1/admin/settings/document-templates` | `Update:SystemManagementDocumentTemplates` | Updates active provider, default template, per-document overrides, options, and writes an audit diff |
+| `POST` | `/api/v1/admin/settings/document-templates/reset` | `Update:SystemManagementDocumentTemplates` | Resets settings to `koakademy_assessment` (KoAkademy Assessment Classic) defaults with audit entry |
+| `GET` | `/api/v1/admin/settings/document-templates/audit-logs` | `View:SystemManagementDocumentTemplates` | Paginated audit trail (`?per_page=20`) of template configuration changes |
+
+### Example: Update Document Template Settings
+
+```http
+PUT /api/v1/admin/settings/document-templates
+Authorization: Bearer YOUR_SANCTUM_TOKEN
+Accept: application/json
+Content-Type: application/json
+
+{
+  "provider": "koakademy_builtin",
+  "default_template": "koakademy_assessment",
+  "document_templates": {
+    "assessment_form": "koakademy_assessment",
+    "certificate_of_enrollment": "classic_registrar",
+    "registration_form": null,
+    "grade_report": null,
+    "official_receipt": "modern_minimal",
+    "official_invoice": null
+  },
+  "options": {
+    "paper_size": "A4",
+    "accent_color": "#1e40af",
+    "use_school_brand_color": false,
+    "show_logo": true,
+    "show_qr_verification": true,
+    "show_signatories": true,
+    "show_document_control_number": true,
+    "footer_note": "Verify online via QR code before relying on printed copies.",
+    "signatories": {
+      "assessed_by_label": "Assessed By",
+      "registrar_label": "University Registrar",
+      "registrar_name": "Dr. Maria Clara Reyes",
+      "cashier_label": "Cashier",
+      "cashier_name": ""
+    }
+  },
+  "change_reason": "Standardize registrar certificates for SY 2026-2027"
+}
+```
+
+---
+
+## Public QR Document Verification
+
+Every COR, Registration Form, and Grade Report issued via web or API is recorded in `registrar_document_issuances` with a SHA-256 hashed verification token and an HMAC-SHA256 snapshot signature (including the active `template_provider`, `template_key`, and `template_revision`).
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/verify/registrar/{token}` | Public | Renders the public verification page displaying authenticity status, document number, student summary, term, and revocation/tamper status |
+
+---
+
+## Production Deployment & Route Cache Troubleshooting
+
+If a production deployment returns `404 The route api/v1/admin/enrollments/.../documents/... could not be found` after updating KoAkademy, the server is either running an older commit or serving a stale compiled route cache (`bootstrap/cache/routes-v7.php`).
+
+Run the following deployment steps on your production container/server:
+
+```bash
+git pull origin master
+php artisan migrate --force
+php artisan optimize:clear
+php artisan config:cache
+php artisan route:cache
+php artisan view:cache
+```
+
+Then confirm the endpoints are registered:
+
+```bash
+php artisan route:list --path=api/v1/admin/enrollments
+php artisan route:list --path=api/v1/admin/settings/document-templates
+```

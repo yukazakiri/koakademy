@@ -10,7 +10,10 @@ KoAkademy's API is beta. Only the routes listed here are a documented integratio
 | Authentication | Method and path | Purpose |
 | --- | --- | --- |
 | Optional feature, public | `GET /api/v1/public/settings` | Selected public website settings |
+| Public (signed QR token) | `GET /verify/registrar/{token}` | Verify issued registrar documents (COR, Registration Form, Grade Report) |
 | Laravel Sanctum | `GET /api/settings` and settings routes | Read and manage general settings |
+| Laravel Sanctum | `GET /api/v1/admin/enrollments/*` | Admin enrollment intake, lifecycle, waitlists, batch cohorts, and PDF document streaming |
+| Laravel Sanctum | `GET/PUT /api/v1/admin/settings/document-templates` | Configure institutional PDF document template providers and inspect audit history |
 | Laravel Sanctum | `POST /api/students/verify` | Match a student ID and email |
 | OAuth (read or approved write) or Laravel Sanctum (`mcp:*`) | `POST /mcp/koakademy` | Model Context Protocol (MCP) server for AI agents |
 
@@ -45,4 +48,4 @@ Requests and responses use JSON and normal HTTP status codes. Callers must handl
 
 Field-level compatibility is limited to examples covered by endpoint tests. Pin the latest stable KoAkademy version and verify integrations in staging before upgrades.
 
-Continue with [Model Context Protocol (MCP)](./mcp/), [Authenticated settings](./developer-api/), or [Student verification](./student-verification-api/).
+Continue with [Admin Enrollment & Documents API](./admin-enrollment-api/), [Model Context Protocol (MCP)](./mcp/), [Authenticated settings](./developer-api/), or [Student verification](./student-verification-api/).

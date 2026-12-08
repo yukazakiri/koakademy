@@ -48,6 +48,15 @@ Consequences for contributors:
 
 Also installed but secondary: `barryvdh/laravel-snappy` and fpdf/fpdi for legacy/specific documents.
 
+## Configurable Document Template Providers
+
+Official PDF documents (Assessment Form, Certificate of Enrollment, Registration Form, Grade Report, Official eReceipt, and Official eInvoice) resolve their Blade view, page format, accent theme, and signatory blocks through `App\Services\Documents\DocumentTemplateRegistry` and `config/document-templates.php`.
+
+- **Default Template (`koakademy_assessment`):** Matches KoAkademy's native student Assessment Form layout out of the box (`koakademy_builtin` provider).
+- **Selectable Built-in Layouts:** Administrators can switch globally or per document type in **System Settings → Document Templates** (`/administrators/system-management/document-templates`) between `koakademy_assessment`, `classic_registrar`, `modern_minimal`, and `compact_official`, with a live synthetic preview before saving.
+- **Custom Providers:** Installations or Composer modules can register additional adapters implementing `App\Contracts\DocumentTemplateProvider` under `config/document-templates.php`.
+- **Full Auditability:** Configuration updates and resets increment a monotonic revision counter and log field-level `old` → `attributes` diffs to `activity_log` (`log_name = document_templates`). Every issued registrar document embeds `template_provider`, `template_key`, and `template_revision` inside its HMAC-signed `registrar_document_issuances.snapshot`, and streams `X-Document-Template` provenance headers.
+
 ## Broadcasting and real-time
 
 Laravel Echo (with Pusher/predis) powers live UI updates. Channels (`routes/channels.php`):

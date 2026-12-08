@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\UserRole;
+use App\Http\Controllers\Api\V1\Auth\MobileSocialAuthController;
 use App\Models\ConnectedAccount;
 use App\Models\User;
 use App\Services\Auth\MobileTokenAuthService;
@@ -47,10 +48,24 @@ final class SocialAuthController extends Controller
                 && preg_match('/^[A-Za-z0-9\-_]{43,128}$/', mb_trim($rawChallenge)) === 1
             ) ? mb_trim($rawChallenge) : null;
 
+            $rawDesktopRedirect = $request->query('desktop_redirect');
+            $desktopRedirect = is_string($rawDesktopRedirect) && MobileSocialAuthController::isValidDesktopLoopbackUrl($rawDesktopRedirect)
+                ? mb_trim($rawDesktopRedirect)
+                : null;
+
+            $rawDesktopState = $request->query('desktop_state');
+            $desktopState = (
+                $desktopRedirect !== null
+                && is_string($rawDesktopState)
+                && preg_match('/^[A-Za-z0-9\-_]{16,128}$/', mb_trim($rawDesktopState)) === 1
+            ) ? mb_trim($rawDesktopState) : null;
+
             $request->session()->put(self::MOBILE_AUTH_SESSION_KEY, [
                 'started_at' => now()->timestamp,
                 'server' => $server,
                 'code_challenge' => $codeChallenge,
+                'desktop_redirect' => $desktopRedirect,
+                'desktop_state' => $desktopState,
             ]);
             $request->session()->save();
         } else {
@@ -73,6 +88,13 @@ final class SocialAuthController extends Controller
         $mobileCodeChallenge = is_string($mobileAuth['code_challenge'] ?? null) && $mobileAuth['code_challenge'] !== ''
             ? $mobileAuth['code_challenge']
             : null;
+        $desktopRedirect = is_string($mobileAuth['desktop_redirect'] ?? null)
+            && MobileSocialAuthController::isValidDesktopLoopbackUrl($mobileAuth['desktop_redirect'])
+            ? $mobileAuth['desktop_redirect']
+            : null;
+        $desktopState = is_string($mobileAuth['desktop_state'] ?? null) && $mobileAuth['desktop_state'] !== ''
+            ? $mobileAuth['desktop_state']
+            : null;
 
         try {
             $socialUser = $this->driver($provider)->user();
@@ -82,7 +104,7 @@ final class SocialAuthController extends Controller
                 $message = ucfirst($provider).' did not provide an email address.';
 
                 return $isMobile
-                    ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                    ? $this->mobileErrorRedirect($mobileServer, $provider, $message, $desktopRedirect, $desktopState)
                     : redirect('/login')->withErrors(['email' => $message]);
             }
 
@@ -100,12 +122,12 @@ final class SocialAuthController extends Controller
                     $message = 'This social account is no longer linked to a user.';
 
                     return $isMobile
-                        ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                        ? $this->mobileErrorRedirect($mobileServer, $provider, $message, $desktopRedirect, $desktopState)
                         : redirect('/login')->withErrors(['email' => $message]);
                 }
 
                 if ($isMobile && ($eligibility = $this->mobileAuth->eligibilityError($user)) !== null) {
-                    return $this->mobileErrorRedirect($mobileServer, $provider, $eligibility['message']);
+                    return $this->mobileErrorRedirect($mobileServer, $provider, $eligibility['message'], $desktopRedirect, $desktopState);
                 }
 
                 $this->storeConnectedAccount($user, $provider, $socialUser);
@@ -115,7 +137,7 @@ final class SocialAuthController extends Controller
                 $this->studentOrganizations->reconcileExistingStudent($user);
 
                 return $isMobile
-                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider, $mobileCodeChallenge)
+                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider, $mobileCodeChallenge, $desktopRedirect, $desktopState)
                     : $this->completeLogin($request, $user);
             }
 
@@ -127,7 +149,7 @@ final class SocialAuthController extends Controller
                 $message = 'Multiple accounts match this email. Please contact support.';
 
                 return $isMobile
-                    ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                    ? $this->mobileErrorRedirect($mobileServer, $provider, $message, $desktopRedirect, $desktopState)
                     : redirect('/login')->withErrors(['email' => $message]);
             }
 
@@ -138,12 +160,12 @@ final class SocialAuthController extends Controller
                     $message = 'This '.ucfirst($provider).' email address is not verified. Please sign in with your password and link '.ucfirst($provider).' from your profile settings.';
 
                     return $isMobile
-                        ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                        ? $this->mobileErrorRedirect($mobileServer, $provider, $message, $desktopRedirect, $desktopState)
                         : redirect('/login')->withErrors(['email' => $message]);
                 }
 
                 if ($isMobile && ($eligibility = $this->mobileAuth->eligibilityError($user)) !== null) {
-                    return $this->mobileErrorRedirect($mobileServer, $provider, $eligibility['message']);
+                    return $this->mobileErrorRedirect($mobileServer, $provider, $eligibility['message'], $desktopRedirect, $desktopState);
                 }
 
                 $this->storeConnectedAccount($user, $provider, $socialUser);
@@ -151,7 +173,7 @@ final class SocialAuthController extends Controller
                 $this->studentOrganizations->reconcileExistingStudent($user);
 
                 return $isMobile
-                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider, $mobileCodeChallenge)
+                    ? $this->mobileSuccessRedirect($user, $mobileServer, $provider, $mobileCodeChallenge, $desktopRedirect, $desktopState)
                     : $this->completeLogin(
                         $request,
                         $user,
@@ -164,6 +186,8 @@ final class SocialAuthController extends Controller
                     $mobileServer,
                     $provider,
                     "No KoAkademy account matches {$email}. Create an account first or link ".ucfirst($provider).' from your campus web portal.',
+                    $desktopRedirect,
+                    $desktopState,
                 );
             }
 
@@ -183,7 +207,7 @@ final class SocialAuthController extends Controller
             $message = 'Failed to sign in with '.ucfirst($provider).'.';
 
             return $isMobile
-                ? $this->mobileErrorRedirect($mobileServer, $provider, $message)
+                ? $this->mobileErrorRedirect($mobileServer, $provider, $message, $desktopRedirect, $desktopState)
                 : redirect('/login')->withErrors(['email' => $message]);
         }
     }
@@ -318,20 +342,37 @@ final class SocialAuthController extends Controller
         string $serverUrl,
         string $provider,
         ?string $codeChallenge = null,
-    ): HttpResponse {
+        ?string $desktopRedirect = null,
+        ?string $desktopState = null,
+    ): Response {
         if ($user->fresh()?->suspended_at !== null) {
-            return $this->mobileErrorRedirect($serverUrl, $provider, 'Account access is unavailable.');
+            return $this->mobileErrorRedirect($serverUrl, $provider, 'Account access is unavailable.', $desktopRedirect, $desktopState);
         }
 
         if (! $this->mobileAuth->canUseMobile($user)) {
             return $this->mobileErrorRedirect(
                 $serverUrl,
                 $provider,
-                'This mobile application is available to Student, Faculty, and Admin accounts only.',
+                'This application is available to Student, Faculty, and Admin accounts only.',
+                $desktopRedirect,
+                $desktopState,
             );
         }
 
         $code = $this->mobileAuth->issueSocialExchangeCode($user, $provider, $codeChallenge);
+
+        if ($desktopRedirect !== null) {
+            $query = http_build_query(array_filter([
+                'code' => $code,
+                'provider' => $provider,
+                'state' => $desktopState,
+            ], static fn (?string $value): bool => $value !== null && $value !== ''));
+
+            return redirect()->away("{$desktopRedirect}?{$query}", 302, [
+                'Cache-Control' => 'no-store, no-cache, must-revalidate',
+            ]);
+        }
+
         $deepLink = 'koakademy://auth/social?code='.rawurlencode($code)
             .'&provider='.rawurlencode($provider)
             .'&server='.rawurlencode($serverUrl);
@@ -345,8 +386,25 @@ final class SocialAuthController extends Controller
         );
     }
 
-    private function mobileErrorRedirect(string $serverUrl, string $provider, string $message): HttpResponse
-    {
+    private function mobileErrorRedirect(
+        string $serverUrl,
+        string $provider,
+        string $message,
+        ?string $desktopRedirect = null,
+        ?string $desktopState = null,
+    ): Response {
+        if ($desktopRedirect !== null) {
+            $query = http_build_query(array_filter([
+                'error' => $message,
+                'provider' => $provider,
+                'state' => $desktopState,
+            ], static fn (?string $value): bool => $value !== null && $value !== ''));
+
+            return redirect()->away("{$desktopRedirect}?{$query}", 302, [
+                'Cache-Control' => 'no-store, no-cache, must-revalidate',
+            ]);
+        }
+
         $deepLink = 'koakademy://auth/social?error='.rawurlencode($message)
             .'&provider='.rawurlencode($provider)
             .'&server='.rawurlencode($serverUrl);

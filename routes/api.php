@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentManagementApiController;
+use App\Http\Controllers\Api\V1\AdminEnrollmentOperationsApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
@@ -158,11 +159,48 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/options', [AdminEnrollmentManagementApiController::class, 'options'])->name('options');
             Route::post('/', [AdminEnrollmentManagementApiController::class, 'store'])->name('store');
             Route::post('/bulk-action', [AdminEnrollmentManagementApiController::class, 'bulkAction'])->name('bulk-action');
+
+            // Authentic KoAkademy Intake Procedure
+            Route::get('/intake/student-context/{student}', [AdminEnrollmentManagementApiController::class, 'intakeStudentContext'])->whereNumber('student')->name('intake.student-context');
+            Route::get('/intake/subjects', [AdminEnrollmentManagementApiController::class, 'intakeSubjects'])->name('intake.subjects');
+            Route::get('/intake/subject-sections', [AdminEnrollmentManagementApiController::class, 'intakeSubjectSections'])->name('intake.subject-sections');
+            Route::post('/intake/calculate-fees', [AdminEnrollmentManagementApiController::class, 'intakeCalculateFees'])->name('intake.calculate-fees');
+
+            // Term-Level Operations (Window, Waitlists, Batch Cohort)
+            Route::get('/period', [AdminEnrollmentOperationsApiController::class, 'showPeriod'])->name('period.show');
+            Route::put('/period', [AdminEnrollmentOperationsApiController::class, 'updatePeriod'])->name('period.update');
+            Route::get('/waitlists', [AdminEnrollmentOperationsApiController::class, 'waitlistsIndex'])->name('waitlists.index');
+            Route::post('/waitlists/auto-assign', [AdminEnrollmentOperationsApiController::class, 'waitlistsAutoAssign'])->name('waitlists.auto-assign');
+            Route::post('/waitlists/{subjectEnrollment}/assign', [AdminEnrollmentOperationsApiController::class, 'waitlistsAssign'])->whereNumber('subjectEnrollment')->name('waitlists.assign');
+            Route::post('/waitlists/{waitlist}/promote', [AdminEnrollmentOperationsApiController::class, 'waitlistsPromote'])->whereNumber('waitlist')->name('waitlists.promote');
+            Route::delete('/waitlists/{waitlist}', [AdminEnrollmentOperationsApiController::class, 'waitlistsDestroy'])->whereNumber('waitlist')->name('waitlists.destroy');
+            Route::get('/batch/preview', [AdminEnrollmentOperationsApiController::class, 'batchPreview'])->name('batch.preview');
+            Route::post('/batch', [AdminEnrollmentOperationsApiController::class, 'batchStore'])->name('batch.store');
+
+            // Per-Enrollment Dossier, Workflow Transitions, Cashier, Requirements, Holds & Post-Enrollment Operations
             Route::get('/{enrollmentId}', [AdminEnrollmentManagementApiController::class, 'show'])->whereNumber('enrollmentId')->name('show');
+            Route::post('/{enrollment}/transition', [AdminEnrollmentManagementApiController::class, 'transition'])->whereNumber('enrollment')->name('transition');
             Route::post('/{enrollment}/advance', [AdminEnrollmentManagementApiController::class, 'advance'])->whereNumber('enrollment')->name('advance');
             Route::post('/{enrollment}/verify-payment', [AdminEnrollmentManagementApiController::class, 'verifyPayment'])->whereNumber('enrollment')->name('verify-payment');
+            Route::post('/{enrollment}/undo-academic', [AdminEnrollmentManagementApiController::class, 'undoAcademic'])->whereNumber('enrollment')->name('undo-academic');
+            Route::post('/{enrollment}/undo-cashier', [AdminEnrollmentManagementApiController::class, 'undoCashier'])->whereNumber('enrollment')->name('undo-cashier');
             Route::post('/{enrollment}/cancel', [AdminEnrollmentManagementApiController::class, 'cancel'])->whereNumber('enrollment')->name('cancel');
+            Route::post('/{enrollment}/undo-cancellation', [AdminEnrollmentManagementApiController::class, 'reopen'])->whereNumber('enrollment')->name('undo-cancellation');
             Route::post('/{enrollment}/reopen', [AdminEnrollmentManagementApiController::class, 'reopen'])->whereNumber('enrollment')->name('reopen');
+            Route::post('/{enrollment}/resend-assessment', [AdminEnrollmentManagementApiController::class, 'resendAssessment'])->whereNumber('enrollment')->name('resend-assessment');
+            Route::post('/{enrollment}/requirements/{requirement}/review', [AdminEnrollmentManagementApiController::class, 'reviewRequirement'])->whereNumber(['enrollment', 'requirement'])->name('requirements.review');
+            Route::post('/{enrollment}/holds', [AdminEnrollmentManagementApiController::class, 'placeHold'])->whereNumber('enrollment')->name('holds.store');
+            Route::post('/{enrollment}/holds/{hold}/release', [AdminEnrollmentManagementApiController::class, 'releaseHold'])->whereNumber(['enrollment', 'hold'])->name('holds.release');
+            Route::post('/{enrollment}/holds/{hold}/override', [AdminEnrollmentManagementApiController::class, 'overrideHold'])->whereNumber(['enrollment', 'hold'])->name('holds.override');
+            Route::get('/{enrollment}/load-changes', [AdminEnrollmentOperationsApiController::class, 'loadChangesIndex'])->whereNumber('enrollment')->name('load-changes.index');
+            Route::post('/{enrollment}/load-changes/preview', [AdminEnrollmentOperationsApiController::class, 'loadChangesPreview'])->whereNumber('enrollment')->name('load-changes.preview');
+            Route::post('/{enrollment}/load-changes', [AdminEnrollmentOperationsApiController::class, 'loadChangesStore'])->whereNumber('enrollment')->name('load-changes.store');
+            Route::post('/{enrollment}/load-changes/{loadChange}/approve', [AdminEnrollmentOperationsApiController::class, 'loadChangesApprove'])->whereNumber(['enrollment', 'loadChange'])->name('load-changes.approve');
+            Route::post('/{enrollment}/load-changes/{loadChange}/reject', [AdminEnrollmentOperationsApiController::class, 'loadChangesReject'])->whereNumber(['enrollment', 'loadChange'])->name('load-changes.reject');
+            Route::get('/{enrollment}/transfers', [AdminEnrollmentOperationsApiController::class, 'transfersIndex'])->whereNumber('enrollment')->name('transfers.index');
+            Route::post('/{enrollment}/transfers/preview', [AdminEnrollmentOperationsApiController::class, 'transfersPreview'])->whereNumber('enrollment')->name('transfers.preview');
+            Route::post('/{enrollment}/transfers/section', [AdminEnrollmentOperationsApiController::class, 'transferSection'])->whereNumber('enrollment')->name('transfers.section');
+            Route::post('/{enrollment}/transfers/program', [AdminEnrollmentOperationsApiController::class, 'shiftProgram'])->whereNumber('enrollment')->name('transfers.program');
             Route::delete('/{enrollment}', [AdminEnrollmentManagementApiController::class, 'destroy'])->whereNumber('enrollment')->name('destroy');
             Route::post('/{enrollmentId}/restore', [AdminEnrollmentManagementApiController::class, 'restore'])->whereNumber('enrollmentId')->name('restore');
         });

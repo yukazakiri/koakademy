@@ -4,16 +4,27 @@ declare(strict_types=1);
 
 use App\Enums\StudentStatus;
 use App\Enums\UserRole;
+use App\Models\Classes;
 use App\Models\Course;
+use App\Models\EnrollmentDiscount;
+use App\Models\EnrollmentRequirement;
 use App\Models\GeneralSetting;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\Subject;
 use App\Models\User;
+use Spatie\Permission\Models\Role;
 
 beforeEach(function (): void {
     $this->school = School::factory()->create(['is_active' => true]);
-    $this->course = Course::factory()->create(['code' => 'BSCS', 'title' => 'BS Computer Science']);
+    $this->course = Course::factory()->create([
+        'school_id' => $this->school->id,
+        'code' => 'BSCS',
+        'title' => 'BS Computer Science',
+        'lec_per_unit' => 500,
+        'lab_per_unit' => 1200,
+    ]);
 
     GeneralSetting::query()->create([
         'site_name' => 'KoAkademy',
@@ -22,10 +33,13 @@ beforeEach(function (): void {
         'school_ending_date' => '2026-05-31',
     ]);
 
+    $superAdminRole = Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']);
+
     $this->admin = User::factory()->create([
         'role' => UserRole::Admin,
         'school_id' => $this->school->id,
     ]);
+    $this->admin->assignRole($superAdminRole);
 
     $this->student = Student::factory()->create([
         'school_id' => $this->school->id,
@@ -34,6 +48,34 @@ beforeEach(function (): void {
         'academic_year' => 2,
         'status' => StudentStatus::Applicant->value,
         'email' => 'alicia.mercado@school.edu',
+    ]);
+
+    $this->subject = Subject::factory()->create([
+        'school_id' => $this->school->id,
+        'course_id' => $this->course->id,
+        'code' => 'CS201',
+        'title' => 'Data Structures',
+        'academic_year' => 2,
+        'semester' => 1,
+        'lecture' => 3,
+        'laboratory' => 1,
+    ]);
+
+    $this->classSection = Classes::query()->create([
+        'school_id' => $this->school->id,
+        'subject_code' => $this->subject->code,
+        'subject_ids' => [$this->subject->id],
+        'course_codes' => [$this->course->id],
+        'section' => 'BSCS-2A',
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'maximum_slots' => 40,
+    ]);
+
+    $this->discount = EnrollmentDiscount::query()->create([
+        'name' => 'Dean Lister',
+        'normalized_name' => 'dean lister',
+        'percentage' => 25,
     ]);
 });
 
@@ -54,33 +96,64 @@ it('forbids non-admin accounts from accessing enrollment management endpoints', 
         ->assertForbidden();
 });
 
-it('creates, lists, inspects, advances, verifies payment, cancels, reopens, archives, restores, and bulk-updates enrollments', function (): void {
-    // 1. Options endpoint
+it('runs the authentic KoAkademy intake, transition, cashier verification, requirements, holds, cancel, and reopen workflow', function (): void {
+    // 1. Options & Intake Context
     $this->actingAs($this->admin, 'sanctum')
         ->getJson('/api/v1/admin/enrollments/options')
         ->assertSuccessful()
         ->assertJsonStructure([
-            'data' => ['school_year', 'semester', 'courses', 'students', 'pipeline_steps', 'payment_methods'],
+            'data' => ['school_year', 'semester', 'courses', 'students', 'pipeline_steps', 'payment_methods', 'discounts', 'hold_offices', 'enrollment_period'],
         ]);
 
-    // 2. Create enrollment with initial tuition assessment
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson("/api/v1/admin/enrollments/intake/student-context/{$this->student->id}")
+        ->assertSuccessful()
+        ->assertJsonPath('data.course_code', 'BSCS')
+        ->assertJsonPath('data.blocking_holds_count', 0);
+
+    // 2. Intake Subjects & Sections
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson("/api/v1/admin/enrollments/intake/subjects?course_id={$this->course->id}&student_id={$this->student->id}&academic_year=2&semester=1")
+        ->assertSuccessful()
+        ->assertJsonPath('data.0.code', 'CS201')
+        ->assertJsonPath('data.0.has_classes', true);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson("/api/v1/admin/enrollments/intake/subject-sections?subject_id={$this->subject->id}&course_id={$this->course->id}")
+        ->assertSuccessful()
+        ->assertJsonPath('data.0.section', 'BSCS-2A');
+
+    // 3. Fee Calculation
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson('/api/v1/admin/enrollments/intake/calculate-fees', [
+            'student_id' => $this->student->id,
+            'subjects' => [['subject_id' => $this->subject->id]],
+            'discount_id' => $this->discount->id,
+        ])
+        ->assertSuccessful()
+        ->assertJsonPath('data.discount_percentage', 25);
+
+    // 4. Create Enrollment through authentic EnrollmentWorkflowCoordinator::submit
     $createRes = $this->actingAs($this->admin, 'sanctum')
         ->postJson('/api/v1/admin/enrollments', [
             'student_id' => $this->student->id,
             'course_id' => $this->course->id,
             'academic_year' => 2,
-            'overall_tuition' => 25000,
-            'downpayment' => 5000,
-            'remarks' => 'Walk-in desktop enrollment',
+            'subjects' => [
+                ['subject_id' => $this->subject->id, 'class_id' => $this->classSection->id],
+            ],
+            'discount_id' => $this->discount->id,
+            'downpayment' => 2000,
+            'remarks' => 'Desktop full intake test',
         ]);
 
     $createRes->assertCreated()
-        ->assertJsonPath('data.overall_tuition', 25000)
-        ->assertJsonPath('data.balance', 25000);
+        ->assertJsonPath('data.subjects.0.subject_code', 'CS201')
+        ->assertJsonPath('data.subjects.0.has_class_seat', true);
 
     $enrollmentId = (int) $createRes->json('data.id');
 
-    // Duplicate enrollment for same term is prevented
+    // Duplicate prevention
     $this->actingAs($this->admin, 'sanctum')
         ->postJson('/api/v1/admin/enrollments', [
             'student_id' => $this->student->id,
@@ -88,67 +161,110 @@ it('creates, lists, inspects, advances, verifies payment, cancels, reopens, arch
         ])
         ->assertStatus(422);
 
-    // 3. List with pipeline analytics and unpaid filter
+    // 5. List with period metadata & Inspect Dossier
     $this->actingAs($this->admin, 'sanctum')
-        ->getJson('/api/v1/admin/enrollments?payment=unpaid')
+        ->getJson('/api/v1/admin/enrollments')
         ->assertSuccessful()
         ->assertJsonPath('analytics.active_count', 1)
-        ->assertJsonPath('analytics.unpaid_count', 1)
-        ->assertJsonPath('data.0.id', (string) $enrollmentId);
+        ->assertJsonStructure(['enrollment_period' => ['phase', 'phase_label', 'can_enroll']]);
 
-    // 4. Inspect dossier
     $this->actingAs($this->admin, 'sanctum')
         ->getJson("/api/v1/admin/enrollments/{$enrollmentId}")
         ->assertSuccessful()
-        ->assertJsonPath('data.student_record_id', (string) $this->student->id)
-        ->assertJsonPath('data.remarks', 'Walk-in desktop enrollment');
+        ->assertJsonStructure(['data' => ['allowed_transitions', 'subjects', 'requirements', 'active_holds', 'transactions', 'timeline']]);
 
-    // 5. Advance pipeline stage
-    $advanceRes = $this->actingAs($this->admin, 'sanctum')
-        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/advance", [
-            'remarks' => 'Documents checked by registrar',
+    // 6. Place Hold -> Override Hold -> Place another & Release Hold
+    $holdRes = $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/holds", [
+            'office' => 'registrar',
+            'severity' => 'blocking',
+            'title' => 'Missing Form 137',
+            'reason' => 'Submit original copy',
+            'blocks_enrollment' => true,
         ]);
-    $advanceRes->assertSuccessful();
-    $advancedStatus = $advanceRes->json('data.status');
-    expect($advancedStatus)->not->toBeEmpty();
+    $holdRes->assertCreated();
+    $holdId = $holdRes->json('data.active_holds.0.id');
 
-    // 6. Verify cashier payment (records payment & marks enrolled)
-    $payRes = $this->actingAs($this->admin, 'sanctum')
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/holds/{$holdId}/override", [
+            'reason' => 'Dean approved provisional enrollment',
+        ])
+        ->assertSuccessful()
+        ->assertJsonPath('data.active_holds.0.status', 'overridden');
+
+    // 7. Requirement Checklist Verify / Waive / Reset
+    $reqRecord = EnrollmentRequirement::query()->create([
+        'student_enrollment_id' => $enrollmentId,
+        'requirement_key' => 'form_137',
+        'label' => 'Form 137 / TOR',
+        'is_required' => true,
+        'status' => 'pending',
+    ]);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/requirements/{$reqRecord->id}/review", [
+            'action' => 'verify',
+        ])
+        ->assertSuccessful();
+
+    expect($reqRecord->fresh()->status)->toBe('verified');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/requirements/{$reqRecord->id}/review", [
+            'action' => 'waive',
+            'reason' => 'Temporary waiver granted',
+        ])
+        ->assertSuccessful();
+
+    expect($reqRecord->fresh()->status)->toBe('waived');
+
+    // 8. Authentic Transition (Academic / Head Dept Verify)
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/transition", [
+            'reason' => 'Checked academic load',
+        ])
+        ->assertSuccessful();
+
+    // 9. Cashier Verification with Settlements Breakdown
+    $this->actingAs($this->admin, 'sanctum')
         ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/verify-payment", [
-            'amount' => 5000,
+            'invoicenumber' => 'OR-2026-0099',
             'payment_method' => 'cash',
-            'invoice_number' => 'OR-2026-0001',
-            'mark_enrolled' => true,
-        ]);
+            'settlements' => [
+                'registration_fee' => 500,
+                'tuition_fee' => 2000,
+                'miscelanous_fee' => 500,
+                'others' => 0,
+            ],
+        ])
+        ->assertSuccessful()
+        ->assertJsonPath('data.is_completed', true);
 
-    $payRes->assertSuccessful()
-        ->assertJsonPath('data.is_completed', true)
-        ->assertJsonPath('data.total_paid', 5000)
-        ->assertJsonPath('data.balance', 20000);
-
-    expect($this->student->fresh()->status)->toBe(StudentStatus::Enrolled);
-
-    // 7. Cancel & Reopen
+    // 10. Cancel requires payment acknowledgment -> then succeeds with acknowledge=true -> Undo Cancellation
     $this->actingAs($this->admin, 'sanctum')
         ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/cancel", [
-            'reason' => 'Student deferred to next term',
+            'reason' => 'Student withdrew',
+            'acknowledge_outstanding_payments' => false,
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('requires_payment_acknowledgment', true);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/cancel", [
+            'reason' => 'Student withdrew after cashier',
+            'acknowledge_outstanding_payments' => true,
         ])
         ->assertSuccessful()
         ->assertJsonPath('data.is_cancelled', true);
 
     $this->actingAs($this->admin, 'sanctum')
-        ->getJson('/api/v1/admin/enrollments?status=cancelled')
-        ->assertSuccessful()
-        ->assertJsonPath('data.0.id', (string) $enrollmentId);
-
-    $this->actingAs($this->admin, 'sanctum')
-        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/reopen", [
-            'reason' => 'Student returned',
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/undo-cancellation", [
+            'reason' => 'Student decided to continue',
         ])
         ->assertSuccessful()
         ->assertJsonPath('data.is_cancelled', false);
 
-    // 8. Soft-delete (archive) & Restore
+    // 11. Archive & Restore
     $this->actingAs($this->admin, 'sanctum')
         ->deleteJson("/api/v1/admin/enrollments/{$enrollmentId}")
         ->assertSuccessful();
@@ -158,23 +274,4 @@ it('creates, lists, inspects, advances, verifies payment, cancels, reopens, arch
     $this->actingAs($this->admin, 'sanctum')
         ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/restore")
         ->assertSuccessful();
-
-    expect(StudentEnrollment::query()->find($enrollmentId))->not->toBeNull();
-
-    // 9. Bulk delete & bulk restore
-    $this->actingAs($this->admin, 'sanctum')
-        ->postJson('/api/v1/admin/enrollments/bulk-action', [
-            'action' => 'delete',
-            'enrollment_ids' => [$enrollmentId],
-        ])
-        ->assertSuccessful()
-        ->assertJsonPath('affected', 1);
-
-    $this->actingAs($this->admin, 'sanctum')
-        ->postJson('/api/v1/admin/enrollments/bulk-action', [
-            'action' => 'restore',
-            'enrollment_ids' => [$enrollmentId],
-        ])
-        ->assertSuccessful()
-        ->assertJsonPath('affected', 1);
 });

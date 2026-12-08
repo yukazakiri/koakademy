@@ -1624,7 +1624,35 @@ final class AdminPortalController extends Controller
         }
 
         $q = mb_trim((string) $request->query('q', ''));
-        $query = Student::query()->with(['Course', 'StudentTuition', 'clearances']);
+        $statusFilter = mb_strtolower(mb_trim((string) $request->query('status', '')));
+        $courseIdFilter = $request->query('course_id');
+        $clearanceFilter = mb_strtolower(mb_trim((string) $request->query('clearance', '')));
+        $archivedFilter = mb_strtolower(mb_trim((string) $request->query('archived', '')));
+
+        $query = ($archivedFilter === 'only' ? Student::onlyTrashed() : ($archivedFilter === 'with' ? Student::withTrashed() : Student::query()))
+            ->with(['Course', 'StudentTuition', 'clearances']);
+
+        if ($statusFilter !== '' && $statusFilter !== 'all') {
+            $query->where('status', $statusFilter);
+        }
+
+        if (is_numeric($courseIdFilter) && (int) $courseIdFilter > 0) {
+            $query->where('course_id', (int) $courseIdFilter);
+        }
+
+        if ($clearanceFilter === 'not_cleared') {
+            $query->where(static function ($nested): void {
+                $nested->whereHas('clearances', static fn ($c) => $c->where('is_cleared', false))
+                    ->orWhereExists(static function ($sub): void {
+                        $sub->selectRaw('1')
+                            ->from('student_holds')
+                            ->whereColumn('student_holds.student_id', 'students.id')
+                            ->where('student_holds.status', StudentHold::StatusActive);
+                    });
+            });
+        } elseif ($clearanceFilter === 'cleared') {
+            $query->whereDoesntHave('clearances', static fn ($c) => $c->where('is_cleared', false));
+        }
 
         if ($q !== '') {
             $like = '%'.mb_strtolower($q).'%';
@@ -1708,7 +1736,9 @@ final class AdminPortalController extends Controller
                 'course_id' => $student->course_id !== null ? (string) $student->course_id : '',
                 'program' => (string) ($student->Course?->code ?? $rawType),
                 'program_title' => (string) ($student->Course?->title ?? $student->Course?->code ?? $rawType),
+                'status_key' => $rawStatus,
                 'status' => Str::headline($rawStatus),
+                'is_archived' => $student->trashed(),
                 'overall_tuition' => round($overall, 2),
                 'balance' => round($balance, 2),
                 'is_cleared' => $latestClearance ? (bool) $latestClearance->is_cleared : true,

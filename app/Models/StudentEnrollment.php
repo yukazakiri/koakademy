@@ -577,9 +577,12 @@ final class StudentEnrollment extends Model
                 return '';
             }
 
-            // Use asset helper instead of Storage::url
             try {
-                return asset('storage/'.mb_ltrim($resource->file_path, '/'));
+                return route('administrators.registrar.documents.pdf', [
+                    'template' => 'certificate_of_enrollment',
+                    'student_id' => $this->student_id,
+                    'enrollment_id' => $this->id,
+                ]);
             } catch (Exception) {
                 return '';
             }

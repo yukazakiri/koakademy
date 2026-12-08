@@ -21,7 +21,7 @@ final class StatementOfAccountIssuanceController extends Controller
     {
         $validated = $request->validate([
             'school_year' => ['required', 'string', 'max:20'],
-            'semester' => ['required', 'integer', Rule::in([1, 2])],
+            'semester' => ['required', 'integer', Rule::in([1, 2, 3])],
         ]);
         $student = $this->studentFor($request);
         $result = $service->issue($student, $request->user(), $validated['school_year'], (int) $validated['semester']);

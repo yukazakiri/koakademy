@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Contracts\AssessmentFormPdfRenderer;
 use App\Models\Resource;
 use App\Models\StudentEnrollment;
+use App\Services\Documents\DocumentTemplateRegistry;
 use App\Support\PrivateExportStorage;
 use App\Support\ResourceStorageLocator;
 use App\Support\StreamedStorage;
@@ -120,10 +121,16 @@ final readonly class AssessmentPdfDownloadService
             $mimeType = Storage::disk($disk)->mimeType($filePath) ?: 'application/pdf';
             $fileName = $this->sanitizeDownloadFileName($resource->file_name, $enrollment->id);
 
+            $metadata = is_array($resource->metadata) ? $resource->metadata : [];
+            $templateHeader = (is_string($metadata['template_provider'] ?? null) && is_string($metadata['template_key'] ?? null))
+                ? $metadata['template_provider'].':'.$metadata['template_key']
+                : app(DocumentTemplateRegistry::class)->resolve('assessment_form')['header_value'];
+
             return response($fileContent)
                 ->header('Content-Type', $mimeType)
                 ->header('Content-Disposition', 'attachment; filename="'.$fileName.'"')
-                ->header('X-Content-Type-Options', 'nosniff');
+                ->header('X-Content-Type-Options', 'nosniff')
+                ->header('X-Document-Template', $templateHeader);
         } catch (Throwable $exception) {
             Log::error('Error accessing assessment file', [
                 'enrollment_id' => $enrollment->id,
@@ -169,6 +176,8 @@ final readonly class AssessmentPdfDownloadService
                 }
             );
 
+            $resolvedTemplate = app(DocumentTemplateRegistry::class)->resolve('assessment_form');
+
             return $enrollment->resources()->create([
                 'resourceable_id' => $enrollment->id,
                 'resourceable_type' => $enrollment::class,
@@ -185,6 +194,9 @@ final readonly class AssessmentPdfDownloadService
                     'generated_at' => format_timestamp_now(),
                     'storage_disk' => $storageDisk,
                     'storage_key' => $storagePath,
+                    'template_provider' => $resolvedTemplate['provider_key'],
+                    'template_key' => $resolvedTemplate['template_key'],
+                    'template_revision' => $resolvedTemplate['revision'],
                 ],
             ]);
         } catch (Throwable $exception) {

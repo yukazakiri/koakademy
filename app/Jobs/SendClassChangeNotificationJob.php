@@ -9,7 +9,6 @@ use App\Models\Resource;
 use App\Models\StudentEnrollment;
 use App\Services\AssessmentFormDataService;
 use App\Services\GeneralSettingsService;
-use App\Services\PdfGenerationService;
 use App\Settings\SiteSettings;
 use App\Support\PrivateExportStorage;
 use App\Support\StreamedStorage;
@@ -279,13 +278,11 @@ final class SendClassChangeNotificationJob implements ShouldQueue
         $relativePath = $storageDirectory.'/'.$assessmentFilename;
 
         try {
-            $pdfService = app(PdfGenerationService::class);
+            $resolvedTemplate = app(\App\Services\Documents\DocumentTemplateRegistry::class)->resolve('assessment_form');
 
-            $pdfService->generatePdfFromView(
-                'pdf.assesment-form',
-                $data,
+            app(\App\Contracts\AssessmentFormPdfRenderer::class)->render(
+                $this->studentEnrollment,
                 $temporaryFilePath,
-                PdfGenerationService::assessmentPdfOptions()
             );
 
             if (! file_exists($temporaryFilePath) || filesize($temporaryFilePath) === 0) {
@@ -320,6 +317,9 @@ final class SendClassChangeNotificationJob implements ShouldQueue
                     'school_year' => $data['school_year'],
                     'semester' => $data['semester'],
                     'generation_method' => 'class_change_notification',
+                    'template_provider' => $resolvedTemplate['provider_key'],
+                    'template_key' => $resolvedTemplate['template_key'],
+                    'template_revision' => $resolvedTemplate['revision'],
                 ],
             ]);
         } catch (Exception $exception) {

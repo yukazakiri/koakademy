@@ -11,7 +11,6 @@ use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\AssessmentFormDataService;
-use App\Services\PdfGenerationService;
 use App\Settings\SiteSettings;
 use App\Support\PrivateExportStorage;
 use App\Support\ResourceStorageLocator;
@@ -613,14 +612,10 @@ final class MigrateToStudent extends Notification implements ShouldQueue
                 'current_memory_limit' => ini_get('memory_limit'),
             ]);
 
-            // Use PdfGenerationService
-            $pdfService = app(PdfGenerationService::class);
-
-            $pdfService->generatePdfFromView(
-                'pdf.assesment-form',
-                $data,
+            // Use AssessmentFormPdfRenderer so System Settings document templates apply
+            app(\App\Contracts\AssessmentFormPdfRenderer::class)->render(
+                $this->record,
                 $temporaryFilePath,
-                PdfGenerationService::assessmentPdfOptions()
             );
 
             Log::info('PDF saved locally via PdfGenerationService', [

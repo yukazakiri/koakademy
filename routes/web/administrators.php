@@ -707,6 +707,10 @@ Route::middleware(['auth', 'administrators.only'])
             ->name('system-management.notifications.push.templates.destroy');
         Route::get('/system-management/finance-documents', [App\Http\Controllers\AdministratorSystemManagementController::class, 'financeDocuments'])->name('system-management.finance_documents.index');
         Route::put('/system-management/finance-documents', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateFinanceDocuments'])->name('system-management.finance_documents.update');
+        Route::get('/system-management/document-templates', [App\Http\Controllers\AdministratorSystemManagementController::class, 'documentTemplates'])->name('system-management.document_templates.index');
+        Route::put('/system-management/document-templates', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateDocumentTemplates'])->name('system-management.document_templates.update');
+        Route::post('/system-management/document-templates/reset', [App\Http\Controllers\AdministratorSystemManagementController::class, 'resetDocumentTemplates'])->name('system-management.document_templates.reset');
+        Route::get('/system-management/document-templates/preview', [App\Http\Controllers\AdministratorSystemManagementController::class, 'previewDocumentTemplate'])->name('system-management.document_templates.preview');
         Route::get('/system-management/tuition-payment-schedule', [App\Http\Controllers\AdministratorSystemManagementController::class, 'tuitionPaymentSchedule'])->name('system-management.tuition_payment_schedule.index');
         Route::put('/system-management/tuition-payment-schedule', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateTuitionPaymentSchedule'])->name('system-management.tuition_payment_schedule.update');
         Route::get('/system-management/grading', [App\Http\Controllers\AdministratorSystemManagementController::class, 'grading'])->name('system-management.grading.index');

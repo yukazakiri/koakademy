@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Enums\FinancialDocumentType;
 use App\Models\FinancialDocumentIssuance;
+use App\Services\Documents\DocumentTemplateRegistry;
 use Endroid\QrCode\Builder\Builder;
 use Endroid\QrCode\Encoding\Encoding;
 use Endroid\QrCode\ErrorCorrectionLevel;
@@ -17,8 +19,11 @@ final readonly class FinancialDocumentViewDataService
     public function build(FinancialDocumentIssuance $issuance): array
     {
         $verificationUrl = route('finance-documents.verify', ['token' => $issuance->verification_token]);
+        $documentType = $issuance->type === FinancialDocumentType::Receipt ? 'official_receipt' : 'official_invoice';
+        $resolvedTemplate = app(DocumentTemplateRegistry::class)->resolve($documentType);
 
         return $issuance->snapshot + [
+            'template' => $resolvedTemplate,
             'document' => [
                 'uuid' => $issuance->uuid,
                 'type' => $issuance->type->value,

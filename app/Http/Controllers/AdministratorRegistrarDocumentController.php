@@ -7,10 +7,13 @@ namespace App\Http\Controllers;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
+use App\Services\Documents\DocumentTemplateRegistry;
 use App\Services\EnrollmentPipelineService;
 use App\Services\GeneralSettingsService;
 use App\Services\GradingSystemService;
 use App\Services\PdfGenerationService;
+use App\Services\RegistrarDocumentIssuanceService;
+use App\Services\SchoolBrandingService;
 use App\Settings\SiteSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -32,7 +35,7 @@ final class AdministratorRegistrarDocumentController extends Controller
         EnrollmentPipelineService $enrollmentPipelineService,
     ): JsonResponse {
         $validated = $this->validateRequest($request);
-        $payload = $this->buildPayload($validated, $settingsService, $enrollmentPipelineService);
+        $payload = $this->buildDocumentPayload($validated, $settingsService, $enrollmentPipelineService);
 
         return response()->json($payload);
     }
@@ -45,9 +48,31 @@ final class AdministratorRegistrarDocumentController extends Controller
         GeneralSettingsService $settingsService,
         EnrollmentPipelineService $enrollmentPipelineService,
         PdfGenerationService $pdfGenerationService,
+        RegistrarDocumentIssuanceService $issuanceService,
     ): BinaryFileResponse {
         $validated = $this->validateRequest($request);
-        $payload = $this->buildPayload($validated, $settingsService, $enrollmentPipelineService);
+        $payload = $this->buildDocumentPayload($validated, $settingsService, $enrollmentPipelineService);
+        $student = Student::query()->findOrFail($validated['student_id']);
+        $enrollmentId = data_get($payload, 'enrollment.id');
+        $enrollment = is_numeric($enrollmentId) ? StudentEnrollment::query()->withTrashed()->find((int) $enrollmentId) : null;
+        $resolvedTemplate = app(DocumentTemplateRegistry::class)->resolve((string) $payload['template']);
+        $payload['template_config'] = $resolvedTemplate;
+
+        $verification = $issuanceService->issue(
+            student: $student,
+            enrollment: $enrollment,
+            actor: Auth::user() instanceof User ? Auth::user() : null,
+            template: (string) $payload['template'],
+            variant: (string) $payload['variant'],
+            payload: $payload,
+            purpose: $validated['purpose'] ?? null,
+        );
+        $payload['verification'] = [
+            'document_number' => $verification['document_number'],
+            'verification_code' => $verification['verification_code'],
+            'verification_url' => $verification['verification_url'],
+            'qr_code' => $verification['qr_code'],
+        ];
         $template = (string) $payload['template'];
         $variant = (string) $payload['variant'];
         $studentNumber = Str::slug((string) data_get($payload, 'student.student_number', 'student'));
@@ -57,79 +82,28 @@ final class AdministratorRegistrarDocumentController extends Controller
             throw new RuntimeException('Unable to create a temporary registrar document file.');
         }
 
-        $pdfGenerationService->generatePdfFromView('pdf.registrar-document', ['data' => $payload], $temporaryPath, [
-            'format' => 'A4',
-            'headless' => true,
-            'no-sandbox' => true,
-            'disable-dev-shm-usage' => true,
-            'print-to-pdf-no-header' => true,
-            'disable-gpu' => true,
-            'no-first-run' => true,
-            'disable-extensions' => true,
-            'virtual-time-budget' => 10000,
-        ]);
+        $pdfGenerationService->generatePdfFromView(
+            $resolvedTemplate['view'],
+            ['data' => $payload],
+            $temporaryPath,
+            $resolvedTemplate['pdf_options'],
+        );
 
-        return response()->download($temporaryPath, $filename)->deleteFileAfterSend(true);
+        return response()->download($temporaryPath, $filename, [
+            'X-Document-Number' => $verification['document_number'],
+            'X-Document-Template' => $resolvedTemplate['header_value'],
+        ])->deleteFileAfterSend(true);
     }
 
     /**
-     * @return array{template: string, variant: string, student_id: int, enrollment_id?: int|null, purpose: string|null}
-     */
-    private function validateRequest(Request $request): array
-    {
-        Gate::authorize('viewAny', StudentEnrollment::class);
-        Gate::authorize('exportDetailed', StudentEnrollment::class);
-
-        /** @var array{template: string, variant?: string, student_id: int, enrollment_id?: int|null, purpose: string|null} $validated */
-        $validated = $request->validate([
-            'template' => ['required', 'string', 'in:certificate_of_enrollment,registration_form,grade_report'],
-            'variant' => ['nullable', 'string', 'max:64'],
-            'student_id' => ['required', 'integer', 'exists:students,id'],
-            'enrollment_id' => ['nullable', 'integer', 'exists:student_enrollment,id'],
-            'purpose' => ['nullable', 'string', 'max:160'],
-        ]);
-
-        $variant = (string) ($validated['variant'] ?? $this->defaultVariant($validated['template']));
-        if (! in_array($variant, $this->variantKeys($validated['template']), true)) {
-            throw ValidationException::withMessages(['variant' => 'The selected document format is not available.']);
-        }
-
-        $validated['variant'] = $variant;
-
-        return $validated;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function variantKeys(string $template): array
-    {
-        return match ($template) {
-            'certificate_of_enrollment' => ['full_certificate', 'verification_letter', 'units_certificate'],
-            'registration_form' => ['student_copy', 'adviser_copy', 'receipt_copy'],
-            'grade_report' => ['official_record', 'transcript_style', 'grade_slip'],
-            default => [],
-        };
-    }
-
-    private function defaultVariant(string $template): string
-    {
-        return match ($template) {
-            'certificate_of_enrollment' => 'full_certificate',
-            'registration_form' => 'student_copy',
-            'grade_report' => 'official_record',
-            default => '',
-        };
-    }
-
-    /**
-     * @param  array{template: string, variant: string, student_id: int, purpose: string|null}  $validated
+     * @param  array{template: string, variant: string, student_id: int, enrollment_id?: int|null, purpose: string|null}  $validated
      * @return array<string, mixed>
      */
-    private function buildPayload(
+    public function buildDocumentPayload(
         array $validated,
         GeneralSettingsService $settingsService,
         EnrollmentPipelineService $enrollmentPipelineService,
+        ?User $actor = null,
     ): array {
         $student = Student::query()
             ->with('Course.department')
@@ -250,8 +224,58 @@ final class AdministratorRegistrarDocumentController extends Controller
             ],
             'purpose' => $validated['purpose'] ?? null,
             'generated_at' => now()->format('F d, Y'),
-            'generated_by' => Auth::user() instanceof User ? Auth::user()->name : 'System',
+            'generated_by' => $actor instanceof User ? $actor->name : (Auth::user() instanceof User ? Auth::user()->name : 'System'),
         ];
+    }
+
+    /**
+     * @return array{template: string, variant: string, student_id: int, enrollment_id?: int|null, purpose: string|null}
+     */
+    private function validateRequest(Request $request): array
+    {
+        Gate::authorize('viewAny', StudentEnrollment::class);
+        Gate::authorize('exportDetailed', StudentEnrollment::class);
+
+        /** @var array{template: string, variant?: string, student_id: int, enrollment_id?: int|null, purpose: string|null} $validated */
+        $validated = $request->validate([
+            'template' => ['required', 'string', 'in:certificate_of_enrollment,registration_form,grade_report'],
+            'variant' => ['nullable', 'string', 'max:64'],
+            'student_id' => ['required', 'integer', 'exists:students,id'],
+            'enrollment_id' => ['nullable', 'integer', 'exists:student_enrollment,id'],
+            'purpose' => ['nullable', 'string', 'max:160'],
+        ]);
+
+        $variant = (string) ($validated['variant'] ?? $this->defaultVariant($validated['template']));
+        if (! in_array($variant, $this->variantKeys($validated['template']), true)) {
+            throw ValidationException::withMessages(['variant' => 'The selected document format is not available.']);
+        }
+
+        $validated['variant'] = $variant;
+
+        return $validated;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function variantKeys(string $template): array
+    {
+        return match ($template) {
+            'certificate_of_enrollment' => ['full_certificate', 'verification_letter', 'units_certificate'],
+            'registration_form' => ['student_copy', 'adviser_copy', 'receipt_copy'],
+            'grade_report' => ['official_record', 'transcript_style', 'grade_slip'],
+            default => [],
+        };
+    }
+
+    private function defaultVariant(string $template): string
+    {
+        return match ($template) {
+            'certificate_of_enrollment' => 'full_certificate',
+            'registration_form' => 'student_copy',
+            'grade_report' => 'official_record',
+            default => '',
+        };
     }
 
     /**
@@ -267,9 +291,12 @@ final class AdministratorRegistrarDocumentController extends Controller
             $logo = \Illuminate\Support\Facades\Storage::url($logo);
         }
 
+        $branding = app(SchoolBrandingService::class)->resolve();
+
         return [
             'name' => $settings?->school_portal_title ?? $settings?->site_name ?? $siteSettings->getOrganizationName(),
             'logo' => is_string($logo) ? $logo : '',
+            'logo_embedded' => $branding['logo_embedded'],
             'contact' => $settings?->support_phone ?? $siteSettings->getSupportPhone() ?? '',
             'email' => $settings?->support_email ?? $siteSettings->getSupportEmail() ?? '',
             'address' => $siteSettings->getOrganizationAddress() ?? '',

@@ -23,6 +23,7 @@ use App\Http\Requests\Administrators\TestObservabilityToolRequest;
 use App\Http\Requests\Administrators\ToggleTrailRecordingRequest;
 use App\Http\Requests\Administrators\UpdateAiSettingsRequest;
 use App\Http\Requests\Administrators\UpdateApiManagementRequest;
+use App\Http\Requests\Administrators\UpdateDocumentTemplateSettingsRequest;
 use App\Http\Requests\Administrators\UpdateEnrollmentEmailTemplateRequest;
 use App\Http\Requests\Administrators\UpdateEnrollmentPipelineRequest;
 use App\Http\Requests\Administrators\UpdateFinanceDocumentSettingsRequest;
@@ -52,6 +53,9 @@ use App\Services\Ai\McpServerService;
 use App\Services\AnalyticsSettingsService;
 use App\Services\ApplicationIntegrationSettingsService;
 use App\Services\CurriculumCapabilityResolver;
+use App\Services\Documents\DocumentTemplatePreviewService;
+use App\Services\Documents\DocumentTemplateRegistry;
+use App\Services\Documents\DocumentTemplateSettingsService;
 use App\Services\EnrollmentEmailTemplatePreviewService;
 use App\Services\EnrollmentEmailTemplateService;
 use App\Services\EnrollmentPipelineService;
@@ -860,6 +864,113 @@ final class AdministratorSystemManagementController extends Controller
         ]));
 
         return Redirect::back()->with('success', 'Finance document settings updated successfully.');
+    }
+
+    public function documentTemplates(
+        DocumentTemplateSettingsService $settings,
+        DocumentTemplateRegistry $registry,
+    ): Response {
+        return $this->renderSystemManagementPage(
+            'administrators/system-management/document-templates',
+            'document_templates',
+            'viewDocumentTemplates',
+            [
+                'document_template_settings' => $settings->get(),
+                'document_template_providers' => $registry->providers(),
+                'document_template_types' => $registry->documentTypes(),
+                'document_template_audit_logs' => $settings->auditHistory(20),
+            ],
+        );
+    }
+
+    public function updateDocumentTemplates(
+        UpdateDocumentTemplateSettingsRequest $request,
+        DocumentTemplateSettingsService $settings,
+    ): RedirectResponse {
+        $validated = $request->validated();
+        $reason = is_string($validated['change_reason'] ?? null) ? $validated['change_reason'] : null;
+        unset($validated['change_reason']);
+
+        $settings->update($validated, $request->user(), $reason);
+
+        return Redirect::back()->with('success', 'Document template provider settings updated and logged.');
+    }
+
+    public function resetDocumentTemplates(
+        Request $request,
+        DocumentTemplateSettingsService $settings,
+    ): RedirectResponse {
+        $this->authorize('updateDocumentTemplates', GeneralSetting::class);
+
+        $validated = $request->validate([
+            'change_reason' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $settings->resetToDefaults(
+            $request->user(),
+            is_string($validated['change_reason'] ?? null) ? $validated['change_reason'] : null,
+        );
+
+        return Redirect::back()->with('success', 'Document template settings reset to KoAkademy Assessment Classic defaults.');
+    }
+
+    public function previewDocumentTemplate(
+        Request $request,
+        DocumentTemplatePreviewService $preview,
+    ): \Illuminate\Http\Response {
+        $this->authorize('viewDocumentTemplates', GeneralSetting::class);
+
+        $documentType = (string) $request->query('document_type', 'assessment_form');
+        $provider = $request->filled('provider') ? (string) $request->query('provider') : null;
+        $template = $request->filled('template') ? (string) $request->query('template') : null;
+
+        $options = [];
+        if ($request->filled('paper_size')) {
+            $options['paper_size'] = (string) $request->query('paper_size');
+        }
+        if ($request->filled('accent_color')) {
+            $options['accent_color'] = (string) $request->query('accent_color');
+        }
+        if ($request->has('use_school_brand_color')) {
+            $options['use_school_brand_color'] = $request->boolean('use_school_brand_color');
+        }
+        if ($request->has('show_logo')) {
+            $options['show_logo'] = $request->boolean('show_logo');
+        }
+        if ($request->has('show_qr_verification')) {
+            $options['show_qr_verification'] = $request->boolean('show_qr_verification');
+        }
+        if ($request->has('show_signatories')) {
+            $options['show_signatories'] = $request->boolean('show_signatories');
+        }
+        if ($request->has('show_document_control_number')) {
+            $options['show_document_control_number'] = $request->boolean('show_document_control_number');
+        }
+        if ($request->has('footer_note')) {
+            $options['footer_note'] = (string) $request->query('footer_note', '');
+        }
+
+        $signatories = [];
+        foreach (['assessed_by_label', 'registrar_label', 'registrar_name', 'cashier_label', 'cashier_name'] as $sigField) {
+            if ($request->has($sigField)) {
+                $signatories[$sigField] = (string) $request->query($sigField, '');
+            }
+        }
+        if ($signatories !== []) {
+            $options['signatories'] = $signatories;
+        }
+
+        $html = $preview->renderPreviewHtml($documentType, [
+            'provider' => $provider,
+            'template' => $template,
+            'options' => $options,
+        ]);
+
+        return response($html, 200, [
+            'Content-Type' => 'text/html; charset=UTF-8',
+            'X-Frame-Options' => 'SAMEORIGIN',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
     public function tuitionPaymentSchedule(): Response
@@ -1851,6 +1962,9 @@ final class AdministratorSystemManagementController extends Controller
             'finance_document_settings' => $activeSection === 'finance_documents'
                 ? app(FinanceDocumentSettingsService::class)->get()
                 : ($settings->more_configs['finance_documents'] ?? []),
+            'document_template_settings' => $activeSection === 'document_templates'
+                ? app(DocumentTemplateSettingsService::class)->get()
+                : ($settings->more_configs['document_templates'] ?? []),
             'tuition_payment_schedule_settings' => $activeSection === 'tuition_payment_schedule'
                 ? app(TuitionPaymentScheduleSettingsService::class)->get()
                 : ($settings->more_configs['tuition_payment_schedule'] ?? []),

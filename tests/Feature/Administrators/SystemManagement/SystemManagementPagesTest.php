@@ -72,6 +72,7 @@ it('renders all refactored system management pages', function (string $url, stri
     'newsletter page' => ['/administrators/system-management/newsletter', 'administrators/system-management/newsletter'],
     'notifications page' => ['/administrators/system-management/notifications', 'administrators/system-management/notifications'],
     'finance documents page' => ['/administrators/system-management/finance-documents', 'administrators/system-management/finance-documents'],
+    'document templates page' => ['/administrators/system-management/document-templates', 'administrators/system-management/document-templates'],
     'grading page' => ['/administrators/system-management/grading', 'administrators/system-management/grading'],
     'identifiers page' => ['/administrators/system-management/identifiers', 'administrators/system-management/identifiers'],
     'api page' => ['/administrators/system-management/api', 'administrators/system-management/api'],

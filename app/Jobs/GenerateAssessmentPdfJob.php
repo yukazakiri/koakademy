@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Contracts\AssessmentFormPdfRenderer;
 use App\Models\Resource;
 use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Notifications\PdfGenerationCompleted;
-use App\Services\AssessmentFormDataService;
+use App\Services\Documents\DocumentTemplateRegistry;
 use App\Services\GeneralSettingsService;
 use App\Services\PdfGenerationService;
 use App\Support\PrivateExportStorage;
@@ -212,8 +213,6 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
      */
     private function generatePdf(StudentEnrollment $studentEnrollment, PdfGenerationService $pdfService): string
     {
-        $data = app(AssessmentFormDataService::class)->buildViewData($studentEnrollment);
-
         // Generate unique filename
         $randomChars = mb_substr(
             str_shuffle(
@@ -241,13 +240,7 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
         $storagePath = $storageDirectory.'/'.$assessmentFileName;
 
         try {
-            // Use PdfGenerationService to generate PDF from view
-            $pdfService->generatePdfFromView(
-                'pdf.assesment-form',
-                $data,
-                $temporaryFilePath,
-                PdfGenerationService::assessmentPdfOptions()
-            );
+            app(AssessmentFormPdfRenderer::class)->render($studentEnrollment, $temporaryFilePath);
 
             $this->updateProgress(70, 'Converting to PDF...');
 
@@ -301,6 +294,8 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
             'disk' => $storageDisk,
         ]);
 
+        $resolvedTemplate = app(DocumentTemplateRegistry::class)->resolve('assessment_form');
+
         // Save resource record - create new or update existing based on createNewFile flag
         if ($this->createNewFile) {
             // Always create a new resource record
@@ -321,6 +316,9 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
                     'storage_disk' => $storageDisk,
                     'storage_key' => $pdfPath,
                     'is_new_version' => true,
+                    'template_provider' => $resolvedTemplate['provider_key'],
+                    'template_key' => $resolvedTemplate['template_key'],
+                    'template_revision' => $resolvedTemplate['revision'],
                 ],
             ]);
         } else {
@@ -344,6 +342,9 @@ final class GenerateAssessmentPdfJob implements ShouldQueue
                         'generated_at' => format_timestamp_now(),
                         'storage_disk' => $storageDisk,
                         'storage_key' => $pdfPath,
+                        'template_provider' => $resolvedTemplate['provider_key'],
+                        'template_key' => $resolvedTemplate['template_key'],
+                        'template_revision' => $resolvedTemplate['revision'],
                     ],
                 ]
             );

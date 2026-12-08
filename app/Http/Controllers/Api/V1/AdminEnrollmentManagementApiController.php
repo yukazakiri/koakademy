@@ -33,12 +33,14 @@ use App\Services\EnrollmentPeriodService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
+use App\Services\Scheduling\ScheduleConflictService;
 use App\Services\StudentChecklistService;
 use App\Services\StudentHoldService;
 use App\Services\TenantContext;
 use App\Support\ScheduleDelivery;
 use BackedEnum;
 use Carbon\Carbon;
+use DateTimeInterface;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -309,9 +311,10 @@ final class AdminEnrollmentManagementApiController extends Controller
             ->with([
                 'student:id,student_id,first_name,middle_name,last_name,email,phone,status',
                 'course:id,code,title',
-                'studentTuition',
+                'studentTuition.installments',
                 'additionalFees',
                 'requirements',
+                'resources',
                 'policySnapshot',
                 'subjectsEnrolled.subject:id,code,title,units,lecture,laboratory',
                 'subjectsEnrolled.class:id,section,subject_code,delivery_mode,faculty_id',
@@ -331,6 +334,48 @@ final class AdminEnrollmentManagementApiController extends Controller
     }
 
     // --- Authentic KoAkademy Intake Endpoints ---
+
+    public function intakeStudents(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+
+        $q = mb_trim((string) $request->query('q', ''));
+        $limit = max(1, min(100, (int) $request->query('limit', 50)));
+
+        $query = Student::query()
+            ->with('Course:id,code')
+            ->orderByDesc('id');
+
+        if ($q !== '') {
+            $like = '%'.$q.'%';
+            $query->where(static function ($b) use ($like): void {
+                $b->where('student_id', 'like', $like)
+                    ->orWhere('first_name', 'like', $like)
+                    ->orWhere('last_name', 'like', $like)
+                    ->orWhereRaw("CONCAT(COALESCE(first_name, ''), ' ', COALESCE(last_name, '')) LIKE ?", [$like])
+                    ->orWhereHas('Course', static fn ($cq) => $cq->where('code', 'like', $like)->orWhere('title', 'like', $like));
+            });
+        }
+
+        $students = $query
+            ->limit($limit)
+            ->get(['id', 'student_id', 'first_name', 'middle_name', 'last_name', 'course_id', 'academic_year'])
+            ->map(static fn (Student $s): array => [
+                'id' => (string) $s->id,
+                'student_id' => (string) ($s->student_id ?? $s->id),
+                'full_name' => (string) $s->full_name,
+                'course_id' => $s->course_id ? (string) $s->course_id : '',
+                'course_code' => (string) ($s->Course?->code ?? ''),
+                'academic_year' => (int) ($s->academic_year ?? 1),
+            ])
+            ->values()
+            ->all();
+
+        return response()->json(['data' => $students]);
+    }
 
     public function intakeStudentContext(Request $request, Student $student): JsonResponse
     {
@@ -760,7 +805,13 @@ final class AdminEnrollmentManagementApiController extends Controller
             'override_holds' => ['sometimes', 'boolean'],
             'override_holds_reason' => ['nullable', 'string', 'max:500'],
             'force_overload' => ['sometimes', 'boolean'],
+            'override_schedule_conflicts' => ['sometimes', 'boolean'],
         ]);
+
+        $canManageFees = $this->canManageTuitionFees($admin);
+        if (! $canManageFees) {
+            unset($validated['discount'], $validated['discount_id'], $validated['miscellaneous_fee'], $validated['additional_fees'], $validated['overall_tuition']);
+        }
 
         /** @var Student $student */
         $student = Student::with('Course')->findOrFail((int) $validated['student_id']);
@@ -780,7 +831,8 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $status,
                 $validated,
                 $schoolId,
-                $admin
+                $admin,
+                $canManageFees
             ): StudentEnrollment {
                 $periodStatus = $this->periodService->assertEnrollmentAllowed(
                     overrideWindow: (bool) ($validated['override_window'] ?? false),
@@ -814,7 +866,10 @@ final class AdminEnrollmentManagementApiController extends Controller
                 }
 
                 $feeConfig = $this->resolveStudentFeeConfiguration($student, $schoolYear, $semester, $admin);
-                $rawSubjects = $validated['subjects'] ?? [];
+                $rawSubjects = collect($validated['subjects'] ?? [])
+                    ->unique(static fn (array $item): int => (int) $item['subject_id'])
+                    ->values()
+                    ->all();
                 $normalizedSubjects = [];
                 if ($rawSubjects !== []) {
                     $subjectModels = Subject::with('course')
@@ -828,7 +883,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                             continue;
                         }
                         $isModular = (bool) ($item['is_modular'] ?? false);
-                        $exclude = (bool) ($item['exclude_from_tuition'] ?? false);
+                        $exclude = $canManageFees && (bool) ($item['exclude_from_tuition'] ?? false);
                         $fees = $this->feeCalculator->subject($sub->toArray(), $feeConfig, $isModular);
                         $normalizedSubjects[] = [
                             'subject_id' => $sub->id,
@@ -845,6 +900,65 @@ final class AdminEnrollmentManagementApiController extends Controller
                     }
                 }
 
+                $forceOverload = (bool) ($validated['force_overload'] ?? false);
+                $overrideScheduleConflicts = (bool) ($validated['override_schedule_conflicts'] ?? false);
+
+                // Enforce class capacity (with row lock) & server-side schedule conflict detection
+                $selectedClassIds = collect($normalizedSubjects)
+                    ->pluck('class_id')
+                    ->filter()
+                    ->unique()
+                    ->values();
+                if ($selectedClassIds->isNotEmpty()) {
+                    $lockedClasses = Classes::query()
+                        ->with('schedules')
+                        ->whereIn('id', $selectedClassIds)
+                        ->lockForUpdate()
+                        ->get()
+                        ->values();
+
+                    foreach ($lockedClasses as $lockedClass) {
+                        if (! $forceOverload && $lockedClass->maximum_slots > 0) {
+                            $enrolledCount = ClassEnrollment::query()
+                                ->where('class_id', $lockedClass->id)
+                                ->where('student_id', '!=', $student->id)
+                                ->where('status', true)
+                                ->count();
+                            if ($enrolledCount >= $lockedClass->maximum_slots) {
+                                throw new RuntimeException(sprintf(
+                                    'Section %s (%s) is at full capacity (%d/%d). Enable force overload to override.',
+                                    (string) $lockedClass->section,
+                                    (string) $lockedClass->subject_code,
+                                    $enrolledCount,
+                                    (int) $lockedClass->maximum_slots,
+                                ));
+                            }
+                        }
+                    }
+
+                    if (! $overrideScheduleConflicts && $lockedClasses->count() > 1) {
+                        $conflictService = app(ScheduleConflictService::class);
+                        $classCount = $lockedClasses->count();
+                        for ($i = 0; $i < $classCount; $i++) {
+                            for ($j = $i + 1; $j < $classCount; $j++) {
+                                /** @var Classes $classA */
+                                $classA = $lockedClasses[$i];
+                                /** @var Classes $classB */
+                                $classB = $lockedClasses[$j];
+                                if ($conflictService->hasScheduleConflict($classA, $classB)) {
+                                    throw new RuntimeException(sprintf(
+                                        'Schedule conflict detected between %s (%s) and %s (%s).',
+                                        (string) $classA->subject_code,
+                                        (string) $classA->section,
+                                        (string) $classB->subject_code,
+                                        (string) $classB->section,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+
                 $discountPct = (float) ($validated['discount'] ?? 0);
                 $discountId = ! empty($validated['discount_id']) ? (int) $validated['discount_id'] : null;
                 if ($discountId !== null && Schema::hasTable('enrollment_discounts')) {
@@ -858,7 +972,6 @@ final class AdminEnrollmentManagementApiController extends Controller
                     ? (float) $validated['miscellaneous_fee']
                     : (float) ($feeConfig['miscellaneous_fee_override'] ?? $student->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
                 $downpayment = isset($validated['downpayment']) ? (float) $validated['downpayment'] : 0.0;
-                $forceOverload = (bool) ($validated['force_overload'] ?? false);
 
                 $classAssignments = collect($normalizedSubjects)
                     ->filter(static fn (array $s): bool => ! empty($s['class_id']))
@@ -986,7 +1099,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
         }
 
-        $enrollment->load(['student', 'course', 'studentTuition', 'additionalFees', 'requirements', 'policySnapshot', 'subjectsEnrolled.subject', 'subjectsEnrolled.class', 'workflowEvents']);
+        $enrollment->load(['student', 'course', 'studentTuition.installments', 'additionalFees', 'requirements', 'resources', 'policySnapshot', 'subjectsEnrolled.subject', 'subjectsEnrolled.class', 'workflowEvents']);
 
         return response()->json([
             'message' => "Enrollment created for {$student->full_name}.",
@@ -1825,6 +1938,9 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'required' => (bool) $req->is_required,
                 'verified_at' => $req->verified_at?->format('M j, Y') ?? '',
                 'waived_at' => $req->waived_at?->format('M j, Y') ?? '',
+                'has_document' => filled($req->evidence_path),
+                'file_name' => filled($req->evidence_path) ? basename((string) $req->evidence_path) : '',
+                'waiver_reason' => (string) ($req->waiver_reason ?? ''),
             ])
             ->values()
             ->all();
@@ -1866,6 +1982,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                     'status' => (string) ($tx->status ?? 'Settled'),
                     'amount' => round((float) ($st->amount ?? $tx->raw_total_amount ?? $tx->total_amount ?? 0), 2),
                     'date_label' => $tx->created_at instanceof Carbon ? $tx->created_at->format('M j, Y · g:i A') : '—',
+                    'has_receipt' => true,
                 ];
             })
             ->filter()
@@ -1960,6 +2077,28 @@ final class AdminEnrollmentManagementApiController extends Controller
             && ! $this->isCancelled($enr)
             && $isCompleted;
 
+        $assessmentResources = $enr->resources
+            ->where('type', 'assessment')
+            ->sortByDesc('id')
+            ->map(static fn ($res): array => [
+                'id' => (string) $res->id,
+                'file_name' => basename((string) ($res->file_name ?: $res->file_path ?: 'assessment.pdf')),
+                'created_at' => $res->created_at instanceof Carbon ? $res->created_at->format('M j, Y · g:i A') : '',
+            ])
+            ->values()
+            ->all();
+
+        $installments = ($tuition?->installments ?? collect())
+            ->sortBy('sequence')
+            ->map(static fn ($inst): array => [
+                'term' => (string) ($inst->term ?? ''),
+                'sequence' => (int) ($inst->sequence ?? 0),
+                'percentage' => round((float) ($inst->percentage ?? 0), 2),
+                'amount' => round((float) ($inst->amount ?? 0), 2),
+            ])
+            ->values()
+            ->all();
+
         return [
             'id' => (string) $enr->id,
             'student_record_id' => (string) $enr->student_id,
@@ -2003,7 +2142,34 @@ final class AdminEnrollmentManagementApiController extends Controller
             'active_holds' => $holds,
             'transactions' => $transactions,
             'timeline' => $sortedTimeline,
+            'documents' => [
+                'assessment_resources' => $assessmentResources,
+                'can_download_cor' => $isCompleted && ! $this->isCancelled($enr) && ! $enr->trashed(),
+                'can_download_registration_form' => ! $enr->trashed(),
+                'can_download_grade_report' => ! $enr->trashed(),
+            ],
+            'installments' => $installments,
         ];
+    }
+
+    private function canManageTuitionFees(User $user): bool
+    {
+        if ($user->can('manage_tuition_fees')) {
+            return true;
+        }
+
+        $role = $user->role instanceof UserRole ? $user->role : UserRole::tryFrom((string) $user->role);
+
+        return in_array($role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::Registrar,
+            UserRole::AssistantRegistrar,
+            UserRole::Cashier,
+            UserRole::AccountingOfficer,
+            UserRole::BursarOfficer,
+        ], true);
     }
 
     private function requireAdmin(Request $request): ?User
@@ -2085,11 +2251,17 @@ final class AdminEnrollmentManagementApiController extends Controller
         return $class->schedules
             ->map(static function ($s) use ($classDeliveryMode): array {
                 $mode = ScheduleDelivery::canonicalize($s->delivery_mode ?? $classDeliveryMode);
+                $startTime = $s->start_time instanceof DateTimeInterface
+                    ? $s->start_time->format('H:i')
+                    : (string) $s->start_time;
+                $endTime = $s->end_time instanceof DateTimeInterface
+                    ? $s->end_time->format('H:i')
+                    : (string) $s->end_time;
 
                 return [
                     'day' => (string) $s->day_of_week,
-                    'start_time' => (string) $s->start_time,
-                    'end_time' => (string) $s->end_time,
+                    'start_time' => $startTime,
+                    'end_time' => $endTime,
                     'time_range' => (string) $s->time_range,
                     'room' => $s->room?->name ? (string) $s->room->name : null,
                     'delivery_mode' => $mode,

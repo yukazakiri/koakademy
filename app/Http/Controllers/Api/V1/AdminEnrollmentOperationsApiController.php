@@ -395,6 +395,43 @@ final class AdminEnrollmentOperationsApiController extends Controller
         ]);
     }
 
+    public function waitlistsStore(Request $request): JsonResponse
+    {
+        $admin = $this->requireEnrollmentStaff($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+
+        $validated = $request->validate([
+            'subject_enrollment_id' => ['required', 'integer', 'exists:subject_enrollments,id'],
+            'preferred_class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'notes' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        /** @var SubjectEnrollment $subjectEnrollment */
+        $subjectEnrollment = SubjectEnrollment::query()->findOrFail((int) $validated['subject_enrollment_id']);
+
+        try {
+            $waitlist = $this->waitlistService->addToWaitlist(
+                subjectEnrollment: $subjectEnrollment,
+                actor: $admin,
+                preferredClassId: isset($validated['preferred_class_id']) ? (int) $validated['preferred_class_id'] : null,
+                notes: isset($validated['notes']) ? (string) $validated['notes'] : null,
+            );
+
+            return response()->json([
+                'message' => "Added student to waitlist (Position #{$waitlist->position}).",
+                'data' => [
+                    'id' => $waitlist->id,
+                    'position' => $waitlist->position,
+                    'status' => $waitlist->status,
+                ],
+            ], 201);
+        } catch (RuntimeException $e) {
+            return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
+        }
+    }
+
     public function waitlistsAutoAssign(Request $request): JsonResponse
     {
         $admin = $this->requireEnrollmentStaff($request);

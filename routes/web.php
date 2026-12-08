@@ -8,6 +8,7 @@ use App\Http\Controllers\AssetLinksController;
 use App\Http\Controllers\DigitalIdCardController;
 use App\Http\Controllers\FinancialDocumentVerificationController;
 use App\Http\Controllers\MobileConnectController;
+use App\Http\Controllers\RegistrarDocumentVerificationController;
 use App\Http\Controllers\StatementOfAccountVerificationController;
 use App\Models\Faculty;
 use Carbon\Carbon;
@@ -64,6 +65,10 @@ $registerPortalRoutes = function (): void {
     Route::get('/verify/soa/{token}', StatementOfAccountVerificationController::class)
         ->middleware('throttle:30,1')
         ->name('soa.verify');
+
+    Route::get('/verify/registrar/{token}', RegistrarDocumentVerificationController::class)
+        ->middleware('throttle:30,1')
+        ->name('registrar-documents.verify');
 
     // Helper function for building faculty portal data (legacy support)
     if (! function_exists('build_faculty_portal_data')) {

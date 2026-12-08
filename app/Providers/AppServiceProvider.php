@@ -120,6 +120,8 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Services\TenantContext::class);
         $this->app->scoped(\App\Services\StudentConfigurationService::class);
         $this->app->scoped(\App\Services\FeatureAccessService::class);
+        $this->app->scoped(\App\Services\Documents\DocumentTemplateSettingsService::class);
+        $this->app->scoped(\App\Services\Documents\DocumentTemplateRegistry::class);
         $this->app->bind(AssessmentFormPdfRenderer::class, LaravelAssessmentFormPdfRenderer::class);
 
         $this->app->singleton(\Tighten\Ziggy\BladeRouteGenerator::class, function (): \Tighten\Ziggy\BladeRouteGenerator {

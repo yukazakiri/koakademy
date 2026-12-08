@@ -237,16 +237,56 @@ final readonly class EnrollmentWaitlistService
         Classes $class,
         User $actor,
         bool $forceOverload = false,
+        bool $overrideScheduleConflicts = false,
     ): void {
-        DB::transaction(function () use ($subjectEnrollment, $class, $actor, $forceOverload): void {
-            $enrolledCount = ClassEnrollment::query()->where('class_id', $class->id)->count();
-            if (! $forceOverload && $class->maximum_slots > 0 && $enrolledCount >= $class->maximum_slots) {
-                throw new RuntimeException(sprintf('Section %s (%s) is at full capacity (%d/%d).', $class->section, $class->subject_code, $enrolledCount, $class->maximum_slots));
+        DB::transaction(function () use ($subjectEnrollment, $class, $actor, $forceOverload, $overrideScheduleConflicts): void {
+            /** @var Classes $lockedClass */
+            $lockedClass = Classes::query()
+                ->with('schedules')
+                ->whereKey($class->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $enrolledCount = ClassEnrollment::query()
+                ->where('class_id', $lockedClass->id)
+                ->where('student_id', '!=', $subjectEnrollment->student_id)
+                ->where('status', true)
+                ->count();
+            if (! $forceOverload && $lockedClass->maximum_slots > 0 && $enrolledCount >= $lockedClass->maximum_slots) {
+                throw new RuntimeException(sprintf('Section %s (%s) is at full capacity (%d/%d).', $lockedClass->section, $lockedClass->subject_code, $enrolledCount, $lockedClass->maximum_slots));
+            }
+
+            if (! $overrideScheduleConflicts) {
+                $existingClasses = ClassEnrollment::query()
+                    ->where('student_id', $subjectEnrollment->student_id)
+                    ->where('status', true)
+                    ->where('class_id', '!=', $lockedClass->id)
+                    ->whereHas('class', static function ($q) use ($subjectEnrollment): void {
+                        $q->where('school_year', $subjectEnrollment->school_year)
+                            ->where('semester', $subjectEnrollment->semester);
+                    })
+                    ->with('class.schedules')
+                    ->get()
+                    ->pluck('class')
+                    ->filter(static fn ($c): bool => $c instanceof Classes);
+
+                $conflictService = app(Scheduling\ScheduleConflictService::class);
+                foreach ($existingClasses as $existingClass) {
+                    if ($conflictService->hasScheduleConflict($lockedClass, $existingClass)) {
+                        throw new RuntimeException(sprintf(
+                            'Section %s (%s) conflicts with %s (%s).',
+                            (string) $lockedClass->section,
+                            (string) $lockedClass->subject_code,
+                            (string) $existingClass->subject_code,
+                            (string) $existingClass->section,
+                        ));
+                    }
+                }
             }
 
             $classEnrollment = ClassEnrollment::query()->withTrashed()->firstOrNew([
                 'student_id' => $subjectEnrollment->student_id,
-                'class_id' => $class->id,
+                'class_id' => $lockedClass->id,
             ]);
             if ($classEnrollment->trashed()) {
                 $classEnrollment->restore();
@@ -256,8 +296,8 @@ final readonly class EnrollmentWaitlistService
 
             // Update SubjectEnrollment cleanly without triggering duplicate deletion
             $subjectEnrollment->forceFill([
-                'class_id' => $class->id,
-                'section' => (string) $class->section,
+                'class_id' => $lockedClass->id,
+                'section' => (string) $lockedClass->section,
             ])->saveQuietly();
 
             if (Schema::hasTable('enrollment_class_waitlists')) {
@@ -267,7 +307,7 @@ final readonly class EnrollmentWaitlistService
                     ->update([
                         'status' => EnrollmentClassWaitlist::StatusPromoted,
                         'promoted_by' => $actor->id,
-                        'promoted_class_id' => $class->id,
+                        'promoted_class_id' => $lockedClass->id,
                         'promoted_at' => now(),
                     ]);
             }

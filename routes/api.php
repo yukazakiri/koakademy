@@ -6,6 +6,8 @@ use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
+use App\Http\Controllers\Api\V1\AdminDocumentTemplateSettingsApiController;
+use App\Http\Controllers\Api\V1\AdminEnrollmentDocumentApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentOperationsApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
@@ -142,6 +144,12 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::patch('/tickets/{ticket}/status', [AdminPortalController::class, 'updateTicketStatus'])->whereNumber('ticket')->name('tickets.status');
         Route::patch('/feature-toggles', [AdminPortalController::class, 'updateFeatureToggle'])->name('feature-toggles.update');
         Route::patch('/term', [AdminPortalController::class, 'updateAcademicTerm'])->name('term.update');
+        Route::prefix('settings/document-templates')->name('settings.document-templates.')->group(function (): void {
+            Route::get('/', [AdminDocumentTemplateSettingsApiController::class, 'show'])->name('show');
+            Route::put('/', [AdminDocumentTemplateSettingsApiController::class, 'update'])->name('update');
+            Route::post('/reset', [AdminDocumentTemplateSettingsApiController::class, 'reset'])->name('reset');
+            Route::get('/audit-logs', [AdminDocumentTemplateSettingsApiController::class, 'auditLogs'])->name('audit-logs');
+        });
         Route::post('/rooms/{room}/toggle-active', [AdminPortalController::class, 'toggleRoomActive'])->whereNumber('room')->name('rooms.toggle-active');
         Route::get('/students', [AdminPortalController::class, 'searchStudents'])->name('students.index');
         Route::get('/students/options', [AdminStudentManagementApiController::class, 'options'])->name('students.options');
@@ -153,6 +161,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/students/{student}/portal-account', [AdminStudentManagementApiController::class, 'provisionPortalAccount'])->whereNumber('student')->name('students.portal-account');
         Route::delete('/students/{student}', [AdminStudentManagementApiController::class, 'destroy'])->whereNumber('student')->name('students.destroy');
         Route::post('/students/{studentId}/restore', [AdminStudentManagementApiController::class, 'restore'])->whereNumber('studentId')->name('students.restore');
+        Route::get('/students/{student}/documents/fixed/{documentType}/file', [AdminEnrollmentDocumentApiController::class, 'studentFixedDocument'])->whereNumber('student')->name('students.documents.fixed.file');
+        Route::get('/students/{student}/documents/export-zip', [AdminEnrollmentDocumentApiController::class, 'studentDocumentsZip'])->whereNumber('student')->name('students.documents.export-zip');
 
         Route::prefix('enrollments')->name('enrollments.')->group(function (): void {
             Route::get('/', [AdminEnrollmentManagementApiController::class, 'index'])->name('index');
@@ -161,6 +171,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::post('/bulk-action', [AdminEnrollmentManagementApiController::class, 'bulkAction'])->name('bulk-action');
 
             // Authentic KoAkademy Intake Procedure
+            Route::get('/intake/students', [AdminEnrollmentManagementApiController::class, 'intakeStudents'])->name('intake.students');
             Route::get('/intake/student-context/{student}', [AdminEnrollmentManagementApiController::class, 'intakeStudentContext'])->whereNumber('student')->name('intake.student-context');
             Route::get('/intake/subjects', [AdminEnrollmentManagementApiController::class, 'intakeSubjects'])->name('intake.subjects');
             Route::get('/intake/subject-sections', [AdminEnrollmentManagementApiController::class, 'intakeSubjectSections'])->name('intake.subject-sections');
@@ -170,6 +181,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/period', [AdminEnrollmentOperationsApiController::class, 'showPeriod'])->name('period.show');
             Route::put('/period', [AdminEnrollmentOperationsApiController::class, 'updatePeriod'])->name('period.update');
             Route::get('/waitlists', [AdminEnrollmentOperationsApiController::class, 'waitlistsIndex'])->name('waitlists.index');
+            Route::post('/waitlists', [AdminEnrollmentOperationsApiController::class, 'waitlistsStore'])->name('waitlists.store');
             Route::post('/waitlists/auto-assign', [AdminEnrollmentOperationsApiController::class, 'waitlistsAutoAssign'])->name('waitlists.auto-assign');
             Route::post('/waitlists/{subjectEnrollment}/assign', [AdminEnrollmentOperationsApiController::class, 'waitlistsAssign'])->whereNumber('subjectEnrollment')->name('waitlists.assign');
             Route::post('/waitlists/{waitlist}/promote', [AdminEnrollmentOperationsApiController::class, 'waitlistsPromote'])->whereNumber('waitlist')->name('waitlists.promote');
@@ -188,6 +200,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::post('/{enrollment}/undo-cancellation', [AdminEnrollmentManagementApiController::class, 'reopen'])->whereNumber('enrollment')->name('undo-cancellation');
             Route::post('/{enrollment}/reopen', [AdminEnrollmentManagementApiController::class, 'reopen'])->whereNumber('enrollment')->name('reopen');
             Route::post('/{enrollment}/resend-assessment', [AdminEnrollmentManagementApiController::class, 'resendAssessment'])->whereNumber('enrollment')->name('resend-assessment');
+            Route::get('/{enrollment}/documents/assessment', [AdminEnrollmentDocumentApiController::class, 'assessment'])->whereNumber('enrollment')->name('documents.assessment');
+            Route::post('/{enrollment}/documents/assessment/regenerate', [AdminEnrollmentDocumentApiController::class, 'regenerateAssessment'])->whereNumber('enrollment')->name('documents.assessment.regenerate');
+            Route::get('/{enrollment}/documents/cor', [AdminEnrollmentDocumentApiController::class, 'cor'])->whereNumber('enrollment')->name('documents.cor');
+            Route::get('/{enrollment}/documents/registration-form', [AdminEnrollmentDocumentApiController::class, 'registrationForm'])->whereNumber('enrollment')->name('documents.registration-form');
+            Route::get('/{enrollment}/documents/grade-report', [AdminEnrollmentDocumentApiController::class, 'gradeReport'])->whereNumber('enrollment')->name('documents.grade-report');
+            Route::get('/{enrollment}/documents/receipt/{transactionId}', [AdminEnrollmentDocumentApiController::class, 'receipt'])->whereNumber(['enrollment', 'transactionId'])->name('documents.receipt');
+            Route::get('/{enrollment}/requirements/{requirement}/document', [AdminEnrollmentDocumentApiController::class, 'requirementDocument'])->whereNumber(['enrollment', 'requirement'])->name('requirements.document');
             Route::post('/{enrollment}/requirements/{requirement}/review', [AdminEnrollmentManagementApiController::class, 'reviewRequirement'])->whereNumber(['enrollment', 'requirement'])->name('requirements.review');
             Route::post('/{enrollment}/holds', [AdminEnrollmentManagementApiController::class, 'placeHold'])->whereNumber('enrollment')->name('holds.store');
             Route::post('/{enrollment}/holds/{hold}/release', [AdminEnrollmentManagementApiController::class, 'releaseHold'])->whereNumber(['enrollment', 'hold'])->name('holds.release');
@@ -211,6 +230,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/grade-releases/{classId}/publish', [AdminPortalController::class, 'publishClassGrades'])->whereNumber('classId')->name('grade-releases.publish');
         Route::post('/students/verify', [AdminPortalController::class, 'verifyStudentGate'])->middleware('throttle:60,1')->name('students.verify');
         Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
+        Route::prefix('jobs')->name('jobs.')->group(function (): void {
+            Route::get('/', [ActiveJobsController::class, 'index'])->name('index');
+            Route::get('/{assessmentExport}', [ActiveJobsController::class, 'show'])->whereNumber('assessmentExport')->name('show');
+            Route::post('/{assessmentExport}/retry', [ActiveJobsController::class, 'retry'])->whereNumber('assessmentExport')->name('retry');
+            Route::post('/{assessmentExport}/cancel', [ActiveJobsController::class, 'cancel'])->whereNumber('assessmentExport')->name('cancel');
+            Route::delete('/{assessmentExport}', [ActiveJobsController::class, 'dismiss'])->whereNumber('assessmentExport')->name('dismiss');
+        });
         Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/reject', [AdminTuitionUpdateRequestApiController::class, 'reject'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.reject');

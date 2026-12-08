@@ -6,6 +6,7 @@ use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
+use App\Http\Controllers\Api\V1\AdminEnrollmentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
@@ -151,6 +152,20 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/students/{student}/portal-account', [AdminStudentManagementApiController::class, 'provisionPortalAccount'])->whereNumber('student')->name('students.portal-account');
         Route::delete('/students/{student}', [AdminStudentManagementApiController::class, 'destroy'])->whereNumber('student')->name('students.destroy');
         Route::post('/students/{studentId}/restore', [AdminStudentManagementApiController::class, 'restore'])->whereNumber('studentId')->name('students.restore');
+
+        Route::prefix('enrollments')->name('enrollments.')->group(function (): void {
+            Route::get('/', [AdminEnrollmentManagementApiController::class, 'index'])->name('index');
+            Route::get('/options', [AdminEnrollmentManagementApiController::class, 'options'])->name('options');
+            Route::post('/', [AdminEnrollmentManagementApiController::class, 'store'])->name('store');
+            Route::post('/bulk-action', [AdminEnrollmentManagementApiController::class, 'bulkAction'])->name('bulk-action');
+            Route::get('/{enrollmentId}', [AdminEnrollmentManagementApiController::class, 'show'])->whereNumber('enrollmentId')->name('show');
+            Route::post('/{enrollment}/advance', [AdminEnrollmentManagementApiController::class, 'advance'])->whereNumber('enrollment')->name('advance');
+            Route::post('/{enrollment}/verify-payment', [AdminEnrollmentManagementApiController::class, 'verifyPayment'])->whereNumber('enrollment')->name('verify-payment');
+            Route::post('/{enrollment}/cancel', [AdminEnrollmentManagementApiController::class, 'cancel'])->whereNumber('enrollment')->name('cancel');
+            Route::post('/{enrollment}/reopen', [AdminEnrollmentManagementApiController::class, 'reopen'])->whereNumber('enrollment')->name('reopen');
+            Route::delete('/{enrollment}', [AdminEnrollmentManagementApiController::class, 'destroy'])->whereNumber('enrollment')->name('destroy');
+            Route::post('/{enrollmentId}/restore', [AdminEnrollmentManagementApiController::class, 'restore'])->whereNumber('enrollmentId')->name('restore');
+        });
         Route::get('/classes', [AdminPortalController::class, 'searchClasses'])->name('classes.index');
         Route::post('/incidents', [AdminPortalController::class, 'createIncidentReport'])->name('incidents.store');
         Route::post('/ai/ask', [AdminPortalController::class, 'askAssistant'])->middleware('throttle:20,1')->name('ai.ask');

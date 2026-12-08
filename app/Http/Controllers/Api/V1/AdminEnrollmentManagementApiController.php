@@ -314,7 +314,9 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'requirements',
                 'policySnapshot',
                 'subjectsEnrolled.subject:id,code,title,units,lecture,laboratory',
-                'subjectsEnrolled.class:id,section,subject_code',
+                'subjectsEnrolled.class:id,section,subject_code,delivery_mode,faculty_id',
+                'subjectsEnrolled.class.Faculty',
+                'subjectsEnrolled.class.schedules.room',
                 'workflowEvents' => static fn ($q) => $q->latest()->limit(15),
             ])
             ->find($enrollmentId);
@@ -590,22 +592,14 @@ final class AdminEnrollmentManagementApiController extends Controller
             ->withCount(['class_enrollments' => static fn ($query) => $query->where('status', true)])
             ->get();
 
-        $sections = $classes->map(static function (Classes $class): array {
+        $sections = $classes->map(function (Classes $class): array {
             $enrolledCount = (int) ($class->class_enrollments_count ?? 0);
             $maxSlots = (int) ($class->maximum_slots ?: 0);
             $availableSlots = $maxSlots > 0 ? max(0, $maxSlots - $enrolledCount) : null;
             $classDeliveryMode = ScheduleDelivery::canonicalize($class->delivery_mode);
 
-            $scheduleStr = $class->schedules
-                ->map(static function ($s) use ($classDeliveryMode): string {
-                    $mode = ScheduleDelivery::canonicalize($s->delivery_mode ?? $classDeliveryMode);
-                    $location = ScheduleDelivery::isOnline($mode)
-                        ? ' · '.ScheduleDelivery::shortLabel($mode)
-                        : ($s->room ? ' ('.$s->room->name.')' : '');
-
-                    return sprintf('%s %s%s', mb_substr((string) $s->day_of_week, 0, 3), $s->time_range, $location);
-                })
-                ->implode(', ');
+            $scheduleStr = $this->formatClassScheduleSummary($class);
+            $schedules = $this->serializeClassSchedules($class);
 
             $isFull = $maxSlots > 0 && $enrolledCount >= $maxSlots;
             $slotsPart = $maxSlots > 0 ? "{$enrolledCount}/{$maxSlots} slots" : 'Unlimited';
@@ -618,7 +612,9 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'max_slots' => $maxSlots,
                 'available_slots' => $availableSlots,
                 'is_full' => $isFull,
+                'delivery_mode' => $classDeliveryMode,
                 'schedule' => $scheduleStr ?: 'TBA',
+                'schedules' => $schedules,
                 'label' => 'Section '.$class->section." · {$slotsPart}"
                     .($class->Faculty ? ' · '.$class->Faculty->full_name : '')
                     .($scheduleStr ? ' · '.$scheduleStr : '')
@@ -1777,13 +1773,20 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $missingClassesCount = 0;
         $subjects = $enr->subjectsEnrolled
-            ->map(static function (SubjectEnrollment $se) use ($enrolledClassIds, $enrolledSubjectCodes, &$missingClassesCount): array {
+            ->map(function (SubjectEnrollment $se) use ($enrolledClassIds, $enrolledSubjectCodes, &$missingClassesCount): array {
                 $code = (string) ($se->subject?->code ?? $se->external_subject_code ?? 'SUBJ');
                 $hasSeat = ($se->class_id !== null && in_array($se->class_id, $enrolledClassIds, true))
                     || in_array(mb_strtolower(mb_trim($code)), $enrolledSubjectCodes, true);
                 if (! $hasSeat) {
                     $missingClassesCount++;
                 }
+
+                $classModel = $se->class;
+                $instructor = filled($se->instructor)
+                    ? (string) $se->instructor
+                    : (string) ($classModel?->Faculty?->full_name ?? 'TBA');
+                $scheduleSummary = $classModel instanceof Classes ? ($this->formatClassScheduleSummary($classModel) ?: 'TBA') : 'TBA';
+                $scheduleSlots = $classModel instanceof Classes ? $this->serializeClassSchedules($classModel) : [];
 
                 return [
                     'id' => (string) $se->id,
@@ -1792,9 +1795,11 @@ final class AdminEnrollmentManagementApiController extends Controller
                     'subject_code' => $code,
                     'subject_title' => (string) ($se->subject?->title ?? $se->external_subject_title ?? 'Subject'),
                     'units' => (float) ($se->subject?->units ?? (($se->subject?->lecture ?? 0) + ($se->subject?->laboratory ?? 0)) ?: 3),
-                    'section' => (string) ($se->section ?? $se->class?->section ?? 'Unassigned'),
-                    'instructor' => (string) ($se->instructor ?? 'TBA'),
+                    'section' => (string) ($se->section ?? $classModel?->section ?? 'Unassigned'),
+                    'instructor' => $instructor,
                     'has_class_seat' => $hasSeat,
+                    'schedule' => $scheduleSummary,
+                    'schedules' => $scheduleSlots,
                 ];
             })
             ->values()
@@ -2052,6 +2057,49 @@ final class AdminEnrollmentManagementApiController extends Controller
         }
 
         return null;
+    }
+
+    private function formatClassScheduleSummary(Classes $class): string
+    {
+        $classDeliveryMode = ScheduleDelivery::canonicalize($class->delivery_mode);
+
+        return $class->schedules
+            ->map(static function ($s) use ($classDeliveryMode): string {
+                $mode = ScheduleDelivery::canonicalize($s->delivery_mode ?? $classDeliveryMode);
+                $location = ScheduleDelivery::isOnline($mode)
+                    ? ' · '.ScheduleDelivery::shortLabel($mode)
+                    : ($s->room ? ' ('.$s->room->name.')' : '');
+
+                return sprintf('%s %s%s', mb_substr((string) $s->day_of_week, 0, 3), $s->time_range, $location);
+            })
+            ->implode(', ');
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function serializeClassSchedules(Classes $class): array
+    {
+        $classDeliveryMode = ScheduleDelivery::canonicalize($class->delivery_mode);
+
+        return $class->schedules
+            ->map(static function ($s) use ($classDeliveryMode): array {
+                $mode = ScheduleDelivery::canonicalize($s->delivery_mode ?? $classDeliveryMode);
+
+                return [
+                    'day' => (string) $s->day_of_week,
+                    'start_time' => (string) $s->start_time,
+                    'end_time' => (string) $s->end_time,
+                    'time_range' => (string) $s->time_range,
+                    'room' => $s->room?->name ? (string) $s->room->name : null,
+                    'delivery_mode' => $mode,
+                    'delivery_label' => ScheduleDelivery::shortLabel($mode),
+                    'is_online' => ScheduleDelivery::isOnline($mode),
+                    'checks_time_conflicts' => $s->checksTimeConflicts(),
+                ];
+            })
+            ->values()
+            ->all();
     }
 
     private function forbidden(string $message = 'Administrator access required.'): JsonResponse

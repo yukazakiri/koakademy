@@ -159,7 +159,13 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
     $this->actingAs($this->admin, 'sanctum')
         ->getJson('/api/v1/admin/enrollments/waitlists')
         ->assertSuccessful()
-        ->assertJsonPath('data.stats.unassigned_count', 1);
+        ->assertJsonPath('data.stats.unassigned_count', 1)
+        ->assertJsonStructure([
+            'data' => [
+                'stats' => ['unassigned_count', 'auto_assignable_count', 'all_sections_full_count', 'waiting_count', 'promoted_count'],
+                'unassigned' => [['subject_enrollment_id', 'student_name', 'student_number', 'subject_code', 'open_classes' => [['id', 'section', 'enrolled_count', 'max_slots']]]],
+            ],
+        ]);
 
     $this->actingAs($this->admin, 'sanctum')
         ->postJson('/api/v1/admin/enrollments/waitlists/auto-assign')
@@ -177,7 +183,8 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
             'change_type' => 'add',
             'added_subject_id' => $this->sub2->id,
         ])
-        ->assertSuccessful();
+        ->assertSuccessful()
+        ->assertJsonStructure(['data' => ['units_delta', 'tuition_delta', 'previous_tuition_total', 'new_tuition_total']]);
 
     $this->actingAs($this->admin, 'sanctum')
         ->postJson("/api/v1/admin/enrollments/{$enrollment->id}/load-changes", [
@@ -192,14 +199,15 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
     $this->actingAs($this->admin, 'sanctum')
         ->getJson("/api/v1/admin/enrollments/{$enrollment->id}/transfers")
         ->assertSuccessful()
-        ->assertJsonStructure(['data' => ['available_sections', 'courses']]);
+        ->assertJsonStructure(['data' => ['current_course' => ['id', 'code', 'title'], 'available_sections', 'courses']]);
 
     $this->actingAs($this->admin, 'sanctum')
         ->postJson("/api/v1/admin/enrollments/{$enrollment->id}/transfers/preview", [
             'transfer_type' => 'section_transfer',
             'target_section' => 'BSCS-1B',
         ])
-        ->assertSuccessful();
+        ->assertSuccessful()
+        ->assertJsonStructure(['data' => ['movable_count', 'full_count', 'unmatched_count']]);
 
     // 4. Batch cohort enrollment preview & execute for another student
     $student2 = Student::factory()->create([
@@ -213,7 +221,13 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
     $this->actingAs($this->admin, 'sanctum')
         ->getJson("/api/v1/admin/enrollments/batch/preview?course_id={$this->course->id}&source_year_level=1&target_year_level=1&target_semester=1")
         ->assertSuccessful()
-        ->assertJsonStructure(['data' => ['students', 'subjects']]);
+        ->assertJsonStructure([
+            'data' => [
+                'students' => [['id', 'student_number', 'full_name', 'blocking_holds_count']],
+                'subjects' => [['id', 'code', 'title', 'total_units']],
+                'available_sections' => [['section', 'matched_subjects_count', 'total_subjects_count']],
+            ],
+        ]);
 
     $this->actingAs($this->admin, 'sanctum')
         ->postJson('/api/v1/admin/enrollments/batch', [

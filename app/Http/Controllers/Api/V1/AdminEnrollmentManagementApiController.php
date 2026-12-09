@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Data\Enrollment\EnrollmentContext;
 use App\Data\Enrollment\EnrollmentSubmissionData;
+use App\Enrollment\EnrollmentDiscountCalculation;
 use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentFeePolicy;
 use App\Enrollment\EnrollmentPolicyResolver;
@@ -16,18 +17,26 @@ use App\Enums\PaymentMethod;
 use App\Enums\UserRole;
 use App\Features\DynamicEnrollmentPolicies;
 use App\Http\Controllers\Controller;
+use App\Jobs\SendClassChangeNotificationJob;
+use App\Models\AdditionalFee;
+use App\Models\AdminTransaction;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
+use App\Models\EnrollmentClassWaitlist;
 use App\Models\EnrollmentDiscount;
 use App\Models\EnrollmentRequirement;
+use App\Models\PaymentAllocation;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentHold;
+use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
+use App\Models\Transaction;
 use App\Models\User;
+use App\Services\ClassEnrollmentService;
 use App\Services\EnrollmentBillingService;
 use App\Services\EnrollmentPeriodService;
 use App\Services\EnrollmentPipelineService;
@@ -37,6 +46,7 @@ use App\Services\Scheduling\ScheduleConflictService;
 use App\Services\StudentChecklistService;
 use App\Services\StudentHoldService;
 use App\Services\TenantContext;
+use App\Services\TuitionAdjustmentRecalculationService;
 use App\Support\ScheduleDelivery;
 use BackedEnum;
 use Carbon\Carbon;
@@ -50,6 +60,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Laravel\Pennant\Feature;
 use RuntimeException;
+use Spatie\Activitylog\Models\Activity;
 use Throwable;
 
 final class AdminEnrollmentManagementApiController extends Controller
@@ -68,6 +79,7 @@ final class AdminEnrollmentManagementApiController extends Controller
         private readonly EnrollmentPolicyResolver $policyResolver,
         private readonly EnrollmentService $enrollmentService,
         private readonly StudentChecklistService $checklistService,
+        private readonly TuitionAdjustmentRecalculationService $tuitionAdjustmentRecalculation,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -238,11 +250,14 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $courses = Course::query()
             ->orderBy('code')
-            ->get(['id', 'code', 'title'])
+            ->get(['id', 'code', 'title', 'lec_per_unit', 'lab_per_unit', 'miscelaneous', 'curriculum_year'])
             ->map(static fn (Course $c): array => [
                 'id' => (string) $c->id,
                 'code' => (string) $c->code,
                 'title' => (string) ($c->title ?: $c->code),
+                'lec_per_unit' => (float) ($c->lec_per_unit ?? 0),
+                'lab_per_unit' => (float) ($c->lab_per_unit ?? 0),
+                'miscellaneous_fee' => (float) ($c->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
             ])
             ->values()
             ->all();
@@ -288,6 +303,20 @@ final class AdminEnrollmentManagementApiController extends Controller
             'data' => [
                 'school_year' => $schoolYear,
                 'semester' => $semester,
+                'available_semesters' => [
+                    ['value' => '1', 'label' => '1st Semester'],
+                    ['value' => '2', 'label' => '2nd Semester'],
+                    ['value' => '3', 'label' => 'Summer'],
+                ],
+                'can_manage_tuition_fees' => $this->canManageTuitionFees($admin),
+                'billing_defaults' => [
+                    'modular_fee' => (float) EnrollmentFeeCalculator::Defaults['modular_fee'],
+                    'default_downpayment' => (float) EnrollmentFeeCalculator::Defaults['default_downpayment'],
+                    'miscellaneous_fee_fallback' => (float) EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback'],
+                    'nstp_lecture_multiplier' => (float) EnrollmentFeeCalculator::Defaults['nstp_lecture_multiplier'],
+                    'lecture_fee_basis' => (string) EnrollmentFeeCalculator::Defaults['lecture_fee_basis'],
+                    'laboratory_fee_basis' => (string) EnrollmentFeeCalculator::Defaults['laboratory_fee_basis'],
+                ],
                 'courses' => $courses,
                 'students' => $students,
                 'pipeline_steps' => $this->resolvePipelineSteps(),
@@ -308,20 +337,7 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $enrollment = StudentEnrollment::query()
             ->withTrashed()
-            ->with([
-                'student:id,student_id,first_name,middle_name,last_name,email,phone,status',
-                'course:id,code,title',
-                'studentTuition.installments',
-                'additionalFees',
-                'requirements',
-                'resources',
-                'policySnapshot',
-                'subjectsEnrolled.subject:id,code,title,units,lecture,laboratory',
-                'subjectsEnrolled.class:id,section,subject_code,delivery_mode,faculty_id',
-                'subjectsEnrolled.class.Faculty',
-                'subjectsEnrolled.class.schedules.room',
-                'workflowEvents' => static fn ($q) => $q->latest()->limit(15),
-            ])
+            ->with($this->detailRelations())
             ->find($enrollmentId);
 
         if (! $enrollment instanceof StudentEnrollment) {
@@ -449,6 +465,21 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'course_code' => (string) ($student->Course?->code ?? ''),
                 'course_name' => (string) ($student->Course?->title ?? ''),
                 'academic_year' => (int) ($student->academic_year ?? 1),
+                'scholarship_type' => $student->scholarship_type instanceof BackedEnum ? (string) $student->scholarship_type->value : (is_string($student->scholarship_type) ? $student->scholarship_type : ''),
+                'scholarship_label' => $student->scholarship_type instanceof BackedEnum && method_exists($student->scholarship_type, 'getLabel')
+                    ? (string) ($student->scholarship_type->getLabel() ?? $student->scholarship_type->value)
+                    : '',
+                'can_manage_tuition_fees' => $this->canManageTuitionFees($admin),
+                'billing_configuration' => [
+                    'modular_fee' => (float) ($feeConfig['modular_fee'] ?? EnrollmentFeeCalculator::Defaults['modular_fee']),
+                    'default_downpayment' => (float) ($feeConfig['default_downpayment'] ?? EnrollmentFeeCalculator::Defaults['default_downpayment']),
+                    'course_lecture_rate_per_unit' => (float) ($feeConfig['course_lecture_rate_per_unit'] ?? $student->Course?->lec_per_unit ?? 0),
+                    'course_laboratory_rate_per_unit' => (float) ($feeConfig['course_laboratory_rate_per_unit'] ?? $student->Course?->lab_per_unit ?? 0),
+                    'discount_scope' => (string) ($feeConfig['discount_scope'] ?? 'lecture_only'),
+                    'nstp_lecture_multiplier' => (float) ($feeConfig['nstp_lecture_multiplier'] ?? EnrollmentFeeCalculator::Defaults['nstp_lecture_multiplier']),
+                    'lecture_fee_basis' => (string) ($feeConfig['lecture_fee_basis'] ?? EnrollmentFeeCalculator::Defaults['lecture_fee_basis']),
+                    'laboratory_fee_basis' => (string) ($feeConfig['laboratory_fee_basis'] ?? EnrollmentFeeCalculator::Defaults['laboratory_fee_basis']),
+                ],
                 'miscellaneous_fee' => (float) ($feeConfig['miscellaneous_fee_override'] ?? $student->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
                 'default_downpayment' => (float) ($feeConfig['default_downpayment'] ?? EnrollmentFeeCalculator::Defaults['default_downpayment']),
                 'recommended_unit_cap' => 24,
@@ -548,11 +579,13 @@ final class AdminEnrollmentManagementApiController extends Controller
             }
         }
 
-        $subjects = $subjectsQuery
+        $filter = mb_strtolower(mb_trim((string) $request->query('filter', 'all')));
+
+        $subjectsCollection = $subjectsQuery
             ->orderBy('academic_year')
             ->orderBy('semester')
             ->orderBy('code')
-            ->limit(100)
+            ->limit(250)
             ->get()
             ->map(static function (Subject $subject) use ($subjectsWithClasses, $checklistBySubjectId, $targetAcademicYear, $semester): array {
                 $checkItem = $checklistBySubjectId->get($subject->id);
@@ -590,11 +623,16 @@ final class AdminEnrollmentManagementApiController extends Controller
                     'missing_prerequisite' => is_string($missingPrereq) ? $missingPrereq : '',
                     'recommended' => $recommended,
                 ];
-            })
-            ->values()
-            ->all();
+            });
 
-        return response()->json(['data' => $subjects]);
+        $subjects = match ($filter) {
+            'recommended' => $subjectsCollection->filter(static fn (array $s): bool => $s['recommended']),
+            'has_classes' => $subjectsCollection->filter(static fn (array $s): bool => $s['has_classes']),
+            'retakes' => $subjectsCollection->filter(static fn (array $s): bool => $s['is_failed_retake']),
+            default => $subjectsCollection,
+        };
+
+        return response()->json(['data' => $subjects->values()->all()]);
     }
 
     public function intakeSubjectSections(Request $request): JsonResponse
@@ -679,28 +717,50 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $validated = $request->validate([
             'student_id' => ['required', 'integer', 'exists:students,id'],
+            'enrollment_id' => ['nullable', 'integer', 'exists:student_enrollment,id'],
             'subjects' => ['nullable', 'array'],
             'subjects.*.subject_id' => ['required', 'integer', 'exists:subject,id'],
             'subjects.*.is_modular' => ['sometimes', 'boolean'],
             'subjects.*.exclude_from_tuition' => ['sometimes', 'boolean'],
+            'subjects.*.enrolled_lecture_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'subjects.*.enrolled_laboratory_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'subjects.*.lecture_fee' => ['nullable', 'numeric', 'min:0'],
+            'subjects.*.laboratory_fee' => ['nullable', 'numeric', 'min:0'],
             'discount_id' => ['nullable', 'integer'],
             'discount' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'miscellaneous_fee' => ['nullable', 'numeric', 'min:0'],
             'additional_fees' => ['nullable', 'array'],
             'additional_fees.*.fee_name' => ['required', 'string', 'max:120'],
             'additional_fees.*.amount' => ['required', 'numeric', 'min:0'],
+            'additional_fees.*.is_separate_transaction' => ['sometimes', 'boolean'],
+            'overall_tuition' => ['nullable', 'numeric', 'min:0'],
             'school_year' => ['nullable', 'string', 'max:32'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
         ]);
 
+        $canManageFees = $this->canManageTuitionFees($admin);
+
         /** @var Student $student */
         $student = Student::with('Course')->findOrFail((int) $validated['student_id']);
+        $existingEnrollment = ! empty($validated['enrollment_id'])
+            ? StudentEnrollment::query()->with(['course', 'studentTuition'])->find((int) $validated['enrollment_id'])
+            : null;
+
         $schoolYear = filled($validated['school_year'] ?? null)
             ? (string) $validated['school_year']
-            : $this->settings->getCurrentSchoolYearString();
-        $semester = isset($validated['semester']) ? (int) $validated['semester'] : $this->settings->getCurrentSemester();
+            : ($existingEnrollment instanceof StudentEnrollment
+                ? (string) $existingEnrollment->school_year
+                : $this->settings->getCurrentSchoolYearString());
+        $semester = isset($validated['semester'])
+            ? (int) $validated['semester']
+            : ($existingEnrollment instanceof StudentEnrollment
+                ? (int) $existingEnrollment->semester
+                : $this->settings->getCurrentSemester());
 
-        $feeConfig = $this->resolveStudentFeeConfiguration($student, $schoolYear, $semester, $admin);
+        $feeConfig = $existingEnrollment instanceof StudentEnrollment
+            ? $this->feePolicy->forEnrollment($existingEnrollment)
+            : $this->resolveStudentFeeConfiguration($student, $schoolYear, $semester, $admin);
+
         $subjectRows = $validated['subjects'] ?? [];
         $subjectModels = $subjectRows !== []
             ? Subject::with('course')->whereIn('id', collect($subjectRows)->pluck('subject_id')->all())->get()->keyBy('id')
@@ -708,24 +768,73 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $lectureUnits = 0.0;
         $labUnits = 0.0;
-        $lectureFee = 0.0;
+        $grossLectureFee = 0.0;
         $labFee = 0.0;
+        $modularFee = 0.0;
+        $excludedCount = 0;
+        $modularCount = 0;
+        $perSubject = [];
 
         foreach ($subjectRows as $item) {
             $sub = $subjectModels->get((int) $item['subject_id']);
             if (! $sub instanceof Subject) {
                 continue;
             }
-            $lectureUnits += (float) ($sub->lecture ?? 0);
-            $labUnits += (float) ($sub->laboratory ?? 0);
+            $effLec = array_key_exists('enrolled_lecture_units', $item) && $item['enrolled_lecture_units'] !== null
+                ? max(0, (int) $item['enrolled_lecture_units'])
+                : (int) ($sub->lecture ?? 0);
+            $effLab = array_key_exists('enrolled_laboratory_units', $item) && $item['enrolled_laboratory_units'] !== null
+                ? max(0, (int) $item['enrolled_laboratory_units'])
+                : (int) ($sub->laboratory ?? 0);
 
-            if ((bool) ($item['exclude_from_tuition'] ?? false)) {
+            $lectureUnits += $effLec;
+            $labUnits += $effLab;
+
+            $isModular = (bool) ($item['is_modular'] ?? false);
+            $isExcluded = (bool) ($item['exclude_from_tuition'] ?? false);
+            if ($isModular) {
+                $modularCount++;
+            }
+            if ($isExcluded) {
+                $excludedCount++;
+                $perSubject[] = [
+                    'subject_id' => (string) $sub->id,
+                    'enrolled_lecture_units' => $effLec,
+                    'enrolled_laboratory_units' => $effLab,
+                    'lecture_fee' => 0.0,
+                    'laboratory_fee' => 0.0,
+                    'modular_fee' => 0.0,
+                    'excluded' => true,
+                ];
+
                 continue;
             }
 
-            $fees = $this->feeCalculator->subject($sub->toArray(), $feeConfig, (bool) ($item['is_modular'] ?? false));
-            $lectureFee += $fees['lecture_fee'] + $fees['modular_fee'];
+            $overrides = [
+                'enrolled_lecture_units' => $effLec,
+                'enrolled_laboratory_units' => $effLab,
+            ];
+            if ($canManageFees && array_key_exists('lecture_fee', $item) && $item['lecture_fee'] !== null) {
+                $overrides['lecture_fee'] = (float) $item['lecture_fee'];
+            }
+            if ($canManageFees && array_key_exists('laboratory_fee', $item) && $item['laboratory_fee'] !== null) {
+                $overrides['laboratory_fee'] = (float) $item['laboratory_fee'];
+            }
+
+            $fees = $this->feeCalculator->subject($sub->toArray(), $feeConfig, $isModular, $overrides);
+            $grossLectureFee += $fees['lecture_fee'];
             $labFee += $fees['laboratory_fee'];
+            $modularFee += $fees['modular_fee'];
+
+            $perSubject[] = [
+                'subject_id' => (string) $sub->id,
+                'enrolled_lecture_units' => $effLec,
+                'enrolled_laboratory_units' => $effLab,
+                'lecture_fee' => round($fees['lecture_fee'], 2),
+                'laboratory_fee' => round($fees['laboratory_fee'], 2),
+                'modular_fee' => round($fees['modular_fee'], 2),
+                'excluded' => false,
+            ];
         }
 
         $miscFee = isset($validated['miscellaneous_fee'])
@@ -739,24 +848,55 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $discountPct = (float) $discountModel->percentage;
             }
         }
-        $discountAmount = round($lectureFee * ($discountPct / 100.0), 2);
+
+        $discountScope = (string) ($feeConfig['discount_scope'] ?? 'lecture_only');
+        $discounted = (new EnrollmentDiscountCalculation)->calculate($grossLectureFee, $labFee, (int) round($discountPct), $discountScope);
+        $discountedLectureFee = round((float) $discounted['lecture'], 2);
+        $discountedLabFee = round((float) $discounted['laboratory'], 2);
+        $discountAmount = round(($grossLectureFee + $labFee) - ($discountedLectureFee + $discountedLabFee), 2);
 
         $periodStatus = $this->periodService->describe($schoolYear, $semester);
-        $additionalFees = $this->periodService->appendLateFeeIfApplicable($validated['additional_fees'] ?? [], $periodStatus);
+        $additionalFees = $existingEnrollment instanceof StudentEnrollment
+            ? ($validated['additional_fees'] ?? [])
+            : $this->periodService->appendLateFeeIfApplicable($validated['additional_fees'] ?? [], $periodStatus);
         $additionalTotal = (float) collect($additionalFees)->sum(static fn (array $f): float => (float) ($f['amount'] ?? 0));
-        $lateFee = (bool) ($periodStatus['is_late'] ?? false) && (bool) ($periodStatus['auto_apply_late_fee'] ?? false)
+        $lateFee = ! ($existingEnrollment instanceof StudentEnrollment)
+            && (bool) ($periodStatus['is_late'] ?? false)
+            && (bool) ($periodStatus['auto_apply_late_fee'] ?? false)
             ? (float) ($periodStatus['late_fee_amount'] ?? 0)
             : 0.0;
 
-        $overall = max(0.0, round(($lectureFee - $discountAmount) + $labFee + $miscFee + $additionalTotal, 2));
+        $computedOverall = max(0.0, round($discountedLectureFee + $discountedLabFee + $modularFee + $miscFee + $additionalTotal, 2));
+        $overall = $canManageFees && array_key_exists('overall_tuition', $validated) && $validated['overall_tuition'] !== null
+            ? max(0.0, round((float) $validated['overall_tuition'], 2))
+            : $computedOverall;
         $recommendedDownpayment = min($overall, (float) ($feeConfig['default_downpayment'] ?? EnrollmentFeeCalculator::Defaults['default_downpayment']));
+
+        $previousTotal = null;
+        $tuitionDelta = null;
+        $totalPaid = null;
+        $projectedBalance = null;
+        $projectedCredit = null;
+        if ($existingEnrollment instanceof StudentEnrollment && $existingEnrollment->studentTuition instanceof StudentTuition) {
+            $previousTotal = round((float) ($existingEnrollment->studentTuition->overall_tuition ?? 0), 2);
+            $tuitionDelta = round($overall - $previousTotal, 2);
+            $totalPaid = round((float) $this->billing->totalPaid($existingEnrollment->studentTuition), 2);
+            $signed = round($overall - $totalPaid, 2);
+            $projectedBalance = max(0.0, $signed);
+            $projectedCredit = max(0.0, -$signed);
+        }
 
         return response()->json([
             'data' => [
                 'lecture_units' => round($lectureUnits, 2),
                 'laboratory_units' => round($labUnits, 2),
-                'lecture_fee' => round($lectureFee, 2),
-                'laboratory_fee' => round($labFee, 2),
+                'total_units' => round($lectureUnits + $labUnits, 2),
+                'excluded_count' => $excludedCount,
+                'modular_count' => $modularCount,
+                'gross_lecture_fee' => round($grossLectureFee, 2),
+                'lecture_fee' => $discountedLectureFee,
+                'laboratory_fee' => $discountedLabFee,
+                'modular_fee' => round($modularFee, 2),
                 'miscellaneous_fee' => round($miscFee, 2),
                 'additional_fees_total' => round($additionalTotal, 2),
                 'late_fee' => round($lateFee, 2),
@@ -764,6 +904,12 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'discount_amount' => $discountAmount,
                 'overall_tuition' => $overall,
                 'recommended_downpayment' => round($recommendedDownpayment, 2),
+                'previous_total' => $previousTotal,
+                'tuition_delta' => $tuitionDelta,
+                'total_paid' => $totalPaid,
+                'projected_balance' => $projectedBalance,
+                'projected_overpayment_credit' => $projectedCredit,
+                'per_subject' => $perSubject,
             ],
         ]);
     }
@@ -786,21 +932,27 @@ final class AdminEnrollmentManagementApiController extends Controller
             'academic_year' => ['nullable', 'integer', 'min:1', 'max:12'],
             'school_year' => ['nullable', 'string', 'max:32'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
+            'intake_category' => ['nullable', 'string', Rule::in(['new_freshman', 'continuing_first_year'])],
             'status' => ['nullable', 'string', 'max:64'],
             'subjects' => ['nullable', 'array'],
             'subjects.*.subject_id' => ['required', 'integer', 'exists:subject,id'],
             'subjects.*.class_id' => ['nullable', 'integer', 'exists:classes,id'],
             'subjects.*.is_modular' => ['sometimes', 'boolean'],
             'subjects.*.exclude_from_tuition' => ['sometimes', 'boolean'],
+            'subjects.*.enrolled_lecture_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'subjects.*.enrolled_laboratory_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'subjects.*.lecture_fee' => ['nullable', 'numeric', 'min:0'],
+            'subjects.*.laboratory_fee' => ['nullable', 'numeric', 'min:0'],
             'discount_id' => ['nullable', 'integer'],
             'discount' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'miscellaneous_fee' => ['nullable', 'numeric', 'min:0'],
             'additional_fees' => ['nullable', 'array'],
             'additional_fees.*.fee_name' => ['required', 'string', 'max:120'],
             'additional_fees.*.amount' => ['required', 'numeric', 'min:0'],
+            'additional_fees.*.is_separate_transaction' => ['sometimes', 'boolean'],
             'downpayment' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
             'overall_tuition' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
-            'remarks' => ['nullable', 'string', 'max:500'],
+            'remarks' => ['nullable', 'string', 'max:2000'],
             'override_window' => ['sometimes', 'boolean'],
             'override_holds' => ['sometimes', 'boolean'],
             'override_holds_reason' => ['nullable', 'string', 'max:500'],
@@ -884,7 +1036,23 @@ final class AdminEnrollmentManagementApiController extends Controller
                         }
                         $isModular = (bool) ($item['is_modular'] ?? false);
                         $exclude = $canManageFees && (bool) ($item['exclude_from_tuition'] ?? false);
-                        $fees = $this->feeCalculator->subject($sub->toArray(), $feeConfig, $isModular);
+                        $effLec = array_key_exists('enrolled_lecture_units', $item) && $item['enrolled_lecture_units'] !== null
+                            ? max(0, (int) $item['enrolled_lecture_units'])
+                            : (int) ($sub->lecture ?? 0);
+                        $effLab = array_key_exists('enrolled_laboratory_units', $item) && $item['enrolled_laboratory_units'] !== null
+                            ? max(0, (int) $item['enrolled_laboratory_units'])
+                            : (int) ($sub->laboratory ?? 0);
+                        $feeOverrides = [
+                            'enrolled_lecture_units' => $effLec,
+                            'enrolled_laboratory_units' => $effLab,
+                        ];
+                        if ($canManageFees && array_key_exists('lecture_fee', $item) && $item['lecture_fee'] !== null) {
+                            $feeOverrides['lecture_fee'] = (float) $item['lecture_fee'];
+                        }
+                        if ($canManageFees && array_key_exists('laboratory_fee', $item) && $item['laboratory_fee'] !== null) {
+                            $feeOverrides['laboratory_fee'] = (float) $item['laboratory_fee'];
+                        }
+                        $fees = $this->feeCalculator->subject($sub->toArray(), $feeConfig, $isModular, $feeOverrides);
                         $normalizedSubjects[] = [
                             'subject_id' => $sub->id,
                             'class_id' => ! empty($item['class_id']) ? (int) $item['class_id'] : null,
@@ -894,8 +1062,8 @@ final class AdminEnrollmentManagementApiController extends Controller
                             'laboratory' => $exclude ? 0.0 : $fees['laboratory_fee'],
                             'lecture_fee' => $exclude ? 0.0 : $fees['lecture_fee'],
                             'laboratory_fee' => $exclude ? 0.0 : $fees['laboratory_fee'],
-                            'enrolled_lecture_units' => (float) ($sub->lecture ?? 0),
-                            'enrolled_laboratory_units' => (float) ($sub->laboratory ?? 0),
+                            'enrolled_lecture_units' => $effLec,
+                            'enrolled_laboratory_units' => $effLab,
                         ];
                     }
                 }
@@ -987,6 +1155,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                         'semester' => $semester,
                         'academic_year' => $academicYear,
                         'school_year' => $schoolYear,
+                        'intake_category' => $validated['intake_category'] ?? null,
                         'downpayment' => $downpayment,
                         'remarks' => $validated['remarks'] ?? null,
                         'school_id' => $schoolId,
@@ -1062,6 +1231,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                             $legacyEnrollment->additionalFees()->create([
                                 'fee_name' => $fee['fee_name'],
                                 'amount' => $fee['amount'],
+                                'is_separate_transaction' => (bool) ($fee['is_separate_transaction'] ?? false),
                             ]);
                         }
 
@@ -1093,17 +1263,1122 @@ final class AdminEnrollmentManagementApiController extends Controller
                     },
                 );
             });
+            if ($canManageFees && array_key_exists('overall_tuition', $validated) && $validated['overall_tuition'] !== null && $enrollment->studentTuition instanceof StudentTuition) {
+                $manualOverall = max(0.0, round((float) $validated['overall_tuition'], 2));
+                $tuition = $enrollment->studentTuition;
+                $computedOverall = (float) ($tuition->overall_tuition ?? 0);
+                if (abs($manualOverall - $computedOverall) >= 0.01) {
+                    $tuition->forceFill([
+                        'overall_tuition' => $manualOverall,
+                        'assessment_adjustment' => round($manualOverall - $computedOverall, 2),
+                        'total_balance' => $manualOverall,
+                    ])->save();
+                    $this->billing->syncTuitionBalance($tuition->refresh());
+                }
+            }
         } catch (AuthorizationException $e) {
             return $this->forbidden($e->getMessage());
         } catch (EnrollmentTransitionException|RuntimeException $e) {
             return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
         }
 
-        $enrollment->load(['student', 'course', 'studentTuition.installments', 'additionalFees', 'requirements', 'resources', 'policySnapshot', 'subjectsEnrolled.subject', 'subjectsEnrolled.class', 'workflowEvents']);
+        $enrollment->load($this->detailRelations());
 
         return response()->json([
             'message' => "Enrollment created for {$student->full_name}.",
             'data' => $this->serializeDetail($enrollment, $admin),
+        ], 201);
+    }
+
+    public function update(Request $request, StudentEnrollment $enrollment): JsonResponse
+    {
+        $admin = $this->requireEnrollmentStaff($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Registrar or administrative permissions are required to edit enrollments.');
+        }
+
+        if ($this->isCancelled($enrollment) || $enrollment->trashed()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Cancelled, rejected, or trashed enrollments cannot be edited directly. Reopen or restore first.',
+            ], 422);
+        }
+
+        $validated = $request->validate([
+            'course_id' => ['nullable', 'integer', 'exists:courses,id'],
+            'semester' => ['required', 'integer', 'in:1,2,3'],
+            'academic_year' => ['required', 'integer', 'min:1', 'max:12'],
+            'intake_category' => ['nullable', 'string', Rule::in(['new_freshman', 'continuing_first_year'])],
+            'subjects' => ['required', 'array', 'min:1'],
+            'subjects.*.subject_id' => ['required', 'integer', 'exists:subject,id', 'distinct'],
+            'subjects.*.class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'subjects.*.is_modular' => ['sometimes', 'boolean'],
+            'subjects.*.exclude_from_tuition' => ['sometimes', 'boolean'],
+            'subjects.*.enrolled_lecture_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'subjects.*.enrolled_laboratory_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'subjects.*.lecture_fee' => ['nullable', 'numeric', 'min:0'],
+            'subjects.*.laboratory_fee' => ['nullable', 'numeric', 'min:0'],
+            'discount_id' => ['nullable', 'integer', 'exists:enrollment_discounts,id'],
+            'discount' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'miscellaneous_fee' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
+            'downpayment' => ['nullable', 'numeric', 'min:0', 'max:9999999'],
+            'overall_tuition' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
+            'additional_fees' => ['nullable', 'array'],
+            'additional_fees.*.id' => ['nullable', 'integer'],
+            'additional_fees.*.fee_name' => ['required_with:additional_fees', 'string', 'max:120'],
+            'additional_fees.*.amount' => ['required_with:additional_fees', 'numeric', 'min:0'],
+            'additional_fees.*.is_separate_transaction' => ['sometimes', 'boolean'],
+            'remarks' => ['nullable', 'string', 'max:2000'],
+            'force_overload' => ['sometimes', 'boolean'],
+            'override_window' => ['sometimes', 'boolean'],
+            'override_holds' => ['sometimes', 'boolean'],
+            'override_holds_reason' => ['nullable', 'string', 'max:1000'],
+            'override_schedule_conflicts' => ['sometimes', 'boolean'],
+            'confirm_grade_loss' => ['sometimes', 'boolean'],
+            'notify_student' => ['sometimes', 'boolean'],
+            'change_reason' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $canManageFees = $this->canManageTuitionFees($admin);
+        $targetSemester = (int) $validated['semester'];
+        $targetAcademicYear = (int) $validated['academic_year'];
+        $targetCourseId = isset($validated['course_id']) ? (int) $validated['course_id'] : (int) $enrollment->course_id;
+
+        if ($targetSemester !== (int) $enrollment->semester) {
+            $duplicateInSemester = StudentEnrollment::query()
+                ->where('student_id', $enrollment->student_id)
+                ->where('school_year', $enrollment->school_year)
+                ->where('semester', $targetSemester)
+                ->whereKeyNot($enrollment->id)
+                ->where(static function ($b): void {
+                    $b->whereNull('terminal_outcome')
+                        ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                })
+                ->exists();
+            if ($duplicateInSemester) {
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Student already has another active enrollment for the selected semester.',
+                ], 422);
+            }
+        }
+
+        $enrollment->loadMissing(['student', 'course', 'studentTuition', 'additionalFees']);
+        $previousTuitionTotal = (float) ($enrollment->studentTuition?->overall_tuition ?? 0);
+        $newTuitionTotal = $previousTuitionTotal;
+        $classChanges = [];
+        $addedSubjectCodes = [];
+        $removedSubjectCodes = [];
+        $gradedRemovalCodes = [];
+
+        try {
+            DB::transaction(function () use (
+                $validated,
+                $enrollment,
+                $admin,
+                $canManageFees,
+                $targetSemester,
+                $targetAcademicYear,
+                $targetCourseId,
+                $previousTuitionTotal,
+                &$newTuitionTotal,
+                &$classChanges,
+                &$addedSubjectCodes,
+                &$removedSubjectCodes,
+                &$gradedRemovalCodes
+            ): void {
+                $existingSubjects = $enrollment->subjectsEnrolled()->with(['subject', 'class'])->get()->keyBy('subject_id');
+                $incomingSubjectIds = collect($validated['subjects'])->pluck('subject_id')->map(static fn (mixed $v): int => (int) $v)->all();
+                $existingSubjectIds = $existingSubjects->keys()->map(static fn (mixed $k): int => (int) $k)->all();
+                $subjectsWereAdded = array_diff($incomingSubjectIds, $existingSubjectIds) !== [];
+                $subjectsWereRemoved = array_diff($existingSubjectIds, $incomingSubjectIds) !== [];
+
+                if ($subjectsWereAdded || $subjectsWereRemoved) {
+                    $this->periodService->assertAddDropAllowed(
+                        overrideWindow: (bool) ($validated['override_window'] ?? false),
+                        schoolYear: (string) $enrollment->school_year,
+                        semester: $targetSemester,
+                    );
+                    if ($enrollment->student instanceof Student) {
+                        $this->holdService->assertNoBlockingAddDropHolds(
+                            student: $enrollment->student,
+                            actor: $admin,
+                            overrideHolds: (bool) ($validated['override_holds'] ?? false),
+                            overrideReason: isset($validated['override_holds_reason']) ? (string) $validated['override_holds_reason'] : null,
+                        );
+                    }
+                }
+
+                // Grade-loss check on removed subjects (checks SubjectEnrollment + ClassEnrollment grades)
+                $removedSubjects = $existingSubjects->filter(
+                    static fn (SubjectEnrollment $se): bool => ! in_array((int) $se->subject_id, $incomingSubjectIds, true)
+                );
+                if ($removedSubjects->isNotEmpty()) {
+                    $removedClassIds = $removedSubjects->pluck('class_id')->filter()->map(static fn (mixed $v): int => (int) $v)->all();
+                    $gradedClassIds = $removedClassIds !== []
+                        ? ClassEnrollment::query()
+                            ->where('student_id', $enrollment->student_id)
+                            ->whereIn('class_id', $removedClassIds)
+                            ->where(static function ($q): void {
+                                $q->whereNotNull('prelim_grade')
+                                    ->orWhereNotNull('midterm_grade')
+                                    ->orWhereNotNull('finals_grade')
+                                    ->orWhereNotNull('total_average');
+                            })
+                            ->pluck('class_id')
+                            ->map(static fn (mixed $v): int => (int) $v)
+                            ->all()
+                        : [];
+
+                    $gradedRemovals = $removedSubjects->filter(static fn (SubjectEnrollment $se): bool => $se->grade !== null
+                        || filled($se->grade_symbol ?? null)
+                        || filled($se->grade_outcome ?? null)
+                        || ($se->class_id !== null && in_array((int) $se->class_id, $gradedClassIds, true)));
+
+                    if ($gradedRemovals->isNotEmpty() && ! (bool) ($validated['confirm_grade_loss'] ?? false)) {
+                        $gradedRemovalCodes = $gradedRemovals
+                            ->map(static fn (SubjectEnrollment $se): string => (string) ($se->subject?->code ?? "#{$se->subject_id}"))
+                            ->values()
+                            ->all();
+                        throw new RuntimeException('Cannot remove graded subject(s) ['.implode(', ', $gradedRemovalCodes).'] without explicit grade-loss confirmation.');
+                    }
+                }
+
+                // Lock selected classes for seat capacity & schedule conflict checks
+                $forceOverload = (bool) ($validated['force_overload'] ?? false);
+                $overrideScheduleConflicts = (bool) ($validated['override_schedule_conflicts'] ?? false);
+                $selectedClassIds = collect($validated['subjects'])->pluck('class_id')->filter()->map(static fn (mixed $v): int => (int) $v)->unique()->values();
+                if ($selectedClassIds->isNotEmpty()) {
+                    $lockedClasses = Classes::query()
+                        ->with('schedules')
+                        ->whereIn('id', $selectedClassIds)
+                        ->lockForUpdate()
+                        ->get()
+                        ->values();
+
+                    foreach ($lockedClasses as $lockedClass) {
+                        if (! $forceOverload && $lockedClass->maximum_slots > 0) {
+                            $enrolledCount = ClassEnrollment::query()
+                                ->where('class_id', $lockedClass->id)
+                                ->where('student_id', '!=', $enrollment->student_id)
+                                ->where('status', true)
+                                ->count();
+                            if ($enrolledCount >= $lockedClass->maximum_slots) {
+                                throw new RuntimeException(sprintf(
+                                    'Section %s (%s) is at full capacity (%d/%d). Enable force overload to override.',
+                                    (string) $lockedClass->section,
+                                    (string) $lockedClass->subject_code,
+                                    $enrolledCount,
+                                    (int) $lockedClass->maximum_slots,
+                                ));
+                            }
+                        }
+                    }
+
+                    if (! $overrideScheduleConflicts && $lockedClasses->count() > 1) {
+                        $conflictService = app(ScheduleConflictService::class);
+                        $classCount = $lockedClasses->count();
+                        for ($i = 0; $i < $classCount; $i++) {
+                            for ($j = $i + 1; $j < $classCount; $j++) {
+                                if ($conflictService->hasScheduleConflict($lockedClasses[$i], $lockedClasses[$j])) {
+                                    throw new RuntimeException(sprintf(
+                                        'Schedule conflict detected between %s (%s) and %s (%s).',
+                                        (string) $lockedClasses[$i]->subject_code,
+                                        (string) $lockedClasses[$i]->section,
+                                        (string) $lockedClasses[$j]->subject_code,
+                                        (string) $lockedClasses[$j]->section,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                $enrollment->update([
+                    'course_id' => $targetCourseId ?: $enrollment->course_id,
+                    'semester' => $targetSemester,
+                    'academic_year' => $targetAcademicYear,
+                    'intake_category' => array_key_exists('intake_category', $validated) ? $validated['intake_category'] : $enrollment->intake_category,
+                    'downpayment' => $canManageFees && array_key_exists('downpayment', $validated) && $validated['downpayment'] !== null
+                        ? (float) $validated['downpayment']
+                        : (float) ($enrollment->downpayment ?? 0),
+                    'remarks' => array_key_exists('remarks', $validated) ? $validated['remarks'] : $enrollment->remarks,
+                ]);
+
+                $feeConfig = $this->feePolicy->forEnrollment($enrollment->refresh());
+                $subjectModels = Subject::with('course')->whereIn('id', $incomingSubjectIds)->get()->keyBy('id');
+                $classIdsToLoad = collect()
+                    ->merge($selectedClassIds)
+                    ->merge($existingSubjects->pluck('class_id')->filter()->map(static fn (mixed $v): int => (int) $v))
+                    ->unique()
+                    ->values();
+                $classesById = $classIdsToLoad->isNotEmpty()
+                    ? Classes::query()->whereIn('id', $classIdsToLoad)->get()->keyBy('id')
+                    : collect();
+
+                $normalizedSubjects = [];
+                foreach ($validated['subjects'] as $item) {
+                    $subjectId = (int) $item['subject_id'];
+                    $sub = $subjectModels->get($subjectId);
+                    if (! $sub instanceof Subject) {
+                        continue;
+                    }
+                    $existingSub = $existingSubjects->get($subjectId);
+                    $incomingClassId = ! empty($item['class_id']) ? (int) $item['class_id'] : null;
+                    $incomingClass = $incomingClassId ? $classesById->get($incomingClassId) : null;
+
+                    $isModular = (bool) ($item['is_modular'] ?? false);
+                    $exclude = $canManageFees
+                        ? (bool) ($item['exclude_from_tuition'] ?? false)
+                        : (bool) ($existingSub?->exclude_from_tuition ?? false);
+                    $effLec = array_key_exists('enrolled_lecture_units', $item) && $item['enrolled_lecture_units'] !== null
+                        ? max(0, (int) $item['enrolled_lecture_units'])
+                        : (int) ($existingSub?->enrolled_lecture_units ?? $sub->lecture ?? 0);
+                    $effLab = array_key_exists('enrolled_laboratory_units', $item) && $item['enrolled_laboratory_units'] !== null
+                        ? max(0, (int) $item['enrolled_laboratory_units'])
+                        : (int) ($existingSub?->enrolled_laboratory_units ?? $sub->laboratory ?? 0);
+
+                    $overrides = [
+                        'enrolled_lecture_units' => $effLec,
+                        'enrolled_laboratory_units' => $effLab,
+                    ];
+                    if ($canManageFees && array_key_exists('lecture_fee', $item) && $item['lecture_fee'] !== null) {
+                        $overrides['lecture_fee'] = (float) $item['lecture_fee'];
+                    }
+                    if ($canManageFees && array_key_exists('laboratory_fee', $item) && $item['laboratory_fee'] !== null) {
+                        $overrides['laboratory_fee'] = (float) $item['laboratory_fee'];
+                    }
+
+                    $fees = $this->feeCalculator->subject($sub->toArray(), $feeConfig, $isModular, $overrides);
+                    $rowPayload = [
+                        'class_id' => $incomingClassId,
+                        'section' => $incomingClass instanceof Classes ? $incomingClass->section : null,
+                        'is_modular' => $isModular,
+                        'exclude_from_tuition' => $exclude,
+                        'lecture_fee' => $exclude ? 0.0 : $fees['lecture_fee'],
+                        'laboratory_fee' => $exclude ? 0.0 : $fees['laboratory_fee'],
+                        'enrolled_lecture_units' => $effLec,
+                        'enrolled_laboratory_units' => $effLab,
+                        'academic_year' => $targetAcademicYear,
+                        'school_year' => $enrollment->school_year,
+                        'semester' => $targetSemester,
+                    ];
+
+                    $normalizedSubjects[] = [
+                        ...$rowPayload,
+                        'subject_id' => $subjectId,
+                    ];
+
+                    if ($existingSub instanceof SubjectEnrollment) {
+                        $prevClassId = $existingSub->class_id ? (int) $existingSub->class_id : null;
+                        $prevClass = $prevClassId ? $classesById->get($prevClassId) : null;
+                        if ($prevClassId !== $incomingClassId) {
+                            $classChanges[] = [
+                                'subject_code' => (string) $sub->code,
+                                'subject_title' => (string) $sub->title,
+                                'old_class_id' => $prevClassId,
+                                'new_class_id' => $incomingClassId,
+                                'old_section' => (string) ($prevClass instanceof Classes ? $prevClass->section : ($existingSub->section ?? '')),
+                                'new_section' => (string) ($incomingClass instanceof Classes ? $incomingClass->section : ''),
+                            ];
+                        }
+
+                        $existingSub->fill($rowPayload);
+                        if ($prevClassId !== $incomingClassId) {
+                            $existingSub->saveQuietly();
+                        } else {
+                            $existingSub->save();
+                        }
+
+                        if ($prevClassId && $prevClassId !== $incomingClassId) {
+                            ClassEnrollment::query()
+                                ->where('student_id', $enrollment->student_id)
+                                ->where('class_id', $prevClassId)
+                                ->delete();
+                        }
+                    } else {
+                        $enrollment->subjectsEnrolled()->create([
+                            ...$rowPayload,
+                            'subject_id' => $subjectId,
+                            'student_id' => $enrollment->student_id,
+                            'school_id' => $enrollment->school_id,
+                        ]);
+                        $addedSubjectCodes[] = (string) $sub->code;
+                        $classChanges[] = [
+                            'subject_code' => (string) $sub->code,
+                            'subject_title' => (string) $sub->title,
+                            'old_class_id' => null,
+                            'new_class_id' => $incomingClassId,
+                            'old_section' => 'Not enrolled',
+                            'new_section' => (string) ($incomingClass instanceof Classes ? $incomingClass->section : 'Unassigned'),
+                        ];
+                    }
+
+                    if ($incomingClassId) {
+                        $ce = ClassEnrollment::query()->withTrashed()->firstOrNew([
+                            'student_id' => $enrollment->student_id,
+                            'class_id' => $incomingClassId,
+                        ]);
+                        if ($ce->trashed()) {
+                            $ce->restore();
+                        }
+                        $ce->status = true;
+                        $ce->save();
+
+                        EnrollmentClassWaitlist::query()
+                            ->where('student_enrollment_id', $enrollment->id)
+                            ->where('subject_id', $subjectId)
+                            ->where('status', EnrollmentClassWaitlist::StatusWaiting)
+                            ->update([
+                                'status' => EnrollmentClassWaitlist::StatusPromoted,
+                                'promoted_by' => $admin->id,
+                                'promoted_class_id' => $incomingClassId,
+                                'promoted_at' => now(),
+                            ]);
+                    }
+                }
+
+                foreach ($removedSubjects as $removed) {
+                    if ($removed->subject?->code) {
+                        $removedSubjectCodes[] = (string) $removed->subject->code;
+                        $classChanges[] = [
+                            'subject_code' => (string) $removed->subject->code,
+                            'subject_title' => (string) ($removed->subject->title ?? ''),
+                            'old_class_id' => $removed->class_id ? (int) $removed->class_id : null,
+                            'new_class_id' => null,
+                            'old_section' => (string) ($removed->class?->section ?? $removed->section ?? 'Unassigned'),
+                            'new_section' => 'Removed',
+                        ];
+                    }
+                    if ($removed->class_id) {
+                        ClassEnrollment::query()
+                            ->where('student_id', $enrollment->student_id)
+                            ->where('class_id', $removed->class_id)
+                            ->delete();
+                    }
+                    EnrollmentClassWaitlist::query()
+                        ->where('student_enrollment_id', $enrollment->id)
+                        ->where('subject_id', $removed->subject_id)
+                        ->where('status', EnrollmentClassWaitlist::StatusWaiting)
+                        ->update(['status' => EnrollmentClassWaitlist::StatusCancelled]);
+                    $removed->deleteQuietly();
+                }
+
+                $reconciledFees = $canManageFees && array_key_exists('additional_fees', $validated)
+                    ? $this->reconcileAdditionalFees($enrollment, $validated['additional_fees'] ?? [])
+                    : $enrollment->additionalFees()->get()->map(static fn (AdditionalFee $f): array => [
+                        'id' => $f->id,
+                        'fee_name' => $f->fee_name,
+                        'amount' => (float) $f->amount,
+                        'is_separate_transaction' => (bool) $f->is_separate_transaction,
+                    ])->values()->all();
+
+                $existingTuition = $enrollment->studentTuition;
+                $discountId = $canManageFees && array_key_exists('discount_id', $validated)
+                    ? ($validated['discount_id'] ? (int) $validated['discount_id'] : null)
+                    : $existingTuition?->discount_id;
+                $discountPct = $canManageFees && array_key_exists('discount', $validated) && $validated['discount'] !== null
+                    ? (int) round((float) $validated['discount'])
+                    : (int) ($existingTuition?->discount ?? 0);
+                if ($discountId !== null && Schema::hasTable('enrollment_discounts')) {
+                    $dModel = EnrollmentDiscount::query()->find($discountId);
+                    if ($dModel instanceof EnrollmentDiscount) {
+                        $discountPct = (int) $dModel->percentage;
+                    }
+                }
+
+                $miscFee = $canManageFees && array_key_exists('miscellaneous_fee', $validated) && $validated['miscellaneous_fee'] !== null
+                    ? (float) $validated['miscellaneous_fee']
+                    : (float) ($existingTuition?->total_miscelaneous_fees ?? $enrollment->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+                $downpayment = $canManageFees && array_key_exists('downpayment', $validated) && $validated['downpayment'] !== null
+                    ? (float) $validated['downpayment']
+                    : (float) ($existingTuition?->downpayment ?? $enrollment->downpayment ?? 0);
+                $manualOverall = $canManageFees && array_key_exists('overall_tuition', $validated) && $validated['overall_tuition'] !== null
+                    ? max(0.0, round((float) $validated['overall_tuition'], 2))
+                    : null;
+
+                $tuition = $this->recalculateEnrollmentTuition(
+                    $enrollment,
+                    $normalizedSubjects,
+                    $discountPct,
+                    $discountId,
+                    $miscFee,
+                    $downpayment,
+                    $reconciledFees,
+                    $manualOverall,
+                );
+                $newTuitionTotal = (float) ($tuition->overall_tuition ?? $previousTuitionTotal);
+
+                $feeDelta = round($newTuitionTotal - $previousTuitionTotal, 2);
+                $summaryParts = [];
+                if ($addedSubjectCodes !== []) {
+                    $summaryParts[] = 'Added '.implode(', ', $addedSubjectCodes);
+                }
+                if ($removedSubjectCodes !== []) {
+                    $summaryParts[] = 'Removed '.implode(', ', $removedSubjectCodes);
+                }
+                if ($classChanges !== [] && $addedSubjectCodes === [] && $removedSubjectCodes === []) {
+                    $summaryParts[] = sprintf('Updated %d section assignment(s)', count($classChanges));
+                }
+                if (abs($feeDelta) >= 0.01) {
+                    $summaryParts[] = sprintf('Tuition delta %s%.2f', $feeDelta > 0 ? '+' : '', $feeDelta);
+                }
+                $changeReason = mb_trim((string) ($validated['change_reason'] ?? ''));
+                $description = $summaryParts !== [] ? implode(' · ', $summaryParts) : 'Updated enrollment details';
+                if ($changeReason !== '') {
+                    $description .= " — {$changeReason}";
+                }
+
+                activity('enrollment')
+                    ->performedOn($enrollment)
+                    ->causedBy($admin)
+                    ->withProperties([
+                        'added_subjects' => $addedSubjectCodes,
+                        'removed_subjects' => $removedSubjectCodes,
+                        'section_changes' => $classChanges,
+                        'previous_total' => $previousTuitionTotal,
+                        'new_total' => $newTuitionTotal,
+                        'fee_delta' => $feeDelta,
+                        'change_reason' => $changeReason !== '' ? $changeReason : null,
+                        'notify_student' => (bool) ($validated['notify_student'] ?? false),
+                        'override_window' => (bool) ($validated['override_window'] ?? false),
+                        'override_holds' => (bool) ($validated['override_holds'] ?? false),
+                    ])
+                    ->event('enrollment_edited')
+                    ->log($description);
+            });
+
+            $shouldNotify = (bool) ($validated['notify_student'] ?? false);
+            $tuitionChanged = abs($newTuitionTotal - $previousTuitionTotal) >= 0.01;
+            if ($shouldNotify && ($classChanges !== [] || $tuitionChanged) && filled($enrollment->student?->email) && class_exists(SendClassChangeNotificationJob::class)) {
+                $notificationItems = $classChanges !== []
+                    ? $classChanges
+                    : [[
+                        'subject_code' => 'ASSESSMENT',
+                        'subject_title' => 'Tuition Assessment Updated',
+                        'old_class_id' => null,
+                        'new_class_id' => null,
+                        'old_section' => number_format($previousTuitionTotal, 2),
+                        'new_section' => number_format($newTuitionTotal, 2),
+                    ]];
+                try {
+                    SendClassChangeNotificationJob::dispatch($enrollment, $notificationItems, (string) ($validated['change_reason'] ?? ''));
+                } catch (Throwable) {
+                    // Non-fatal: enrollment changes are already committed.
+                }
+            }
+        } catch (AuthorizationException $e) {
+            return $this->forbidden($e->getMessage());
+        } catch (EnrollmentTransitionException|RuntimeException $e) {
+            return response()->json([
+                'error' => true,
+                'message' => $e->getMessage(),
+                'requires_grade_loss_confirmation' => $gradedRemovalCodes !== [],
+                'graded_subjects' => $gradedRemovalCodes,
+            ], 422);
+        }
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => 'Enrollment updated successfully.',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function swapSubjectSection(Request $request, StudentEnrollment $enrollment, SubjectEnrollment $subjectEnrollment): JsonResponse
+    {
+        $admin = $this->requireEnrollmentStaff($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+        if ((int) $subjectEnrollment->enrollment_id !== (int) $enrollment->id) {
+            return response()->json(['error' => true, 'message' => 'Subject enrollment does not belong to this enrollment.'], 404);
+        }
+        if ($this->isCancelled($enrollment) || $enrollment->trashed()) {
+            return response()->json(['error' => true, 'message' => 'Cannot change sections on a cancelled, rejected, or trashed enrollment.'], 422);
+        }
+
+        $validated = $request->validate([
+            'class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'force_overload' => ['sometimes', 'boolean'],
+            'override_schedule_conflicts' => ['sometimes', 'boolean'],
+        ]);
+
+        $newClassId = isset($validated['class_id']) ? (int) $validated['class_id'] : null;
+        $forceOverload = (bool) ($validated['force_overload'] ?? false);
+        $overrideConflicts = (bool) ($validated['override_schedule_conflicts'] ?? false);
+
+        try {
+            $message = DB::transaction(function () use ($enrollment, $subjectEnrollment, $newClassId, $forceOverload, $overrideConflicts, $admin): string {
+                $prevClassId = $subjectEnrollment->class_id ? (int) $subjectEnrollment->class_id : null;
+                $prevSection = $subjectEnrollment->section;
+                $newSection = null;
+
+                if ($newClassId !== null) {
+                    $targetClass = Classes::query()->with('schedules')->lockForUpdate()->findOrFail($newClassId);
+                    if (! $forceOverload && $targetClass->maximum_slots > 0) {
+                        $enrolledCount = ClassEnrollment::query()
+                            ->where('class_id', $targetClass->id)
+                            ->where('student_id', '!=', $enrollment->student_id)
+                            ->where('status', true)
+                            ->count();
+                        if ($enrolledCount >= $targetClass->maximum_slots) {
+                            throw new RuntimeException("Section {$targetClass->section} is full ({$enrolledCount}/{$targetClass->maximum_slots}). Enable force overload to override.");
+                        }
+                    }
+
+                    if (! $overrideConflicts) {
+                        $otherClassIds = $enrollment->subjectsEnrolled()
+                            ->where('id', '!=', $subjectEnrollment->id)
+                            ->whereNotNull('class_id')
+                            ->pluck('class_id')
+                            ->map(static fn (mixed $v): int => (int) $v)
+                            ->all();
+                        if ($otherClassIds !== []) {
+                            $conflictService = app(ScheduleConflictService::class);
+                            $otherClasses = Classes::query()->with('schedules')->whereIn('id', $otherClassIds)->get();
+                            foreach ($otherClasses as $other) {
+                                if ($conflictService->hasScheduleConflict($targetClass, $other)) {
+                                    throw new RuntimeException("Schedule conflict detected with {$other->subject_code} ({$other->section}).");
+                                }
+                            }
+                        }
+                    }
+
+                    $newSection = $targetClass->section;
+                }
+
+                if ($prevClassId !== null && $prevClassId !== $newClassId) {
+                    ClassEnrollment::query()
+                        ->where('student_id', $enrollment->student_id)
+                        ->where('class_id', $prevClassId)
+                        ->delete();
+                }
+
+                if ($newClassId !== null) {
+                    Student::query()->whereKey($enrollment->student_id)->lockForUpdate()->first();
+                    app(ClassEnrollmentService::class)->enrollOnceWhileLocked(
+                        (int) $enrollment->student_id,
+                        $newClassId,
+                        ['status' => true],
+                    );
+                    EnrollmentClassWaitlist::query()
+                        ->where('student_enrollment_id', $enrollment->id)
+                        ->where(static function ($q) use ($subjectEnrollment): void {
+                            $q->where('subject_enrollment_id', $subjectEnrollment->id)
+                                ->orWhere('subject_id', $subjectEnrollment->subject_id);
+                        })
+                        ->where('status', EnrollmentClassWaitlist::StatusWaiting)
+                        ->update([
+                            'status' => EnrollmentClassWaitlist::StatusPromoted,
+                            'promoted_class_id' => $newClassId,
+                            'promoted_by' => $admin->id,
+                            'promoted_at' => now(),
+                        ]);
+                }
+
+                $subjectEnrollment->forceFill([
+                    'class_id' => $newClassId,
+                    'section' => $newSection,
+                ])->saveQuietly();
+
+                $code = (string) ($subjectEnrollment->subject?->code ?? 'Subject');
+                activity('enrollment')
+                    ->performedOn($enrollment)
+                    ->causedBy($admin)
+                    ->withProperties([
+                        'subject_enrollment_id' => $subjectEnrollment->id,
+                        'subject_code' => $code,
+                        'from_class_id' => $prevClassId,
+                        'from_section' => $prevSection,
+                        'to_class_id' => $newClassId,
+                        'to_section' => $newSection,
+                    ])
+                    ->event('section_swapped')
+                    ->log($newSection !== null ? "Assigned {$code} to Section {$newSection}." : "Unassigned section for {$code}.");
+
+                return $newSection !== null ? "Assigned {$code} to Section {$newSection}." : "Unassigned section for {$code}.";
+            });
+        } catch (RuntimeException $e) {
+            return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
+        }
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => $message,
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function updateSubjectLoad(Request $request, StudentEnrollment $enrollment, SubjectEnrollment $subjectEnrollment): JsonResponse
+    {
+        $admin = $this->requireEnrollmentStaff($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+        if ((int) $subjectEnrollment->enrollment_id !== (int) $enrollment->id) {
+            return response()->json(['error' => true, 'message' => 'Subject enrollment does not belong to this enrollment.'], 404);
+        }
+        if ($this->isCancelled($enrollment) || $enrollment->trashed()) {
+            return response()->json(['error' => true, 'message' => 'Cannot modify subjects on a cancelled, rejected, or trashed enrollment.'], 422);
+        }
+
+        $validated = $request->validate([
+            'enrolled_lecture_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'enrolled_laboratory_units' => ['nullable', 'integer', 'min:0', 'max:30'],
+            'is_modular' => ['sometimes', 'boolean'],
+            'exclude_from_tuition' => ['sometimes', 'boolean'],
+            'lecture_fee' => ['nullable', 'numeric', 'min:0'],
+            'laboratory_fee' => ['nullable', 'numeric', 'min:0'],
+        ]);
+
+        $canManageFees = $this->canManageTuitionFees($admin);
+        $subjectEnrollment->loadMissing('subject.course');
+        $subject = $subjectEnrollment->subject;
+
+        DB::transaction(function () use ($enrollment, $subjectEnrollment, $subject, $validated, $canManageFees, $admin): void {
+            $effLec = array_key_exists('enrolled_lecture_units', $validated) && $validated['enrolled_lecture_units'] !== null
+                ? max(0, (int) $validated['enrolled_lecture_units'])
+                : (int) ($subjectEnrollment->enrolled_lecture_units ?? $subject?->lecture ?? 0);
+            $effLab = array_key_exists('enrolled_laboratory_units', $validated) && $validated['enrolled_laboratory_units'] !== null
+                ? max(0, (int) $validated['enrolled_laboratory_units'])
+                : (int) ($subjectEnrollment->enrolled_laboratory_units ?? $subject?->laboratory ?? 0);
+            $isModular = array_key_exists('is_modular', $validated)
+                ? (bool) $validated['is_modular']
+                : (bool) $subjectEnrollment->is_modular;
+            $exclude = $canManageFees && array_key_exists('exclude_from_tuition', $validated)
+                ? (bool) $validated['exclude_from_tuition']
+                : (bool) $subjectEnrollment->exclude_from_tuition;
+
+            $feeConfig = $this->feePolicy->forEnrollment($enrollment);
+            $overrides = [
+                'enrolled_lecture_units' => $effLec,
+                'enrolled_laboratory_units' => $effLab,
+            ];
+            if ($canManageFees && array_key_exists('lecture_fee', $validated) && $validated['lecture_fee'] !== null) {
+                $overrides['lecture_fee'] = (float) $validated['lecture_fee'];
+            }
+            if ($canManageFees && array_key_exists('laboratory_fee', $validated) && $validated['laboratory_fee'] !== null) {
+                $overrides['laboratory_fee'] = (float) $validated['laboratory_fee'];
+            }
+
+            $fees = $subject instanceof Subject
+                ? $this->feeCalculator->subject($subject->toArray(), $feeConfig, $isModular, $overrides)
+                : ['lecture_fee' => 0.0, 'laboratory_fee' => 0.0, 'modular_fee' => 0.0];
+
+            $subjectEnrollment->forceFill([
+                'enrolled_lecture_units' => $effLec,
+                'enrolled_laboratory_units' => $effLab,
+                'is_modular' => $isModular,
+                'exclude_from_tuition' => $exclude,
+                'lecture_fee' => $exclude ? 0.0 : $fees['lecture_fee'],
+                'laboratory_fee' => $exclude ? 0.0 : $fees['laboratory_fee'],
+            ])->save();
+
+            $allSubjects = $enrollment->subjectsEnrolled()->get()->map(static fn (SubjectEnrollment $se): array => [
+                'subject_id' => (int) $se->subject_id,
+                'is_modular' => (bool) $se->is_modular,
+                'exclude_from_tuition' => (bool) $se->exclude_from_tuition,
+                'enrolled_lecture_units' => (int) ($se->enrolled_lecture_units ?? 0),
+                'enrolled_laboratory_units' => (int) ($se->enrolled_laboratory_units ?? 0),
+                'lecture_fee' => (float) ($se->lecture_fee ?? 0),
+                'laboratory_fee' => (float) ($se->laboratory_fee ?? 0),
+            ])->all();
+
+            $tuition = $enrollment->studentTuition;
+            $addFees = $enrollment->additionalFees()->get()->map(static fn (AdditionalFee $f): array => [
+                'id' => $f->id,
+                'fee_name' => $f->fee_name,
+                'amount' => (float) $f->amount,
+            ])->all();
+
+            $this->recalculateEnrollmentTuition(
+                $enrollment,
+                $allSubjects,
+                (int) ($tuition?->discount ?? 0),
+                $tuition?->discount_id,
+                (float) ($tuition?->total_miscelaneous_fees ?? $enrollment->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+                (float) ($tuition?->downpayment ?? $enrollment->downpayment ?? 0),
+                $addFees,
+                null,
+            );
+
+            $code = (string) ($subject?->code ?? 'Subject');
+            activity('enrollment')
+                ->performedOn($enrollment)
+                ->causedBy($admin)
+                ->withProperties([
+                    'subject_enrollment_id' => $subjectEnrollment->id,
+                    'subject_code' => $code,
+                    'enrolled_lecture_units' => $effLec,
+                    'enrolled_laboratory_units' => $effLab,
+                    'is_modular' => $isModular,
+                    'exclude_from_tuition' => $exclude,
+                ])
+                ->event('subject_load_updated')
+                ->log("Updated {$code} load ({$effLec}L/{$effLab}Lab".($isModular ? ', Modular' : '').($exclude ? ', Excluded' : '').').');
+        });
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => 'Subject load & tuition recalculated.',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function retryClassEnrollment(Request $request, StudentEnrollment $enrollment): JsonResponse
+    {
+        $admin = $this->requireEnrollmentStaff($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+        if ($this->isCancelled($enrollment) || $enrollment->trashed()) {
+            return response()->json(['error' => true, 'message' => 'Cannot retry class enrollment on a cancelled, rejected, or trashed enrollment.'], 422);
+        }
+
+        $force = $request->boolean('force_overload', $request->boolean('force_enrollment', false));
+        $originalConfig = config('enrollment.force_enroll_when_full');
+        if ($force) {
+            config(['enrollment.force_enroll_when_full' => true]);
+        }
+
+        try {
+            $enrollment->student?->autoEnrollInClasses($enrollment->id);
+        } catch (Throwable $e) {
+            return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
+        } finally {
+            if ($force) {
+                config(['enrollment.force_enroll_when_full' => $originalConfig]);
+            }
+        }
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => 'Class auto-enrollment retry completed.',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function storeTransaction(Request $request, StudentEnrollment $enrollment): JsonResponse
+    {
+        $admin = $this->requireFinanceOrAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Cashier, finance, or administrator permissions are required to record transactions.');
+        }
+
+        $validated = $request->validate([
+            'invoicenumber' => ['required', 'string', 'max:255'],
+            'payment_method' => ['required', 'string', 'max:64'],
+            'amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
+            'description' => ['nullable', 'string', 'max:500'],
+            'settlements' => ['nullable', 'array'],
+            'settlements.registration_fee' => ['nullable', 'numeric', 'min:0'],
+            'settlements.tuition_fee' => ['nullable', 'numeric', 'min:0'],
+            'settlements.miscelanous_fee' => ['nullable', 'numeric', 'min:0'],
+            'settlements.others' => ['nullable', 'numeric', 'min:0'],
+        ]);
+
+        $settlements = is_array($validated['settlements'] ?? null)
+            ? [
+                'registration_fee' => round((float) ($validated['settlements']['registration_fee'] ?? 0), 2),
+                'tuition_fee' => round((float) ($validated['settlements']['tuition_fee'] ?? 0), 2),
+                'miscelanous_fee' => round((float) ($validated['settlements']['miscelanous_fee'] ?? 0), 2),
+                'others' => round((float) ($validated['settlements']['others'] ?? 0), 2),
+            ]
+            : [
+                'registration_fee' => 0.0,
+                'tuition_fee' => round((float) ($validated['amount'] ?? 0), 2),
+                'miscelanous_fee' => 0.0,
+                'others' => 0.0,
+            ];
+
+        $totalAmount = round(array_sum($settlements), 2);
+        if ($totalAmount <= 0) {
+            return response()->json(['error' => true, 'message' => 'Payment amount must be greater than zero.'], 422);
+        }
+
+        $invoice = mb_trim((string) $validated['invoicenumber']);
+        $description = mb_trim((string) ($validated['description'] ?? '')) ?: 'Enrollment tuition payment';
+
+        DB::transaction(function () use ($enrollment, $admin, $validated, $settlements, $totalAmount, $invoice, $description): void {
+            $tx = Transaction::query()->create([
+                'description' => $description,
+                'payment_method' => (string) $validated['payment_method'],
+                'transaction_type' => 'enrollment',
+                'settlements' => $settlements,
+                'status' => 'Paid',
+                'transaction_date' => now(),
+                'invoicenumber' => $invoice,
+                'user_id' => $admin->id,
+            ]);
+
+            $studentTx = StudentTransaction::query()->create([
+                'student_id' => $enrollment->student_id,
+                'student_enrollment_id' => $enrollment->id,
+                'transaction_id' => $tx->id,
+                'amount' => $totalAmount,
+                'status' => 'Paid',
+                'idempotency_key' => 'desktop-tx:'.(string) Str::uuid(),
+            ]);
+
+            AdminTransaction::query()->create([
+                'admin_id' => $admin->id,
+                'transaction_id' => $tx->id,
+                'amount' => $totalAmount,
+                'type' => 'credit',
+                'description' => $description,
+                'status' => 'Paid',
+            ]);
+
+            $tuition = $enrollment->studentTuition;
+            if ($tuition instanceof StudentTuition) {
+                PaymentAllocation::query()->create([
+                    'transaction_id' => $tx->id,
+                    'student_transaction_id' => $studentTx->id,
+                    'student_id' => $enrollment->student_id,
+                    'student_enrollment_id' => $enrollment->id,
+                    'student_tuition_id' => $tuition->id,
+                    'charge_category' => 'tuition',
+                    'target_type' => 'assessment',
+                    'amount' => $totalAmount,
+                    'notes' => $description,
+                ]);
+                $this->billing->syncTuitionBalance($tuition->refresh());
+            }
+
+            activity('enrollment')
+                ->performedOn($enrollment)
+                ->causedBy($admin)
+                ->withProperties([
+                    'transaction_id' => $tx->id,
+                    'invoicenumber' => $invoice,
+                    'amount' => $totalAmount,
+                    'payment_method' => $validated['payment_method'],
+                ])
+                ->event('transaction_created')
+                ->log("Recorded payment {$invoice} (₱".number_format($totalAmount, 2).').');
+        });
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => "Payment {$invoice} recorded (₱".number_format($totalAmount, 2).').',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ], 201);
+    }
+
+    public function updateTransaction(Request $request, StudentEnrollment $enrollment, Transaction $transaction): JsonResponse
+    {
+        $admin = $this->requireFinanceOrAdmin($request);
+        if (! $admin instanceof User || ! $this->canManageTuitionFees($admin)) {
+            return $this->forbidden('Finance or tuition management permissions are required to edit transactions.');
+        }
+
+        $studentTransaction = StudentTransaction::query()
+            ->where('student_enrollment_id', $enrollment->id)
+            ->where('transaction_id', $transaction->id)
+            ->first();
+        if (! $studentTransaction instanceof StudentTransaction) {
+            return response()->json(['error' => true, 'message' => 'Transaction does not belong to this enrollment.'], 404);
+        }
+
+        $validated = $request->validate([
+            'invoicenumber' => ['required', 'string', 'max:255'],
+            'amount' => ['nullable', 'numeric', 'min:0', 'max:99999999.99'],
+            'payment_method' => ['nullable', 'string', 'max:64'],
+            'description' => ['nullable', 'string', 'max:500'],
+            'settlements' => ['nullable', 'array'],
+            'settlements.registration_fee' => ['nullable', 'numeric', 'min:0'],
+            'settlements.tuition_fee' => ['nullable', 'numeric', 'min:0'],
+            'settlements.miscelanous_fee' => ['nullable', 'numeric', 'min:0'],
+            'settlements.others' => ['nullable', 'numeric', 'min:0'],
+        ]);
+
+        DB::transaction(function () use ($enrollment, $transaction, $studentTransaction, $validated, $admin): void {
+            $lockedTx = Transaction::query()->whereKey($transaction->id)->lockForUpdate()->firstOrFail();
+            $previousInvoice = $lockedTx->invoicenumber;
+            $previousAmount = (float) ($studentTransaction->amount ?? $lockedTx->raw_total_amount ?? 0);
+
+            if (is_array($validated['settlements'] ?? null)) {
+                $settlements = [
+                    'registration_fee' => round((float) ($validated['settlements']['registration_fee'] ?? 0), 2),
+                    'tuition_fee' => round((float) ($validated['settlements']['tuition_fee'] ?? 0), 2),
+                    'miscelanous_fee' => round((float) ($validated['settlements']['miscelanous_fee'] ?? 0), 2),
+                    'others' => round((float) ($validated['settlements']['others'] ?? 0), 2),
+                ];
+                $newAmount = round(array_sum($settlements), 2);
+            } else {
+                $newAmount = round((float) ($validated['amount'] ?? $previousAmount), 2);
+                $settlements = is_string($lockedTx->settlements)
+                    ? (json_decode($lockedTx->settlements, true) ?: [])
+                    : (is_array($lockedTx->settlements) ? $lockedTx->settlements : []);
+                if (isset($settlements['tuition_fee'])) {
+                    $settlements['tuition_fee'] = $newAmount;
+                    $settlements['registration_fee'] = 0.0;
+                    $settlements['miscelanous_fee'] = 0.0;
+                    $settlements['others'] = 0.0;
+                } else {
+                    $settlements = ['registration_fee' => 0.0, 'tuition_fee' => $newAmount, 'miscelanous_fee' => 0.0, 'others' => 0.0];
+                }
+            }
+
+            $lockedTx->update([
+                'invoicenumber' => mb_trim((string) $validated['invoicenumber']),
+                'settlements' => $settlements,
+                'payment_method' => filled($validated['payment_method'] ?? null) ? (string) $validated['payment_method'] : $lockedTx->payment_method,
+                'description' => array_key_exists('description', $validated) && $validated['description'] !== null
+                    ? (string) $validated['description']
+                    : $lockedTx->description,
+            ]);
+
+            $studentTransaction->update(['amount' => $newAmount]);
+            AdminTransaction::query()->where('transaction_id', $lockedTx->id)->update(['amount' => $newAmount]);
+
+            $tuition = $enrollment->studentTuition;
+            if ($tuition instanceof StudentTuition) {
+                $allocations = PaymentAllocation::query()
+                    ->where('transaction_id', $lockedTx->id)
+                    ->where('student_tuition_id', $tuition->id)
+                    ->get();
+                if ($allocations->count() === 1) {
+                    $allocations->first()->update(['amount' => $newAmount]);
+                }
+                $this->billing->syncTuitionBalance($tuition->refresh());
+            }
+
+            activity('enrollment')
+                ->performedOn($enrollment)
+                ->causedBy($admin)
+                ->withProperties([
+                    'transaction_id' => $lockedTx->id,
+                    'previous_invoice' => $previousInvoice,
+                    'new_invoice' => $lockedTx->invoicenumber,
+                    'previous_amount' => $previousAmount,
+                    'new_amount' => $newAmount,
+                ])
+                ->event('transaction_updated')
+                ->log("Updated transaction #{$lockedTx->id} ({$lockedTx->invoicenumber}).");
+        });
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => 'Transaction updated and tuition balance synced.',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function recalculateBalance(Request $request, StudentEnrollment $enrollment): JsonResponse
+    {
+        $admin = $this->requireFinanceOrAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+
+        $recompute = $request->boolean('recompute_assessment', false);
+        $enrollment->loadMissing(['course', 'studentTuition', 'subjectsEnrolled', 'additionalFees']);
+        $tuition = $enrollment->studentTuition;
+
+        if ($recompute && (! $tuition instanceof StudentTuition || $tuition->active_revision_id === null)) {
+            $subjects = $enrollment->subjectsEnrolled->map(static fn (SubjectEnrollment $se): array => [
+                'subject_id' => (int) $se->subject_id,
+                'is_modular' => (bool) $se->is_modular,
+                'exclude_from_tuition' => (bool) $se->exclude_from_tuition,
+                'enrolled_lecture_units' => (int) ($se->enrolled_lecture_units ?? 0),
+                'enrolled_laboratory_units' => (int) ($se->enrolled_laboratory_units ?? 0),
+                'lecture_fee' => (float) ($se->lecture_fee ?? 0),
+                'laboratory_fee' => (float) ($se->laboratory_fee ?? 0),
+            ])->all();
+            $addFees = $enrollment->additionalFees->map(static fn (AdditionalFee $f): array => [
+                'id' => $f->id,
+                'fee_name' => $f->fee_name,
+                'amount' => (float) $f->amount,
+            ])->all();
+
+            $this->recalculateEnrollmentTuition(
+                $enrollment,
+                $subjects,
+                (int) ($tuition?->discount ?? 0),
+                $tuition?->discount_id,
+                (float) ($tuition?->total_miscelaneous_fees ?? $enrollment->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+                (float) ($tuition?->downpayment ?? $enrollment->downpayment ?? 0),
+                $addFees,
+                null,
+            );
+        } elseif ($tuition instanceof StudentTuition) {
+            $this->billing->syncTuitionBalance($tuition->refresh());
+        }
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => 'Tuition balance recalculated from verified transactions.',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function quickEnroll(Request $request, StudentEnrollment $enrollment): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        $role = $admin?->role instanceof UserRole ? $admin->role : UserRole::tryFrom((string) ($admin?->role ?? ''));
+        if (! $admin instanceof User || (! $admin->hasRole('super_admin') && ! in_array($role, [UserRole::SuperAdmin, UserRole::Developer], true))) {
+            return $this->forbidden('Super Admin privileges are required for emergency Quick Enroll.');
+        }
+
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:1000'],
+        ]);
+
+        try {
+            $this->workflowCoordinator->quickEnroll($enrollment, $admin, '⚡ QUICK ENROLL: '.mb_trim((string) $validated['reason']));
+        } catch (Throwable $e) {
+            return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
+        }
+
+        $enrollment->refresh()->load($this->detailRelations());
+
+        return response()->json([
+            'message' => 'Quick enrollment completed.',
+            'data' => $this->serializeDetail($enrollment, $admin),
+        ]);
+    }
+
+    public function storeDiscount(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User || ! $this->canManageTuitionFees($admin)) {
+            return $this->forbidden('Tuition fee management permission is required to create discount presets.');
+        }
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:120'],
+            'percentage' => ['required', 'integer', 'min:0', 'max:100'],
+        ]);
+
+        $cleanName = Str::squish((string) $validated['name']);
+        $normalized = Str::lower($cleanName);
+
+        if (EnrollmentDiscount::query()->where('normalized_name', $normalized)->exists()) {
+            return response()->json(['error' => true, 'message' => "A discount preset named \"{$cleanName}\" already exists."], 422);
+        }
+
+        $discount = EnrollmentDiscount::query()->create([
+            'name' => $cleanName,
+            'normalized_name' => $normalized,
+            'percentage' => (int) $validated['percentage'],
+        ]);
+
+        return response()->json([
+            'message' => "Discount preset \"{$discount->name}\" ({$discount->percentage}%) created.",
+            'data' => [
+                'id' => (string) $discount->id,
+                'name' => (string) $discount->name,
+                'percentage' => (int) $discount->percentage,
+            ],
         ], 201);
     }
 
@@ -1876,6 +3151,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             : collect();
 
         $enrolledClassIds = $activeClassEnrollments->pluck('class_id')->all();
+        $activeClassByClassId = $activeClassEnrollments->keyBy('class_id');
         $enrolledSubjectCodes = $activeClassEnrollments
             ->pluck('class.subject_code')
             ->filter()
@@ -1884,9 +3160,13 @@ final class AdminEnrollmentManagementApiController extends Controller
             ->unique()
             ->all();
 
+        $feeConfigForDetail = $this->feePolicy->forEnrollment($enr);
+        $modularRateForDetail = (float) ($feeConfigForDetail['modular_fee'] ?? EnrollmentFeeCalculator::Defaults['modular_fee']);
+
         $missingClassesCount = 0;
+        $totalModularFee = 0.0;
         $subjects = $enr->subjectsEnrolled
-            ->map(function (SubjectEnrollment $se) use ($enrolledClassIds, $enrolledSubjectCodes, &$missingClassesCount): array {
+            ->map(function (SubjectEnrollment $se) use ($enrolledClassIds, $activeClassByClassId, $enrolledSubjectCodes, $modularRateForDetail, &$missingClassesCount, &$totalModularFee): array {
                 $code = (string) ($se->subject?->code ?? $se->external_subject_code ?? 'SUBJ');
                 $hasSeat = ($se->class_id !== null && in_array($se->class_id, $enrolledClassIds, true))
                     || in_array(mb_strtolower(mb_trim($code)), $enrolledSubjectCodes, true);
@@ -1901,13 +3181,58 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $scheduleSummary = $classModel instanceof Classes ? ($this->formatClassScheduleSummary($classModel) ?: 'TBA') : 'TBA';
                 $scheduleSlots = $classModel instanceof Classes ? $this->serializeClassSchedules($classModel) : [];
 
+                $subjLec = (int) ($se->subject?->lecture ?? 0);
+                $subjLab = (int) ($se->subject?->laboratory ?? 0);
+                $enrolledLec = $se->enrolled_lecture_units !== null ? (int) $se->enrolled_lecture_units : $subjLec;
+                $enrolledLab = $se->enrolled_laboratory_units !== null ? (int) $se->enrolled_laboratory_units : $subjLab;
+                $effectiveUnits = ($se->enrolled_lecture_units !== null || $se->enrolled_laboratory_units !== null)
+                    ? (float) ($enrolledLec + $enrolledLab)
+                    : (float) ($se->subject?->units ?? ($subjLec + $subjLab) ?: 3);
+
+                $unitMode = 'full';
+                if ($enrolledLec === 0 && $enrolledLab > 0 && $subjLec > 0) {
+                    $unitMode = 'lab_only';
+                } elseif ($enrolledLab === 0 && $enrolledLec > 0 && $subjLab > 0) {
+                    $unitMode = 'lecture_only';
+                } elseif ($enrolledLec !== $subjLec || $enrolledLab !== $subjLab) {
+                    $unitMode = 'custom';
+                }
+
+                $isModular = (bool) ($se->is_modular ?? false);
+                $isExcluded = (bool) ($se->exclude_from_tuition ?? false);
+                $rowModFee = ($isModular && ! $isExcluded) ? round($modularRateForDetail, 2) : 0.0;
+                $totalModularFee += $rowModFee;
+
+                $matchedCe = $se->class_id ? $activeClassByClassId->get($se->class_id) : null;
+                $hasGrades = $se->grade !== null
+                    || filled($se->grade_symbol ?? null)
+                    || filled($se->grade_outcome ?? null)
+                    || ($matchedCe instanceof ClassEnrollment && ($matchedCe->prelim_grade !== null || $matchedCe->midterm_grade !== null || $matchedCe->finals_grade !== null || $matchedCe->total_average !== null));
+                $gradeSummary = '';
+                if ($hasGrades) {
+                    $gradeSummary = (string) ($se->grade_symbol ?? ($se->grade !== null ? (string) $se->grade : ($matchedCe?->total_average !== null ? (string) $matchedCe->total_average : 'Graded')));
+                }
+
                 return [
                     'id' => (string) $se->id,
                     'subject_id' => (string) ($se->subject_id ?? ''),
                     'class_id' => $se->class_id ? (string) $se->class_id : '',
                     'subject_code' => $code,
                     'subject_title' => (string) ($se->subject?->title ?? $se->external_subject_title ?? 'Subject'),
-                    'units' => (float) ($se->subject?->units ?? (($se->subject?->lecture ?? 0) + ($se->subject?->laboratory ?? 0)) ?: 3),
+                    'units' => $effectiveUnits,
+                    'enrolled_lecture_units' => $enrolledLec,
+                    'enrolled_laboratory_units' => $enrolledLab,
+                    'subject_lecture_units' => $subjLec,
+                    'subject_laboratory_units' => $subjLab,
+                    'unit_mode' => $unitMode,
+                    'lecture_fee' => round((float) ($se->lecture_fee ?? 0), 2),
+                    'laboratory_fee' => round((float) ($se->laboratory_fee ?? 0), 2),
+                    'modular_fee' => $rowModFee,
+                    'is_modular' => $isModular,
+                    'exclude_from_tuition' => $isExcluded,
+                    'has_grades' => $hasGrades,
+                    'grade_summary' => $gradeSummary,
+                    'delivery_mode' => $classModel instanceof Classes ? ScheduleDelivery::canonicalize($classModel->delivery_mode) : 'face_to_face',
                     'section' => (string) ($se->section ?? $classModel?->section ?? 'Unassigned'),
                     'instructor' => $instructor,
                     'has_class_seat' => $hasSeat,
@@ -1966,13 +3291,17 @@ final class AdminEnrollmentManagementApiController extends Controller
                 ->all()
             : [];
 
-        $enrollmentTransactions = $enr->enrollmentTransactions()->with('transaction')->latest()->limit(8)->get();
+        $canManageFees = $this->canManageTuitionFees($actor);
+        $enrollmentTransactions = $enr->enrollmentTransactions()->with('transaction')->latest()->limit(20)->get();
         $transactions = $enrollmentTransactions
-            ->map(static function ($st): ?array {
+            ->map(static function ($st) use ($canManageFees): ?array {
                 $tx = $st->transaction;
                 if (! $tx) {
                     return null;
                 }
+                $rawSettlements = is_string($tx->settlements)
+                    ? (json_decode($tx->settlements, true) ?: [])
+                    : (is_array($tx->settlements) ? $tx->settlements : []);
 
                 return [
                     'id' => (string) $tx->id,
@@ -1983,6 +3312,14 @@ final class AdminEnrollmentManagementApiController extends Controller
                     'amount' => round((float) ($st->amount ?? $tx->raw_total_amount ?? $tx->total_amount ?? 0), 2),
                     'date_label' => $tx->created_at instanceof Carbon ? $tx->created_at->format('M j, Y · g:i A') : '—',
                     'has_receipt' => true,
+                    'transaction_type' => (string) ($tx->transaction_type ?? 'enrollment'),
+                    'can_edit' => $canManageFees,
+                    'settlements' => [
+                        'registration_fee' => round((float) ($rawSettlements['registration_fee'] ?? 0), 2),
+                        'tuition_fee' => round((float) ($rawSettlements['tuition_fee'] ?? 0), 2),
+                        'miscelanous_fee' => round((float) ($rawSettlements['miscelanous_fee'] ?? 0), 2),
+                        'others' => round((float) ($rawSettlements['others'] ?? 0), 2),
+                    ],
                 ];
             })
             ->filter()
@@ -2058,8 +3395,36 @@ final class AdminEnrollmentManagementApiController extends Controller
         $tuition = $enr->studentTuition;
         $overall = $tuition instanceof StudentTuition ? (float) ($tuition->overall_tuition ?? $tuition->total_tuition ?? 0) : 0.0;
         $balance = $this->resolveBalance($enr);
-        $paid = max(0.0, $overall - $balance);
+        $totalPaidActual = $tuition instanceof StudentTuition ? round((float) $this->billing->totalPaid($tuition), 2) : 0.0;
+        $paid = $totalPaidActual > 0 ? $totalPaidActual : max(0.0, $overall - $balance);
+        $overpaymentCredit = max(0.0, round($paid - $overall, 2));
         $isCompleted = $enr->terminal_outcome === 'completed' || $this->isCompletedStatus($enr->status, $completionStatuses);
+        $additionalFeesTotal = round((float) $enr->additionalFees->sum('amount'), 2);
+        $grossLecture = $tuition instanceof StudentTuition && $tuition->gross_lecture !== null
+            ? round((float) $tuition->gross_lecture, 2)
+            : round((float) $enr->subjectsEnrolled->where('exclude_from_tuition', false)->sum('lecture_fee'), 2);
+        $totalLectures = round((float) ($tuition?->total_lectures ?? $grossLecture), 2);
+        $totalLaboratory = round((float) ($tuition?->total_laboratory ?? $enr->subjectsEnrolled->where('exclude_from_tuition', false)->sum('laboratory_fee')), 2);
+        $discountAmount = max(0.0, round($grossLecture - $totalLectures, 2));
+        $miscFeeValue = round((float) ($tuition?->total_miscelaneous_fees ?? $enr->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']), 2);
+        $discountName = (string) ($tuition?->enrollmentDiscount?->name ?? '');
+
+        $editHistory = Activity::query()
+            ->with('causer:id,name')
+            ->where('subject_type', StudentEnrollment::class)
+            ->where('subject_id', $enr->id)
+            ->latest('id')
+            ->limit(15)
+            ->get()
+            ->map(static fn (Activity $act): array => [
+                'id' => (string) $act->id,
+                'event' => (string) ($act->event ?? 'updated'),
+                'description' => (string) ($act->description ?? ''),
+                'causer_name' => (string) ($act->causer?->name ?? 'System'),
+                'created_at' => $act->created_at instanceof Carbon ? $act->created_at->format('M j, Y · g:i A') : '—',
+            ])
+            ->values()
+            ->all();
 
         $stageIndex = 0;
         foreach ($steps as $idx => $step) {
@@ -2131,8 +3496,32 @@ final class AdminEnrollmentManagementApiController extends Controller
             'overall_tuition' => round($overall, 2),
             'total_paid' => round($paid, 2),
             'balance' => round($balance, 2),
-            'downpayment' => round((float) ($enr->downpayment ?? 0), 2),
+            'overpayment_credit' => $overpaymentCredit,
+            'downpayment' => round((float) ($tuition?->downpayment ?? $enr->downpayment ?? 0), 2),
             'discount' => round((float) ($tuition?->discount ?? 0), 2),
+            'discount_id' => $tuition?->discount_id ? (string) $tuition->discount_id : '',
+            'discount_name' => $discountName,
+            'discount_amount' => $discountAmount,
+            'gross_lecture_fee' => $grossLecture,
+            'total_lectures' => $totalLectures,
+            'total_laboratory' => $totalLaboratory,
+            'total_modular_fee' => round($totalModularFee, 2),
+            'total_tuition' => round((float) ($tuition?->total_tuition ?? ($totalLectures + $totalLaboratory + $totalModularFee)), 2),
+            'miscellaneous_fee' => $miscFeeValue,
+            'additional_fees_total' => $additionalFeesTotal,
+            'assessment_adjustment' => round((float) ($tuition?->assessment_adjustment ?? 0), 2),
+            'active_revision_id' => $tuition?->active_revision_id ? (string) $tuition->active_revision_id : '',
+            'needs_finance_review' => (bool) ($tuition?->needs_finance_review ?? false),
+            'payment_status' => (string) ($tuition?->status ?? ($balance <= 0.009 && $overall > 0 ? 'Paid' : ($paid > 0 ? 'Downpayment' : 'Pending'))),
+            'intake_category' => (string) ($enr->intake_category ?? ''),
+            'scholarship_label' => $enr->student?->scholarship_type instanceof BackedEnum && method_exists($enr->student->scholarship_type, 'getLabel')
+                ? (string) ($enr->student->scholarship_type->getLabel() ?? $enr->student->scholarship_type->value)
+                : '',
+            'is_terminal_locked' => $this->isCancelled($enr),
+            'can_manage_tuition_fees' => $canManageFees,
+            'can_edit_enrollment' => ! $this->isCancelled($enr) && ! $enr->trashed(),
+            'enrollment_period' => $this->periodService->describe((string) $enr->school_year, (int) $enr->semester),
+            'edit_history' => $editHistory,
             'missing_classes_count' => $missingClassesCount,
             'remarks' => (string) ($enr->remarks ?? ''),
             'created_at' => $enr->created_at?->diffForHumans() ?? 'Recently',
@@ -2272,6 +3661,171 @@ final class AdminEnrollmentManagementApiController extends Controller
             })
             ->values()
             ->all();
+    }
+
+    /**
+     * @return array<int|string, mixed>
+     */
+    private function detailRelations(): array
+    {
+        return [
+            'student:id,student_id,first_name,middle_name,last_name,email,phone,status,scholarship_type',
+            'course:id,code,title,lec_per_unit,lab_per_unit,miscelaneous,curriculum_year',
+            'studentTuition.installments',
+            'studentTuition.enrollmentDiscount',
+            'additionalFees',
+            'requirements',
+            'resources',
+            'policySnapshot',
+            'subjectsEnrolled.subject:id,code,title,units,lecture,laboratory',
+            'subjectsEnrolled.class:id,section,subject_code,delivery_mode,faculty_id',
+            'subjectsEnrolled.class.Faculty',
+            'subjectsEnrolled.class.schedules.room',
+            'workflowEvents' => static fn ($q) => $q->latest()->limit(15),
+        ];
+    }
+
+    /**
+     * Reconcile additional fees without destroying receipted / separate-transaction fees.
+     *
+     * @param  array<int, array<string, mixed>>  $incomingFees
+     * @return array<int, array{id: int, fee_name: string, amount: float, is_separate_transaction: bool}>
+     */
+    private function reconcileAdditionalFees(StudentEnrollment $enrollment, array $incomingFees): array
+    {
+        $existingFees = $enrollment->additionalFees()->get()->keyBy('id');
+        $keptIds = [];
+
+        foreach ($incomingFees as $feeData) {
+            $feeId = isset($feeData['id']) && $feeData['id'] !== '' ? (int) $feeData['id'] : null;
+            $existing = $feeId ? $existingFees->get($feeId) : null;
+
+            if ($existing instanceof AdditionalFee) {
+                $isProtected = (bool) $existing->is_separate_transaction || filled($existing->transaction_number);
+                if (! $isProtected) {
+                    $existing->update([
+                        'fee_name' => (string) $feeData['fee_name'],
+                        'amount' => (float) $feeData['amount'],
+                        'is_separate_transaction' => (bool) ($feeData['is_separate_transaction'] ?? false),
+                    ]);
+                }
+                $keptIds[] = $existing->id;
+            } else {
+                $created = $enrollment->additionalFees()->create([
+                    'fee_name' => (string) $feeData['fee_name'],
+                    'amount' => (float) $feeData['amount'],
+                    'is_separate_transaction' => (bool) ($feeData['is_separate_transaction'] ?? false),
+                ]);
+                $keptIds[] = $created->id;
+            }
+        }
+
+        foreach ($existingFees as $existing) {
+            $isProtected = (bool) $existing->is_separate_transaction || filled($existing->transaction_number);
+            if (! $isProtected && ! in_array($existing->id, $keptIds, true)) {
+                $existing->delete();
+            }
+        }
+
+        return $enrollment->additionalFees()
+            ->get()
+            ->map(static fn (AdditionalFee $fee): array => [
+                'id' => $fee->id,
+                'fee_name' => (string) $fee->fee_name,
+                'amount' => (float) $fee->amount,
+                'is_separate_transaction' => (bool) $fee->is_separate_transaction,
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $subjects
+     * @param  array<int, array<string, mixed>>  $additionalFees
+     */
+    private function recalculateEnrollmentTuition(
+        StudentEnrollment $enrollment,
+        array $subjects,
+        int $discount,
+        ?int $discountId,
+        float $miscellaneousFee,
+        float $downpayment,
+        array $additionalFees,
+        ?float $manualOverallOverride,
+    ): StudentTuition {
+        $configuration = $this->feePolicy->forEnrollment($enrollment);
+        $subjectModels = Subject::query()->findMany(collect($subjects)->pluck('subject_id'))->keyBy('id');
+        $grossLecture = 0.0;
+        $totalLaboratory = 0.0;
+        $totalModularFee = 0.0;
+
+        foreach ($subjects as $subjectData) {
+            $subject = $subjectModels->get((int) $subjectData['subject_id']);
+            if (! $subject instanceof Subject || (bool) ($subjectData['exclude_from_tuition'] ?? false)) {
+                continue;
+            }
+            $fees = $this->feeCalculator->subject(
+                $subject->toArray(),
+                $configuration,
+                (bool) ($subjectData['is_modular'] ?? false),
+                $subjectData,
+            );
+            $grossLecture += $fees['lecture_fee'];
+            $totalLaboratory += $fees['laboratory_fee'];
+            $totalModularFee += $fees['modular_fee'];
+        }
+
+        $discounted = (new EnrollmentDiscountCalculation)->calculate(
+            $grossLecture,
+            $totalLaboratory,
+            $discount,
+            (string) ($configuration['discount_scope'] ?? 'lecture_only'),
+        );
+        $discountedLecture = round((float) $discounted['lecture'], 2);
+        $discountedLab = round((float) $discounted['laboratory'], 2);
+        $totalTuition = round($discountedLecture + $discountedLab + $totalModularFee, 2);
+        $additionalFeesTotal = round((float) collect($additionalFees)->sum(static fn (array $f): float => (float) ($f['amount'] ?? 0)), 2);
+        $calculatedOverall = max(0.0, round($totalTuition + $miscellaneousFee + $additionalFeesTotal, 2));
+
+        $overallTotal = $manualOverallOverride !== null ? $manualOverallOverride : $calculatedOverall;
+        $assessmentAdjustment = $manualOverallOverride !== null ? round($manualOverallOverride - $calculatedOverall, 2) : 0.0;
+
+        $existingTuition = StudentTuition::query()
+            ->where('enrollment_id', $enrollment->id)
+            ->lockForUpdate()
+            ->first();
+
+        $tuitionData = $this->tuitionAdjustmentRecalculation->preserveFinanceAdjustment($existingTuition, [
+            'student_id' => $enrollment->student_id,
+            'gross_lecture' => round($grossLecture, 2),
+            'total_tuition' => $totalTuition,
+            'total_balance' => $overallTotal,
+            'total_lectures' => $discountedLecture,
+            'total_laboratory' => $discountedLab,
+            'total_miscelaneous_fees' => round($miscellaneousFee, 2),
+            'discount' => $discount,
+            'discount_id' => $discountId,
+            'downpayment' => round($downpayment, 2),
+            'overall_tuition' => $overallTotal,
+            'assessment_adjustment' => $assessmentAdjustment,
+            'semester' => $enrollment->semester,
+            'school_year' => $enrollment->school_year,
+            'academic_year' => $enrollment->academic_year,
+        ]);
+
+        if ($existingTuition instanceof StudentTuition) {
+            $existingTuition->forceFill($tuitionData)->save();
+            $tuition = $existingTuition;
+        } else {
+            $tuition = StudentTuition::query()->create([
+                'enrollment_id' => $enrollment->id,
+                ...$tuitionData,
+            ]);
+        }
+
+        $this->billing->syncTuitionBalance($tuition, $downpayment);
+
+        return $tuition->refresh();
     }
 
     private function forbidden(string $message = 'Administrator access required.'): JsonResponse

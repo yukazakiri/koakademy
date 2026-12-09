@@ -109,8 +109,12 @@ final readonly class EnrollmentAssignmentService
                     'exclude_from_tuition' => (bool) ($item['exclude_from_tuition'] ?? false),
                     'lecture_fee' => $fees['lecture_fee'],
                     'laboratory_fee' => $fees['laboratory_fee'],
-                    'enrolled_lecture_units' => (int) $subject->lecture,
-                    'enrolled_laboratory_units' => (int) $subject->laboratory,
+                    'enrolled_lecture_units' => array_key_exists('enrolled_lecture_units', $item) && $item['enrolled_lecture_units'] !== null
+                        ? max(0, (int) $item['enrolled_lecture_units'])
+                        : (int) $subject->lecture,
+                    'enrolled_laboratory_units' => array_key_exists('enrolled_laboratory_units', $item) && $item['enrolled_laboratory_units'] !== null
+                        ? max(0, (int) $item['enrolled_laboratory_units'])
+                        : (int) $subject->laboratory,
                 ],
             );
             $created[] = $record->id;

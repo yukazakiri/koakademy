@@ -167,6 +167,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::prefix('enrollments')->name('enrollments.')->group(function (): void {
             Route::get('/', [AdminEnrollmentManagementApiController::class, 'index'])->name('index');
             Route::get('/options', [AdminEnrollmentManagementApiController::class, 'options'])->name('options');
+            Route::post('/discounts', [AdminEnrollmentManagementApiController::class, 'storeDiscount'])->name('discounts.store');
             Route::post('/', [AdminEnrollmentManagementApiController::class, 'store'])->name('store');
             Route::post('/bulk-action', [AdminEnrollmentManagementApiController::class, 'bulkAction'])->name('bulk-action');
 
@@ -191,6 +192,15 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
             // Per-Enrollment Dossier, Workflow Transitions, Cashier, Requirements, Holds & Post-Enrollment Operations
             Route::get('/{enrollmentId}', [AdminEnrollmentManagementApiController::class, 'show'])->whereNumber('enrollmentId')->name('show');
+            Route::put('/{enrollment}', [AdminEnrollmentManagementApiController::class, 'update'])->whereNumber('enrollment')->name('update');
+            Route::patch('/{enrollment}', [AdminEnrollmentManagementApiController::class, 'update'])->whereNumber('enrollment')->name('patch');
+            Route::patch('/{enrollment}/subjects/{subjectEnrollment}/section', [AdminEnrollmentManagementApiController::class, 'swapSubjectSection'])->whereNumber(['enrollment', 'subjectEnrollment'])->name('subjects.swap-section');
+            Route::patch('/{enrollment}/subjects/{subjectEnrollment}', [AdminEnrollmentManagementApiController::class, 'updateSubjectLoad'])->whereNumber(['enrollment', 'subjectEnrollment'])->name('subjects.update');
+            Route::post('/{enrollment}/retry-class-enrollment', [AdminEnrollmentManagementApiController::class, 'retryClassEnrollment'])->whereNumber('enrollment')->name('retry-class-enrollment');
+            Route::post('/{enrollment}/transactions', [AdminEnrollmentManagementApiController::class, 'storeTransaction'])->whereNumber('enrollment')->name('transactions.store');
+            Route::patch('/{enrollment}/transactions/{transaction}', [AdminEnrollmentManagementApiController::class, 'updateTransaction'])->whereNumber(['enrollment', 'transaction'])->name('transactions.update');
+            Route::post('/{enrollment}/recalculate-balance', [AdminEnrollmentManagementApiController::class, 'recalculateBalance'])->whereNumber('enrollment')->name('recalculate-balance');
+            Route::post('/{enrollment}/quick-enroll', [AdminEnrollmentManagementApiController::class, 'quickEnroll'])->whereNumber('enrollment')->name('quick-enroll');
             Route::post('/{enrollment}/transition', [AdminEnrollmentManagementApiController::class, 'transition'])->whereNumber('enrollment')->name('transition');
             Route::post('/{enrollment}/advance', [AdminEnrollmentManagementApiController::class, 'advance'])->whereNumber('enrollment')->name('advance');
             Route::post('/{enrollment}/verify-payment', [AdminEnrollmentManagementApiController::class, 'verifyPayment'])->whereNumber('enrollment')->name('verify-payment');

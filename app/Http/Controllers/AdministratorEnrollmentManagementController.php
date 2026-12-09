@@ -6041,10 +6041,12 @@ final class AdministratorEnrollmentManagementController extends Controller
                 'course_lecture_rate_per_unit' => $feeConfiguration['course_lecture_rate_per_unit'] ?? (float) ($subject->course?->lec_per_unit ?? 0),
                 'course_laboratory_rate_per_unit' => $feeConfiguration['course_laboratory_rate_per_unit'] ?? (float) ($subject->course?->lab_per_unit ?? 0),
             ];
-            $assessedOverrides = $allowClientOverrides ? array_filter([
-                'lecture_fee' => array_key_exists('lecture_fee', $subjectData) && $subjectData['lecture_fee'] !== null ? $subjectData['lecture_fee'] : null,
-                'laboratory_fee' => array_key_exists('laboratory_fee', $subjectData) && $subjectData['laboratory_fee'] !== null ? $subjectData['laboratory_fee'] : null,
-            ], static fn (mixed $v): bool => $v !== null) : [];
+            $assessedOverrides = array_filter([
+                'enrolled_lecture_units' => array_key_exists('enrolled_lecture_units', $subjectData) && $subjectData['enrolled_lecture_units'] !== null ? (int) $subjectData['enrolled_lecture_units'] : null,
+                'enrolled_laboratory_units' => array_key_exists('enrolled_laboratory_units', $subjectData) && $subjectData['enrolled_laboratory_units'] !== null ? (int) $subjectData['enrolled_laboratory_units'] : null,
+                'lecture_fee' => $allowClientOverrides && array_key_exists('lecture_fee', $subjectData) && $subjectData['lecture_fee'] !== null ? $subjectData['lecture_fee'] : null,
+                'laboratory_fee' => $allowClientOverrides && array_key_exists('laboratory_fee', $subjectData) && $subjectData['laboratory_fee'] !== null ? $subjectData['laboratory_fee'] : null,
+            ], static fn (mixed $v): bool => $v !== null);
 
             $computed = $this->feeCalculator->subject(
                 $subject->toArray(),

@@ -30,8 +30,12 @@ final readonly class EnrollmentFeeCalculator
     public function subject(array $subject, array $configuration = [], bool $modular = false, array $assessedFees = []): array
     {
         $configuration = [...self::Defaults, ...$configuration];
-        $lectureUnits = (float) ($subject['lecture'] ?? 0);
-        $laboratoryUnits = (float) ($subject['laboratory'] ?? 0);
+        $lectureUnits = array_key_exists('enrolled_lecture_units', $assessedFees) && $assessedFees['enrolled_lecture_units'] !== null
+            ? max(0.0, (float) $assessedFees['enrolled_lecture_units'])
+            : max(0.0, (float) ($subject['lecture'] ?? 0));
+        $laboratoryUnits = array_key_exists('enrolled_laboratory_units', $assessedFees) && $assessedFees['enrolled_laboratory_units'] !== null
+            ? max(0.0, (float) $assessedFees['enrolled_laboratory_units'])
+            : max(0.0, (float) ($subject['laboratory'] ?? 0));
         $lecture = $lectureUnits > 0
             ? ($configuration['lecture_fee_basis'] === 'lecture_units' ? $lectureUnits : $lectureUnits + $laboratoryUnits) * (float) ($configuration['course_lecture_rate_per_unit'] ?? 0)
             : 0.0;

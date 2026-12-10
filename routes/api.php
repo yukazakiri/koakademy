@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\V1\AdminEnrollmentOperationsApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
+use App\Http\Controllers\Api\V1\AdminStudentIdCardApiController;
 use App\Http\Controllers\Api\V1\AdminStudentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminTransactionAnalyticsApiController;
 use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
@@ -163,6 +164,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/students/{studentId}/restore', [AdminStudentManagementApiController::class, 'restore'])->whereNumber('studentId')->name('students.restore');
         Route::get('/students/{student}/documents/fixed/{documentType}/file', [AdminEnrollmentDocumentApiController::class, 'studentFixedDocument'])->whereNumber('student')->name('students.documents.fixed.file');
         Route::get('/students/{student}/documents/export-zip', [AdminEnrollmentDocumentApiController::class, 'studentDocumentsZip'])->whereNumber('student')->name('students.documents.export-zip');
+
+        Route::prefix('/students/{student}/id-card')->where(['student' => '[0-9]+'])->name('students.id-card.')->group(function (): void {
+            Route::get('/signature', [AdminStudentIdCardApiController::class, 'signature'])->name('signature.show');
+            Route::post('/signature', [AdminStudentIdCardApiController::class, 'saveSignature'])->middleware('throttle:30,1')->name('signature.store');
+            Route::get('/events', [AdminStudentIdCardApiController::class, 'events'])->name('events.index');
+            Route::post('/events', [AdminStudentIdCardApiController::class, 'recordEvent'])->name('events.store');
+        });
 
         Route::prefix('enrollments')->name('enrollments.')->group(function (): void {
             Route::get('/', [AdminEnrollmentManagementApiController::class, 'index'])->name('index');

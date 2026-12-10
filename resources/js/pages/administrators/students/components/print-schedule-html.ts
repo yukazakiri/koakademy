@@ -1,4 +1,4 @@
-import { isPassingGrade, isPassingOutcome, parseNumericGrade } from "@/lib/gwa";
+import { isCollegeStudentType, isPassingGrade, isPassingOutcome, parseNumericGrade, resolveDisplayedSubjectUnits } from "@/lib/gwa";
 import { escapeHtml } from "@/lib/utils";
 import type { ChecklistHistoryRecord, ChecklistSemesterGroup, ChecklistSubject, ChecklistYearGroup, PrintOption, StudentDetail } from "../types";
 
@@ -15,6 +15,8 @@ type NonCreditedSubject = StudentDetail["non_credited_subjects"][number];
 interface TranscriptRecord {
     id: number | string;
     grade: number | string | null;
+    grade_symbol?: string | null;
+    grade_outcome?: string | null;
     remarks: string | null;
     classification: string | null;
     school_name: string | null;
@@ -36,6 +38,8 @@ interface TranscriptEntry {
     title: string;
     units: number | string | null;
     grade: string | number | null;
+    grade_symbol?: string | null;
+    grade_outcome?: string | null;
     classification: string;
     remarks: string;
     creditedAs?: string;
@@ -78,6 +82,7 @@ export function generatePrintDocumentHtml({
     printOption,
     now = new Date(),
 }: GeneratePrintDocumentHtmlOptions): string {
+    const isCollege = isCollegeStudentType(student.type);
     const gradePasses = (grade: number | string | null, outcome?: string | null): boolean => {
         if (outcome) return isPassingOutcome(outcome);
         const numericGrade = parseNumericGrade(grade);
@@ -174,6 +179,8 @@ tfoot td{background:#f0f0f0;font-weight:700}
                             ? {
                                   id: `primary-${subject.id}-${subject.enrollment_id ?? "none"}`,
                                   grade: subject.grade,
+                                  grade_symbol: subject.grade_symbol,
+                                  grade_outcome: subject.grade_outcome,
                                   remarks: subject.remarks,
                                   classification: subject.classification || "internal",
                                   school_name: subject.school_name || orgName,
@@ -216,6 +223,8 @@ tfoot td{background:#f0f0f0;font-weight:700}
                                 title: record.external_subject_title || subject.title,
                                 units: record.external_subject_units ?? subject.units,
                                 grade: record.grade,
+                                grade_symbol: record.grade_symbol,
+                                grade_outcome: record.grade_outcome,
                                 classification: record.classification || "credited",
                                 remarks: record.remarks || "",
                                 creditedAs: `${subject.code} - ${subject.title}`,
@@ -239,6 +248,8 @@ tfoot td{background:#f0f0f0;font-weight:700}
                             title: subject.title,
                             units: subject.units,
                             grade: record.grade,
+                            grade_symbol: record.grade_symbol,
+                            grade_outcome: record.grade_outcome,
                             classification: record.classification || "internal",
                             remarks: record.remarks || "",
                         });
@@ -298,13 +309,28 @@ tfoot td{background:#f0f0f0;font-weight:700}
             entries
                 .map((entry) => {
                     const gradeValue = entry.grade !== null && entry.grade !== undefined && entry.grade !== "" ? entry.grade : "—";
-                    const gradeClass = entry.grade !== null && entry.grade !== "" ? (gradePasses(entry.grade) ? "passed" : "failed") : "";
+                    const gradeClass =
+                        entry.grade !== null && entry.grade !== "" ? (gradePasses(entry.grade, entry.grade_outcome) ? "passed" : "failed") : "";
+                    const displayedUnits =
+                        entry.units !== null && entry.units !== undefined && entry.units !== ""
+                            ? resolveDisplayedSubjectUnits(
+                                  {
+                                      units: entry.units,
+                                      grade: entry.grade,
+                                      grade_symbol: entry.grade_symbol,
+                                      grade_outcome: entry.grade_outcome,
+                                      classification: entry.classification,
+                                  },
+                                  gradingConfig,
+                                  isCollege,
+                              )
+                            : "—";
 
                     return `
         <tr>
           <td><strong>${escapeHtml(entry.code)}</strong></td>
           <td>${escapeHtml(entry.title)}</td>
-          <td class="center">${escapeHtml(entry.units ?? "—")}</td>
+          <td class="center">${escapeHtml(displayedUnits)}</td>
           <td class="center ${gradeClass}">${escapeHtml(gradeValue)}</td>
           <td class="center">${escapeHtml(entry.classification.replace("_", " "))}</td>
           ${includeCreditedAs ? `<td>${escapeHtml(entry.creditedAs ?? "—")}</td>` : ""}
@@ -729,11 +755,13 @@ tfoot td{background:#f0f0f0;font-weight:700}
                     const classification = sub.classification && sub.classification !== "internal" ? sub.classification.replace("_", " ") : "";
                     const remarksText = [classification, sub.remarks].filter(Boolean).join(", ");
 
+                    const displayedUnits = resolveDisplayedSubjectUnits(sub, gradingConfig, isCollege);
+
                     html += `
         <tr>
           <td><strong>${escapeHtml(sub.code)}</strong></td>
           <td>${escapeHtml(sub.title)}</td>
-          <td class="center">${escapeHtml(sub.units)}</td>
+          <td class="center">${escapeHtml(displayedUnits)}</td>
           <td class="center ${gradeClass}"><strong>${escapeHtml(sub.grade && sub.grade !== "-" ? sub.grade : "—")}</strong></td>
           ${showChecklistFull ? `<td class="center">${statusBadge}</td>` : ""}
           <td style="font-size:6pt">${escapeHtml(remarksText)}</td>
@@ -758,11 +786,23 @@ tfoot td{background:#f0f0f0;font-weight:700}
                                 (hist.remarks ? ` - ${hist.remarks}` : "");
                             const historyRemarksText = [hClassification, hRemarks].filter(Boolean).join(", ");
 
+                            const historyDisplayedUnits = resolveDisplayedSubjectUnits(
+                                {
+                                    units: sub.units,
+                                    grade: hist.grade,
+                                    grade_symbol: hist.grade_symbol,
+                                    grade_outcome: hist.grade_outcome,
+                                    classification: hist.classification ?? sub.classification,
+                                },
+                                gradingConfig,
+                                isCollege,
+                            );
+
                             html += `
         <tr style="color: #666; font-style: italic; background-color: #fcfcfc;">
           <td style="padding-left: 15px;">↳ ${escapeHtml(sub.code)}</td>
           <td>${escapeHtml(sub.title)}</td>
-          <td class="center">${escapeHtml(sub.units)}</td>
+          <td class="center">${escapeHtml(historyDisplayedUnits)}</td>
           <td class="center ${hGradeClass}">${escapeHtml(hist.grade && hist.grade !== "-" ? hist.grade : "—")}</td>
           ${showChecklistFull ? `<td class="center">${hStatusBadge}</td>` : ""}
           <td style="font-size:6pt">${escapeHtml(historyRemarksText)}</td>

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Contracts\AssessmentFormPdfRenderer;
 use App\Enums\EnrollStat;
 use App\Enums\UserRole;
 use App\Jobs\SendAssessmentNotificationJob;
@@ -21,7 +22,6 @@ use App\Models\Subject;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\AssessmentFormDataService;
-use App\Services\PdfGenerationService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -623,27 +623,21 @@ it('regenerates a fresh assessment PDF when resending assessment emails', functi
         'file_size' => 9,
     ]);
 
-    $pdfService = new class
+    $renderer = new class($enrollment) implements AssessmentFormPdfRenderer
     {
         public int $calls = 0;
 
-        /**
-         * @param  array<string, mixed>  $data
-         * @param  array<string, mixed>  $options
-         */
-        public function generatePdfFromView(string $viewName, array $data, string $outputPath, array $options): void
+        public function __construct(private readonly StudentEnrollment $expectedEnrollment) {}
+
+        public function render(StudentEnrollment $enrollment, string $outputPath): void
         {
             $this->calls++;
-
-            expect($viewName)->toBe('pdf.assesment-form')
-                ->and($data['student'])->toBeInstanceOf(StudentEnrollment::class)
-                ->and($options['landscape'])->toBeTrue();
-
+            expect($enrollment->is($this->expectedEnrollment))->toBeTrue();
             file_put_contents($outputPath, 'fresh-pdf');
         }
     };
 
-    app()->instance(PdfGenerationService::class, $pdfService);
+    app()->instance(AssessmentFormPdfRenderer::class, $renderer);
 
     Illuminate\Support\Facades\Notification::fake();
     $job = new SendAssessmentNotificationJob($enrollment->fresh(), 'assessment_resend_test');
@@ -656,7 +650,7 @@ it('regenerates a fresh assessment PDF when resending assessment emails', functi
 
     Storage::disk('assessment-resend-test')->assertExists($resource->file_path);
     expect(Storage::disk('assessment-resend-test')->get($resource->file_path))->toBe('fresh-pdf');
-    expect($pdfService->calls)->toBe(1);
+    expect($renderer->calls)->toBe(1);
 });
 
 it('allows administrators to edit enrollment details', function (): void {

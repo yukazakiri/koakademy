@@ -51,6 +51,7 @@ use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
 use App\Services\IdentifierGenerator;
+use App\Services\StudentChecklistService;
 use App\Services\StudentConfigurationService;
 use App\Services\StudentDocumentService;
 use App\Services\StudentIdUpdateService;
@@ -702,170 +703,10 @@ final class AdministratorStudentManagementController extends Controller
         $studentStatus = $currentStatusRecord?->status ?? $student->status;
 
         // Construct checklist data (supports both College Course subjects and SHS StrandSubject curricula)
-        $checklist = [];
-        $gradingSystem = app(GradingSystemService::class);
-        $gradingConfig = $gradingSystem->getConfig($student->school);
         $gradeReleases = app(GradeReleaseService::class);
-        $studentReleases = $gradeReleases->releases($student);
-        $isShsChecklist = $student->student_type === StudentType::SeniorHighSchool
-            && $student->shs_strand_id !== null
-            && Schema::hasTable('strand_subjects');
-
-        $groupedSubjects = $isShsChecklist
-            ? StrandSubject::query()
-                ->where('strand_id', $student->shs_strand_id)
-                ->orderBy('grade_year')
-                ->orderBy('semester')
-                ->orderBy('code')
-                ->get()
-                ->map(fn (StrandSubject $strandSubject): object => (object) [
-                    'id' => (int) $strandSubject->id,
-                    'academic_year' => (int) ($strandSubject->grade_year ?? 11),
-                    'semester' => (int) ($strandSubject->semester ?? 1),
-                    'code' => (string) $strandSubject->code,
-                    'title' => (string) $strandSubject->title,
-                    'units' => 1,
-                ])
-                ->groupBy('academic_year')
-            : $student->subjects()->orderBy('academic_year')->orderBy('semester')->get()->groupBy('academic_year');
-
-        $creditedOrInternalEnrollments = $student->subjectEnrolled
-            ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification !== SubjectEnrolledEnum::NON_CREDITED->value);
-
-        $subjectEnrolled = $creditedOrInternalEnrollments
-            ->groupBy(fn (SubjectEnrollment $enrollment): ?int => $enrollment->subject_id ?? $enrollment->credited_subject_id);
-
-        $subjectEnrolledByCode = $creditedOrInternalEnrollments
-            ->groupBy(fn (SubjectEnrollment $enrollment): string => mb_strtoupper(mb_trim((string) ($enrollment->subject?->code ?? $enrollment->external_subject_code ?? ''))));
-
-        $nonCreditedSubjects = $student->subjectEnrolled
-            ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification === SubjectEnrolledEnum::NON_CREDITED->value)
-            ->sortByDesc('created_at')
-            ->values()
-            ->map(fn (SubjectEnrollment $enrollment): array => [
-                'id' => $enrollment->id,
-                'grade' => $enrollment->grade,
-                'remarks' => $enrollment->remarks,
-                'school_name' => $enrollment->school_name,
-                'external_subject_code' => $enrollment->external_subject_code,
-                'external_subject_title' => $enrollment->external_subject_title,
-                'external_subject_units' => $enrollment->external_subject_units,
-                'academic_year' => $enrollment->academic_year,
-                'school_year' => $enrollment->school_year,
-                'semester' => $enrollment->semester,
-                'linked_subject' => $enrollment->subject ? [
-                    'id' => $enrollment->subject->id,
-                    'code' => $enrollment->subject->code,
-                    'title' => $enrollment->subject->title,
-                ] : null,
-            ])
-            ->all();
-
-        foreach ($groupedSubjects as $year => $subjectsForYear) {
-            $semesters = $subjectsForYear->groupBy('semester');
-            $semesterData = [];
-
-            foreach ($semesters as $semester => $subjects) {
-                $subjectList = [];
-                foreach ($subjects as $subject) {
-                    $enrollments = $isShsChecklist
-                        ? $subjectEnrolledByCode->get(mb_strtoupper(mb_trim((string) $subject->code)), collect())
-                        : $subjectEnrolled->get($subject->id, collect());
-
-                    $retakeStrategy = $gradingConfig['retake_strategy'] ?? 'latest';
-                    $gradedEnrollments = $enrollments->filter(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null);
-
-                    $enrolledSubject = match ($retakeStrategy) {
-                        'highest' => $gradedEnrollments->isNotEmpty()
-                            ? (($gradingConfig['direction'] ?? 'higher_is_better') === 'lower_is_better'
-                                ? $gradedEnrollments->sortBy(fn ($e): float => is_numeric($e->grade) ? (float) $e->grade : INF)->first()
-                                : $gradedEnrollments->sortByDesc(fn ($e): float => is_numeric($e->grade) ? (float) $e->grade : -INF)->first())
-                            : $enrollments->sortByDesc('id')->first(),
-                        'first' => $enrollments->firstWhere(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null) ?? $enrollments->first(),
-                        default => $enrollments->sortByDesc('id')->firstWhere(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null) ?? $enrollments->sortByDesc('id')->first(),
-                    };
-
-                    $status = 'Not Completed';
-                    $grade = '-';
-
-                    if ($enrolledSubject) {
-                        if ($enrolledSubject->grade !== null || $enrolledSubject->grade_symbol !== null) {
-                            $outcome = $enrolledSubject->grade_outcome ?? null;
-                            $zeroIsDropped = (bool) ($gradingConfig['zero_is_dropped'] ?? false);
-                            $isDropped = in_array($outcome, ['withdrawn', 'dropped'], true)
-                                || ($zeroIsDropped && (float) $enrolledSubject->grade === 0.0);
-
-                            if ($isDropped) {
-                                $status = 'Dropped';
-                            } elseif ($outcome === 'pass' || $gradingSystem->isPassingGrade($enrolledSubject->grade, $gradingConfig)) {
-                                $status = 'Completed';
-                            } else {
-                                $status = 'Failed';
-                            }
-                            $grade = $enrolledSubject->grade_symbol ?? number_format((float) $enrolledSubject->grade, (int) $gradingConfig['decimal_places']);
-                        } else {
-                            $status = 'In Progress';
-                        }
-                    }
-
-                    $enrollmentsHistory = $enrollments->map(fn ($e): array => [
-                        'id' => $e->id,
-                        'enrollment_id' => $e->enrollment_id,
-                        'grade' => $e->grade,
-                        'grade_symbol' => $e->grade_symbol,
-                        'grade_outcome' => $e->grade_outcome,
-                        'grade_quality_points' => $e->grade_quality_points,
-                        'remarks' => $e->remarks,
-                        'classification' => $e->classification,
-                        'school_name' => $e->school_name,
-                        'external_subject_code' => $e->external_subject_code,
-                        'external_subject_title' => $e->external_subject_title,
-                        'external_subject_units' => $e->external_subject_units,
-                        'credited_subject_id' => $e->credited_subject_id,
-                        'academic_year' => $e->academic_year,
-                        'school_year' => $e->school_year,
-                        'semester' => $e->semester,
-                        'created_at' => $e->created_at,
-                        'visibility' => $gradeReleases->subjectVisibility($e, $studentReleases, $student),
-                    ])->sortByDesc('created_at')->values()->all();
-
-                    $subjectList[] = [
-                        'id' => $subject->id,
-                        'enrollment_id' => $enrolledSubject ? $enrolledSubject->id : null,
-                        'is_enrolled' => $enrolledSubject !== null,
-                        'code' => $subject->code,
-                        'title' => $subject->title,
-                        'units' => $subject->units,
-                        'status' => $status,
-                        'grade' => $enrolledSubject ? ($enrolledSubject->grade_symbol ?? (is_numeric($enrolledSubject->grade) ? (float) $enrolledSubject->grade : $enrolledSubject->grade)) : null,
-                        'grade_symbol' => $enrolledSubject?->grade_symbol,
-                        'grade_outcome' => $enrolledSubject?->grade_outcome,
-                        'grade_quality_points' => $enrolledSubject?->grade_quality_points,
-                        'remarks' => $enrolledSubject ? $enrolledSubject->remarks : null,
-                        'classification' => $enrolledSubject ? $enrolledSubject->classification : 'internal',
-                        'school_name' => $enrolledSubject ? $enrolledSubject->school_name : null,
-                        'external_subject_code' => $enrolledSubject ? $enrolledSubject->external_subject_code : null,
-                        'external_subject_title' => $enrolledSubject ? $enrolledSubject->external_subject_title : null,
-                        'external_subject_units' => $enrolledSubject ? $enrolledSubject->external_subject_units : null,
-                        'credited_subject_id' => $enrolledSubject ? $enrolledSubject->credited_subject_id : null,
-                        'academic_year' => $enrolledSubject ? $enrolledSubject->academic_year : $year,
-                        'school_year' => $enrolledSubject ? $enrolledSubject->school_year : $currentSchoolYear,
-                        'semester' => $enrolledSubject ? $enrolledSubject->semester : $semester,
-                        'visibility' => $enrolledSubject ? $gradeReleases->subjectVisibility($enrolledSubject, $studentReleases, $student) : null,
-                        'history' => $enrollmentsHistory,
-                    ];
-                }
-                $semesterData[] = [
-                    'semester' => $semester,
-                    'subjects' => $subjectList,
-                ];
-            }
-
-            $checklist[] = [
-                'year' => $year,
-                'semesters' => $semesterData,
-            ];
-        }
+        $checklistPayload = app(StudentChecklistService::class)->buildAdminChecklistData($student, $currentSchoolYear);
+        $checklist = $checklistPayload['checklist'];
+        $nonCreditedSubjects = $checklistPayload['non_credited_subjects'];
 
         // Generate School Years (2000 to Current + 1)
         $schoolYears = [];

@@ -1,5 +1,36 @@
 # Changelog
 
+## [1.35.0](https://github.com/yukazakiri/koakademy/compare/v1.34.0...v1.35.0) (2026-12-10)
+
+
+### Features
+
+* **api:** add desktop admin bootstrap and context switching endpoints ([bb91ca3](https://github.com/yukazakiri/koakademy/commit/bb91ca38b4fad9f18905d34e875b5591180ffaed))
+* **api:** add full Sanctum enrollment management endpoints for desktop ([f048134](https://github.com/yukazakiri/koakademy/commit/f0481348aa1e48db205e26770c91f70e669403e0))
+* **api:** add full Sanctum student management endpoints for desktop ([7afbfc5](https://github.com/yukazakiri/koakademy/commit/7afbfc5a65f9f96272ea8b065fae80820bd866f4))
+* **api:** align desktop enrollment endpoints with full KoAkademy workflow and operations ([5d69c39](https://github.com/yukazakiri/koakademy/commit/5d69c397c1e8da5ddb7c4dc90ea520f660dcca6d))
+* **api:** include structured class schedules in desktop enrollment endpoints ([46f6b66](https://github.com/yukazakiri/koakademy/commit/46f6b66468d4eca23f14bf3910a3a336bdb81eb2))
+* **api:** sync offline student profile edits safely ([#721](https://github.com/yukazakiri/koakademy/issues/721)) ([eaec0e5](https://github.com/yukazakiri/koakademy/commit/eaec0e53d715c429d15477ffb1ba9f9b03bc4068))
+* **auth:** support RFC 8252 desktop loopback callback for social OAuth ([f55a1cd](https://github.com/yukazakiri/koakademy/commit/f55a1cd03ea98a4a14340e2d99599b173771c65d))
+* **enrollments:** add admin documents API, QR verification, and auditable document template provider ([ca03d07](https://github.com/yukazakiri/koakademy/commit/ca03d073693f14ce1426b6c663702de7886647a6))
+* **enrollments:** support custom subject units and full v1 admin enrollment edit API ([279ec26](https://github.com/yukazakiri/koakademy/commit/279ec264b8831a34d23d598b26fef27c2d4124aa))
+
+
+### Build System
+
+* **deps:** bump the composer-minor group across 1 directory with 15 updates ([#718](https://github.com/yukazakiri/koakademy/issues/718)) ([efe18a2](https://github.com/yukazakiri/koakademy/commit/efe18a2e7f9cdb125d929eabf8b5b351ff0e3d95))
+* **deps:** bump the composer-patch group across 1 directory with 7 updates ([#715](https://github.com/yukazakiri/koakademy/issues/715)) ([13e4567](https://github.com/yukazakiri/koakademy/commit/13e4567da29d574d4fcdd1216f501dbe550b62cb))
+
+
+### Documentation
+
+* **api:** document admin enrollment, documents, and template provider APIs ([967740d](https://github.com/yukazakiri/koakademy/commit/967740deabebe327f82ac5463a7f7ac38d2ac146))
+
+
+### Tests
+
+* **api:** assert exact desktop enrollment operations JSON contracts ([802e15a](https://github.com/yukazakiri/koakademy/commit/802e15acb65328e52749751814ea4ebdd069d9e3))
+
 ## [1.34.0](https://github.com/yukazakiri/koakademy/compare/v1.33.0...v1.34.0) (2026-12-07)
 
 

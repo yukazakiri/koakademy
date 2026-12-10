@@ -67,6 +67,21 @@ it('preserves both records and pending work when any changed field conflicts', f
     $this->assertDatabaseCount('student_profile_sync_receipts', 0);
 });
 
+it('rejects proposed names that the student model would rewrite', function (): void {
+    $this->patchJson($this->path.'/offline-profile', [
+        'operation_id' => (string) Str::uuid(),
+        'school_id' => $this->school->id,
+        'changes' => [
+            'first_name' => ['before' => 'Maria', 'after' => '<b>Ana</b>'],
+            'remarks' => ['before' => 'Original remarks', 'after' => 'Offline remarks'],
+        ],
+    ])->assertUnprocessable()->assertJsonValidationErrors('changes.first_name.after');
+
+    expect($this->student->refresh()->first_name)->toBe('Maria')
+        ->and($this->student->remarks)->toBe('Original remarks');
+    $this->assertDatabaseCount('student_profile_sync_receipts', 0);
+});
+
 it('rejects changes outside the sync contract and outside the authenticated campus', function (): void {
     $payload = [
         'operation_id' => (string) Str::uuid(),

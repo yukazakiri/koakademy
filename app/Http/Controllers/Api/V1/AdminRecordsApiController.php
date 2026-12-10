@@ -45,6 +45,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 final class AdminRecordsApiController extends Controller
@@ -943,7 +944,15 @@ final class AdminRecordsApiController extends Controller
             }
 
             if ($updates !== []) {
-                $current->forceFill($updates)->save();
+                $current->forceFill($updates);
+                foreach ($updates as $field => $value) {
+                    if ($current->getAttributes()[$field] !== $value) {
+                        throw ValidationException::withMessages([
+                            "changes.{$field}.after" => 'Use plain text for this student profile field.',
+                        ]);
+                    }
+                }
+                $current->save();
             }
             DB::table('student_profile_sync_receipts')->insert($key + [
                 'request_hash' => $fingerprint,

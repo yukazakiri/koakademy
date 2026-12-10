@@ -45,10 +45,21 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 final class AdminRecordsApiController extends Controller
 {
+    private const array OFFLINE_PROFILE_RULES = [
+        'first_name' => ['required', 'string', 'max:100'],
+        'middle_name' => ['nullable', 'string', 'max:100'],
+        'last_name' => ['required', 'string', 'max:100'],
+        'suffix' => ['nullable', 'string', 'max:20'],
+        'email' => ['nullable', 'email', 'max:255'],
+        'gender' => ['required', 'string', 'max:32'],
+        'remarks' => ['nullable', 'string', 'max:1000'],
+    ];
+
     public function overview(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
@@ -851,9 +862,105 @@ final class AdminRecordsApiController extends Controller
             return $this->forbidden();
         }
 
-        return response()->json([
-            'data' => $this->serializeStudentDetail($student),
-        ]);
+        $data = $this->serializeStudentDetail($student);
+        if ($student->school_id !== null && $this->requireAcademicOrRegistrarAdmin($request) instanceof User) {
+            $data['offline_profile'] = [
+                'school_id' => (int) $student->school_id,
+                'values' => $this->offlineStudentProfileValues($student),
+            ];
+        }
+
+        return response()->json(['data' => $data]);
+    }
+
+    public function syncStudentProfile(Request $request, Student $student): JsonResponse
+    {
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Registrar or academic administrator permissions are required to edit student records.');
+        }
+
+        $fields = array_keys(self::OFFLINE_PROFILE_RULES);
+        $rules = [
+            'operation_id' => ['required', 'uuid'],
+            'school_id' => ['required', 'integer', 'min:1'],
+            'changes' => ['required', 'array:'.implode(',', $fields), 'min:1'],
+            'changes.*' => ['required', 'array:before,after', 'required_array_keys:before,after'],
+            'changes.*.before' => ['nullable', 'string', 'max:65535'],
+        ];
+        foreach (self::OFFLINE_PROFILE_RULES as $field => $valueRules) {
+            if ($request->has("changes.{$field}")) {
+                $rules["changes.{$field}.after"] = $valueRules;
+            }
+        }
+        $input = $request->validate($rules);
+        $changes = $input['changes'];
+        ksort($changes);
+        foreach ($changes as &$change) {
+            $change = ['before' => $change['before'], 'after' => $change['after']];
+        }
+        unset($change);
+        $fingerprint = hash('sha256', json_encode([(int) $input['school_id'], $changes], JSON_THROW_ON_ERROR));
+
+        return DB::transaction(function () use ($student, $admin, $input, $changes, $fingerprint): JsonResponse {
+            // All checks use the current, tenant-scoped row while other writes are blocked.
+            $current = Student::query()->whereKey($student->getKey())->lockForUpdate()->firstOrFail();
+            if ((int) $current->school_id !== (int) $input['school_id']) {
+                return response()->json(['code' => 'STUDENT_SCHOOL_CHANGED', 'message' => "The student's campus has changed."], 409);
+            }
+
+            $key = [
+                'student_id' => $current->getKey(),
+                'user_id' => $admin->getKey(),
+                'operation_id' => $input['operation_id'],
+            ];
+            $receipt = DB::table('student_profile_sync_receipts')->where($key)->first();
+            if ($receipt !== null) {
+                return hash_equals($receipt->request_hash, $fingerprint)
+                    ? response()->json(['code' => 'STUDENT_PROFILE_SYNCED'])
+                    : response()->json(['code' => 'SYNC_KEY_REUSED', 'message' => 'This sync operation already has a different payload.'], 409);
+            }
+
+            $values = $this->offlineStudentProfileValues($current);
+            $conflicts = [];
+            $updates = [];
+            foreach ($changes as $field => $change) {
+                if ($values[$field] === $change['after']) {
+                    continue;
+                }
+                if ($values[$field] !== $change['before']) {
+                    $conflicts[$field] = $values[$field];
+
+                    continue;
+                }
+                $updates[$field] = $change['after'];
+            }
+            if ($conflicts !== []) {
+                return response()->json([
+                    'code' => 'STUDENT_PROFILE_CONFLICT',
+                    'message' => 'The server has newer values for some of these fields.',
+                    'current' => $conflicts,
+                ], 409);
+            }
+
+            if ($updates !== []) {
+                $current->forceFill($updates);
+                foreach ($updates as $field => $value) {
+                    if ($current->getAttributes()[$field] !== $value) {
+                        throw ValidationException::withMessages([
+                            "changes.{$field}.after" => 'Use plain text for this student profile field.',
+                        ]);
+                    }
+                }
+                $current->save();
+            }
+            DB::table('student_profile_sync_receipts')->insert($key + [
+                'request_hash' => $fingerprint,
+                'created_at' => now(),
+            ]);
+
+            return response()->json(['code' => 'STUDENT_PROFILE_SYNCED']);
+        }, 3);
     }
 
     /**
@@ -2026,6 +2133,18 @@ final class AdminRecordsApiController extends Controller
         $end = $first?->end_time ? date('g:i A', strtotime((string) $first->end_time)) : '';
 
         return mb_trim("{$days} {$start}".($end !== '' ? "–{$end}" : '')) ?: 'Schedule TBA';
+    }
+
+    /** @return array<string, string|null> */
+    private function offlineStudentProfileValues(Student $student): array
+    {
+        $values = [];
+        foreach (array_keys(self::OFFLINE_PROFILE_RULES) as $field) {
+            $value = Str::trim((string) $student->getRawOriginal($field));
+            $values[$field] = $value === '' ? null : $value;
+        }
+
+        return $values;
     }
 
     private function requireAdmin(Request $request): ?User

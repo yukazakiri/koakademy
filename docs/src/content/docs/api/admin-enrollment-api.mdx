@@ -78,6 +78,12 @@ Use `PATCH /api/v1/admin/students/{student}/subjects/{subject}` with a write-cap
 - Send `classification: "internal"` or `"credited"` (college transfer credit). For a new standalone external record, use `non_credited` as the route's subject and as the classification. External records require `school_name`, `external_subject_code`, `external_subject_title`, and integer `external_subject_units`. The server supplies the credited subject ID from the route.
 - `grade` and `remarks` follow the web checklist's save behavior. A save does not publish a grade. Success returns `{ "message": "...", "data": { "id": "…" } }` with 200 for edits and 201 for new attempts.
 
+## Desktop Classes and Room Schedules
+
+Pass `term=current` to `GET /api/v1/admin/classes` and `GET /api/v1/admin/records/room-schedules` to scope results to the administrative account's effective school year and semester, including an explicitly selected historical term. Filtering applies before pagination or room counts. Responses acknowledge the filter in `meta.term_scope` or `data.term_scope` respectively. Omitting the parameter preserves the previous all-term behavior.
+
+`GET /api/v1/admin/records/classes/{classId}` returns each meeting's ID, 24-hour start and end times, assigned room ID, delivery mode and status. Update an existing meeting with `PATCH /api/v1/admin/records/schedules/{schedule}`. The server rejects conflicting room or instructor assignments with HTTP 409.
+
 ## Enrollment & Student Documents Streaming API
 
 All document streaming endpoints enforce administrative portal access, school scoping, private-storage resolution, and emit audit records (`activity_log` under `document_issuance`).

@@ -1815,6 +1815,11 @@ final class AdminPortalController extends Controller
             ->with(['Faculty', 'Room', 'Subject', 'schedules'])
             ->withCount('class_enrollments');
 
+        $currentTerm = $request->query('term') === 'current';
+        if ($currentTerm) {
+            $query->currentAcademicPeriod();
+        }
+
         if ($q !== '') {
             $like = '%'.mb_strtolower($q).'%';
             $query->where(static function ($nested) use ($like): void {
@@ -1875,6 +1880,7 @@ final class AdminPortalController extends Controller
                 'total' => $paginator->total(),
                 'last_page' => $paginator->lastPage(),
                 'has_more' => $paginator->hasMorePages(),
+                ...($currentTerm ? ['term_scope' => 'current'] : []),
             ],
         ]);
     }

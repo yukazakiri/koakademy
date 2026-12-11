@@ -164,7 +164,7 @@
             "url": "https://github.com/yukazakiri/koakademy-module-notification-center.git"
         },
         "module-online-resources": {
-            "type": "git",
+            "type": "github",
             "url": "https://github.com/yukazakiri/koakademy-module-online-resources.git"
         },
         "module-student-medical-records": {

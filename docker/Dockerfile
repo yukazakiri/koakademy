@@ -11,6 +11,7 @@ WORKDIR /app
 COPY composer.json composer.lock patches.lock.json ./
 COPY patches/ ./patches/
 RUN composer install \
+    --prefer-dist \
     --no-dev \
     --no-interaction \
     --no-autoloader \

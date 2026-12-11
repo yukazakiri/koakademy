@@ -1232,6 +1232,11 @@ final class AdminRecordsApiController extends Controller
                 'id' => (string) $s->id,
                 'day' => ucfirst((string) ($s->day_of_week ?: 'TBA')),
                 'time_range' => mb_trim($start.($end !== '' ? " – {$end}" : '')),
+                'room_id' => $s->room_id !== null ? (string) $s->room_id : null,
+                'start_time_24' => $s->start_time?->format('H:i'),
+                'end_time_24' => $s->end_time?->format('H:i'),
+                'status' => $s->status,
+                'delivery_mode_raw' => ScheduleDelivery::canonicalize($s->delivery_mode ?: $cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
                 'room_name' => (string) ($s->room?->name ?? $cls->Room?->name ?? 'TBA'),
                 'building' => (string) ($s->room?->building ?? $cls->Room?->building ?? ''),
                 'delivery_mode' => Str::headline((string) ($s->delivery_mode ?: $cls->delivery_mode ?: 'face_to_face')),
@@ -1310,13 +1315,14 @@ final class AdminRecordsApiController extends Controller
         $day = mb_trim($request->string('day')->toString());
         $roomId = $request->filled('room_id') ? (int) $request->input('room_id') : null;
 
+        $currentTerm = $request->query('term') === 'current';
         $rooms = [];
         try {
             if (Schema::hasTable('rooms')) {
                 $slotCounts = [];
                 if (Schema::hasTable('schedule')) {
                     $slotCounts = Schedule::query()
-                        ->whereHas('class')
+                        ->whereHas('class', fn ($class) => $currentTerm ? $class->currentAcademicPeriod() : $class)
                         ->whereNotNull('room_id')
                         ->where(static function ($w): void {
                             $w->whereNull('delivery_mode')
@@ -1351,12 +1357,13 @@ final class AdminRecordsApiController extends Controller
         } catch (Throwable) {
         }
 
-        $schedules = $this->querySerializedSchedules($q, $day, $roomId);
+        $schedules = $this->querySerializedSchedules($q, $day, $roomId, $currentTerm);
 
         return response()->json([
             'data' => [
                 'rooms' => $rooms,
                 'schedules' => $schedules,
+                ...($currentTerm ? ['term_scope' => 'current'] : []),
             ],
         ]);
     }
@@ -1733,10 +1740,10 @@ final class AdminRecordsApiController extends Controller
     /**
      * @return list<array<string, mixed>>
      */
-    private function querySerializedSchedules(string $q, string $day, ?int $roomId): array
+    private function querySerializedSchedules(string $q, string $day, ?int $roomId, bool $currentTerm = false): array
     {
         $query = Schedule::query()
-            ->whereHas('class')
+            ->whereHas('class', fn ($class) => $currentTerm ? $class->currentAcademicPeriod() : $class)
             ->with([
                 'room',
                 'class' => static fn ($b) => $b->with(['Faculty', 'Subject', 'Room'])->withCount('class_enrollments'),

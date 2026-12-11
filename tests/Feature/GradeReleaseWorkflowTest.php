@@ -21,6 +21,7 @@ use App\Services\StudentDataTransferService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Inertia\Testing\AssertableInertia;
+use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Permission;
 
 beforeEach(function (): void {
@@ -78,6 +79,32 @@ it('retries only channels that were not already queued', function (): void {
     $this->actingAs($this->admin)->post(portalUrlForAdministrators("/administrators/students/{$this->student->id}/grade-releases/retry-notifications"), $payload)->assertSessionHasNoErrors();
     Notification::assertSentToTimes($this->studentUser, StudentGradesPublishedNotification::class, 1);
     Notification::assertSentOnDemandTimes(StudentGradesPublishedNotification::class, 1);
+});
+
+it('uses the web grade release workflow for desktop publication and term clearance', function (): void {
+    $this->admin->update(['school_id' => $this->student->school_id]);
+    $base = "/api/v1/admin/students/{$this->student->id}";
+    $period = ['school_year' => '2025 - 2026', 'semester' => 2];
+    Sanctum::actingAs($this->studentUser, ['mobile:write']);
+    $this->postJson("{$base}/grade-releases", $period)->assertForbidden();
+
+    Sanctum::actingAs($this->admin, ['mobile:write']);
+    $this->postJson("{$base}/grade-releases", $period)->assertOk()->assertJsonStructure(['message']);
+    expect(GradeRelease::query()->first()->notification_status['mail'])->toBe('deferred');
+    $this->postJson("{$base}/grade-releases/retry-notifications", $period)->assertForbidden();
+
+    $this->postJson("{$base}/grade-release-clearance", [
+        ...$period, 'is_cleared' => true, 'remarks' => 'Library complete',
+    ])->assertOk()->assertJsonPath('message', 'Grade-release clearance updated.');
+    expect(GradeReleaseClearance::query()->first()->is_cleared)->toBeTrue();
+    $this->assertDatabaseCount('student_clearances', 0);
+    $this->postJson("{$base}/grade-releases/retry-notifications", $period)->assertOk();
+
+    $this->postJson("{$base}/grade-releases/unpublish", [
+        ...$period, 'reason' => 'Registrar correction',
+    ])->assertOk()->assertJsonStructure(['message']);
+    $this->assertDatabaseMissing('grade_releases', ['student_id' => $this->student->id, 'semester' => 2]);
+    $this->assertDatabaseHas('grade_release_events', ['student_id' => $this->student->id, 'event' => 'unpublished']);
 });
 
 it('blocks missing grades even if clearance is optional and accepts recorded symbolic outcomes', function (): void {

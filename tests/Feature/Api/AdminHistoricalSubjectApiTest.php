@@ -123,3 +123,19 @@ it('requires a write token, checklist editing permissions, and access to the sch
     $this->patchJson($this->endpoint, $this->payload)->assertNotFound();
     expect(SubjectEnrollment::withoutSchoolScope()->where('student_id', $this->student->id)->count())->toBe(0);
 });
+
+it('removes only the chosen attempt using the desktop API', function (): void {
+    Sanctum::actingAs($this->registrar, ['mobile:write']);
+    $first = $this->patchJson($this->endpoint, $this->payload)->assertCreated()->json('data.id');
+    $second = $this->patchJson($this->endpoint, [
+        ...$this->payload, 'school_year' => '2023 - 2024',
+    ])->assertCreated()->json('data.id');
+    $otherStudent = Student::factory()->create(['school_id' => $this->school->id]);
+
+    $this->deleteJson("/api/v1/admin/students/{$otherStudent->id}/subjects/{$first}")->assertForbidden();
+    $this->deleteJson("/api/v1/admin/students/{$this->student->id}/subjects/{$first}")
+        ->assertOk()->assertJsonPath('message', 'Subject removed successfully.');
+
+    $this->assertDatabaseMissing('subject_enrollments', ['id' => $first]);
+    $this->assertDatabaseHas('subject_enrollments', ['id' => $second]);
+});

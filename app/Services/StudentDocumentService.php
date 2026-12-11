@@ -257,7 +257,7 @@ final class StudentDocumentService
      *
      * @return array<string, mixed>
      */
-    public function dossierFor(Student $student, bool $forStudentPortal = false): array
+    public function dossierFor(Student $student, bool $forStudentPortal = false, bool $forAdminApi = false): array
     {
         $student->loadMissing(['DocumentLocation', 'resources']);
         $recordsByKey = $this->recordsByKeyForStudent($student);
@@ -358,11 +358,12 @@ final class StudentDocumentService
                     if ($fileRevision !== null) {
                         $previewParams['v'] = $fileRevision;
                     }
-                    $downloadUrl = route('administrators.students.documents.fixed.show', [
+                    $fileRoute = $forAdminApi ? 'api.v1.admin.students.documents.fixed.file' : 'administrators.students.documents.fixed.show';
+                    $downloadUrl = route($fileRoute, [
                         'student' => $student->id,
                         'documentType' => $key,
                     ]);
-                    $previewUrl = route('administrators.students.documents.fixed.show', $previewParams);
+                    $previewUrl = route($fileRoute, $previewParams);
                 }
             }
 
@@ -396,10 +397,11 @@ final class StudentDocumentService
             ];
         }
 
+        $dynamicRoute = $forAdminApi ? 'api.v1.admin.students.documents.dynamic.show' : 'administrators.students.documents.dynamic.show';
         $dynamicDocuments = $student->resources
             ->sortByDesc('created_at')
             ->values()
-            ->map(function (Resource $resource) use ($student): array {
+            ->map(function (Resource $resource) use ($student, $dynamicRoute): array {
                 return [
                     'id' => $resource->id,
                     'type' => $resource->type,
@@ -409,11 +411,11 @@ final class StudentDocumentService
                     'file_size' => $resource->file_size,
                     'created_at' => $resource->created_at?->toIso8601String(),
                     'created_at_label' => $resource->created_at?->format('M j, Y'),
-                    'url' => route('administrators.students.documents.dynamic.show', [
+                    'url' => route($dynamicRoute, [
                         'student' => $student->id,
                         'resource' => $resource->id,
                     ]),
-                    'preview_url' => route('administrators.students.documents.dynamic.show', [
+                    'preview_url' => route($dynamicRoute, [
                         'student' => $student->id,
                         'resource' => $resource->id,
                         'preview' => 1,
@@ -426,7 +428,30 @@ final class StudentDocumentService
             ? (int) round(($compliantCount / $totalRequired) * 100)
             : 100;
 
-        $officialDocuments = $forStudentPortal ? [] : $this->officialDocumentsFor($student);
+        $officialDocuments = match (true) {
+            $forStudentPortal => [],
+            $forAdminApi => [
+                [
+                    'key' => 'tor',
+                    'label' => 'Transcript of Records (TOR)',
+                    'description' => 'Institutional and external academic records, including retakes.',
+                    'url' => route('api.v1.admin.students.tor', ['student' => $student->id], false),
+                ],
+                [
+                    'key' => 'soa',
+                    'label' => 'Statement of Account (SOA)',
+                    'description' => 'Tuition assessment, payments, and balance for the current term.',
+                    'url' => route('api.v1.admin.students.soa', ['student' => $student->id], false),
+                ],
+                [
+                    'key' => 'export_zip',
+                    'label' => 'Student Documents Archive (ZIP)',
+                    'description' => 'Download the uploaded student documents.',
+                    'url' => route('api.v1.admin.students.documents.export-zip', ['student' => $student->id], false),
+                ],
+            ],
+            default => $this->officialDocumentsFor($student),
+        };
 
         return [
             'slots' => $fixedSlots,
@@ -434,6 +459,7 @@ final class StudentDocumentService
             'official_documents' => $officialDocuments,
             'summary' => [
                 'total_required' => $totalRequired,
+                ...($forAdminApi ? ['required_total' => $totalRequired] : []),
                 'compliant_count' => $compliantCount,
                 'verified_count' => $verifiedCount,
                 'physical_count' => $physicalCount,
@@ -454,14 +480,18 @@ final class StudentDocumentService
      * @param  Collection<int, StudentDocumentRecord>|null  $preloadedRecords
      * @return array<string, mixed>
      */
-    public function rowSummaryFor(Student $student, ?Collection $preloadedRecords = null): array
+    public function rowSummaryFor(Student $student, ?Collection $preloadedRecords = null, bool $forAdminApi = false): array
     {
         $checklist = $this->checklistFor($student->student_type?->value, $student->school_id);
         $recordsByKey = ($preloadedRecords ?? $this->recordsByKeyForStudent($student))->keyBy('document_key');
         $docLocation = $student->DocumentLocation;
+        $fileRoute = $forAdminApi ? 'api.v1.admin.students.documents.fixed.file' : 'administrators.students.documents.fixed.show';
 
         $requiredTotal = 0;
         $compliant = 0;
+        $verified = 0;
+        $physical = 0;
+        $waived = 0;
         $pendingReview = 0;
         $rejected = 0;
         $missing = 0;
@@ -481,6 +511,14 @@ final class StudentDocumentService
 
             if ($hasFile) {
                 $uploaded++;
+            }
+
+            if ($status === StudentDocumentRecord::StatusVerified) {
+                $verified++;
+            } elseif ($status === StudentDocumentRecord::StatusPhysicalOnFile) {
+                $physical++;
+            } elseif ($status === StudentDocumentRecord::StatusWaived) {
+                $waived++;
             }
 
             if ($slot['required']) {
@@ -513,6 +551,8 @@ final class StudentDocumentService
                 'key' => $key,
                 'label' => $slot['label'],
                 'short_label' => $slot['short_label'],
+                'description' => $slot['description'] ?? '',
+                'accepted' => $slot['accepted'] ?? '',
                 'required' => $slot['required'],
                 'status' => $status,
                 'is_compliant' => $isCompliant,
@@ -522,10 +562,10 @@ final class StudentDocumentService
                 'rejection_reason' => $record?->rejection_reason,
                 'waiver_reason' => $record?->waiver_reason,
                 'preview_url' => $hasFile
-                    ? route('administrators.students.documents.fixed.show', $previewParams)
+                    ? route($fileRoute, $previewParams)
                     : null,
                 'download_url' => $hasFile
-                    ? route('administrators.students.documents.fixed.show', ['student' => $student->id, 'documentType' => $key])
+                    ? route($fileRoute, ['student' => $student->id, 'documentType' => $key])
                     : null,
             ];
         }
@@ -533,6 +573,9 @@ final class StudentDocumentService
         return [
             'required_total' => $requiredTotal,
             'compliant_count' => $compliant,
+            'verified_count' => $verified,
+            'physical_count' => $physical,
+            'waived_count' => $waived,
             'uploaded_count' => $uploaded,
             'pending_review_count' => $pendingReview,
             'rejected_count' => $rejected,
@@ -1016,10 +1059,16 @@ final class StudentDocumentService
         }
 
         $student->loadMissing(['DocumentLocation', 'resources']);
-        $tmpPath = tempnam(sys_get_temp_dir(), 'student_dossier_').'.zip';
+        $tmpPath = tempnam(sys_get_temp_dir(), 'student_dossier_');
+        if ($tmpPath === false) {
+            return null;
+        }
+
         $zip = new ZipArchive;
 
         if ($zip->open($tmpPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmpPath);
+
             return null;
         }
 

@@ -36,9 +36,10 @@ final class AdministratorStudentDocumentController extends Controller
         private readonly StudentConfigurationService $configuration,
     ) {}
 
-    public function listAll(Request $request): Response
+    public function listAll(Request $request): Response|JsonResponse
     {
         $this->authorizeDocumentAccess(['ViewAny:Student', 'View:Student']);
+        $forAdminApi = $request->is('api/*');
 
         $search = is_string($request->input('search')) ? mb_trim($request->input('search')) : '';
         $compliance = $request->string('compliance', 'all')->toString();
@@ -66,7 +67,9 @@ final class AdministratorStudentDocumentController extends Controller
         $direction = in_array($direction, ['asc', 'desc'], true) ? $direction : 'asc';
 
         $perPage = (int) $request->input('per_page', 15);
-        $perPage = in_array($perPage, [15, 25, 50, 100], true) ? $perPage : 15;
+        $perPage = $forAdminApi
+            ? max(10, min(100, $perPage))
+            : (in_array($perPage, [15, 25, 50, 100], true) ? $perPage : 15);
 
         $schoolId = $this->configuration->schoolId();
         $matrixColumns = $this->documentService->matrixColumnsForSchool($schoolId, $studentType !== '' ? $studentType : null);
@@ -114,41 +117,65 @@ final class AdministratorStudentDocumentController extends Controller
 
         $paginated = $filteredQuery->paginate($perPage)->withQueryString();
 
-        $paginated->through(function (Student $student) use ($hasDocRecordsTable): array {
+        $paginated->through(function (Student $student) use ($hasDocRecordsTable, $forAdminApi): array {
             $summary = $this->documentService->rowSummaryFor(
                 $student,
                 $hasDocRecordsTable ? $student->documentRecords : collect(),
+                forAdminApi: $forAdminApi,
             );
+            $dynamicCount = (int) ($student->resources_count ?? 0);
 
             return [
-                'id' => $student->id,
-                'student_id' => $student->student_id,
+                'id' => $forAdminApi ? (string) $student->id : $student->id,
+                'student_id' => $student->student_id ?? '',
                 'lrn' => $student->lrn,
                 'first_name' => $student->first_name,
                 'last_name' => $student->last_name,
                 'middle_name' => $student->middle_name,
-                'full_name' => $student->full_name,
-                'email' => $student->email,
-                'student_type' => $student->student_type?->value,
-                'academic_year' => $student->formatted_academic_year,
-                'course_code' => $student->Course?->code ?? $student->shsStrand?->strand_name,
+                'full_name' => $student->full_name ?? '',
+                'email' => $student->email ?? '',
+                'student_type' => $student->student_type?->value ?? '',
+                'academic_year' => $student->formatted_academic_year ?? '',
+                'course_code' => $student->Course?->code ?? $student->shsStrand?->strand_name ?? '',
                 'course_title' => $student->Course?->title,
                 'avatar_url' => $student->picture1x1 !== '' ? $student->picture1x1 : null,
                 'document_location' => $student->DocumentLocation,
-                'dynamic_count' => (int) ($student->resources_count ?? 0),
+                'dynamic_count' => $dynamicCount,
                 'summary' => [
                     'required_total' => $summary['required_total'],
                     'compliant_count' => $summary['compliant_count'],
+                    'verified_count' => $summary['verified_count'],
+                    'physical_count' => $summary['physical_count'],
+                    'waived_count' => $summary['waived_count'],
                     'uploaded_count' => $summary['uploaded_count'],
                     'pending_review_count' => $summary['pending_review_count'],
                     'rejected_count' => $summary['rejected_count'],
                     'missing_count' => $summary['missing_count'],
+                    'dynamic_count' => $dynamicCount,
                     'compliance_percent' => $summary['compliance_percent'],
                     'is_complete' => $summary['is_complete'],
                 ],
-                'slots' => $summary['slots'],
+                'slots' => $forAdminApi ? array_values($summary['slots']) : $summary['slots'],
             ];
         });
+
+        if ($forAdminApi || ($request->expectsJson() && ! $request->header('X-Inertia'))) {
+            return response()->json([
+                'data' => [
+                    'students' => array_values($paginated->items()),
+                    'meta' => [
+                        'current_page' => $paginated->currentPage(),
+                        'per_page' => $paginated->perPage(),
+                        'total' => $paginated->total(),
+                        'last_page' => $paginated->lastPage(),
+                        'has_more' => $paginated->hasMorePages(),
+                    ],
+                    'matrix_columns' => array_values($matrixColumns),
+                    'column_stats' => array_values($columnStats),
+                    'kpis' => $kpis,
+                ],
+            ]);
+        }
 
         $config = $this->configuration->get($schoolId);
         $schoolProfile = $this->configuration->schoolProfile($schoolId);
@@ -232,11 +259,12 @@ final class AdministratorStudentDocumentController extends Controller
         ]);
     }
 
-    public function dossierJson(Student $student): JsonResponse
+    public function dossierJson(Request $request, Student $student): JsonResponse
     {
         $this->authorizeDocumentAccess(['ViewAny:Student', 'View:Student'], $student);
 
-        $dossier = $this->documentService->dossierFor($student);
+        $forAdminApi = $request->is('api/*');
+        $dossier = $this->documentService->dossierFor($student, forAdminApi: $forAdminApi);
 
         return response()->json([
             'student' => [
@@ -248,7 +276,10 @@ final class AdministratorStudentDocumentController extends Controller
                 'academic_year' => $student->formatted_academic_year,
             ],
             'dossier' => $dossier,
-            'export_zip_url' => route('administrators.students.documents.export-zip', $student->id),
+            'export_zip_url' => route(
+                $forAdminApi ? 'api.v1.admin.students.documents.export-zip' : 'administrators.students.documents.export-zip',
+                $student->id,
+            ),
         ]);
     }
 
@@ -285,7 +316,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document uploaded successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -309,7 +340,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document removed successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -362,7 +393,7 @@ final class AdministratorStudentDocumentController extends Controller
             return response()->json([
                 'message' => $message,
                 'record' => $record,
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -543,7 +574,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document uploaded successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -583,7 +614,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document deleted successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 

@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
+use App\Http\Controllers\AdministratorGradeReleaseController;
+use App\Http\Controllers\AdministratorStudentDocumentController;
+use App\Http\Controllers\AdministratorStudentDuplicateController;
 use App\Http\Controllers\AdministratorStudentManagementController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
@@ -157,16 +160,65 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/students/options', [AdminStudentManagementApiController::class, 'options'])->name('students.options');
         Route::post('/students', [AdminStudentManagementApiController::class, 'store'])->name('students.store');
         Route::post('/students/bulk-action', [AdminStudentManagementApiController::class, 'bulkAction'])->name('students.bulk-action');
+        Route::post('/students/bulk-email', [AdministratorStudentManagementController::class, 'bulkSendEmail'])
+            ->middleware('throttle:10,1')->name('students.bulk-email');
+        Route::post('/students/batch-import/validate', [AdministratorStudentManagementController::class, 'validateBatchImport'])
+            ->middleware('throttle:20,1')->name('students.batch-import.validate');
+        Route::post('/students/batch-import/commit', [AdministratorStudentManagementController::class, 'commitBatchImport'])
+            ->middleware('throttle:10,1')->name('students.batch-import.commit');
+        Route::get('/students/duplicates', [AdministratorStudentDuplicateController::class, 'index'])
+            ->middleware('throttle:20,1')->name('students.duplicates.index');
+        Route::post('/students/duplicates/preview', [AdministratorStudentDuplicateController::class, 'preview'])
+            ->name('students.duplicates.preview');
+        Route::post('/students/duplicates/merge', [AdministratorStudentDuplicateController::class, 'merge'])
+            ->middleware('throttle:10,1')->name('students.duplicates.merge');
+        Route::get('/students/courses/{course}/subjects', [AdministratorStudentManagementController::class, 'getCourseSubjects'])
+            ->whereNumber('course')->name('students.courses.subjects');
+        Route::patch('/students/{student}/change-course', [AdministratorStudentManagementController::class, 'changeCourse'])
+            ->whereNumber('student')->name('students.change-course');
+        Route::patch('/students/{student}/update-id', [AdministratorStudentManagementController::class, 'updateStudentId'])
+            ->whereNumber('student')->name('students.update-id');
+        Route::post('/students/{student}/undo-id-change', [AdministratorStudentManagementController::class, 'undoStudentIdChange'])
+            ->whereNumber('student')->name('students.undo-id-change');
         Route::post('/students/{student}/holds', [AdminPortalController::class, 'placeStudentHold'])->whereNumber('student')->name('students.holds.store');
         Route::patch('/students/{student}/subjects/{subject}', [AdministratorStudentManagementController::class, 'updateSubjectGradeApi'])
             ->whereNumber('student')->where('subject', '[0-9]+|non_credited')->name('students.subjects.update-grade');
+        Route::delete('/students/{student}/subjects/{subjectEnrollment}', [AdministratorStudentManagementController::class, 'removeSubject'])
+            ->whereNumber(['student', 'subjectEnrollment'])->name('students.subjects.remove');
         Route::post('/students/{student}/clearance', [AdminStudentManagementApiController::class, 'manageClearance'])->whereNumber('student')->name('students.clearance');
+        Route::post('/students/{student}/grade-release-clearance', [AdministratorGradeReleaseController::class, 'clearance'])
+            ->whereNumber('student')->name('students.grade-release-clearance');
+        Route::post('/students/{student}/grade-releases', [AdministratorGradeReleaseController::class, 'publish'])
+            ->whereNumber('student')->name('students.grade-releases.publish');
+        Route::post('/students/{student}/grade-releases/unpublish', [AdministratorGradeReleaseController::class, 'unpublish'])
+            ->whereNumber('student')->name('students.grade-releases.unpublish');
+        Route::post('/students/{student}/grade-releases/retry-notifications', [AdministratorGradeReleaseController::class, 'retryNotifications'])
+            ->whereNumber('student')->middleware('throttle:12,1')->name('students.grade-releases.retry-notifications');
         Route::patch('/students/{student}/status', [AdminStudentManagementApiController::class, 'updateStatus'])->whereNumber('student')->name('students.status');
         Route::post('/students/{student}/portal-account', [AdminStudentManagementApiController::class, 'provisionPortalAccount'])->whereNumber('student')->name('students.portal-account');
         Route::delete('/students/{student}', [AdminStudentManagementApiController::class, 'destroy'])->whereNumber('student')->name('students.destroy');
+        Route::delete('/students/{student}/force', [AdministratorStudentManagementController::class, 'forceDestroy'])
+            ->whereNumber('student')->name('students.force-destroy');
+        Route::get('/students/{student}/tor', [AdministratorStudentManagementController::class, 'printTranscript'])
+            ->whereNumber('student')->middleware('throttle:20,1')->name('students.tor');
+        Route::get('/students/{student}/soa', [AdministratorStudentManagementController::class, 'printSoa'])
+            ->whereNumber('student')->middleware('throttle:20,1')->name('students.soa');
         Route::post('/students/{studentId}/restore', [AdminStudentManagementApiController::class, 'restore'])->whereNumber('studentId')->name('students.restore');
         Route::get('/students/{student}/documents/fixed/{documentType}/file', [AdminEnrollmentDocumentApiController::class, 'studentFixedDocument'])->whereNumber('student')->name('students.documents.fixed.file');
         Route::get('/students/{student}/documents/export-zip', [AdminEnrollmentDocumentApiController::class, 'studentDocumentsZip'])->whereNumber('student')->name('students.documents.export-zip');
+        Route::get('/students/documents/hub', [AdministratorStudentDocumentController::class, 'listAll'])
+            ->name('students.documents.hub');
+        Route::post('/students/documents/bulk-remind', [AdministratorStudentDocumentController::class, 'bulkRemind'])
+            ->middleware('throttle:10,1')->name('students.documents.bulk-remind');
+        Route::prefix('/students/{student}/documents')->where(['student' => '[0-9]+'])->name('students.documents.')->group(function (): void {
+            Route::get('/dossier', [AdministratorStudentDocumentController::class, 'dossierJson'])->name('dossier');
+            Route::post('/fixed', [AdministratorStudentDocumentController::class, 'updateFixed'])->name('fixed.store');
+            Route::post('/fixed/{documentType}/review', [AdministratorStudentDocumentController::class, 'reviewFixed'])->name('fixed.review');
+            Route::delete('/fixed/{documentType}', [AdministratorStudentDocumentController::class, 'destroyFixed'])->name('fixed.destroy');
+            Route::post('/dynamic', [AdministratorStudentDocumentController::class, 'storeDynamic'])->name('dynamic.store');
+            Route::get('/dynamic/{resource}', [AdministratorStudentDocumentController::class, 'showDynamic'])->whereNumber('resource')->name('dynamic.show');
+            Route::delete('/dynamic/{resource}', [AdministratorStudentDocumentController::class, 'destroyDynamic'])->whereNumber('resource')->name('dynamic.destroy');
+        });
 
         Route::prefix('/students/{student}/id-card')->where(['student' => '[0-9]+'])->name('students.id-card.')->group(function (): void {
             Route::get('/signature', [AdminStudentIdCardApiController::class, 'signature'])->name('signature.show');

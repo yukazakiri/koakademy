@@ -42,14 +42,11 @@ final class StudentDataTransferService
     public function preview(Student $source, Student $target, array $options = []): array
     {
         $this->validateStudents($source, $target);
+        $studentReferences = $this->transferableStudentReferences($source);
 
         $scopeEnrollmentId = isset($options['enrollment_id']) ? (int) $options['enrollment_id'] : null;
 
-        $enrollmentsQuery = StudentEnrollment::withTrashed()
-            ->where(function ($q) use ($source): void {
-                $q->where('student_id', (string) $source->id)
-                    ->orWhere('student_id', (string) $source->student_id);
-            });
+        $enrollmentsQuery = StudentEnrollment::withTrashed()->whereIn('student_id', $studentReferences);
 
         if ($scopeEnrollmentId !== null) {
             $enrollmentsQuery->where('id', $scopeEnrollmentId);
@@ -64,11 +61,7 @@ final class StudentDataTransferService
         }
         $subjects = $subjectsQuery->get();
 
-        $classEnrollmentsQuery = ClassEnrollment::withTrashed()
-            ->where(function ($q) use ($source): void {
-                $q->where('student_id', $source->id)
-                    ->orWhere('student_id', $source->student_id);
-            });
+        $classEnrollmentsQuery = ClassEnrollment::withTrashed()->whereIn('student_id', $studentReferences);
 
         if ($scopeEnrollmentId !== null) {
             $classEnrollmentClassIds = SubjectEnrollment::query()
@@ -87,11 +80,7 @@ final class StudentDataTransferService
         $classEnrollments = $classEnrollmentsQuery->get();
         $classEnrollmentIds = $classEnrollments->pluck('id')->all();
 
-        $tuitionsQuery = StudentTuition::withTrashed()
-            ->where(function ($q) use ($source): void {
-                $q->where('student_id', $source->id)
-                    ->orWhere('student_id', $source->student_id);
-            });
+        $tuitionsQuery = StudentTuition::withTrashed()->whereIn('student_id', $studentReferences);
         if ($scopeEnrollmentId !== null) {
             $tuitionsQuery->where('enrollment_id', $scopeEnrollmentId);
         }
@@ -269,16 +258,14 @@ final class StudentDataTransferService
             }
             $source->refresh();
             $target->refresh();
+            $this->validateStudents($source, $target);
+            $studentReferences = $this->transferableStudentReferences($source);
 
             if (\App\Models\GradeRelease::query()->where('student_id', $source->id)->exists()
                 || \App\Models\GradeReleaseClearance::query()->where('student_id', $source->id)->exists()) {
                 throw new InvalidArgumentException('Cannot transfer a student with grade-release or grade-clearance records until those records are reconciled.');
             }
-            $enrollmentsQuery = StudentEnrollment::withTrashed()
-                ->where(function ($q) use ($source): void {
-                    $q->where('student_id', (string) $source->id)
-                        ->orWhere('student_id', (string) $source->student_id);
-                });
+            $enrollmentsQuery = StudentEnrollment::withTrashed()->whereIn('student_id', $studentReferences);
 
             if ($scopeEnrollmentId !== null) {
                 $enrollmentsQuery->where('id', $scopeEnrollmentId);
@@ -311,11 +298,7 @@ final class StudentDataTransferService
             $updatedSubjects = $subjectsQuery->update(['student_id' => $target->id]);
 
             // Class Enrollments
-            $classEnrollmentsQuery = ClassEnrollment::withTrashed()
-                ->where(function ($q) use ($source): void {
-                    $q->where('student_id', $source->id)
-                        ->orWhere('student_id', $source->student_id);
-                });
+            $classEnrollmentsQuery = ClassEnrollment::withTrashed()->whereIn('student_id', $studentReferences);
             if ($scopeEnrollmentId !== null) {
                 $classEnrollmentClassIds = SubjectEnrollment::query()
                     ->whereIn('enrollment_id', $enrollmentIds)
@@ -332,11 +315,7 @@ final class StudentDataTransferService
             $updatedClassEnrollments = $classEnrollmentsQuery->update(['student_id' => $target->id]);
 
             // Tuitions
-            $tuitionsQuery = StudentTuition::withTrashed()
-                ->where(function ($q) use ($source): void {
-                    $q->where('student_id', $source->id)
-                        ->orWhere('student_id', $source->student_id);
-                });
+            $tuitionsQuery = StudentTuition::withTrashed()->whereIn('student_id', $studentReferences);
             if ($scopeEnrollmentId !== null) {
                 $tuitionsQuery->where('enrollment_id', $scopeEnrollmentId);
             }
@@ -581,6 +560,25 @@ final class StudentDataTransferService
                 ],
             ];
         });
+    }
+
+    /** @return list<string> */
+    private function transferableStudentReferences(Student $source): array
+    {
+        $references = [(string) $source->id];
+        $studentNumber = (string) $source->student_id;
+        $numericNumber = mb_ltrim($studentNumber, '0');
+
+        if (! ctype_digit($studentNumber) || $numericNumber === '' || mb_strlen($numericNumber) > 18
+            || $numericNumber === (string) $source->id) {
+            return $references;
+        }
+
+        // Some older rows stored a student number. A real student primary key takes precedence.
+        $ambiguous = Student::withoutSchoolScope()->withTrashed()->whereKey($numericNumber)->exists()
+            || Student::query()->withTrashed()->whereKeyNot($source->id)->where('student_id', $studentNumber)->exists();
+
+        return $ambiguous ? $references : [(string) $source->id, $studentNumber];
     }
 
     private function validateStudents(Student $source, Student $target): void

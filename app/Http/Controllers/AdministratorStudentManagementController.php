@@ -983,8 +983,20 @@ final class AdministratorStudentManagementController extends Controller
         ]);
     }
 
-    public function printSoa(Request $request, Student $student): JsonResponse
+    public function printSoa(Request $request, Student $student): JsonResponse|\Spatie\LaravelPdf\PdfBuilder
     {
+        if ($request->is('api/*')) {
+            $this->authorizeStudentAccess(['ViewAny:Student', 'View:Student'], [
+                UserRole::Admin, UserRole::Registrar, UserRole::AssistantRegistrar,
+                UserRole::Cashier, UserRole::AccountingOfficer, UserRole::BursarOfficer,
+            ]);
+            $this->assertStudentRecordAccessible($student);
+            $request->validate([
+                'school_year' => ['sometimes', 'string', 'regex:/^\d{4}\s*-\s*\d{4}$/'],
+                'semester' => ['sometimes', 'integer', 'between:1,3'],
+            ]);
+        }
+
         $settings = app(GeneralSettingsService::class);
         $semester = (int) $request->input('semester', $settings->getCurrentSemester());
         $schoolYearInput = $request->input('school_year', $settings->getCurrentSchoolYearString());
@@ -1111,11 +1123,61 @@ final class AdministratorStudentManagementController extends Controller
             $semester
         );
 
+        if ($request->is('api/*')) {
+            return \Spatie\LaravelPdf\Facades\Pdf::view('pdf.student-soa', $viewData)
+                ->format('a4')
+                ->headers(['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'])
+                ->download($downloadName);
+        }
+
         GenerateStudentSoaPdfJob::dispatch($viewData, $downloadName, (int) Auth::id());
 
         return response()->json([
             'message' => 'SOA PDF generation queued. You will be notified when the file is ready.',
         ], 202);
+    }
+
+    public function printTranscript(Student $student): \Spatie\LaravelPdf\PdfBuilder
+    {
+        $this->authorizeStudentAccess(['ViewAny:Student', 'View:Student']);
+        $this->assertStudentRecordAccessible($student);
+        $student->loadMissing(['Course', 'school']);
+        $attempts = $student->subjectEnrolled()
+            ->with('subject:id,code,title,units,academic_year,semester')
+            ->orderBy('school_year')
+            ->orderBy('semester')
+            ->orderBy('id')
+            ->get();
+
+        $rows = $attempts->map(function (SubjectEnrollment $attempt): array {
+            $external = in_array($attempt->classification, ['credited', 'non_credited'], true);
+
+            return [
+                'external' => $external,
+                'school' => $external ? ($attempt->school_name ?: 'External School') : '',
+                'year' => (int) ($attempt->academic_year ?: $attempt->subject?->academic_year),
+                'school_year' => $attempt->school_year ?: 'Unspecified school year',
+                'semester' => (int) ($attempt->semester ?: $attempt->subject?->semester),
+                'code' => ($external ? $attempt->external_subject_code : null) ?: ($attempt->subject?->code ?? '—'),
+                'title' => ($external ? $attempt->external_subject_title : null) ?: ($attempt->subject?->title ?? '—'),
+                'units' => ($external ? $attempt->external_subject_units : null) ?? $attempt->subject?->units,
+                'grade' => $attempt->grade_symbol ?: $attempt->grade,
+                'credited_as' => $attempt->classification === 'credited' ? $attempt->subject?->code : null,
+                'remarks' => $attempt->remarks,
+            ];
+        });
+
+        $studentNumber = preg_replace('/[^A-Za-z0-9_-]/', '-', (string) ($student->student_id ?: $student->id)) ?: 'student';
+
+        return \Spatie\LaravelPdf\Facades\Pdf::view('pdf.student-transcript', [
+            'student' => $student,
+            'schoolName' => $student->school?->name ?: app(SiteSettings::class)->getOrganizationName(),
+            'institutionalTerms' => $rows->where('external', false)->groupBy(['year', 'school_year', 'semester']),
+            'externalTerms' => $rows->where('external', true)->sortBy('school')->groupBy(['school', 'school_year', 'semester']),
+        ])->format('a4')
+            ->margins(15, 14, 15, 14)
+            ->headers(['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'])
+            ->download("tor-{$studentNumber}.pdf");
     }
 
     public function currentEnrollment(Request $request, Student $student): RedirectResponse
@@ -2635,8 +2697,10 @@ final class AdministratorStudentManagementController extends Controller
         return back()->with($provisioned > 0 ? 'success' : 'error', $message);
     }
 
-    public function updateStudentId(Request $request, Student $student): RedirectResponse
+    public function updateStudentId(Request $request, Student $student): RedirectResponse|JsonResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        $this->assertStudentRecordAccessible($student);
         $validated = $request->validate([
             'new_student_id' => app(IdentifierGenerator::class)->getStudentIdValidationRules($student->student_type, $student->id, schoolId: $student->school_id),
             'confirm_operation' => ['required', 'accepted'],
@@ -2645,38 +2709,43 @@ final class AdministratorStudentManagementController extends Controller
         $newId = (string) $validated['new_student_id'];
 
         if ($newId === $student->student_id) {
-            return back()->with('error', 'New ID cannot be the same as current ID.');
+            return $this->studentActionResponse($request, 'New ID cannot be the same as current ID.', 422);
         }
 
         $service = app(StudentIdUpdateService::class);
         $result = $service->updateStudentId($student, $newId, true);
 
         if ($result['success']) {
-            return back()->with('success', 'Student ID updated successfully.');
+            return $this->studentActionResponse($request, 'Student ID updated successfully.');
         }
 
-        return back()->with('error', 'Failed to update ID: '.$result['message']);
+        return $this->studentActionResponse($request, 'Failed to update ID: '.$result['message'], 422);
     }
 
-    public function undoStudentIdChange(Request $request, Student $student): RedirectResponse
+    public function undoStudentIdChange(Request $request, Student $student): RedirectResponse|JsonResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        $this->assertStudentRecordAccessible($student);
         $validated = $request->validate([
             'change_log_id' => ['required', 'integer'],
             'confirm_undo' => ['required', 'accepted'],
         ]);
 
         $service = app(StudentIdUpdateService::class);
-        $result = $service->undoStudentIdChange($validated['change_log_id'], $student);
+        $result = $service->undoStudentIdChange((int) $validated['change_log_id'], $student);
 
         if ($result['success']) {
-            return back()->with('success', "Student ID reverted from {$result['old_id']} to {$result['new_id']}.");
+            return $this->studentActionResponse($request, "Student ID reverted from {$result['old_id']} to {$result['new_id']}.");
         }
 
-        return back()->with('error', 'Failed to undo ID change: '.$result['message']);
+        return $this->studentActionResponse($request, 'Failed to undo ID change: '.$result['message'], 422);
     }
 
-    public function getCourseSubjects(Course $course): JsonResponse
+    public function getCourseSubjects(Request $request, Course $course): JsonResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        abort_if($course->school_id && ! app(TenantContext::class)->canAccessOrganization((int) $course->school_id), 404);
+
         $subjects = $course->subjects()
             ->orderBy('academic_year')
             ->orderBy('semester')
@@ -2699,25 +2768,34 @@ final class AdministratorStudentManagementController extends Controller
             ])->values(),
         ])->values();
 
-        return response()->json($grouped);
+        return response()->json($request->is('api/*') ? ['data' => $grouped] : $grouped);
     }
 
-    public function changeCourse(Request $request, Student $student): RedirectResponse
+    public function changeCourse(Request $request, Student $student): RedirectResponse|JsonResponse
     {
         $this->authorizeStudentAccess('Update:Student');
+        $this->assertStudentRecordAccessible($student);
 
         $validated = $request->validate([
-            'course_id' => ['required', 'exists:courses,id'],
-            'credits' => ['nullable', 'array'],
-            'credits.*.source_subject_id' => ['required', 'exists:subject,id'],
-            'credits.*.target_subject_id' => ['required', 'exists:subject,id'],
+            'course_id' => ['required', 'integer'],
+            'credits' => ['nullable', 'list', 'max:250'],
+            'credits.*.source_subject_id' => ['required', 'integer'],
+            'credits.*.target_subject_id' => ['required', 'integer', 'distinct'],
         ]);
 
-        DB::transaction(function () use ($student, $validated): void {
-            // 1. Update Student Course
-            $student->update(['course_id' => $validated['course_id']]);
+        $course = Course::query()->find($validated['course_id']);
+        $studentSchoolId = $student->school_id ?: $student->institution_id;
+        if (! $course instanceof Course || ($course->school_id !== null && (int) $course->school_id !== (int) $studentSchoolId)) {
+            throw ValidationException::withMessages(['course_id' => 'The target program is unavailable at this student’s school.']);
+        }
 
-            // 2. Create StudentEnrollment for the new course
+        $credits = $validated['credits'] ?? [];
+        DB::transaction(function () use ($student, $course, $credits, $studentSchoolId): void {
+            $student = Student::query()->lockForUpdate()->findOrFail($student->id);
+            $this->assertStudentRecordAccessible($student);
+            $targetSubjects = $course->subjects()->whereIn('id', array_column($credits, 'target_subject_id'))->pluck('id')->flip();
+
+            $student->update(['course_id' => $course->id]);
             $settings = app(GeneralSettingsService::class);
             $currentSY = $settings->getCurrentSchoolYearString();
             $currentSem = $settings->getCurrentSemester();
@@ -2726,53 +2804,48 @@ final class AdministratorStudentManagementController extends Controller
                 'student_id' => $student->id,
                 'school_year' => $currentSY,
                 'semester' => $currentSem,
-                'course_id' => $validated['course_id'],
+                'course_id' => $course->id,
             ], [
                 'status' => 'enrolled',
                 'academic_year' => $student->academic_year,
+                'school_id' => $studentSchoolId,
             ]);
 
-            // 3. Process Credits
-            if (! empty($validated['credits'])) {
-                foreach ($validated['credits'] as $credit) {
-                    $sourceSubjectId = $credit['source_subject_id'];
-                    $targetSubjectId = $credit['target_subject_id'];
-
-                    // Get source enrollment to copy grade
-                    $sourceEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                        ->where('subject_id', $sourceSubjectId)
-                        ->whereNotNull('grade')
-                        ->latest()
-                        ->first();
-
-                    if ($sourceEnrollment) {
-                        // Check if already enrolled in target
-                        $exists = SubjectEnrollment::where('student_id', $student->id)
-                            ->where('subject_id', $targetSubjectId)
-                            ->exists();
-
-                        if (! $exists) {
-                            SubjectEnrollment::create([
-                                'student_id' => $student->id,
-                                'subject_id' => $targetSubjectId,
-                                'enrollment_id' => $enrollment->id,
-                                'school_year' => $currentSY,
-                                'semester' => $currentSem,
-                                'academic_year' => $student->academic_year,
-                                'grade' => $sourceEnrollment->grade,
-                                'classification' => 'credited',
-                                'remarks' => 'Credited from '.($sourceEnrollment->subject->code ?? 'Previous Course'),
-                                'is_credited' => true,
-                                'credited_subject_id' => $sourceSubjectId,
-                                'school_name' => 'Internal Shift',
-                            ]);
-                        }
-                    }
+            foreach ($credits as $index => $credit) {
+                $sourceSubjectId = (int) $credit['source_subject_id'];
+                $targetSubjectId = (int) $credit['target_subject_id'];
+                if (! $targetSubjects->has($targetSubjectId)) {
+                    throw ValidationException::withMessages(["credits.{$index}.target_subject_id" => 'Choose a subject in the target program.']);
                 }
+
+                $sourceEnrollment = $student->subjectEnrolled()
+                    ->where('subject_id', $sourceSubjectId)
+                    ->where(fn ($query) => $query->whereNotNull('grade')->orWhereNotNull('grade_symbol'))
+                    ->latest()
+                    ->first();
+                if (! $sourceEnrollment instanceof SubjectEnrollment) {
+                    throw ValidationException::withMessages(["credits.{$index}.source_subject_id" => 'The student does not have a recorded grade for this subject.']);
+                }
+
+                $student->subjectEnrolled()->firstOrCreate(['subject_id' => $targetSubjectId], [
+                    'school_id' => $studentSchoolId,
+                    'enrollment_id' => $enrollment->id,
+                    'school_year' => $currentSY,
+                    'semester' => $currentSem,
+                    'academic_year' => $student->academic_year,
+                    'grade' => $sourceEnrollment->grade,
+                    'grade_symbol' => $sourceEnrollment->grade_symbol,
+                    'grade_outcome' => $sourceEnrollment->grade_outcome,
+                    'classification' => 'credited',
+                    'remarks' => 'Credited from '.($sourceEnrollment->subject?->code ?? 'Previous Course'),
+                    'is_credited' => true,
+                    'credited_subject_id' => $sourceSubjectId,
+                    'school_name' => 'Internal Shift',
+                ]);
             }
         });
 
-        return back()->with('success', 'Course updated and subjects credited successfully.');
+        return $this->studentActionResponse($request, 'Course updated and subjects credited successfully.');
     }
 
     public function retryClassEnrollment(Request $request, Student $student): RedirectResponse
@@ -3135,7 +3208,7 @@ final class AdministratorStudentManagementController extends Controller
         return back()->with('success', "{$actionLabel} grades for {$publishedCount} student(s) ({$unchangedCount} already up to date, {$skippedCount} skipped).");
     }
 
-    public function bulkSendEmail(BulkEmailStudentsRequest $request): RedirectResponse
+    public function bulkSendEmail(BulkEmailStudentsRequest $request): RedirectResponse|JsonResponse
     {
         $validated = $request->validated();
         $studentIds = $validated['student_ids'];
@@ -3176,6 +3249,10 @@ final class AdministratorStudentManagementController extends Controller
         $message = "Sent {$sentCount} email(s).";
         if ($skippedCount > 0) {
             $message .= " Skipped {$skippedCount} student(s) without an email address.";
+        }
+
+        if ($request->is('api/*')) {
+            return response()->json(['message' => $message]);
         }
 
         return back()->with('success', $message);
@@ -3962,7 +4039,7 @@ final class AdministratorStudentManagementController extends Controller
         ], $created !== [] ? 201 : 422);
     }
 
-    public function removeSubject(Student $student, SubjectEnrollment $subjectEnrollment): RedirectResponse
+    public function removeSubject(Request $request, Student $student, SubjectEnrollment $subjectEnrollment): RedirectResponse|JsonResponse
     {
         $this->authorizeStudentAccess(['Update:Student']);
         $studentSchoolId = $student->school_id ?: $student->institution_id;
@@ -3974,6 +4051,10 @@ final class AdministratorStudentManagementController extends Controller
         }
 
         $subjectEnrollment->delete();
+
+        if ($request->is('api/*')) {
+            return response()->json(['message' => 'Subject removed successfully.']);
+        }
 
         return back()->with('success', 'Subject removed successfully.');
     }
@@ -4015,7 +4096,7 @@ final class AdministratorStudentManagementController extends Controller
     /**
      * Permanently delete a student and all related records.
      */
-    public function forceDestroy(Request $request, int $student): RedirectResponse
+    public function forceDestroy(Request $request, int $student): RedirectResponse|JsonResponse
     {
         // Intentionally permits the portal Admin role alongside explicit ForceDelete grants
         // (matching BulkForceDeleteStudentRequest::authorize), while restricting Registrar
@@ -4023,16 +4104,22 @@ final class AdministratorStudentManagementController extends Controller
         $this->authorizeStudentAccess(['ForceDelete:Student', 'ForceDeleteAny:Student'], [UserRole::Admin]);
 
         $studentModel = Student::withTrashed()->findOrFail($student);
+        $this->assertStudentRecordAccessible($studentModel, allowArchived: true);
 
         $studentName = $studentModel->full_name;
 
         if ($studentModel->hasFinancialRecords()) {
-            return back()->with('error', "Student \"{$studentName}\" cannot be permanently deleted because financial ledgers, transactions, or signed documents exist. Retain financial records for audit compliance.");
+            return $this->studentActionResponse($request, "Student \"{$studentName}\" cannot be permanently deleted because financial ledgers, transactions, or signed documents exist. Retain financial records for audit compliance.", 409);
         }
 
         try {
             DB::transaction(function () use ($studentModel): void {
+                $studentModel->refreshForUpdate();
+                $this->assertStudentRecordAccessible($studentModel, allowArchived: true);
                 $studentId = $studentModel->id;
+                if ($studentModel->hasFinancialRecords()) {
+                    throw \App\Exceptions\FinancialAuditLockException::studentHasFinancialRecords($studentId);
+                }
 
                 $studentModel->subjectEnrolled()->forceDelete();
                 $studentModel->clearances()->forceDelete();
@@ -4054,12 +4141,38 @@ final class AdministratorStudentManagementController extends Controller
                 $studentModel->forceDelete();
             });
 
+            if ($request->is('api/*')) {
+                return response()->json(['message' => "Student \"{$studentName}\" has been permanently deleted."]);
+            }
+
             return redirect()
                 ->route('administrators.students.index')
                 ->with('success', "Student \"{$studentName}\" has been permanently deleted.");
         } catch (Exception $e) {
+            if ($request->is('api/*')) {
+                if ($e instanceof \App\Exceptions\FinancialAuditLockException) {
+                    return response()->json(['message' => $e->getMessage()], 409);
+                }
+
+                throw $e;
+            }
+
             return back()->with('error', 'Failed to delete student: '.$e->getMessage());
         }
+    }
+
+    private function assertStudentRecordAccessible(Student $student, bool $allowArchived = false): void
+    {
+        $schoolId = $student->school_id ?: $student->institution_id;
+        abort_if($schoolId && ! app(TenantContext::class)->canAccessOrganization((int) $schoolId), 404);
+        abort_if(! $allowArchived && $student->trashed(), 403);
+    }
+
+    private function studentActionResponse(Request $request, string $message, int $status = 200): RedirectResponse|JsonResponse
+    {
+        return $request->is('api/*')
+            ? response()->json(['message' => $message], $status)
+            : back()->with($status < 400 ? 'success' : 'error', $message);
     }
 
     private function saveChecklistSubject(Request $request, Student $student, ?int $subject, GradingSystemService $gradingSystem, bool $api = false): SubjectEnrollment

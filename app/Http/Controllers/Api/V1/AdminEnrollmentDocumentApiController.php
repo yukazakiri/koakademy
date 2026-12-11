@@ -39,7 +39,6 @@ use Spatie\LaravelPdf\Facades\Pdf;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
-use ZipArchive;
 
 final class AdminEnrollmentDocumentApiController extends Controller
 {
@@ -326,36 +325,8 @@ final class AdminEnrollmentDocumentApiController extends Controller
             return $this->forbidden('You do not have access to this student record.');
         }
 
-        $tempPath = tempnam(sys_get_temp_dir(), 'student_docs_');
-        if ($tempPath === false) {
-            throw new RuntimeException('Unable to create temporary ZIP archive.');
-        }
-
-        $zip = new ZipArchive;
-        if ($zip->open($tempPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            @unlink($tempPath);
-
-            return response()->json(['error' => true, 'message' => 'Unable to initialize ZIP archive.'], 500);
-        }
-
-        $added = 0;
-        foreach (DocumentLocation::DOCUMENT_FIELDS as $field) {
-            $resolved = $this->studentDocumentService->resolveFixedFile($student, $field);
-            if ($resolved === null) {
-                continue;
-            }
-            $bytes = Storage::disk($resolved['disk'])->get($resolved['path']);
-            if ($bytes !== null && $bytes !== '') {
-                $zip->addFromString($field.'_'.$resolved['filename'], $bytes);
-                $added++;
-            }
-        }
-
-        $zip->close();
-
-        if ($added === 0) {
-            @unlink($tempPath);
-
+        $tempPath = $this->studentDocumentService->createDossierZip($student);
+        if ($tempPath === null) {
             return response()->json(['error' => true, 'message' => 'This student has no uploaded documents to export.'], 404);
         }
 

@@ -865,11 +865,24 @@ final class AdminRecordsApiController extends Controller
         }
 
         $data = $this->serializeStudentDetail($student, $admin);
-        if ($student->school_id !== null && $this->requireAcademicOrRegistrarAdmin($request) instanceof User) {
-            $data['offline_profile'] = [
-                'school_id' => (int) $student->school_id,
-                'values' => $this->offlineStudentProfileValues($student),
-            ];
+        if ($this->requireAcademicOrRegistrarAdmin($request) instanceof User) {
+            if ($student->school_id !== null) {
+                $data['offline_profile'] = [
+                    'school_id' => (int) $student->school_id,
+                    'values' => $this->offlineStudentProfileValues($student),
+                ];
+            }
+
+            $data['id_changes'] = app(\App\Services\StudentIdUpdateService::class)->getStudentChangeHistory($student->id)
+                ->filter(fn (\App\Models\StudentIdChangeLog $change): bool => (int) ($change->backup_data['student_record_id'] ?? 0) === $student->id)
+                ->map(fn (\App\Models\StudentIdChangeLog $change): array => [
+                    'id' => (string) $change->id,
+                    'old_student_id' => (string) $change->old_student_id,
+                    'new_student_id' => (string) $change->new_student_id,
+                    'changed_by' => (string) $change->changed_by,
+                    'changed_at' => $change->created_at?->format('M j, Y g:i A') ?? '',
+                    'is_undone' => (bool) $change->is_undone,
+                ])->values()->all();
         }
 
         return response()->json(['data' => $data]);

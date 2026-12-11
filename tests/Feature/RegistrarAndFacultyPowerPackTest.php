@@ -71,6 +71,8 @@ function createFacultyWithClass(School $school, string $email, string $subjectCo
 }
 
 it('detects duplicate student clusters by email and by name+dob and previews/merges cleanly with authorization', function (): void {
+    $this->withoutVite();
+
     $schoolA = School::factory()->create();
     $schoolB = School::factory()->create();
 

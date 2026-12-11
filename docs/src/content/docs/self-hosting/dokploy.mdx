@@ -399,6 +399,10 @@ When Dokploy builds directly from GitHub on every push to `master`:
 
 ---
 
+### Composer download failures during a source build
+
+The Docker build installs the pinned package archives from `composer.lock`. The Dokploy builder needs outbound HTTPS and DNS access to the package repositories, including `api.github.com` and `codeload.github.com` for GitHub archives. If a dependency install fails before the image is built, inspect access from the builder, not the browser or app container. Do not disable SSH host verification to work around an HTTPS timeout. If the builder cannot reach package sources reliably, deploy a tested pre-built image instead.
+
 ## Method 2: Standalone Application (GitHub Auto Deploy or Managed Databases)
 
 Use standalone Dokploy **Application** services if you deploy directly from a **GitHub repository** (with **Auto Deploy** on push to `master`) or prefer Dokploy's UI-managed databases:

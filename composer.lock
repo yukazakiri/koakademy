@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "4e3d2a9c1034adc61938c0981df3f050",
+    "content-hash": "3fc719c2482835d6161b8325965a2c1e",
     "packages": [
         {
             "name": "achyutn/filament-log-viewer",
@@ -5771,6 +5771,12 @@
                 "url": "https://github.com/yukazakiri/koakademy-module-online-resources.git",
                 "reference": "f3a485a9af9db2ab9369a1d722f8c7ca62e41f72"
             },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-online-resources/zipball/f3a485a9af9db2ab9369a1d722f8c7ca62e41f72",
+                "reference": "f3a485a9af9db2ab9369a1d722f8c7ca62e41f72",
+                "shasum": ""
+            },
             "require": {
                 "endroid/qr-code": "^6.0",
                 "inertiajs/inertia-laravel": "^3.0",
@@ -5819,6 +5825,10 @@
                 }
             ],
             "description": "Categorized online resources and permanent QR code quick-access hub for KoAkademy schools, classes, and student portals.",
+            "support": {
+                "source": "https://github.com/yukazakiri/koakademy-module-online-resources/tree/v1.3.0",
+                "issues": "https://github.com/yukazakiri/koakademy-module-online-resources/issues"
+            },
             "time": "2026-11-25T03:13:44+00:00"
         },
         {

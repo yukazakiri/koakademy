@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.36.0](https://github.com/yukazakiri/koakademy/compare/v1.35.0...v1.36.0) (2026-12-11)
+
+
+### Features
+
+* **api:** add Desktop API parity for student workflows, documents hub, duplicates, and PDFs ([d75ea95](https://github.com/yukazakiri/koakademy/commit/d75ea95b89e1eaf5b8f52faaff519e209f5f1d3c))
+* **api:** expose authoritative student checklist grades and grading config ([90534e9](https://github.com/yukazakiri/koakademy/commit/90534e9a8b31cc35a64a4c65b6b325afa7d576fa))
+
+
+### Bug Fixes
+
+* **api:** scope Desktop classes and schedules to the selected term ([#724](https://github.com/yukazakiri/koakademy/issues/724)) ([8aa6e56](https://github.com/yukazakiri/koakademy/commit/8aa6e56010e067847fcded38ac026d244ce99b2c))
+* **api:** support desktop historical subject saves ([#723](https://github.com/yukazakiri/koakademy/issues/723)) ([0b13032](https://github.com/yukazakiri/koakademy/commit/0b130326e3559737a01ba7a05cb94661b5c8ce5c))
+* **checklist:** count all curriculum subjects and show 0 units for failed college subjects ([9a01f3c](https://github.com/yukazakiri/koakademy/commit/9a01f3cdc06ed7ab2926322f9076bd23e6cdebf1))
+
 ## [1.35.0](https://github.com/yukazakiri/koakademy/compare/v1.34.0...v1.35.0) (2026-12-10)
 
 

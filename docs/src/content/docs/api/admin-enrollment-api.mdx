@@ -69,6 +69,15 @@ X-KoAkademy-School: 1
 
 ---
 
+## Historical Student Checklist Records
+
+Use `PATCH /api/v1/admin/students/{student}/subjects/{subject}` with a write-capable token and permission to update student records. The subject must belong to the student's curriculum. Use the attempt ID from the checklist history returned by `GET /api/v1/admin/records/students/{student}`.
+
+- To edit an attempt, send `enrollment_record_id` and `is_new_record: false`. Keep its original `school_year` and `semester`.
+- To add an attempt, use `is_new_record: true` without an attempt ID. Set `school_year` (for example, `2023 - 2024`), `semester` (1–3), and `academic_year` (1–12).
+- Send `classification: "internal"` or `"credited"` (college transfer credit). For a new standalone external record, use `non_credited` as the route's subject and as the classification. External records require `school_name`, `external_subject_code`, `external_subject_title`, and integer `external_subject_units`. The server supplies the credited subject ID from the route.
+- `grade` and `remarks` follow the web checklist's save behavior. A save does not publish a grade. Success returns `{ "message": "...", "data": { "id": "…" } }` with 200 for edits and 201 for new attempts.
+
 ## Enrollment & Student Documents Streaming API
 
 All document streaming endpoints enforce administrative portal access, school scoping, private-storage resolution, and emit audit records (`activity_log` under `document_issuance`).

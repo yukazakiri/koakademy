@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Filament\Resources\StudentEnrollments\Api\StudentEnrollmentController;
+use App\Http\Controllers\AdministratorStudentManagementController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
@@ -157,6 +158,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/students', [AdminStudentManagementApiController::class, 'store'])->name('students.store');
         Route::post('/students/bulk-action', [AdminStudentManagementApiController::class, 'bulkAction'])->name('students.bulk-action');
         Route::post('/students/{student}/holds', [AdminPortalController::class, 'placeStudentHold'])->whereNumber('student')->name('students.holds.store');
+        Route::patch('/students/{student}/subjects/{subject}', [AdministratorStudentManagementController::class, 'updateSubjectGradeApi'])
+            ->whereNumber('student')->where('subject', '[0-9]+|non_credited')->name('students.subjects.update-grade');
         Route::post('/students/{student}/clearance', [AdminStudentManagementApiController::class, 'manageClearance'])->whereNumber('student')->name('students.clearance');
         Route::patch('/students/{student}/status', [AdminStudentManagementApiController::class, 'updateStatus'])->whereNumber('student')->name('students.status');
         Route::post('/students/{student}/portal-account', [AdminStudentManagementApiController::class, 'provisionPortalAccount'])->whereNumber('student')->name('students.portal-account');

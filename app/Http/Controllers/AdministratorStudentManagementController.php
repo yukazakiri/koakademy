@@ -2090,203 +2090,34 @@ final class AdministratorStudentManagementController extends Controller
 
     public function updateSubjectGrade(Request $request, Student $student, int $subject, GradingSystemService $gradingSystem): RedirectResponse
     {
-        $this->authorizeStudentAccess(['Update:Student']);
-        $studentSchoolId = $student->school_id ?: $student->institution_id;
-        abort_if($studentSchoolId && ! app(TenantContext::class)->canAccessOrganization((int) $studentSchoolId), 404);
-        abort_if($student->trashed(), 403);
-
-        $subjectModel = Subject::query()->find($subject);
-        $strandSubject = null;
-        if (! $subjectModel instanceof Subject && $student->student_type === StudentType::SeniorHighSchool && $student->shs_strand_id !== null && Schema::hasTable('strand_subjects')) {
-            $strandSubject = StrandSubject::query()
-                ->where('strand_id', $student->shs_strand_id)
-                ->find($subject);
-        }
-        abort_if(! $subjectModel instanceof Subject && ! $strandSubject instanceof StrandSubject, 404, 'Subject not found.');
-
-        $validated = $request->validate([
-            'enrollment_record_id' => ['nullable', 'integer'],
-            'is_new_record' => ['nullable', 'boolean'],
-            'grade' => [
-                'nullable',
-                function (string $attribute, mixed $value, Closure $fail): void {
-                    if (! is_scalar($value)) {
-                        $fail('The grade must be a valid number or symbol.');
-                    } elseif (mb_strlen((string) $value) > 32) {
-                        $fail('The grade must not exceed 32 characters.');
-                    }
-                },
-            ],
-            'remarks' => ['nullable', 'string'],
-            'classification' => ['required', 'string', 'in:'.implode(',', array_column(SubjectEnrolledEnum::cases(), 'value'))],
-            'school_name' => ['nullable', 'string', 'required_if:classification,credited,non_credited'],
-            'external_subject_code' => ['nullable', 'string', 'required_if:classification,credited,non_credited'],
-            'external_subject_title' => ['nullable', 'string', 'required_if:classification,credited,non_credited'],
-            'external_subject_units' => ['nullable', 'numeric', 'required_if:classification,credited,non_credited'],
-            'credited_subject_id' => ['nullable', 'exists:subject,id', 'required_if:classification,credited'],
-            'academic_year' => ['required', 'integer'],
-            'school_year' => ['required', 'string'],
-            'semester' => ['required', 'integer'],
-        ]);
-
-        app(GeneralSettingsService::class);
-
-        $enrollmentRecordId = $validated['enrollment_record_id'] ?? null;
-        $isNewRecord = $validated['is_new_record'] ?? false;
-
-        if ($enrollmentRecordId && ! $isNewRecord) {
-            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                ->where('id', $enrollmentRecordId)
-                ->where(function ($query) use ($subjectModel, $strandSubject): void {
-                    if ($subjectModel instanceof Subject) {
-                        $query->where('subject_id', $subjectModel->id)
-                            ->orWhere('credited_subject_id', $subjectModel->id)
-                            ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
-                    } elseif ($strandSubject instanceof StrandSubject) {
-                        $query->where('external_subject_code', $strandSubject->code)
-                            ->orWhereHas('subject', fn ($sq) => $sq->where('code', $strandSubject->code))
-                            ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
-                    }
-                })
-                ->first();
-
-            abort_if(! $subjectEnrollment, 404, 'Subject enrollment not found or does not belong to this subject.');
-        } elseif (! $isNewRecord) {
-            // Find latest existing enrollment
-            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                ->when(
-                    $subjectModel instanceof Subject,
-                    fn ($q) => $q->where('subject_id', $subjectModel->id),
-                    fn ($q) => $q->where('external_subject_code', $strandSubject?->code),
-                )
-                ->latest()
-                ->first();
-        } else {
-            $subjectEnrollment = null;
-        }
-
-        $gradingConfig = $gradingSystem->getConfig($student->school);
-
-        if (array_key_exists('grade', $validated) && $validated['grade'] !== null && $validated['grade'] !== '' && $validated['grade'] !== '-') {
-            $gradeInput = (string) $validated['grade'];
-            $normalizedSymbol = mb_strtoupper(mb_trim($gradeInput));
-            $recognizedSpecial = in_array($normalizedSymbol, ['DROP', 'DROPPED', 'DRP', 'W', 'WITHDRAWN', 'INC', 'INCOMPLETE'], true);
-
-            if (! $recognizedSpecial) {
-                if (($gradingConfig['input_type'] ?? 'numeric') === 'numeric') {
-                    if (! is_numeric($gradeInput)) {
-                        throw ValidationException::withMessages([
-                            'grade' => "Grade must be a number between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']} or a recognized status.",
-                        ]);
-                    }
-                    $numericVal = (float) $gradeInput;
-                    $isTransfereeClassification = in_array($validated['classification'] ?? '', [
-                        SubjectEnrolledEnum::CREDITED->value,
-                        SubjectEnrolledEnum::NON_CREDITED->value,
-                    ], true);
-
-                    $isTransfereeScale = $isTransfereeClassification
-                        && (bool) ($gradingConfig['transferee_scale_enabled'] ?? true)
-                        && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
-                        && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0);
-
-                    $isWithinPolicyBounds = $numericVal >= (float) $gradingConfig['numeric_min']
-                        && $numericVal <= (float) $gradingConfig['numeric_max'];
-
-                    if (! $isWithinPolicyBounds && ! $isTransfereeScale) {
-                        throw ValidationException::withMessages([
-                            'grade' => "Grade must be between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']}.",
-                        ]);
-                    }
-                } else {
-                    $validSymbols = collect($gradingConfig['bands'] ?? [])
-                        ->pluck('symbol')
-                        ->filter()
-                        ->map(fn ($s): string => mb_strtoupper(mb_trim((string) $s)))
-                        ->all();
-
-                    if (! in_array($normalizedSymbol, $validSymbols, true)) {
-                        throw ValidationException::withMessages([
-                            'grade' => 'Grade must be one of the configured symbols: '.implode(', ', $validSymbols).'.',
-                        ]);
-                    }
-                }
-            }
-        }
-
-        $rawGrade = $validated['grade'] ?? null;
-        if ($rawGrade === '' || $rawGrade === '-') {
-            $rawGrade = null;
-        }
-
-        $evaluation = app(GradeEvaluationService::class)->evaluate($rawGrade, $gradingConfig, [
-            'classification' => $validated['classification'],
-        ]);
-
-        $data = [
-            'grade' => $evaluation['numeric_grade'],
-            'grade_symbol' => $evaluation['symbol'],
-            'grade_outcome' => $evaluation['outcome'],
-            'grade_quality_points' => $evaluation['quality_points'],
-            'grading_policy_version_id' => $gradingConfig['policy_version_id'] ?? null,
-            'remarks' => $validated['remarks'] ?? null,
-            'classification' => $validated['classification'],
-            'academic_year' => $validated['academic_year'],
-            'school_year' => $validated['school_year'],
-            'semester' => $validated['semester'],
-        ];
-
-        if ($validated['classification'] === SubjectEnrolledEnum::INTERNAL->value) {
-            $data['school_name'] = null;
-            $data['external_subject_code'] = $strandSubject instanceof StrandSubject ? $strandSubject->code : null;
-            $data['external_subject_title'] = $strandSubject instanceof StrandSubject ? $strandSubject->title : null;
-            $data['external_subject_units'] = $strandSubject instanceof StrandSubject ? 1 : null;
-            $data['credited_subject_id'] = null;
-        } else {
-            $data['school_name'] = $validated['school_name'];
-            $data['external_subject_code'] = $validated['external_subject_code'];
-            $data['external_subject_title'] = $validated['external_subject_title'];
-            $data['external_subject_units'] = $validated['external_subject_units'];
-
-            if ($validated['classification'] === SubjectEnrolledEnum::CREDITED->value) {
-                $data['credited_subject_id'] = $validated['credited_subject_id'];
-            } else {
-                $data['credited_subject_id'] = null;
-            }
-        }
-
-        if ($subjectEnrollment) {
-            if ($validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value) {
-                $data['subject_id'] = null;
-            }
-
-            $subjectEnrollment->update($data);
-        } else {
-            // Create new enrollment if it doesn't exist
-            // We need a parent StudentEnrollment
-            // Note: We use the *selected* school year and semester for the StudentEnrollment if we are creating a new one?
-            // Or do we adhere to "Current" settings?
-            // Usually, StudentEnrollment is per term. If we are backlogging a grade from 2020, we should probably find/create the enrollment for 2020.
-            // But previous code used current. Let's try to match the SubjectEnrollment's school_year/semester.
-
-            $enrollment = StudentEnrollment::firstOrCreate([
-                'student_id' => $student->id,
-                'school_year' => $validated['school_year'],
-                'semester' => $validated['semester'],
-            ], [
-                'status' => 'enrolled', // or 'completed' if grade exists? Keep 'enrolled' as generic status
-                'academic_year' => $validated['academic_year'],
-                'course_id' => $student->course_id,
-            ]);
-
-            $data['student_id'] = $student->id;
-            $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subjectModel?->id;
-            $data['enrollment_id'] = $enrollment->id;
-
-            SubjectEnrollment::create($data);
-        }
+        $this->saveChecklistSubject($request, $student, $subject, $gradingSystem);
 
         return back()->with('success', 'Subject updated successfully.');
+    }
+
+    public function updateSubjectGradeApi(Request $request, Student $student, string $subject, GradingSystemService $gradingSystem): JsonResponse
+    {
+        $this->authorizeStudentAccess('Update:Student');
+        $tenant = app(TenantContext::class);
+        $schoolId = (int) ($student->school_id ?: $student->institution_id);
+        abort_unless($schoolId > 0 && $tenant->canAccessOrganization($schoolId), 404);
+
+        $record = DB::transaction(function () use ($request, $student, $subject, $gradingSystem): SubjectEnrollment {
+            $lockedStudent = Student::query()->lockForUpdate()->findOrFail($student->id);
+
+            return $this->saveChecklistSubject(
+                $request,
+                $lockedStudent,
+                $subject === 'non_credited' ? null : (int) $subject,
+                $gradingSystem,
+                api: true,
+            );
+        }, 3);
+
+        return response()->json([
+            'message' => 'Subject record saved.',
+            'data' => ['id' => (string) $record->id],
+        ], $record->wasRecentlyCreated ? 201 : 200);
     }
 
     public function linkAccount(Student $student): RedirectResponse
@@ -4229,6 +4060,263 @@ final class AdministratorStudentManagementController extends Controller
         } catch (Exception $e) {
             return back()->with('error', 'Failed to delete student: '.$e->getMessage());
         }
+    }
+
+    private function saveChecklistSubject(Request $request, Student $student, ?int $subject, GradingSystemService $gradingSystem, bool $api = false): SubjectEnrollment
+    {
+        $this->authorizeStudentAccess(['Update:Student']);
+        $studentSchoolId = $student->school_id ?: $student->institution_id;
+        abort_if($studentSchoolId && ! app(TenantContext::class)->canAccessOrganization((int) $studentSchoolId), 404);
+        abort_if($student->trashed(), 403);
+
+        $standalone = $api && $subject === null;
+        $isShs = $student->student_type === StudentType::SeniorHighSchool && $student->shs_strand_id !== null && Schema::hasTable('strand_subjects');
+        $subjectModel = $standalone || ($api && $isShs)
+            ? null
+            : ($api
+                ? Subject::query()->forSchool((int) $studentSchoolId)->where('course_id', $student->course_id)->find($subject)
+                : Subject::query()->find($subject));
+        $strandSubject = null;
+        if (! $standalone && ! $subjectModel instanceof Subject && $isShs) {
+            $strandSubject = StrandSubject::query()
+                ->where('strand_id', $student->shs_strand_id)
+                ->find($subject);
+        }
+        abort_if(! $standalone && ! $subjectModel instanceof Subject && ! $strandSubject instanceof StrandSubject, 404, 'Subject not found.');
+
+        $validated = $request->validate([
+            'enrollment_record_id' => ['nullable', 'integer'],
+            'is_new_record' => [$api ? 'required' : 'nullable', 'boolean'],
+            'grade' => [
+                'nullable',
+                function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_scalar($value)) {
+                        $fail('The grade must be a valid number or symbol.');
+                    } elseif (mb_strlen((string) $value) > 32) {
+                        $fail('The grade must not exceed 32 characters.');
+                    }
+                },
+            ],
+            'remarks' => $api ? ['nullable', 'string', 'max:5000'] : ['nullable', 'string'],
+            'classification' => ['required', 'string', 'in:'.implode(',', array_column(SubjectEnrolledEnum::cases(), 'value'))],
+            'school_name' => ['nullable', 'string', ...($api ? ['max:255'] : []), 'required_if:classification,credited,non_credited'],
+            'external_subject_code' => ['nullable', 'string', ...($api ? ['max:255'] : []), 'required_if:classification,credited,non_credited'],
+            'external_subject_title' => ['nullable', 'string', ...($api ? ['max:255'] : []), 'required_if:classification,credited,non_credited'],
+            'external_subject_units' => ['nullable', $api ? 'integer' : 'numeric', ...($api ? ['between:0,255'] : []), 'required_if:classification,credited,non_credited'],
+            'credited_subject_id' => $api ? ['prohibited'] : ['nullable', 'exists:subject,id', 'required_if:classification,credited'],
+            'academic_year' => $api ? ['required', 'integer', 'between:1,12'] : ['required', 'integer'],
+            'school_year' => $api ? ['required', 'string', 'regex:/^[0-9]{4} *- *[0-9]{4}$/'] : ['required', 'string'],
+            'semester' => $api ? ['required', 'integer', 'between:1,3'] : ['required', 'integer'],
+        ]);
+
+        $enrollmentRecordId = $validated['enrollment_record_id'] ?? null;
+        $isNewRecord = $validated['is_new_record'] ?? false;
+
+        if ($api) {
+            if ($isNewRecord ? $enrollmentRecordId !== null : $enrollmentRecordId === null) {
+                throw ValidationException::withMessages([
+                    'enrollment_record_id' => 'Choose an existing attempt or start a new record.',
+                ]);
+            }
+            $isNonCredited = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value;
+            if ($standalone !== $isNonCredited || ($standalone && ! $isNewRecord)) {
+                throw ValidationException::withMessages([
+                    'classification' => 'Use Add Non-Credited External Subject for a standalone record.',
+                ]);
+            }
+            if ($validated['classification'] === SubjectEnrolledEnum::CREDITED->value) {
+                if (! $subjectModel instanceof Subject) {
+                    throw ValidationException::withMessages([
+                        'classification' => 'Credited records require a linked college curriculum subject.',
+                    ]);
+                }
+                $validated['credited_subject_id'] = $subjectModel->id;
+            }
+            $validated['school_year'] = GeneralSettingsService::normalizeSchoolYear($validated['school_year']);
+            [$start, $end] = explode(' - ', $validated['school_year']);
+            if ((int) $end !== (int) $start + 1) {
+                throw ValidationException::withMessages(['school_year' => 'Use consecutive years, for example 2023 - 2024.']);
+            }
+        }
+
+        if ($enrollmentRecordId && ! $isNewRecord) {
+            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
+                ->where('id', $enrollmentRecordId)
+                ->when($api, fn ($query) => $query->forSchool((int) $studentSchoolId)
+                    ->where(function ($records): void {
+                        $records->whereNull('classification')->orWhere('classification', '!=', SubjectEnrolledEnum::NON_CREDITED->value);
+                    })
+                    ->lockForUpdate())
+                ->where(function ($query) use ($subjectModel, $strandSubject, $api): void {
+                    if ($subjectModel instanceof Subject) {
+                        $query->where('subject_id', $subjectModel->id)
+                            ->orWhere('credited_subject_id', $subjectModel->id)
+                            ->when(! $api, fn ($q) => $q->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value));
+                    } elseif ($strandSubject instanceof StrandSubject) {
+                        $query->where('external_subject_code', $strandSubject->code)
+                            ->orWhereHas('subject', fn ($sq) => $sq->where('code', $strandSubject->code))
+                            ->when(! $api, fn ($q) => $q->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value));
+                    }
+                })
+                ->first();
+
+            abort_if(! $subjectEnrollment, 404, 'Subject enrollment not found or does not belong to this subject.');
+            if ($api && (
+                GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year) !== $validated['school_year']
+                || (int) $subjectEnrollment->semester !== (int) $validated['semester']
+            )) {
+                throw ValidationException::withMessages([
+                    'school_year' => 'An existing attempt must remain in its original term. Add a new historical record for a different term.',
+                ]);
+            }
+            if ($api) {
+                // Keep the stored legacy year format (e.g. 2023-2024) on edits.
+                $validated['school_year'] = $subjectEnrollment->school_year;
+            }
+        } elseif (! $isNewRecord) {
+            // Find latest existing enrollment
+            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
+                ->when(
+                    $subjectModel instanceof Subject,
+                    fn ($q) => $q->where('subject_id', $subjectModel->id),
+                    fn ($q) => $q->where('external_subject_code', $strandSubject?->code),
+                )
+                ->latest()
+                ->first();
+        } else {
+            $subjectEnrollment = null;
+        }
+
+        $gradingConfig = $gradingSystem->getConfig($student->school);
+
+        if (array_key_exists('grade', $validated) && $validated['grade'] !== null && $validated['grade'] !== '' && $validated['grade'] !== '-') {
+            $gradeInput = (string) $validated['grade'];
+            $normalizedSymbol = mb_strtoupper(mb_trim($gradeInput));
+            $recognizedSpecial = in_array($normalizedSymbol, ['DROP', 'DROPPED', 'DRP', 'W', 'WITHDRAWN', 'INC', 'INCOMPLETE'], true);
+
+            if (! $recognizedSpecial) {
+                if (($gradingConfig['input_type'] ?? 'numeric') === 'numeric') {
+                    if (! is_numeric($gradeInput)) {
+                        throw ValidationException::withMessages([
+                            'grade' => "Grade must be a number between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']} or a recognized status.",
+                        ]);
+                    }
+                    $numericVal = (float) $gradeInput;
+                    $isTransfereeClassification = in_array($validated['classification'] ?? '', [
+                        SubjectEnrolledEnum::CREDITED->value,
+                        SubjectEnrolledEnum::NON_CREDITED->value,
+                    ], true);
+
+                    $isTransfereeScale = $isTransfereeClassification
+                        && (bool) ($gradingConfig['transferee_scale_enabled'] ?? true)
+                        && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
+                        && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0);
+
+                    $isWithinPolicyBounds = $numericVal >= (float) $gradingConfig['numeric_min']
+                        && $numericVal <= (float) $gradingConfig['numeric_max'];
+
+                    if (! $isWithinPolicyBounds && ! $isTransfereeScale) {
+                        throw ValidationException::withMessages([
+                            'grade' => "Grade must be between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']}.",
+                        ]);
+                    }
+                } else {
+                    $validSymbols = collect($gradingConfig['bands'] ?? [])
+                        ->pluck('symbol')
+                        ->filter()
+                        ->map(fn ($s): string => mb_strtoupper(mb_trim((string) $s)))
+                        ->all();
+
+                    if (! in_array($normalizedSymbol, $validSymbols, true)) {
+                        throw ValidationException::withMessages([
+                            'grade' => 'Grade must be one of the configured symbols: '.implode(', ', $validSymbols).'.',
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $rawGrade = $validated['grade'] ?? null;
+        if ($rawGrade === '' || $rawGrade === '-') {
+            $rawGrade = null;
+        }
+
+        $evaluation = app(GradeEvaluationService::class)->evaluate($rawGrade, $gradingConfig, [
+            'classification' => $validated['classification'],
+        ]);
+
+        $data = [
+            'grade' => $evaluation['numeric_grade'],
+            'grade_symbol' => $evaluation['symbol'],
+            'grade_outcome' => $evaluation['outcome'],
+            'grade_quality_points' => $evaluation['quality_points'],
+            'grading_policy_version_id' => $gradingConfig['policy_version_id'] ?? null,
+            'remarks' => $validated['remarks'] ?? null,
+            'classification' => $validated['classification'],
+            'academic_year' => $validated['academic_year'],
+            'school_year' => $validated['school_year'],
+            'semester' => $validated['semester'],
+        ];
+
+        if ($validated['classification'] === SubjectEnrolledEnum::INTERNAL->value) {
+            $data['school_name'] = null;
+            $data['external_subject_code'] = $strandSubject instanceof StrandSubject ? $strandSubject->code : null;
+            $data['external_subject_title'] = $strandSubject instanceof StrandSubject ? $strandSubject->title : null;
+            $data['external_subject_units'] = $strandSubject instanceof StrandSubject ? 1 : null;
+            $data['credited_subject_id'] = null;
+        } else {
+            $data['school_name'] = $validated['school_name'];
+            $data['external_subject_code'] = $validated['external_subject_code'];
+            $data['external_subject_title'] = $validated['external_subject_title'];
+            $data['external_subject_units'] = $validated['external_subject_units'];
+
+            if ($validated['classification'] === SubjectEnrolledEnum::CREDITED->value) {
+                $data['credited_subject_id'] = $validated['credited_subject_id'];
+            } else {
+                $data['credited_subject_id'] = null;
+            }
+        }
+
+        if ($subjectEnrollment) {
+            if ($validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value) {
+                $data['subject_id'] = null;
+            }
+
+            $subjectEnrollment->update($data);
+
+            return $subjectEnrollment;
+        }
+
+        $term = [
+            'student_id' => $student->id,
+            'school_year' => $validated['school_year'],
+            'semester' => $validated['semester'],
+        ];
+        $defaults = [
+            'status' => 'enrolled',
+            'academic_year' => $validated['academic_year'],
+            'course_id' => $student->course_id,
+        ];
+
+        if ($api) {
+            $term['school_id'] = (int) $studentSchoolId;
+            $enrollment = StudentEnrollment::query()
+                ->forSchool((int) $studentSchoolId)
+                ->where('student_id', $student->id)
+                ->forAcademicPeriod($validated['school_year'], $validated['semester'])
+                ->latest('id')
+                ->first() ?? StudentEnrollment::create($term + $defaults);
+            $data['school_id'] = (int) $studentSchoolId;
+            $data['school_year'] = $enrollment->school_year;
+        } else {
+            $enrollment = StudentEnrollment::firstOrCreate($term, $defaults);
+        }
+
+        $data['student_id'] = $student->id;
+        $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subjectModel?->id;
+        $data['enrollment_id'] = $enrollment->id;
+
+        return SubjectEnrollment::create($data);
     }
 
     /**

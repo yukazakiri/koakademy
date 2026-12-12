@@ -1103,3 +1103,121 @@ it('respects allow_partial_publish and enforce_grade_holds global settings', fun
     expect($service->canViewPeriodFresh($this->student, '2025 - 2026', 2))->toBeTrue()
         ->and((float) $service->publishedSubject($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['grade'])->toBe(87.0);
 });
+
+it('returns exact class grade release status beyond the latest 25 classes', function (): void {
+    $class = Classes::factory()->create([
+        'school_id' => $this->student->school_id,
+        'subject_id' => $this->subject->id,
+        'subject_code' => $this->subject->code,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+    ]);
+    Classes::factory()->count(25)->sequence(fn ($row): array => ['section' => 'S'.$row->index])->create([
+        'school_id' => $this->student->school_id,
+        'subject_id' => $this->subject->id,
+        'subject_code' => $this->subject->code,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'room_id' => $class->room_id,
+        'faculty_id' => $class->faculty_id,
+    ]);
+    $this->subjectEnrollment->update(['class_id' => $class->id]);
+    ClassEnrollment::factory()->create([
+        'school_id' => $this->student->school_id,
+        'student_id' => $this->student->id,
+        'class_id' => $class->id,
+        'status' => true,
+        'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
+        'is_grades_finalized' => true,
+        'is_grades_verified' => true,
+    ]);
+    foreach ([ClassEnrollment::STATUS_DROPPED, ClassEnrollment::STATUS_WITHDRAWN] as $status) {
+        $inactiveStudent = Student::factory()->create(['school_id' => $this->student->school_id]);
+        ClassEnrollment::factory()->create([
+            'school_id' => $this->student->school_id,
+            'student_id' => $inactiveStudent->id,
+            'class_id' => $class->id,
+            'status' => false,
+            'enrollment_status' => $status,
+            'is_grades_finalized' => true,
+            'is_grades_verified' => true,
+        ]);
+    }
+    $url = "/api/v1/admin/grade-releases/{$class->id}";
+    $this->actingAs($this->admin, 'sanctum')
+        ->getJson($url)
+        ->assertOk()
+        ->assertJsonPath('data.id', (string) $class->id)
+        ->assertJsonPath('data.school_year', '2025 - 2026')
+        ->assertJsonPath('data.semester', 2)
+        ->assertJsonPath('data.enrolled_count', 1)
+        ->assertJsonPath('data.linked_subject_count', 1)
+        ->assertJsonPath('data.graded_count', 1)
+        ->assertJsonPath('data.finalized_count', 1)
+        ->assertJsonPath('data.verified_count', 1)
+        ->assertJsonPath('data.is_published', false)
+        ->assertJsonPath('data.published_count', 0);
+
+    $snapshot = ['subjects' => [(string) $this->subjectEnrollment->id => ['grade' => 87]]];
+    $release = GradeRelease::query()->create([
+        'student_id' => $this->student->id,
+        'school_year' => '2025-2026',
+        'semester' => 1,
+        'snapshot' => $snapshot,
+        'revision' => 1,
+        'published_at' => now(),
+        'published_by' => $this->admin->id,
+    ]);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.published_count', 0);
+
+    $release->update(['semester' => 2]);
+    $this->getJson($url)
+        ->assertOk()
+        ->assertJsonPath('data.published_count', 1)
+        ->assertJsonPath('data.is_published', true)
+        ->assertJsonPath('data.requires_publish', true)
+        ->assertJsonMissingPath('data.snapshot');
+
+    $secondSubject = Subject::factory()->create([
+        'course_id' => $this->student->course_id,
+        'school_id' => $this->student->school_id,
+    ]);
+    $secondAttempt = SubjectEnrollment::factory()->create([
+        'student_id' => $this->student->id,
+        'enrollment_id' => $this->enrollment->id,
+        'school_id' => $this->student->school_id,
+        'subject_id' => $secondSubject->id,
+        'class_id' => $class->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+        'grade' => 91,
+        'grade_symbol' => null,
+    ]);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.published_count', 0);
+    $snapshot['subjects'][(string) $secondAttempt->id] = ['grade' => 91];
+    $release->update(['snapshot' => $snapshot]);
+    $this->getJson($url)->assertOk()->assertJsonPath('data.published_count', 1);
+
+    $sibling = Classes::query()->where('id', '>', $class->id)->firstOrFail();
+    $this->subjectEnrollment->update(['class_id' => $sibling->id]);
+    $secondAttempt->update(['class_id' => $sibling->id]);
+    $this->getJson($url)
+        ->assertOk()
+        ->assertJsonPath('data.linked_subject_count', 0)
+        ->assertJsonPath('data.published_count', 0)
+        ->assertJsonPath('data.is_published', false);
+});
+
+it('keeps exact class grade release status inside academic roles and tenant scope', function (): void {
+    $class = Classes::factory()->create([
+        'school_id' => $this->student->school_id,
+        'subject_id' => $this->subject->id,
+    ]);
+    $url = "/api/v1/admin/grade-releases/{$class->id}";
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $this->student->school_id]);
+    $this->actingAs($cashier, 'sanctum')->getJson($url)->assertForbidden();
+
+    $otherSchool = School::factory()->create();
+    $otherRegistrar = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $otherSchool->id]);
+    $this->actingAs($otherRegistrar, 'sanctum')->getJson($url)->assertNotFound();
+});

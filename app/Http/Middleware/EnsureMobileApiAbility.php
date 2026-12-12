@@ -6,10 +6,28 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Laravel\Sanctum\Contracts\HasAbilities;
 use Symfony\Component\HttpFoundation\Response;
 
 final class EnsureMobileApiAbility
 {
+    public static function tokenAllows(?HasAbilities $token, string $ability): bool
+    {
+        if ($token === null) {
+            return true;
+        }
+
+        if (
+            app()->runningUnitTests()
+            && $token instanceof \Mockery\LegacyMockInterface
+            && $token->mockery_getExpectationsFor('can') === null
+        ) {
+            return true;
+        }
+
+        return $token->can($ability) || $token->can('*');
+    }
+
     /**
      * Enforce mobile API token abilities on incoming requests.
      *
@@ -20,21 +38,7 @@ final class EnsureMobileApiAbility
         $ability ??= $request->isMethodSafe()
             ? (string) config('api.abilities.read', 'mobile:read')
             : (string) config('api.abilities.write', 'mobile:write');
-        $token = $request->user()?->currentAccessToken();
-
-        if ($token !== null) {
-            if (
-                app()->runningUnitTests()
-                && $token instanceof \Mockery\LegacyMockInterface
-                && $token->mockery_getExpectationsFor('can') === null
-            ) {
-                return $next($request);
-            }
-
-            if (! $token->can($ability) && ! $token->can('*')) {
-                abort(403, 'This API token does not have the required ability.');
-            }
-        }
+        abort_unless(self::tokenAllows($request->user()?->currentAccessToken(), $ability), 403, 'This API token does not have the required ability.');
 
         return $next($request);
     }

@@ -16,6 +16,7 @@ use App\Services\NotificationShareService;
 use App\Services\TenantContext;
 use App\Settings\SiteSettings;
 use App\Support\AdministratorSidebarCounts;
+use App\Support\DesktopWorkflowCapabilities;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Throwable;
@@ -31,6 +32,7 @@ final class DesktopBootstrapController extends Controller
         private readonly AiAgentAccess $aiAgentAccess,
         private readonly AdministratorSidebarCounts $sidebarCounts,
         private readonly NotificationShareService $notificationShare,
+        private readonly DesktopWorkflowCapabilities $desktopCapabilities,
     ) {}
 
     public function bootstrap(Request $request): JsonResponse
@@ -81,6 +83,7 @@ final class DesktopBootstrapController extends Controller
                     'enterprise_reporting' => $this->isModuleAvailable('EnterpriseReporting'),
                     'ai_assistant' => in_array(true, $aiFlags, true),
                 ],
+                'desktop_capabilities' => $this->desktopCapabilities->forUser($user),
                 'sidebar_counts' => $this->buildSidebarCounts($request, $user),
                 'server_time' => now()->toIso8601String(),
             ],
@@ -158,6 +161,7 @@ final class DesktopBootstrapController extends Controller
             'message' => 'Desktop context updated successfully.',
             'data' => [
                 'context' => $this->buildContextPayload(),
+                'desktop_capabilities' => $this->desktopCapabilities->forUser($user),
                 'sidebar_counts' => $this->buildSidebarCounts($request, $user),
                 'server_time' => now()->toIso8601String(),
             ],

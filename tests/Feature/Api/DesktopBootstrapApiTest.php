@@ -144,3 +144,62 @@ it('validates desktop context update parameters', function (array $payload, stri
     'school year too low' => [['school_year_start' => 1990], 'school_year_start'],
     'nonexistent school' => [['school_id' => 999999], 'school_id'],
 ]);
+
+it('advertises the documented workflows independently from permission', function (): void {
+    $support = User::factory()->create(['role' => UserRole::ITSupport, 'school_id' => $this->schoolA->id]);
+    $support->addToOrganization($this->schoolA, ['is_primary' => true, 'role' => 'it_support']);
+
+    $this->actingAs($support, 'sanctum')
+        ->getJson('/api/v1/desktop/bootstrap')
+        ->assertOk()
+        ->assertJsonPath('data.desktop_capabilities.version', 1)
+        ->assertJsonPath('data.context.current_school_id', $this->schoolA->id)
+        ->assertJsonFragment(['student_documents.hub' => ['supported' => true, 'permitted' => false]])
+        ->assertJsonFragment(['student_documents.review' => ['supported' => true, 'permitted' => false]])
+        ->assertJsonFragment(['grades.release' => ['supported' => true, 'permitted' => false]])
+        ->assertJsonFragment(['student_operations.batch_import' => ['supported' => true, 'permitted' => false]]);
+
+    $this->getJson('/api/v1/admin/students/documents/hub')->assertForbidden();
+    $this->withHeader('X-KoAkademy-School', (string) $this->schoolB->id)
+        ->getJson('/api/v1/desktop/bootstrap')
+        ->assertForbidden()
+        ->assertJsonMissingPath('data.desktop_capabilities');
+});
+
+it('reflects read-only token abilities instead of granting write permissions to an admin token', function (): void {
+    $token = $this->admin->createToken('Desktop API contract test', [(string) config('api.abilities.read', 'mobile:read')])->plainTextToken;
+
+    $this->withToken($token)
+        ->getJson('/api/v1/desktop/bootstrap')
+        ->assertOk()
+        ->assertJsonFragment(['student_documents.hub' => ['supported' => true, 'permitted' => true]])
+        ->assertJsonFragment(['student_documents.review' => ['supported' => true, 'permitted' => false]])
+        ->assertJsonFragment(['student_operations.duplicates_scan' => ['supported' => true, 'permitted' => true]])
+        ->assertJsonFragment(['student_operations.duplicates_merge' => ['supported' => true, 'permitted' => false]])
+        ->assertJsonFragment(['student_operations.permanent_delete' => ['supported' => true, 'permitted' => false]]);
+
+    $this->postJson('/api/v1/admin/students/batch-import/validate', [])->assertForbidden();
+});
+
+it('reports feature support if all registered routes exist and refreshes hints on school switch', function (): void {
+    $response = $this->actingAs($this->superAdmin, 'sanctum')
+        ->putJson('/api/v1/admin/context', ['school_id' => $this->schoolB->id])
+        ->assertOk()
+        ->assertJsonPath('data.context.current_school_id', $this->schoolB->id)
+        ->assertJsonPath('data.desktop_capabilities.version', 1);
+
+    expect($response->json('data.desktop_capabilities.features'))->toEqual(array_fill_keys([
+        'student_documents.hub',
+        'student_documents.dossier',
+        'student_documents.review',
+        'grades.release',
+        'grades.clearance',
+        'student_operations.batch_import',
+        'student_operations.bulk_email',
+        'student_operations.duplicates_scan',
+        'student_operations.duplicates_merge',
+        'student_operations.program_shift',
+        'student_operations.student_id_changes',
+        'student_operations.permanent_delete',
+    ], ['supported' => true, 'permitted' => true]));
+});

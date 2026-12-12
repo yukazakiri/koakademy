@@ -75,20 +75,7 @@ final class AdministratorStudentDocumentController extends Controller
         $matrixColumns = $this->documentService->matrixColumnsForSchool($schoolId, $studentType !== '' ? $studentType : null);
         $hasDocRecordsTable = Schema::hasTable('student_document_records');
 
-        $scopeQuery = Student::query()
-            ->when($search !== '', function (Builder $query) use ($search): void {
-                $like = "%{$search}%";
-                $query->where(function (Builder $q) use ($like): void {
-                    $q->where('students.first_name', 'like', $like)
-                        ->orWhere('students.last_name', 'like', $like)
-                        ->orWhere('students.student_id', 'like', $like)
-                        ->orWhere('students.lrn', 'like', $like)
-                        ->orWhere('students.email', 'like', $like);
-                });
-            })
-            ->when($studentType !== '', fn (Builder $query) => $query->where('students.student_type', $studentType))
-            ->when($courseId !== null, fn (Builder $query) => $query->where('students.course_id', $courseId))
-            ->when($yearLevel !== null, fn (Builder $query) => $query->where('students.academic_year', $yearLevel));
+        $scopeQuery = $this->documentCohortQuery($search, $studentType, $courseId, $yearLevel);
 
         // Compute compliance KPIs & per-column readiness in SQL without hydrating the full roster
         $cohortGroups = $this->documentService->resolveCohortGroups($scopeQuery);
@@ -400,6 +387,72 @@ final class AdministratorStudentDocumentController extends Controller
         return redirect()->back()->with('success', $message);
     }
 
+    public function previewBulkReminder(Request $request): JsonResponse
+    {
+        $this->authorizeDocumentAccess('Update:Student');
+
+        $schoolId = app(TenantContext::class)->getCurrentSchoolId();
+        abort_if($schoolId === null, 403, 'Select an organization to preview reminders.');
+
+        $validated = $request->validate([
+            'document_key' => ['required', 'string', Rule::in(DocumentLocation::DOCUMENT_FIELDS)],
+            'search' => ['nullable', 'string', 'max:255'],
+            'student_type' => ['nullable', 'string', 'max:64'],
+            'course_id' => ['nullable', 'integer', 'min:1'],
+            'year_level' => ['nullable', 'integer', 'min:1'],
+            'compliance' => ['nullable', 'string', Rule::in(['all', 'pending_review', 'missing', 'rejected', 'complete'])],
+            'missing_doc' => ['nullable', 'string', Rule::in(DocumentLocation::DOCUMENT_FIELDS)],
+            'after_student_id' => ['nullable', 'integer', 'min:0'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'student_ids' => ['missing'],
+        ]);
+
+        $documentKey = $validated['document_key'];
+        $scopeQuery = $this->documentCohortQuery(
+            mb_trim($validated['search'] ?? ''),
+            mb_trim($validated['student_type'] ?? ''),
+            isset($validated['course_id']) ? (int) $validated['course_id'] : null,
+            isset($validated['year_level']) ? (int) $validated['year_level'] : null,
+        )->forSchool($schoolId)
+            ->where('students.id', '>', (int) ($validated['after_student_id'] ?? 0));
+
+        $cohortGroups = $this->documentService->resolveCohortGroups($scopeQuery);
+        $this->documentService->applyStrictMissingSlotFilter($scopeQuery, $cohortGroups, $documentKey);
+        $this->documentService->applyComplianceFilters(
+            $scopeQuery,
+            $cohortGroups,
+            $validated['compliance'] ?? 'all',
+            $validated['missing_doc'] ?? '',
+        );
+
+        $relations = ['DocumentLocation', 'user:id,email'];
+        if (Schema::hasTable('student_document_records')) {
+            $relations[] = 'documentRecords';
+        }
+
+        $perPage = (int) ($validated['per_page'] ?? 100);
+        $rows = $scopeQuery->with($relations)
+            ->orderBy('students.id')
+            ->limit($perPage + 1)
+            ->get();
+        $hasMore = $rows->count() > $perPage;
+        $page = $rows->take($perPage);
+        $last = $page->last();
+
+        $eligible = $page->filter(fn (Student $student): bool => $this->documentService
+            ->canReceiveMissingReminder($student, [$documentKey], missingStatusOnly: true))->count();
+
+        return response()->json([
+            'data' => [
+                'document_key' => $documentKey,
+                'examined_count' => $page->count(),
+                'eligible_count' => $eligible,
+                'has_more' => $hasMore,
+                'next_after_student_id' => $hasMore && $last instanceof Student ? (int) $last->id : null,
+            ],
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
     public function bulkRemind(Request $request): RedirectResponse|JsonResponse
     {
         $this->authorizeDocumentAccess('Update:Student');
@@ -466,20 +519,7 @@ final class AdministratorStudentDocumentController extends Controller
             $courseId = isset($validated['course_id']) && (int) $validated['course_id'] > 0 ? (int) $validated['course_id'] : null;
             $yearLevel = isset($validated['year_level']) && (int) $validated['year_level'] > 0 ? (int) $validated['year_level'] : null;
 
-            $scopeQuery = Student::query()
-                ->when($search !== '', function (Builder $q) use ($search): void {
-                    $like = "%{$search}%";
-                    $q->where(function (Builder $sub) use ($like): void {
-                        $sub->where('students.first_name', 'like', $like)
-                            ->orWhere('students.last_name', 'like', $like)
-                            ->orWhere('students.student_id', 'like', $like)
-                            ->orWhere('students.lrn', 'like', $like)
-                            ->orWhere('students.email', 'like', $like);
-                    });
-                })
-                ->when($studentType !== '', fn (Builder $q) => $q->where('students.student_type', $studentType))
-                ->when($courseId !== null, fn (Builder $q) => $q->where('students.course_id', $courseId))
-                ->when($yearLevel !== null, fn (Builder $q) => $q->where('students.academic_year', $yearLevel))
+            $scopeQuery = $this->documentCohortQuery($search, $studentType, $courseId, $yearLevel)
                 ->where('students.id', '>', $afterStudentId);
 
             $query = (clone $scopeQuery)->with(['DocumentLocation', 'user']);
@@ -680,6 +720,25 @@ final class AdministratorStudentDocumentController extends Controller
     /**
      * @param  string|array<int, string>  $permissions
      */
+    /** @return Builder<Student> */
+    private function documentCohortQuery(string $search, string $studentType, ?int $courseId, ?int $yearLevel): Builder
+    {
+        return Student::query()
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $like = "%{$search}%";
+                $query->where(function (Builder $q) use ($like): void {
+                    $q->where('students.first_name', 'like', $like)
+                        ->orWhere('students.last_name', 'like', $like)
+                        ->orWhere('students.student_id', 'like', $like)
+                        ->orWhere('students.lrn', 'like', $like)
+                        ->orWhere('students.email', 'like', $like);
+                });
+            })
+            ->when($studentType !== '', fn (Builder $query) => $query->where('students.student_type', $studentType))
+            ->when($courseId !== null, fn (Builder $query) => $query->where('students.course_id', $courseId))
+            ->when($yearLevel !== null, fn (Builder $query) => $query->where('students.academic_year', $yearLevel));
+    }
+
     private function authorizeDocumentAccess(string|array $permissions, ?Student $student = null): void
     {
         /** @var User|null $user */

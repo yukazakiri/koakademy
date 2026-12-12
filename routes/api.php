@@ -208,6 +208,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/students/{student}/documents/export-zip', [AdminEnrollmentDocumentApiController::class, 'studentDocumentsZip'])->whereNumber('student')->name('students.documents.export-zip');
         Route::get('/students/documents/hub', [AdministratorStudentDocumentController::class, 'listAll'])
             ->name('students.documents.hub');
+        Route::post('/students/documents/bulk-remind/preview', [AdministratorStudentDocumentController::class, 'previewBulkReminder'])
+            ->middleware('throttle:30,1')->name('students.documents.bulk-remind.preview');
         Route::post('/students/documents/bulk-remind', [AdministratorStudentDocumentController::class, 'bulkRemind'])
             ->middleware('throttle:10,1')->name('students.documents.bulk-remind');
         Route::prefix('/students/{student}/documents')->where(['student' => '[0-9]+'])->name('students.documents.')->group(function (): void {

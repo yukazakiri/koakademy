@@ -951,32 +951,24 @@ final class StudentDocumentService
         ?string $customMessage = null,
         bool $missingStatusOnly = false,
     ): bool {
-        $summary = $this->rowSummaryFor($student);
-        $missingLabels = [];
+        $missingLabels = $this->missingReminderLabels($student, $specificDocumentKeys, $missingStatusOnly);
 
-        foreach ($summary['slots'] as $key => $slot) {
-            if ($specificDocumentKeys !== null && $specificDocumentKeys !== [] && ! in_array($key, $specificDocumentKeys, true)) {
-                continue;
-            }
-            $isEligible = $missingStatusOnly
-                ? $slot['status'] === StudentDocumentRecord::StatusMissing
-                : ! $slot['is_compliant'];
-
-            if ($isEligible && ($slot['required'] || ($specificDocumentKeys !== null && $specificDocumentKeys !== []))) {
-                $missingLabels[] = (string) $slot['label'];
-            }
-        }
-
-        if ($missingLabels === []) {
-            return false;
-        }
-
-        return $this->notifyStudent($student, new StudentDocumentStatusNotification(
+        return $missingLabels !== [] && $this->notifyStudent($student, new StudentDocumentStatusNotification(
             student: $student,
             eventType: 'reminder',
             documentLabels: $missingLabels,
             customMessage: $customMessage,
         ));
+    }
+
+    /** @param  list<string>|null  $specificDocumentKeys */
+    public function canReceiveMissingReminder(
+        Student $student,
+        ?array $specificDocumentKeys = null,
+        bool $missingStatusOnly = false,
+    ): bool {
+        return $this->hasDocumentNotificationRecipient($student)
+            && $this->missingReminderLabels($student, $specificDocumentKeys, $missingStatusOnly) !== [];
     }
 
     /**
@@ -1685,23 +1677,51 @@ final class StudentDocumentService
         return null;
     }
 
-    private function notifyStudent(Student $student, StudentDocumentStatusNotification $notification): bool
+    /**
+     * @param  list<string>|null  $specificDocumentKeys
+     * @return list<string>
+     */
+    private function missingReminderLabels(Student $student, ?array $specificDocumentKeys, bool $missingStatusOnly): array
+    {
+        $summary = $this->rowSummaryFor($student);
+        $missingLabels = [];
+
+        foreach ($summary['slots'] as $key => $slot) {
+            if ($specificDocumentKeys !== null && $specificDocumentKeys !== [] && ! in_array($key, $specificDocumentKeys, true)) {
+                continue;
+            }
+            $isEligible = $missingStatusOnly
+                ? $slot['status'] === StudentDocumentRecord::StatusMissing
+                : ! $slot['is_compliant'];
+
+            if ($isEligible && ($slot['required'] || ($specificDocumentKeys !== null && $specificDocumentKeys !== []))) {
+                $missingLabels[] = (string) $slot['label'];
+            }
+        }
+
+        return $missingLabels;
+    }
+
+    private function hasDocumentNotificationRecipient(Student $student): bool
     {
         $student->loadMissing('user');
 
+        return $student->user instanceof User || filled($student->email);
+    }
+
+    private function notifyStudent(Student $student, StudentDocumentStatusNotification $notification): bool
+    {
+        if (! $this->hasDocumentNotificationRecipient($student)) {
+            return false;
+        }
+
         if ($student->user instanceof User) {
             $student->user->notify($notification);
-
-            return true;
-        }
-
-        if (filled($student->email)) {
+        } else {
             Notification::route('mail', $student->email)->notify($notification);
-
-            return true;
         }
 
-        return false;
+        return true;
     }
 
     private function resolveExistingDisk(string $path, ?string $preferredDisk = null): ?string

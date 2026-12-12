@@ -13,6 +13,7 @@ use App\Models\Student;
 use App\Models\StudentClearance;
 use App\Models\StudentHold;
 use App\Models\User;
+use App\Services\BulkStudentPortalProvisioner;
 use App\Services\GeneralSettingsService;
 use App\Services\IdentifierGenerator;
 use App\Services\TenantContext;
@@ -361,6 +362,33 @@ final class AdminStudentManagementApiController extends Controller
         $admin = $this->requireAcademicOrRegistrar($request);
         if (! $admin instanceof User) {
             return $this->forbidden('Registrar or administrative permissions are required for bulk student actions.');
+        }
+
+        if ($request->input('action') === 'provision_portal') {
+            $schoolId = $this->tenantContext->getCurrentSchoolId();
+            if ($schoolId === null) {
+                return response()->json(['message' => 'Select a school before provisioning portal accounts.'], 422);
+            }
+
+            $validated = $request->validate([
+                'student_ids' => ['required', 'array', 'min:1', 'max:'.BulkStudentPortalProvisioner::MAX_STUDENTS],
+                'student_ids.*' => ['required', 'integer', 'min:1'],
+            ], [
+                'student_ids.max' => 'Select '.BulkStudentPortalProvisioner::MAX_STUDENTS.' or fewer students per portal account batch.',
+            ]);
+
+            $ids = array_values(array_unique(array_map('intval', $validated['student_ids'])));
+            $receipt = app(BulkStudentPortalProvisioner::class)->provision($schoolId, $ids);
+
+            return response()->json([
+                'message' => sprintf(
+                    'Created %d portal account(s). %d skipped, %d failed. No password setup emails were sent.',
+                    $receipt['affected'],
+                    $receipt['skipped'],
+                    $receipt['failed'],
+                ),
+                'data' => ['action' => 'provision_portal', ...$receipt],
+            ]);
         }
 
         $statusValues = array_map(static fn (StudentStatus $s): string => $s->value, StudentStatus::cases());

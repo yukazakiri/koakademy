@@ -28,6 +28,7 @@ use App\Models\StudentTuitionUpdateRequest;
 use App\Models\StudentTuitionUpdateRequestReceipt;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\ClassGradeReleaseStatusService;
 use App\Services\EnrollmentBillingService;
 use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
@@ -2094,6 +2095,21 @@ final class AdminPortalController extends Controller
 
         return response()->json(['data' => $items]);
     }
+
+    public function classGradeReleaseStatus(Request $request, int $classId, ClassGradeReleaseStatusService $status): JsonResponse
+    {
+        if (! $this->requireAcademicOrRegistrarAdmin($request) instanceof User) {
+            return $this->forbiddenResponse('Academic or registrar administrator permissions are required to view class grade release status.');
+        }
+
+        $class = Classes::query()->find($classId);
+        if (! $class instanceof Classes) {
+            return response()->json(['error' => true, 'message' => 'Class not found.'], 404);
+        }
+
+        return response()->json(['data' => $status->summarize($class)]);
+    }
+
 
     public function publishClassGrades(
         Request $request,

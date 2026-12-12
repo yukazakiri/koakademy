@@ -40,6 +40,7 @@ use App\Services\StudentChecklistService;
 use App\Services\TransactionOriginResolver;
 use App\Support\ScheduleDelivery;
 use BackedEnum;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -778,6 +779,38 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
+    public function paymentAssessments(Request $request, int $student, EnrollmentBillingService $billing): JsonResponse
+    {
+        $admin = $this->requireFinanceAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Finance or system administrator permissions are required to view payment assessments.');
+        }
+
+        $record = Student::query()->findOrFail($student);
+        $perPage = max(1, min(25, $request->integer('per_page', 15)));
+        $assessments = $this->studentPaymentAssessments($record)
+            ->orderByDesc('school_year')
+            ->orderByDesc('semester')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        return response()->json([
+            'data' => $assessments->getCollection()->map(static fn (StudentTuition $assessment): array => [
+                'tuition_id' => $assessment->id,
+                'school_year' => $assessment->school_year,
+                'semester' => $assessment->semester,
+                'balance_due' => $billing->balanceDue($assessment),
+            ])->values()->all(),
+            'meta' => [
+                'current_page' => $assessments->currentPage(),
+                'per_page' => $assessments->perPage(),
+                'total' => $assessments->total(),
+                'last_page' => $assessments->lastPage(),
+                'has_more' => $assessments->hasMorePages(),
+            ],
+        ]);
+    }
+
     public function recordPayment(
         Request $request,
         RecordFinancePayment $payments,
@@ -790,6 +823,7 @@ final class AdminRecordsApiController extends Controller
 
         $validated = $request->validate([
             'student_query' => ['required', 'string', 'max:120'],
+            'tuition_id' => ['sometimes', 'required', 'integer', 'min:1'],
             'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999.99'],
             'payment_method' => ['required', 'string', 'max:50'],
             'reference_number' => ['nullable', 'string', 'max:255'],
@@ -798,24 +832,37 @@ final class AdminRecordsApiController extends Controller
 
         $needle = mb_trim((string) $validated['student_query']);
         $student = Student::query()
-            ->where('student_id', $needle)
-            ->orWhere('id', is_numeric($needle) ? (int) $needle : -1)
-            ->orWhere('email', $needle)
+            ->where(static function (Builder $query) use ($needle): void {
+                $query->where('student_id', $needle)
+                    ->orWhere('id', is_numeric($needle) ? (int) $needle : -1)
+                    ->orWhere('email', $needle);
+            })
             ->first();
 
         if (! $student instanceof Student) {
             return response()->json(['error' => true, 'message' => "No student found matching '{$needle}'."], 404);
         }
 
-        $tuition = StudentTuition::query()
-            ->where('student_id', $student->id)
-            ->orderByDesc('school_year')
-            ->orderByDesc('semester')
-            ->orderByDesc('id')
-            ->first();
+        if (array_key_exists('tuition_id', $validated)) {
+            $tuition = $this->studentPaymentAssessments($student)->find((int) $validated['tuition_id']);
 
-        if (! $tuition instanceof StudentTuition) {
-            return response()->json(['error' => true, 'message' => 'No active tuition assessment found for this student.'], 422);
+            if (! $tuition instanceof StudentTuition) {
+                throw ValidationException::withMessages([
+                    'tuition_id' => 'The selected tuition assessment is unavailable for this student.',
+                ]);
+            }
+        } else {
+            // Preserve the latest-assessment behavior for clients that don't send an explicit ID.
+            $tuition = StudentTuition::query()
+                ->where('student_id', $student->id)
+                ->orderByDesc('school_year')
+                ->orderByDesc('semester')
+                ->orderByDesc('id')
+                ->first();
+
+            if (! $tuition instanceof StudentTuition) {
+                return response()->json(['error' => true, 'message' => 'No active tuition assessment found for this student.'], 422);
+            }
         }
 
         $method = PaymentMethod::tryFrom((string) $validated['payment_method']) ?? PaymentMethod::Cash;
@@ -853,8 +900,30 @@ final class AdminRecordsApiController extends Controller
                 'amount' => $amount,
                 'payment_method' => $method->value,
                 'balance_after' => $balanceAfter,
+                'tuition_id' => $tuition->id,
+                'school_year' => $tuition->school_year,
+                'semester' => $tuition->semester,
+                'paid_at' => $recorded->transaction->transaction_date?->toISOString(),
             ],
         ], 201);
+    }
+
+    /** @return Builder<StudentTuition> */
+    private function studentPaymentAssessments(Student $student): Builder
+    {
+        return StudentTuition::query()
+            ->where('student_id', $student->id)
+            ->where(static function (Builder $query) use ($student): void {
+                $query->whereNull('enrollment_id')
+                    ->orWhereHas('enrollment', static function (Builder $enrollment) use ($student): void {
+                        $enrollment->where('student_id', $student->id)
+                            ->where('school_id', $student->school_id)
+                            ->where(static function (Builder $outcome): void {
+                                $outcome->whereNull('terminal_outcome')
+                                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                            });
+                    });
+            });
     }
 
     public function studentDetail(Request $request, Student $student): JsonResponse

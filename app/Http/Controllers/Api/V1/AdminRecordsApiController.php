@@ -908,24 +908,6 @@ final class AdminRecordsApiController extends Controller
         ], 201);
     }
 
-    /** @return Builder<StudentTuition> */
-    private function studentPaymentAssessments(Student $student): Builder
-    {
-        return StudentTuition::query()
-            ->where('student_id', $student->id)
-            ->where(static function (Builder $query) use ($student): void {
-                $query->whereNull('enrollment_id')
-                    ->orWhereHas('enrollment', static function (Builder $enrollment) use ($student): void {
-                        $enrollment->where('student_id', $student->id)
-                            ->where('school_id', $student->school_id)
-                            ->where(static function (Builder $outcome): void {
-                                $outcome->whereNull('terminal_outcome')
-                                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
-                            });
-                    });
-            });
-    }
-
     public function studentDetail(Request $request, Student $student): JsonResponse
     {
         $admin = $this->requireAdmin($request);
@@ -1695,6 +1677,24 @@ final class AdminRecordsApiController extends Controller
                 'maintenance_mode' => (bool) $general->school_portal_maintenance,
             ],
         ]);
+    }
+
+    /** @return Builder<StudentTuition> */
+    private function studentPaymentAssessments(Student $student): Builder
+    {
+        return StudentTuition::query()
+            ->where('student_id', $student->id)
+            ->where(static function (Builder $query) use ($student): void {
+                $query->whereNull('enrollment_id')
+                    ->orWhereHas('enrollment', static function (Builder $enrollment) use ($student): void {
+                        $enrollment->where('student_id', $student->id)
+                            ->where('school_id', $student->school_id)
+                            ->where(static function (Builder $outcome): void {
+                                $outcome->whereNull('terminal_outcome')
+                                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                            });
+                    });
+            });
     }
 
     /**

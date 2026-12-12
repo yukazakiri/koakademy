@@ -1126,9 +1126,23 @@ it('returns exact class grade release status beyond the latest 25 classes', func
         'school_id' => $this->student->school_id,
         'student_id' => $this->student->id,
         'class_id' => $class->id,
+        'status' => true,
+        'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
         'is_grades_finalized' => true,
         'is_grades_verified' => true,
     ]);
+    foreach ([ClassEnrollment::STATUS_DROPPED, ClassEnrollment::STATUS_WITHDRAWN] as $status) {
+        $inactiveStudent = Student::factory()->create(['school_id' => $this->student->school_id]);
+        ClassEnrollment::factory()->create([
+            'school_id' => $this->student->school_id,
+            'student_id' => $inactiveStudent->id,
+            'class_id' => $class->id,
+            'status' => false,
+            'enrollment_status' => $status,
+            'is_grades_finalized' => true,
+            'is_grades_verified' => true,
+        ]);
+    }
     $url = "/api/v1/admin/grade-releases/{$class->id}";
     $this->actingAs($this->admin, 'sanctum')
         ->getJson($url)

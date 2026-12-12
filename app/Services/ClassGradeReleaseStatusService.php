@@ -17,7 +17,9 @@ final class ClassGradeReleaseStatusService
     {
         $year = (string) $class->school_year;
         $semester = (int) $class->semester;
+        // Use the same active enrollment statuses as class schedule notices.
         $roster = $class->class_enrollments()
+            ->activeForNotices()
             ->where('class_enrollments.school_id', $class->school_id)
             ->whereHas('student', fn ($query) => $query->where('students.school_id', $class->school_id))
             ->whereNotNull('student_id')

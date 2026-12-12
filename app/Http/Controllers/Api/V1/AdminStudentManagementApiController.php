@@ -15,6 +15,7 @@ use App\Models\StudentHold;
 use App\Models\User;
 use App\Services\GeneralSettingsService;
 use App\Services\IdentifierGenerator;
+use App\Services\StudentConfigurationService;
 use App\Services\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -24,6 +25,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 final class AdminStudentManagementApiController extends Controller
@@ -356,7 +358,7 @@ final class AdminStudentManagementApiController extends Controller
         ], $created ? 201 : 200);
     }
 
-    public function bulkAction(Request $request): JsonResponse
+    public function bulkAction(Request $request, StudentConfigurationService $configuration): JsonResponse
     {
         $admin = $this->requireAcademicOrRegistrar($request);
         if (! $admin instanceof User) {
@@ -371,11 +373,14 @@ final class AdminStudentManagementApiController extends Controller
             'action' => ['required', 'string', 'in:update_status,promote,clear,unclear,archive,restore'],
             'status' => ['required_if:action,update_status', 'nullable', 'string', Rule::in($statusValues)],
             'remarks' => ['nullable', 'string', 'max:500'],
+            'target_year_level' => ['exclude_unless:action,promote', 'nullable', 'integer', 'min:1', 'max:99'],
         ]);
 
         $ids = array_values(array_unique(array_map('intval', $validated['student_ids'])));
         $action = (string) $validated['action'];
         $affected = 0;
+        $skippedInvalidYearLevelCount = 0;
+        $targetYearLevel = isset($validated['target_year_level']) ? (int) $validated['target_year_level'] : null;
 
         if ($action === 'restore') {
             $students = Student::onlyTrashed()->whereIn('id', $ids)->get();
@@ -394,11 +399,12 @@ final class AdminStudentManagementApiController extends Controller
                     $student->update(['status' => (string) $validated['status']]);
                     $affected++;
                 } elseif ($action === 'promote') {
-                    $currentYear = (int) ($student->academic_year ?? 1);
-                    $maxYear = $student->student_type === StudentType::SeniorHighSchool ? 12 : 5;
-                    if ($currentYear < $maxYear) {
-                        $student->update(['academic_year' => $currentYear + 1]);
+                    $resolvedYearLevel = $configuration->resolveBulkYearLevel($student, $targetYearLevel);
+                    if ($resolvedYearLevel !== null) {
+                        $student->update(['academic_year' => $resolvedYearLevel]);
                         $affected++;
+                    } elseif ($targetYearLevel !== null) {
+                        $skippedInvalidYearLevelCount++;
                     }
                 } elseif ($action === 'clear' || $action === 'unclear') {
                     $clearance = StudentClearance::query()->firstOrNew([
@@ -419,11 +425,23 @@ final class AdminStudentManagementApiController extends Controller
             }
         }
 
+        if ($affected === 0 && $skippedInvalidYearLevelCount > 0) {
+            throw ValidationException::withMessages([
+                'target_year_level' => 'The selected year level is not configured for the selected student(s).',
+            ]);
+        }
+
+        $message = "Bulk action '{$action}' applied to {$affected} student(s).";
+        if ($skippedInvalidYearLevelCount > 0) {
+            $message .= " Skipped {$skippedInvalidYearLevelCount} student(s) with incompatible configured year levels.";
+        }
+
         return response()->json([
-            'message' => "Bulk action '{$action}' applied to {$affected} student(s).",
+            'message' => $message,
             'data' => [
                 'action' => $action,
                 'affected' => $affected,
+                'skipped_invalid_year_level' => $skippedInvalidYearLevelCount,
             ],
         ]);
     }

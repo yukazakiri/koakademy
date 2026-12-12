@@ -419,6 +419,25 @@ final class StudentConfigurationService
         }
     }
 
+    /**
+     * Resolve an explicit placement or the next configured level for this student.
+     * A missing result means the target is invalid or there is no next level.
+     */
+    public function resolveBulkYearLevel(Student $student, ?int $targetYearLevel): ?int
+    {
+        $type = $student->student_type?->value ?? StudentType::College->value;
+        $levels = $this->get($student->school_id)['year_levels'][$type] ?? [];
+        $values = array_values(array_map(static fn (array $item): int => (int) $item['value'], $levels));
+
+        if ($targetYearLevel !== null) {
+            return in_array($targetYearLevel, $values, true) ? $targetYearLevel : null;
+        }
+
+        $currentIndex = array_search((int) $student->academic_year, $values, true);
+
+        return $currentIndex === false ? null : ($values[$currentIndex + 1] ?? null);
+    }
+
     public function get(?int $schoolId = null): array
     {
         $schoolId ??= $this->schoolId();

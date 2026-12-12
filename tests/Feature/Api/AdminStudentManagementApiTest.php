@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Enums\StudentStatus;
+use App\Enums\StudentType;
 use App\Enums\UserRole;
 use App\Models\Course;
 use App\Models\GeneralSetting;
@@ -14,6 +15,7 @@ use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\StudentConfigurationService;
 use Laravel\Sanctum\Sanctum;
 use Spatie\LaravelPdf\Facades\Pdf;
 use Spatie\LaravelPdf\PdfBuilder;
@@ -150,6 +152,69 @@ it('manages clearance, status, portal account, archive, restore, and bulk action
         ->assertSuccessful();
 
     expect($student->fresh()->trashed())->toBeFalse();
+});
+
+it('applies a chosen year only to students with that configured level', function (): void {
+    $this->actingAs($this->admin, 'sanctum');
+
+    $college = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'student_type' => StudentType::College,
+        'academic_year' => 1,
+    ]);
+    $vocational = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'student_type' => StudentType::TESDA,
+        'academic_year' => 1,
+    ]);
+
+    app(StudentConfigurationService::class)->update([
+        'year_levels' => [
+            'college' => [['value' => 1, 'label' => 'Year 1'], ['value' => 4, 'label' => 'Year 4']],
+            'tesda' => [['value' => 1, 'label' => 'Level 1'], ['value' => 2, 'label' => 'Level 2']],
+        ],
+    ], $this->school->id);
+
+    $this->postJson('/api/v1/admin/students/bulk-action', [
+        'student_ids' => [$college->id, $vocational->id],
+        'action' => 'promote',
+        'target_year_level' => 4,
+    ])->assertSuccessful()
+        ->assertJsonPath('data.affected', 1)
+        ->assertJsonPath('data.skipped_invalid_year_level', 1);
+
+    expect((int) $college->fresh()->academic_year)->toBe(4)
+        ->and((int) $vocational->fresh()->academic_year)->toBe(1);
+
+    $this->postJson('/api/v1/admin/students/bulk-action', [
+        'student_ids' => [$vocational->id],
+        'action' => 'promote',
+        'target_year_level' => 4,
+    ])->assertUnprocessable()->assertJsonValidationErrors('target_year_level');
+
+    expect((int) $vocational->fresh()->academic_year)->toBe(1);
+});
+
+it('advances to the next configured level without inventing missing or terminal levels', function (): void {
+    $this->actingAs($this->admin, 'sanctum');
+
+    $first = Student::factory()->create(['school_id' => $this->school->id, 'academic_year' => 1]);
+    $terminal = Student::factory()->create(['school_id' => $this->school->id, 'academic_year' => 3]);
+
+    app(StudentConfigurationService::class)->update([
+        'year_levels' => ['college' => [['value' => 1, 'label' => 'Year 1'], ['value' => 3, 'label' => 'Year 3']]],
+    ], $this->school->id);
+
+    $this->postJson('/api/v1/admin/students/bulk-action', [
+        'student_ids' => [$first->id, $terminal->id],
+        'action' => 'promote',
+        'target_year_level' => null,
+    ])->assertSuccessful()
+        ->assertJsonPath('data.affected', 1)
+        ->assertJsonPath('data.skipped_invalid_year_level', 0);
+
+    expect((int) $first->fresh()->academic_year)->toBe(3)
+        ->and((int) $terminal->fresh()->academic_year)->toBe(3);
 });
 
 it('scans and merges duplicate students without taking records owned by another student', function (): void {

@@ -11,21 +11,6 @@ use Symfony\Component\HttpFoundation\Response;
 
 final class EnsureMobileApiAbility
 {
-    /**
-     * Enforce mobile API token abilities on incoming requests.
-     *
-     * @param  Closure(Request): Response  $next
-     */
-    public function handle(Request $request, Closure $next, ?string $ability = null): Response
-    {
-        $ability ??= $request->isMethodSafe()
-            ? (string) config('api.abilities.read', 'mobile:read')
-            : (string) config('api.abilities.write', 'mobile:write');
-        abort_unless(self::tokenAllows($request->user()?->currentAccessToken(), $ability), 403, 'This API token does not have the required ability.');
-
-        return $next($request);
-    }
-
     public static function tokenAllows(?HasAbilities $token, string $ability): bool
     {
         if ($token === null) {
@@ -41,5 +26,20 @@ final class EnsureMobileApiAbility
         }
 
         return $token->can($ability) || $token->can('*');
+    }
+
+    /**
+     * Enforce mobile API token abilities on incoming requests.
+     *
+     * @param  Closure(Request): Response  $next
+     */
+    public function handle(Request $request, Closure $next, ?string $ability = null): Response
+    {
+        $ability ??= $request->isMethodSafe()
+            ? (string) config('api.abilities.read', 'mobile:read')
+            : (string) config('api.abilities.write', 'mobile:write');
+        abort_unless(self::tokenAllows($request->user()?->currentAccessToken(), $ability), 403, 'This API token does not have the required ability.');
+
+        return $next($request);
     }
 }

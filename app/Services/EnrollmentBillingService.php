@@ -267,7 +267,14 @@ final class EnrollmentBillingService
                     ->whereIn('status', ['Paid', 'Completed', 'paid', 'completed'])
                     ->with('transaction')->get();
             if ($linkedPayments->isNotEmpty()) {
-                $linkedPaid = $linkedPayments->sum(fn (StudentTransaction $link): float => $link->transaction && in_array($link->transaction->status, ['Paid', 'Completed', 'paid', 'completed'], true)
+                // The linked legacy receipts are evidence only when not allocated to a specific charge.
+                $allocatedIds = PaymentAllocation::query()
+                    ->whereIn('transaction_id', $linkedPayments->pluck('transaction_id'))
+                    ->where('target_type', 'assessment')
+                    ->distinct()
+                    ->pluck('transaction_id');
+                $legacyPayments = $linkedPayments->whereNotIn('transaction_id', $allocatedIds);
+                $linkedPaid = $legacyPayments->sum(fn (StudentTransaction $link): float => $link->transaction && in_array($link->transaction->status, ['Paid', 'Completed', 'paid', 'completed'], true)
                         ? $this->tuitionPaymentFromSettlements($link->transaction, $tuition)
                         : 0.0
                 );
@@ -296,6 +303,8 @@ final class EnrollmentBillingService
 
         $transactionPaid = (float) $student->Transaction()
             ->forAcademicPeriod($schoolYear, $semester)
+            // Date inference must not credit a receipt allocated to a different assessment.
+            ->whereDoesntHave('paymentAllocations', fn ($query) => $query->where('target_type', 'assessment'))
             ->whereIn('transactions.status', ['Paid', 'Completed', 'paid', 'completed'])
             ->get()
             ->sum(fn (Transaction $transaction): float => $this->tuitionPaymentFromSettlements($transaction, $tuition));

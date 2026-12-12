@@ -2110,7 +2110,6 @@ final class AdminPortalController extends Controller
         return response()->json(['data' => $status->summarize($class)]);
     }
 
-
     public function publishClassGrades(
         Request $request,
         int $classId,

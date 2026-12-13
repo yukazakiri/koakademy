@@ -112,6 +112,13 @@ final class StudentEnrollmentTransformer extends JsonResource
                 'school_year' => $subjectEnrollment->school_year,
                 'semester' => $subjectEnrollment->semester,
                 'academic_year' => $subjectEnrollment->academic_year,
+                'grade' => $subjectEnrollment->grade,
+                'grade_symbol' => $subjectEnrollment->grade_symbol,
+                'grade_outcome' => $subjectEnrollment->grade_outcome,
+                'grade_quality_points' => $subjectEnrollment->grade_quality_points,
+                'remarks' => $subjectEnrollment->remarks,
+                'classification' => $subjectEnrollment->classification,
+                'is_credited' => (bool) $subjectEnrollment->is_credited,
 
                 // Subject details
                 'subject' => $this->when($subjectEnrollment->relationLoaded('subject'), [

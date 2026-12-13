@@ -14,6 +14,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 use InvalidArgumentException;
@@ -25,7 +26,7 @@ final class AdministratorStudentDuplicateController extends Controller
         private readonly TenantContext $tenantContext,
     ) {}
 
-    public function index(Request $request): Response
+    public function index(Request $request): Response|JsonResponse
     {
         $user = $this->authorizeAdministrator();
 
@@ -57,7 +58,8 @@ final class AdministratorStudentDuplicateController extends Controller
         if (! empty($duplicateEmails)) {
             $emailStudents = Student::query()
                 ->whereNotNull('email')
-                ->whereIn(\Illuminate\Support\Facades\DB::raw('LOWER(TRIM(email))'), $duplicateEmails)
+                ->whereIn(DB::raw('LOWER(TRIM(email))'), $duplicateEmails)
+                ->with('Course:id,code')
                 ->withCount(['studentEnrollments', 'classEnrollments'])
                 ->withExists('account')
                 ->orderBy('created_at')
@@ -78,6 +80,7 @@ final class AdministratorStudentDuplicateController extends Controller
                         });
                     }
                 })
+                ->with('Course:id,code')
                 ->withCount(['studentEnrollments', 'classEnrollments'])
                 ->withExists('account')
                 ->orderBy('created_at')
@@ -150,13 +153,7 @@ final class AdministratorStudentDuplicateController extends Controller
             ->filter(fn (array $cluster): bool => in_array($cluster['match_type'], ['name_dob', 'both'], true))
             ->count();
 
-        return Inertia::render('administrators/students/duplicates', [
-            'user' => [
-                'name' => $user->name,
-                'email' => $user->email,
-                'avatar' => $user->avatar_url ?? null,
-                'role' => $user->role?->getLabel() ?? 'Administrator',
-            ],
+        $workspace = [
             'clusters' => $clusters,
             'stats' => [
                 'total_clusters' => count($clusters),
@@ -164,6 +161,20 @@ final class AdministratorStudentDuplicateController extends Controller
                 'identity_clusters' => $identityClusterCount,
                 'affected_students' => $affectedStudentIds,
             ],
+        ];
+
+        if ($request->is('api/*')) {
+            return response()->json(['data' => $workspace]);
+        }
+
+        return Inertia::render('administrators/students/duplicates', [
+            'user' => [
+                'name' => $user->name,
+                'email' => $user->email,
+                'avatar' => $user->avatar_url ?? null,
+                'role' => $user->role?->getLabel() ?? 'Administrator',
+            ],
+            ...$workspace,
             'flash' => session('flash'),
         ]);
     }
@@ -190,10 +201,24 @@ final class AdministratorStudentDuplicateController extends Controller
             ], 422);
         }
 
+        if ($request->is('api/*')) {
+            return response()->json(['data' => [
+                'source_id' => (string) $source->id,
+                'source_student_id' => (string) $source->student_id,
+                'source_name' => $source->full_name,
+                'target_id' => (string) $target->id,
+                'target_student_id' => (string) $target->student_id,
+                'target_name' => $target->full_name,
+                'records_to_transfer' => $preview['records_to_transfer'],
+                'warnings' => $preview['warnings'],
+                'safe_to_proceed' => $preview['safe_to_proceed'],
+            ]]);
+        }
+
         return response()->json($preview);
     }
 
-    public function merge(Request $request): RedirectResponse
+    public function merge(Request $request): RedirectResponse|JsonResponse
     {
         $user = $this->authorizeAdministrator();
 
@@ -203,11 +228,6 @@ final class AdministratorStudentDuplicateController extends Controller
             'archive_source' => ['sometimes', 'boolean'],
             'reason' => ['nullable', 'string', 'max:500'],
         ]);
-
-        [$source, $target] = $this->resolveScopedStudents(
-            (int) $validated['source_student_id'],
-            (int) $validated['target_student_id'],
-        );
 
         $archiveSource = array_key_exists('archive_source', $validated)
             ? (bool) $validated['archive_source']
@@ -219,10 +239,30 @@ final class AdministratorStudentDuplicateController extends Controller
         }
 
         try {
-            $result = $this->transferService->transfer($source, $target, $user, [
-                'reason' => $reason,
-            ]);
+            [$source, $target, $result, $archivedNote] = DB::transaction(function () use ($validated, $user, $reason, $archiveSource): array {
+                [$source, $target] = $this->resolveScopedStudents(
+                    (int) $validated['source_student_id'],
+                    (int) $validated['target_student_id'],
+                    forUpdate: true,
+                );
+                $result = $this->transferService->transfer($source, $target, $user, ['reason' => $reason]);
+                $archivedNote = '';
+                if ($archiveSource) {
+                    try {
+                        $source->delete();
+                        $archivedNote = ' Source profile archived.';
+                    } catch (FinancialAuditLockException) {
+                        $archivedNote = ' Source profile retained due to financial audit lock.';
+                    }
+                }
+
+                return [$source, $target, $result, $archivedNote];
+            });
         } catch (InvalidArgumentException $e) {
+            if ($request->is('api/*')) {
+                return response()->json(['message' => $e->getMessage()], 422);
+            }
+
             return redirect()
                 ->back()
                 ->with('flash', [
@@ -230,32 +270,22 @@ final class AdministratorStudentDuplicateController extends Controller
                 ]);
         }
 
-        $archivedNote = '';
-        if ($archiveSource && ($result['success'] ?? false) === true) {
-            try {
-                $source->delete();
-                $archivedNote = ' Source profile archived.';
-            } catch (FinancialAuditLockException) {
-                $archivedNote = ' Source profile retained due to financial audit lock.';
-            }
-        }
-
         $totalTransferred = (int) ($result['transferred']['total'] ?? 0);
 
-        return redirect()
-            ->back()
-            ->with('flash', [
-                'success' => sprintf(
-                    'Merged %s (#%s) into %s (#%s): %d record%s transferred.%s',
-                    $source->full_name,
-                    $source->student_id ?? (string) $source->id,
-                    $target->full_name,
-                    $target->student_id ?? (string) $target->id,
-                    $totalTransferred,
-                    $totalTransferred === 1 ? '' : 's',
-                    $archivedNote,
-                ),
-            ]);
+        $message = sprintf(
+            'Merged %s (#%s) into %s (#%s): %d record%s transferred.%s',
+            $source->full_name,
+            $source->student_id ?? (string) $source->id,
+            $target->full_name,
+            $target->student_id ?? (string) $target->id,
+            $totalTransferred,
+            $totalTransferred === 1 ? '' : 's',
+            $archivedNote,
+        );
+
+        return $request->is('api/*')
+            ? response()->json(['message' => $message])
+            : back()->with('flash', ['success' => $message]);
     }
 
     private function authorizeAdministrator(): User
@@ -276,10 +306,13 @@ final class AdministratorStudentDuplicateController extends Controller
     /**
      * @return array{0: Student, 1: Student}
      */
-    private function resolveScopedStudents(int $sourceId, int $targetId): array
+    private function resolveScopedStudents(int $sourceId, int $targetId, bool $forUpdate = false): array
     {
-        $source = Student::query()->find($sourceId);
-        $target = Student::query()->find($targetId);
+        $students = Student::query()->whereKey([$sourceId, $targetId])->orderBy('id')
+            ->when($forUpdate, fn ($query) => $query->lockForUpdate())
+            ->get()->keyBy('id');
+        $source = $students->get($sourceId);
+        $target = $students->get($targetId);
 
         if (! $source instanceof Student || ! $target instanceof Student) {
             abort(404, 'One or both students could not be found in the current school scope.');
@@ -319,6 +352,7 @@ final class AdministratorStudentDuplicateController extends Controller
             'email' => $student->email,
             'birth_date' => $student->birth_date?->toDateString(),
             'status' => $statusValue,
+            'program' => $student->Course?->code,
             'enrollments_count' => (int) ($student->student_enrollments_count ?? 0),
             'class_enrollments_count' => (int) ($student->class_enrollments_count ?? 0),
             'portal_linked' => $student->user_id !== null || (bool) ($student->account_exists ?? false),

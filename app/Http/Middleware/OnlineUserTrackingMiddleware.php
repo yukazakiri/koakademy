@@ -43,7 +43,12 @@ final readonly class OnlineUserTrackingMiddleware
 
         $user = $request->user();
         if ($user instanceof User && ! $impersonating && ! $pendingChallenge) {
-            $this->onlineUserPresence->recordActivity((int) $user->id);
+            $this->onlineUserPresence->recordActivity(
+                userId: (int) $user->id,
+                platform: OnlineUserPresenceService::PLATFORM_WEB,
+                appVersion: $this->onlineUserPresence->resolveWebVersion($request),
+                appVariant: 'web',
+            );
         }
 
         return $response;

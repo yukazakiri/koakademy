@@ -18,6 +18,7 @@ import {
     CalendarClock,
     Check,
     FileBadge2,
+    FileText,
     Fingerprint,
     Globe,
     Hash,
@@ -216,6 +217,15 @@ export const systemSettingsItems: SystemSettingsItem[] = [
         href: "/administrators/system-management/finance-documents",
         keywords: ["finance", "receipt", "invoice", "billing", "document"],
         icon: FileBadge2,
+    },
+    {
+        key: "document_templates",
+        group: "academic_operations",
+        label: "Document Templates",
+        description: "Choose institutional PDF designs, layouts, signatory blocks, and audit template changes.",
+        href: "/administrators/system-management/document-templates",
+        keywords: ["document", "template", "provider", "pdf", "assessment", "cor", "registration", "grade report", "receipt", "layout", "design", "audit"],
+        icon: FileText,
     },
     {
         key: "tuition_payment_schedule",

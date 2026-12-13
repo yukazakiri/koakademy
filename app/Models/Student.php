@@ -348,6 +348,7 @@ final class Student extends Model implements RecordsActivity
 
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'student_id' => $this->student_id,
             'full_name' => $this->full_name,
             'first_name' => $this->first_name,

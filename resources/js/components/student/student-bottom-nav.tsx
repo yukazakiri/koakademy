@@ -73,7 +73,7 @@ export function StudentBottomNav() {
     );
 
     return (
-        <nav className="fixed right-0 bottom-0 left-0 z-50 md:hidden">
+        <nav className="fixed right-0 bottom-0 left-0 z-50 md:hidden print:hidden">
             {/* Search drawer — opens on swipe-up */}
             <Drawer open={searchOpen} onOpenChange={setSearchOpen}>
                 {resolvedUser ? (

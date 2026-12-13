@@ -42,7 +42,12 @@ final class StudentIdUpdateService
         $oldStudentId = $student->student_id;
 
         try {
-            return DB::transaction(function () use ($student, $oldStudentId, $newStudentId): array {
+            return DB::transaction(function () use ($student, $newStudentId): array {
+                $student->refreshForUpdate();
+                $oldStudentId = $student->student_id;
+                if ((string) $oldStudentId === $newStudentId) {
+                    return ['success' => false, 'message' => 'New ID cannot be the same as current ID.'];
+                }
                 $updatedRecords = $this->performIdUpdate($student, $newStudentId);
 
                 // Log the change for audit trail
@@ -88,7 +93,7 @@ final class StudentIdUpdateService
 
             return [
                 'success' => false,
-                'message' => 'Failed to update student ID: '.$e->getMessage(),
+                'message' => 'The student ID could not be updated.',
                 'error' => $e->getMessage(),
             ];
         }
@@ -168,6 +173,15 @@ final class StudentIdUpdateService
             }
 
             return DB::transaction(function () use ($changeLog, $student): array {
+                $student->refreshForUpdate();
+                $changeLog->refreshForUpdate();
+                if ($changeLog->is_undone || (string) $student->student_id !== (string) $changeLog->new_student_id) {
+                    return ['success' => false, 'message' => 'This change no longer matches the current student ID.'];
+                }
+                if (! $this->isIdAvailable($changeLog->old_student_id, $student->school_id)) {
+                    return ['success' => false, 'message' => 'The former student ID is already assigned to another student.'];
+                }
+
                 // Revert the student_id back to the old value
                 $student->update(['student_id' => $changeLog->old_student_id]);
 
@@ -197,7 +211,7 @@ final class StudentIdUpdateService
 
             return [
                 'success' => false,
-                'message' => 'Failed to undo student ID change: '.$e->getMessage(),
+                'message' => 'The student ID change could not be reverted.',
             ];
         }
     }

@@ -28,6 +28,7 @@ use App\Models\StudentTuitionUpdateRequest;
 use App\Models\StudentTuitionUpdateRequestReceipt;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\ClassGradeReleaseStatusService;
 use App\Services\EnrollmentBillingService;
 use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
@@ -101,15 +102,17 @@ final class AdminPortalController extends Controller
         $livePresence = $presence->liveBreakdown();
         $onlineIds = array_values(array_unique(array_merge($onlineIds, $livePresence['all_ids'])));
         $onlineIdLookup = array_fill_keys($onlineIds, true);
-        $onlineWebLookup = array_fill_keys($livePresence['web_ids'], true);
-        $onlineMobileLookup = array_fill_keys($livePresence['mobile_ids'], true);
+        $livePresenceSnapshot = $presence->livePresenceSnapshot();
         $platformUsage7d = $presence->popularitySummary(7);
         $platformUsage30d = $presence->popularitySummary(30);
 
-        $onlineStudents = 0;
-        $onlineFaculty = 0;
-        $onlineAdmins = 0;
-        if ($onlineIds !== []) {
+        $onlineStudents = (int) $livePresenceSnapshot['online_students'];
+        $onlineFaculty = (int) $livePresenceSnapshot['online_faculty'];
+        $onlineAdmins = (int) $livePresenceSnapshot['online_admins'];
+        if (count($onlineIds) > count($livePresence['all_ids'])) {
+            $onlineStudents = 0;
+            $onlineFaculty = 0;
+            $onlineAdmins = 0;
             try {
                 $onlineUsers = User::query()->whereIn('id', $onlineIds)->get(['id', 'role']);
                 foreach ($onlineUsers as $onlineUser) {
@@ -140,23 +143,30 @@ final class AdminPortalController extends Controller
             $diskUsedPercent = 0;
         }
 
-        // 7-day activity trend for mobile dashboard chart
+        // 7-day activity trend for mobile dashboard chart (single range query instead of 7 whereDate queries)
         $activitySeries = [];
+        $sevenDaysStart = now()->subDays(6)->startOfDay();
+        $activityByDate = [];
+        try {
+            $activityCol = Schema::hasColumn('users', 'last_active_at') ? 'last_active_at' : 'updated_at';
+            User::query()
+                ->where($activityCol, '>=', $sevenDaysStart)
+                ->pluck($activityCol)
+                ->each(static function (mixed $timestamp) use (&$activityByDate): void {
+                    if ($timestamp === null) {
+                        return;
+                    }
+                    $dateKey = mb_substr((string) $timestamp, 0, 10);
+                    $activityByDate[$dateKey] = ($activityByDate[$dateKey] ?? 0) + 1;
+                });
+        } catch (Throwable) {
+            $activityByDate = [];
+        }
         for ($i = 6; $i >= 0; $i--) {
             $day = now()->subDays($i);
-            $count = 0;
-            try {
-                if (Schema::hasColumn('users', 'last_active_at')) {
-                    $count = User::query()->whereDate('last_active_at', $day->toDateString())->count();
-                } else {
-                    $count = User::query()->whereDate('updated_at', $day->toDateString())->count();
-                }
-            } catch (Throwable) {
-                $count = 0;
-            }
             $activitySeries[] = [
                 'label' => $day->format('D'),
-                'value' => $count,
+                'value' => (int) ($activityByDate[$day->toDateString()] ?? 0),
             ];
         }
 
@@ -344,7 +354,7 @@ final class AdminPortalController extends Controller
         try {
             $users = User::query()->with(['departmentRelation:id,code,name'])->withCount('tokens')->latest('updated_at')->limit(50)->get();
             foreach ($users as $u) {
-                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $admin);
+                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $user);
             }
         } catch (Throwable) {
         }
@@ -421,7 +431,7 @@ final class AdminPortalController extends Controller
 
         $roster = [];
         try {
-            $students = Student::query()->latest()->limit(50)->get();
+            $students = Student::query()->with('course:id,code')->latest()->limit(50)->get();
             foreach ($students as $student) {
                 $roster[] = [
                     'student_id' => (string) ($student->student_id ?? ''),
@@ -559,21 +569,28 @@ final class AdminPortalController extends Controller
         })->count());
         $enrolledCount = $this->safeCount(static fn (): int => StudentEnrollment::query()->count());
 
-        // Pulse Analytics: 7-day revenue trend, top programs distribution, and tuition payment health
+        // Pulse Analytics: 7-day revenue trend (single range query instead of 7 whereDate queries)
         $revenueSeries = [];
+        $revenueByDate = [];
+        try {
+            StudentTransaction::query()
+                ->where('created_at', '>=', $sevenDaysStart)
+                ->get(['amount', 'created_at'])
+                ->each(static function (StudentTransaction $tx) use (&$revenueByDate): void {
+                    if ($tx->created_at === null) {
+                        return;
+                    }
+                    $dateKey = $tx->created_at->toDateString();
+                    $revenueByDate[$dateKey] = ($revenueByDate[$dateKey] ?? 0.0) + (float) ($tx->amount ?? 0);
+                });
+        } catch (Throwable) {
+            $revenueByDate = [];
+        }
         for ($i = 6; $i >= 0; $i--) {
             $day = now()->subDays($i);
-            $daySum = 0.0;
-            try {
-                $daySum = (float) StudentTransaction::query()
-                    ->whereDate('created_at', $day->toDateString())
-                    ->sum('amount');
-            } catch (Throwable) {
-                $daySum = 0.0;
-            }
             $revenueSeries[] = [
                 'label' => $day->format('D'),
-                'value' => round($daySum, 2),
+                'value' => round((float) ($revenueByDate[$day->toDateString()] ?? 0.0), 2),
             ];
         }
         $collectedToday = $revenueSeries !== [] ? (float) end($revenueSeries)['value'] : 0.0;
@@ -842,6 +859,7 @@ final class AdminPortalController extends Controller
                     'memory_mb' => (int) round(memory_get_usage(true) / (1024 * 1024)),
                 ],
                 'activity_series' => $activitySeries,
+                'live_presence' => $livePresenceSnapshot,
                 'platform_usage' => $platformUsage7d,
                 'platform_usage_30d' => $platformUsage30d,
                 'analytics' => [
@@ -884,6 +902,42 @@ final class AdminPortalController extends Controller
                 'upcoming_events' => $upcomingEvents,
                 'roster' => $roster,
             ],
+        ]);
+    }
+
+    /**
+     * Lightweight real-time endpoint for Admin Mobile Active Users (Mobile & Web) analytics.
+     * Always returns fresh online user counts, active versions of currently online users,
+     * online user roster, and deduplicated 7D/30D platform adoption summaries.
+     */
+    public function presence(Request $request, OnlineUserPresenceService $presence): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $liveSnapshot = $presence->livePresenceSnapshot();
+        $platformUsage7d = $presence->popularitySummary(7);
+        $platformUsage30d = $presence->popularitySummary(30);
+
+        return response()->json([
+            'data' => [
+                'server_metrics_presence' => [
+                    'online_total' => $liveSnapshot['online_total'],
+                    'online_web' => $liveSnapshot['online_web'],
+                    'online_mobile' => $liveSnapshot['online_mobile'],
+                    'online_both' => $liveSnapshot['online_both'],
+                    'online_students' => $liveSnapshot['online_students'],
+                    'online_faculty' => $liveSnapshot['online_faculty'],
+                    'online_admins' => $liveSnapshot['online_admins'],
+                ],
+                'live_presence' => $liveSnapshot,
+                'platform_usage' => $platformUsage7d,
+                'platform_usage_30d' => $platformUsage30d,
+            ],
+        ], 200, [
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
         ]);
     }
 
@@ -1585,7 +1639,35 @@ final class AdminPortalController extends Controller
         }
 
         $q = mb_trim((string) $request->query('q', ''));
-        $query = Student::query()->with(['Course', 'StudentTuition', 'clearances']);
+        $statusFilter = mb_strtolower(mb_trim((string) $request->query('status', '')));
+        $courseIdFilter = $request->query('course_id');
+        $clearanceFilter = mb_strtolower(mb_trim((string) $request->query('clearance', '')));
+        $archivedFilter = mb_strtolower(mb_trim((string) $request->query('archived', '')));
+
+        $query = ($archivedFilter === 'only' ? Student::onlyTrashed() : ($archivedFilter === 'with' ? Student::withTrashed() : Student::query()))
+            ->with(['Course', 'StudentTuition', 'clearances']);
+
+        if ($statusFilter !== '' && $statusFilter !== 'all') {
+            $query->where('status', $statusFilter);
+        }
+
+        if (is_numeric($courseIdFilter) && (int) $courseIdFilter > 0) {
+            $query->where('course_id', (int) $courseIdFilter);
+        }
+
+        if ($clearanceFilter === 'not_cleared') {
+            $query->where(static function ($nested): void {
+                $nested->whereHas('clearances', static fn ($c) => $c->where('is_cleared', false))
+                    ->orWhereExists(static function ($sub): void {
+                        $sub->selectRaw('1')
+                            ->from('student_holds')
+                            ->whereColumn('student_holds.student_id', 'students.id')
+                            ->where('student_holds.status', StudentHold::StatusActive);
+                    });
+            });
+        } elseif ($clearanceFilter === 'cleared') {
+            $query->whereDoesntHave('clearances', static fn ($c) => $c->where('is_cleared', false));
+        }
 
         if ($q !== '') {
             $like = '%'.mb_strtolower($q).'%';
@@ -1669,7 +1751,9 @@ final class AdminPortalController extends Controller
                 'course_id' => $student->course_id !== null ? (string) $student->course_id : '',
                 'program' => (string) ($student->Course?->code ?? $rawType),
                 'program_title' => (string) ($student->Course?->title ?? $student->Course?->code ?? $rawType),
+                'status_key' => $rawStatus,
                 'status' => Str::headline($rawStatus),
+                'is_archived' => $student->trashed(),
                 'overall_tuition' => round($overall, 2),
                 'balance' => round($balance, 2),
                 'is_cleared' => $latestClearance ? (bool) $latestClearance->is_cleared : true,
@@ -1746,6 +1830,11 @@ final class AdminPortalController extends Controller
             ->with(['Faculty', 'Room', 'Subject', 'schedules'])
             ->withCount('class_enrollments');
 
+        $currentTerm = $request->query('term') === 'current';
+        if ($currentTerm) {
+            $query->currentAcademicPeriod();
+        }
+
         if ($q !== '') {
             $like = '%'.mb_strtolower($q).'%';
             $query->where(static function ($nested) use ($like): void {
@@ -1806,6 +1895,7 @@ final class AdminPortalController extends Controller
                 'total' => $paginator->total(),
                 'last_page' => $paginator->lastPage(),
                 'has_more' => $paginator->hasMorePages(),
+                ...($currentTerm ? ['term_scope' => 'current'] : []),
             ],
         ]);
     }
@@ -1927,6 +2017,17 @@ final class AdminPortalController extends Controller
             ->limit(25)
             ->get();
 
+        if ($gradeReleases->requiresPublish()) {
+            $allStudentIds = $classes
+                ->flatMap(static fn (Classes $cls) => $cls->class_enrollments->pluck('student_id'))
+                ->filter()
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+            $gradeReleases->primeReleases($allStudentIds);
+        }
+
         $items = $classes->map(static function (Classes $cls) use ($gradeReleases): array {
             $enrollments = $cls->class_enrollments;
             $studentIds = $enrollments->pluck('student_id')->filter()->unique()->values()->all();
@@ -2018,6 +2119,20 @@ final class AdminPortalController extends Controller
         })->values()->all();
 
         return response()->json(['data' => $items]);
+    }
+
+    public function classGradeReleaseStatus(Request $request, int $classId, ClassGradeReleaseStatusService $status): JsonResponse
+    {
+        if (! $this->requireAcademicOrRegistrarAdmin($request) instanceof User) {
+            return $this->forbiddenResponse('Academic or registrar administrator permissions are required to view class grade release status.');
+        }
+
+        $class = Classes::query()->find($classId);
+        if (! $class instanceof Classes) {
+            return response()->json(['error' => true, 'message' => 'Class not found.'], 404);
+        }
+
+        return response()->json(['data' => $status->summarize($class)]);
     }
 
     public function publishClassGrades(

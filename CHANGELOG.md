@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.35.0](https://github.com/yukazakiri/koakademy/compare/v1.34.0...v1.35.0) (2026-12-10)
+
+
+### Features
+
+* **api:** add desktop admin bootstrap and context switching endpoints ([bb91ca3](https://github.com/yukazakiri/koakademy/commit/bb91ca38b4fad9f18905d34e875b5591180ffaed))
+* **api:** add full Sanctum enrollment management endpoints for desktop ([f048134](https://github.com/yukazakiri/koakademy/commit/f0481348aa1e48db205e26770c91f70e669403e0))
+* **api:** add full Sanctum student management endpoints for desktop ([7afbfc5](https://github.com/yukazakiri/koakademy/commit/7afbfc5a65f9f96272ea8b065fae80820bd866f4))
+* **api:** align desktop enrollment endpoints with full KoAkademy workflow and operations ([5d69c39](https://github.com/yukazakiri/koakademy/commit/5d69c397c1e8da5ddb7c4dc90ea520f660dcca6d))
+* **api:** include structured class schedules in desktop enrollment endpoints ([46f6b66](https://github.com/yukazakiri/koakademy/commit/46f6b66468d4eca23f14bf3910a3a336bdb81eb2))
+* **api:** sync offline student profile edits safely ([#721](https://github.com/yukazakiri/koakademy/issues/721)) ([eaec0e5](https://github.com/yukazakiri/koakademy/commit/eaec0e53d715c429d15477ffb1ba9f9b03bc4068))
+* **auth:** support RFC 8252 desktop loopback callback for social OAuth ([f55a1cd](https://github.com/yukazakiri/koakademy/commit/f55a1cd03ea98a4a14340e2d99599b173771c65d))
+* **enrollments:** add admin documents API, QR verification, and auditable document template provider ([ca03d07](https://github.com/yukazakiri/koakademy/commit/ca03d073693f14ce1426b6c663702de7886647a6))
+* **enrollments:** support custom subject units and full v1 admin enrollment edit API ([279ec26](https://github.com/yukazakiri/koakademy/commit/279ec264b8831a34d23d598b26fef27c2d4124aa))
+
+
+### Build System
+
+* **deps:** bump the composer-minor group across 1 directory with 15 updates ([#718](https://github.com/yukazakiri/koakademy/issues/718)) ([efe18a2](https://github.com/yukazakiri/koakademy/commit/efe18a2e7f9cdb125d929eabf8b5b351ff0e3d95))
+* **deps:** bump the composer-patch group across 1 directory with 7 updates ([#715](https://github.com/yukazakiri/koakademy/issues/715)) ([13e4567](https://github.com/yukazakiri/koakademy/commit/13e4567da29d574d4fcdd1216f501dbe550b62cb))
+
+
+### Documentation
+
+* **api:** document admin enrollment, documents, and template provider APIs ([967740d](https://github.com/yukazakiri/koakademy/commit/967740deabebe327f82ac5463a7f7ac38d2ac146))
+
+
+### Tests
+
+* **api:** assert exact desktop enrollment operations JSON contracts ([802e15a](https://github.com/yukazakiri/koakademy/commit/802e15acb65328e52749751814ea4ebdd069d9e3))
+
+## [1.34.0](https://github.com/yukazakiri/koakademy/compare/v1.33.0...v1.34.0) (2026-12-07)
+
+
+### Features
+
+* **alumni:** add Alumni Mode, Registrar Credential Requests, Student Services portal, and Events Manager ([4ccad9e](https://github.com/yukazakiri/koakademy/commit/4ccad9e987824d42186478da6476ca3091a99d5b))
+* **api:** enrich student portal finance payload with fees, partial installments, allocations, clearance, and holds ([b77c5b7](https://github.com/yukazakiri/koakademy/commit/b77c5b700d2e59128105776f5c2a51ecd8d68eda))
+* **api:** expose semester start and end dates on student portal payload ([c2ff7b3](https://github.com/yukazakiri/koakademy/commit/c2ff7b3e9d7c7ff44e12660c8bde9fed9f49d579))
+* **student:** add continuing student re-enrollment options and submission API ([4cec109](https://github.com/yukazakiri/koakademy/commit/4cec109f483455401ec9c0efca03725910d88385))
+* **student:** resolve authoritative current-term enrollment state across portal API, web dashboard, and digital ID ([63ff0b8](https://github.com/yukazakiri/koakademy/commit/63ff0b89a683563b25d375b9f8816a38e47dff51))
+
+
+### Bug Fixes
+
+* **class-posts:** enforce student audience and draft visibility ([#713](https://github.com/yukazakiri/koakademy/issues/713)) ([bc72ed2](https://github.com/yukazakiri/koakademy/commit/bc72ed2e70962e4e021be7137cb03e92c29cceed))
+* **deps:** update pki-framework, cbor-php, and webauthn-lib for security advisories ([6fd73c4](https://github.com/yukazakiri/koakademy/commit/6fd73c44bd08b70c9655cf223c5ae559aa7037a6))
+* **enrollment:** fix assessment PDF downloads and hide mobile nav on print preview ([#717](https://github.com/yukazakiri/koakademy/issues/717)) ([c023e4d](https://github.com/yukazakiri/koakademy/commit/c023e4de7b91ce057b31e225e3a37a35d91d4b18))
+* **enrollment:** restore missing transaction type column ([#714](https://github.com/yukazakiri/koakademy/issues/714)) ([1fa5559](https://github.com/yukazakiri/koakademy/commit/1fa5559d229604185fe503b0bbd4bf3a97153d09))
+* **presence:** refresh active Mobile and Web user versions in real time and add admin presence API ([97e93ed](https://github.com/yukazakiri/koakademy/commit/97e93edda9c681c236d99d9cf588b8471f266da5))
+* **security:** prevent student email takeover and revoke peer tokens on email change ([d51119e](https://github.com/yukazakiri/koakademy/commit/d51119ee0663cfde9df5866612d2e4d245a34954))
+* **student:** refine unenrolled enrollment copy and status section labels ([61a949d](https://github.com/yukazakiri/koakademy/commit/61a949d9868e665a41c2182d51e8b46d17f5b823))
+
+
+### Performance Improvements
+
+* **api:** batch student portal queries and add route rate limiting ([6316e7b](https://github.com/yukazakiri/koakademy/commit/6316e7bc52e8c829101acf6bdfa64120851c3aab))
+
 ## [1.33.0](https://github.com/yukazakiri/koakademy/compare/v1.32.0...v1.33.0) (2026-12-04)
 
 

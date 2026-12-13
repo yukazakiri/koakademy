@@ -120,6 +120,8 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Services\TenantContext::class);
         $this->app->scoped(\App\Services\StudentConfigurationService::class);
         $this->app->scoped(\App\Services\FeatureAccessService::class);
+        $this->app->scoped(\App\Services\Documents\DocumentTemplateSettingsService::class);
+        $this->app->scoped(\App\Services\Documents\DocumentTemplateRegistry::class);
         $this->app->bind(AssessmentFormPdfRenderer::class, LaravelAssessmentFormPdfRenderer::class);
 
         $this->app->singleton(\Tighten\Ziggy\BladeRouteGenerator::class, function (): \Tighten\Ziggy\BladeRouteGenerator {
@@ -163,7 +165,12 @@ final class AppServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('api', function (Request $request): Limit {
-            return Limit::perMinute((int) config('api.rate_limit', 60))
+            $limit = (int) config('api.rate_limit', 60);
+            if ($request->user() !== null && $request->is('api/v1/desktop/*', 'api/v1/admin/*')) {
+                $limit = max($limit, (int) config('api.admin_rate_limit', 300));
+            }
+
+            return Limit::perMinute($limit)
                 ->by($request->user()?->getAuthIdentifier() ?? $request->ip());
         });
 

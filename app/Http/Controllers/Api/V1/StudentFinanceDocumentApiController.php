@@ -309,9 +309,11 @@ final class StudentFinanceDocumentApiController extends Controller
         }
 
         $document = $this->financialDocumentViewData->build($issuance);
+        $formatName = (string) data_get($document, 'template.pdf_options.format', 'A4');
+        $format = Format::tryFrom($formatName) ?? Format::A4;
         $pdfBytes = base64_decode(
-            Pdf::view('pdf.financial-document-receipt', ['financialDocument' => $document])
-                ->format(Format::A4)
+            Pdf::view((string) data_get($document, 'template.view', 'pdf.financial-document-receipt'), ['financialDocument' => $document])
+                ->format($format)
                 ->base64(),
             true,
         );

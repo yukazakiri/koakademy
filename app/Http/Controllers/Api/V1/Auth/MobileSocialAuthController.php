@@ -26,6 +26,18 @@ final class MobileSocialAuthController extends Controller
         private readonly StudentOrganizationAssignmentService $studentOrganizations,
     ) {}
 
+    public static function isValidDesktopLoopbackUrl(string $url): bool
+    {
+        $trimmed = mb_trim($url);
+        if (preg_match('/^http:\/\/127\.0\.0\.1:(\d{4,5})\/callback$/', $trimmed, $matches) !== 1) {
+            return false;
+        }
+
+        $port = (int) $matches[1];
+
+        return $port >= 1024 && $port <= 65535;
+    }
+
     /**
      * Advertise available mobile authentication methods and enabled Socialite providers.
      */
@@ -92,6 +104,15 @@ final class MobileSocialAuthController extends Controller
         if (is_string($challenge) && preg_match('/^[A-Za-z0-9\-_]{43,128}$/', mb_trim($challenge)) === 1) {
             $params['code_challenge'] = mb_trim($challenge);
             $params['code_challenge_method'] = 'S256';
+        }
+
+        $desktopRedirect = $request->query('desktop_redirect');
+        if (is_string($desktopRedirect) && self::isValidDesktopLoopbackUrl($desktopRedirect)) {
+            $params['desktop_redirect'] = mb_trim($desktopRedirect);
+            $desktopState = $request->query('desktop_state');
+            if (is_string($desktopState) && preg_match('/^[A-Za-z0-9\-_]{16,128}$/', mb_trim($desktopState)) === 1) {
+                $params['desktop_state'] = mb_trim($desktopState);
+            }
         }
 
         return redirect()->to(route('social.auth.redirect', $params));

@@ -22,6 +22,7 @@ use App\Models\Schedule;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentContact;
+use App\Models\StudentCredentialRequest;
 use App\Models\StudentDocumentRecord;
 use App\Models\StudentEducationInfo;
 use App\Models\StudentEnrollment;
@@ -33,10 +34,13 @@ use App\Models\StudentTuition;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
+use App\Services\GradeReleaseService;
 use App\Services\Scheduling\SchedulingService;
+use App\Services\StudentChecklistService;
 use App\Services\TransactionOriginResolver;
 use App\Support\ScheduleDelivery;
 use BackedEnum;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -44,10 +48,21 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 final class AdminRecordsApiController extends Controller
 {
+    private const array OFFLINE_PROFILE_RULES = [
+        'first_name' => ['required', 'string', 'max:100'],
+        'middle_name' => ['nullable', 'string', 'max:100'],
+        'last_name' => ['required', 'string', 'max:100'],
+        'suffix' => ['nullable', 'string', 'max:20'],
+        'email' => ['nullable', 'email', 'max:255'],
+        'gender' => ['required', 'string', 'max:32'],
+        'remarks' => ['nullable', 'string', 'max:1000'],
+    ];
+
     public function overview(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
@@ -70,6 +85,9 @@ final class AdminRecordsApiController extends Controller
                     })->count()),
                     'pending_documents' => $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
                         ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
+                        : 0),
+                    'open_credential_requests' => $this->safeCount(static fn (): int => Schema::hasTable('student_credential_requests')
+                        ? StudentCredentialRequest::query()->open()->count()
                         : 0),
                     'active_holds' => $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count()),
                     'payments_today' => $this->safeCount(static fn (): int => StudentTransaction::query()->whereDate('created_at', now()->toDateString())->count()),
@@ -761,6 +779,38 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
+    public function paymentAssessments(Request $request, int $student, EnrollmentBillingService $billing): JsonResponse
+    {
+        $admin = $this->requireFinanceAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Finance or system administrator permissions are required to view payment assessments.');
+        }
+
+        $record = Student::query()->findOrFail($student);
+        $perPage = max(1, min(25, $request->integer('per_page', 15)));
+        $assessments = $this->studentPaymentAssessments($record)
+            ->orderByDesc('school_year')
+            ->orderByDesc('semester')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        return response()->json([
+            'data' => $assessments->getCollection()->map(static fn (StudentTuition $assessment): array => [
+                'tuition_id' => $assessment->id,
+                'school_year' => $assessment->school_year,
+                'semester' => $assessment->semester,
+                'balance_due' => $billing->balanceDue($assessment),
+            ])->values()->all(),
+            'meta' => [
+                'current_page' => $assessments->currentPage(),
+                'per_page' => $assessments->perPage(),
+                'total' => $assessments->total(),
+                'last_page' => $assessments->lastPage(),
+                'has_more' => $assessments->hasMorePages(),
+            ],
+        ]);
+    }
+
     public function recordPayment(
         Request $request,
         RecordFinancePayment $payments,
@@ -773,6 +823,7 @@ final class AdminRecordsApiController extends Controller
 
         $validated = $request->validate([
             'student_query' => ['required', 'string', 'max:120'],
+            'tuition_id' => ['sometimes', 'required', 'integer', 'min:1'],
             'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999.99'],
             'payment_method' => ['required', 'string', 'max:50'],
             'reference_number' => ['nullable', 'string', 'max:255'],
@@ -781,24 +832,37 @@ final class AdminRecordsApiController extends Controller
 
         $needle = mb_trim((string) $validated['student_query']);
         $student = Student::query()
-            ->where('student_id', $needle)
-            ->orWhere('id', is_numeric($needle) ? (int) $needle : -1)
-            ->orWhere('email', $needle)
+            ->where(static function (Builder $query) use ($needle): void {
+                $query->where('student_id', $needle)
+                    ->orWhere('id', is_numeric($needle) ? (int) $needle : -1)
+                    ->orWhere('email', $needle);
+            })
             ->first();
 
         if (! $student instanceof Student) {
             return response()->json(['error' => true, 'message' => "No student found matching '{$needle}'."], 404);
         }
 
-        $tuition = StudentTuition::query()
-            ->where('student_id', $student->id)
-            ->orderByDesc('school_year')
-            ->orderByDesc('semester')
-            ->orderByDesc('id')
-            ->first();
+        if (array_key_exists('tuition_id', $validated)) {
+            $tuition = $this->studentPaymentAssessments($student)->find((int) $validated['tuition_id']);
 
-        if (! $tuition instanceof StudentTuition) {
-            return response()->json(['error' => true, 'message' => 'No active tuition assessment found for this student.'], 422);
+            if (! $tuition instanceof StudentTuition) {
+                throw ValidationException::withMessages([
+                    'tuition_id' => 'The selected tuition assessment is unavailable for this student.',
+                ]);
+            }
+        } else {
+            // Preserve the latest-assessment behavior for clients that don't send an explicit ID.
+            $tuition = StudentTuition::query()
+                ->where('student_id', $student->id)
+                ->orderByDesc('school_year')
+                ->orderByDesc('semester')
+                ->orderByDesc('id')
+                ->first();
+
+            if (! $tuition instanceof StudentTuition) {
+                return response()->json(['error' => true, 'message' => 'No active tuition assessment found for this student.'], 422);
+            }
         }
 
         $method = PaymentMethod::tryFrom((string) $validated['payment_method']) ?? PaymentMethod::Cash;
@@ -836,6 +900,10 @@ final class AdminRecordsApiController extends Controller
                 'amount' => $amount,
                 'payment_method' => $method->value,
                 'balance_after' => $balanceAfter,
+                'tuition_id' => $tuition->id,
+                'school_year' => $tuition->school_year,
+                'semester' => $tuition->semester,
+                'paid_at' => $recorded->transaction->transaction_date?->toISOString(),
             ],
         ], 201);
     }
@@ -847,9 +915,118 @@ final class AdminRecordsApiController extends Controller
             return $this->forbidden();
         }
 
-        return response()->json([
-            'data' => $this->serializeStudentDetail($student),
-        ]);
+        $data = $this->serializeStudentDetail($student, $admin);
+        if ($this->requireAcademicOrRegistrarAdmin($request) instanceof User) {
+            if ($student->school_id !== null) {
+                $data['offline_profile'] = [
+                    'school_id' => (int) $student->school_id,
+                    'values' => $this->offlineStudentProfileValues($student),
+                ];
+            }
+
+            $data['id_changes'] = app(\App\Services\StudentIdUpdateService::class)->getStudentChangeHistory($student->id)
+                ->filter(fn (\App\Models\StudentIdChangeLog $change): bool => (int) ($change->backup_data['student_record_id'] ?? 0) === $student->id)
+                ->map(fn (\App\Models\StudentIdChangeLog $change): array => [
+                    'id' => (string) $change->id,
+                    'old_student_id' => (string) $change->old_student_id,
+                    'new_student_id' => (string) $change->new_student_id,
+                    'changed_by' => (string) $change->changed_by,
+                    'changed_at' => $change->created_at?->format('M j, Y g:i A') ?? '',
+                    'is_undone' => (bool) $change->is_undone,
+                ])->values()->all();
+        }
+
+        return response()->json(['data' => $data]);
+    }
+
+    public function syncStudentProfile(Request $request, Student $student): JsonResponse
+    {
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Registrar or academic administrator permissions are required to edit student records.');
+        }
+
+        $fields = array_keys(self::OFFLINE_PROFILE_RULES);
+        $rules = [
+            'operation_id' => ['required', 'uuid'],
+            'school_id' => ['required', 'integer', 'min:1'],
+            'changes' => ['required', 'array:'.implode(',', $fields), 'min:1'],
+            'changes.*' => ['required', 'array:before,after', 'required_array_keys:before,after'],
+            'changes.*.before' => ['nullable', 'string', 'max:65535'],
+        ];
+        foreach (self::OFFLINE_PROFILE_RULES as $field => $valueRules) {
+            if ($request->has("changes.{$field}")) {
+                $rules["changes.{$field}.after"] = $valueRules;
+            }
+        }
+        $input = $request->validate($rules);
+        $changes = $input['changes'];
+        ksort($changes);
+        foreach ($changes as &$change) {
+            $change = ['before' => $change['before'], 'after' => $change['after']];
+        }
+        unset($change);
+        $fingerprint = hash('sha256', json_encode([(int) $input['school_id'], $changes], JSON_THROW_ON_ERROR));
+
+        return DB::transaction(function () use ($student, $admin, $input, $changes, $fingerprint): JsonResponse {
+            // All checks use the current, tenant-scoped row while other writes are blocked.
+            $current = Student::query()->whereKey($student->getKey())->lockForUpdate()->firstOrFail();
+            if ((int) $current->school_id !== (int) $input['school_id']) {
+                return response()->json(['code' => 'STUDENT_SCHOOL_CHANGED', 'message' => "The student's campus has changed."], 409);
+            }
+
+            $key = [
+                'student_id' => $current->getKey(),
+                'user_id' => $admin->getKey(),
+                'operation_id' => $input['operation_id'],
+            ];
+            $receipt = DB::table('student_profile_sync_receipts')->where($key)->first();
+            if ($receipt !== null) {
+                return hash_equals($receipt->request_hash, $fingerprint)
+                    ? response()->json(['code' => 'STUDENT_PROFILE_SYNCED'])
+                    : response()->json(['code' => 'SYNC_KEY_REUSED', 'message' => 'This sync operation already has a different payload.'], 409);
+            }
+
+            $values = $this->offlineStudentProfileValues($current);
+            $conflicts = [];
+            $updates = [];
+            foreach ($changes as $field => $change) {
+                if ($values[$field] === $change['after']) {
+                    continue;
+                }
+                if ($values[$field] !== $change['before']) {
+                    $conflicts[$field] = $values[$field];
+
+                    continue;
+                }
+                $updates[$field] = $change['after'];
+            }
+            if ($conflicts !== []) {
+                return response()->json([
+                    'code' => 'STUDENT_PROFILE_CONFLICT',
+                    'message' => 'The server has newer values for some of these fields.',
+                    'current' => $conflicts,
+                ], 409);
+            }
+
+            if ($updates !== []) {
+                $current->forceFill($updates);
+                foreach ($updates as $field => $value) {
+                    if ($current->getAttributes()[$field] !== $value) {
+                        throw ValidationException::withMessages([
+                            "changes.{$field}.after" => 'Use plain text for this student profile field.',
+                        ]);
+                    }
+                }
+                $current->save();
+            }
+            DB::table('student_profile_sync_receipts')->insert($key + [
+                'request_hash' => $fingerprint,
+                'created_at' => now(),
+            ]);
+
+            return response()->json(['code' => 'STUDENT_PROFILE_SYNCED']);
+        }, 3);
     }
 
     /**
@@ -1087,7 +1264,7 @@ final class AdminRecordsApiController extends Controller
 
         return response()->json([
             'message' => 'Student record updated.',
-            'data' => $this->serializeStudentDetail($student),
+            'data' => $this->serializeStudentDetail($student, $admin),
         ]);
     }
 
@@ -1119,6 +1296,11 @@ final class AdminRecordsApiController extends Controller
                 'id' => (string) $s->id,
                 'day' => ucfirst((string) ($s->day_of_week ?: 'TBA')),
                 'time_range' => mb_trim($start.($end !== '' ? " – {$end}" : '')),
+                'room_id' => $s->room_id !== null ? (string) $s->room_id : null,
+                'start_time_24' => $s->start_time?->format('H:i'),
+                'end_time_24' => $s->end_time?->format('H:i'),
+                'status' => $s->status,
+                'delivery_mode_raw' => ScheduleDelivery::canonicalize($s->delivery_mode ?: $cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
                 'room_name' => (string) ($s->room?->name ?? $cls->Room?->name ?? 'TBA'),
                 'building' => (string) ($s->room?->building ?? $cls->Room?->building ?? ''),
                 'delivery_mode' => Str::headline((string) ($s->delivery_mode ?: $cls->delivery_mode ?: 'face_to_face')),
@@ -1197,13 +1379,14 @@ final class AdminRecordsApiController extends Controller
         $day = mb_trim($request->string('day')->toString());
         $roomId = $request->filled('room_id') ? (int) $request->input('room_id') : null;
 
+        $currentTerm = $request->query('term') === 'current';
         $rooms = [];
         try {
             if (Schema::hasTable('rooms')) {
                 $slotCounts = [];
                 if (Schema::hasTable('schedule')) {
                     $slotCounts = Schedule::query()
-                        ->whereHas('class')
+                        ->whereHas('class', fn ($class) => $currentTerm ? $class->currentAcademicPeriod() : $class)
                         ->whereNotNull('room_id')
                         ->where(static function ($w): void {
                             $w->whereNull('delivery_mode')
@@ -1238,12 +1421,13 @@ final class AdminRecordsApiController extends Controller
         } catch (Throwable) {
         }
 
-        $schedules = $this->querySerializedSchedules($q, $day, $roomId);
+        $schedules = $this->querySerializedSchedules($q, $day, $roomId, $currentTerm);
 
         return response()->json([
             'data' => [
                 'rooms' => $rooms,
                 'schedules' => $schedules,
+                ...($currentTerm ? ['term_scope' => 'current'] : []),
             ],
         ]);
     }
@@ -1495,6 +1679,24 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
+    /** @return Builder<StudentTuition> */
+    private function studentPaymentAssessments(Student $student): Builder
+    {
+        return StudentTuition::query()
+            ->where('student_id', $student->id)
+            ->where(static function (Builder $query) use ($student): void {
+                $query->whereNull('enrollment_id')
+                    ->orWhereHas('enrollment', static function (Builder $enrollment) use ($student): void {
+                        $enrollment->where('student_id', $student->id)
+                            ->where('school_id', $student->school_id)
+                            ->where(static function (Builder $outcome): void {
+                                $outcome->whereNull('terminal_outcome')
+                                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                            });
+                    });
+            });
+    }
+
     /**
      * Detect room double-booking or instructor overlap for a proposed schedule slot.
      *
@@ -1620,10 +1822,10 @@ final class AdminRecordsApiController extends Controller
     /**
      * @return list<array<string, mixed>>
      */
-    private function querySerializedSchedules(string $q, string $day, ?int $roomId): array
+    private function querySerializedSchedules(string $q, string $day, ?int $roomId, bool $currentTerm = false): array
     {
         $query = Schedule::query()
-            ->whereHas('class')
+            ->whereHas('class', fn ($class) => $currentTerm ? $class->currentAcademicPeriod() : $class)
             ->with([
                 'room',
                 'class' => static fn ($b) => $b->with(['Faculty', 'Subject', 'Room'])->withCount('class_enrollments'),
@@ -1756,9 +1958,10 @@ final class AdminRecordsApiController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function serializeStudentDetail(Student $student): array
+    private function serializeStudentDetail(Student $student, ?User $actor = null): array
     {
         $student->load([
+            'school',
             'Course',
             'shsStrand',
             'shsTrack',
@@ -1773,6 +1976,8 @@ final class AdminRecordsApiController extends Controller
             'classEnrollments.class.Faculty',
             'classEnrollments.class.Room',
             'classEnrollments.class.schedules.room',
+            'subjectEnrolled.subject',
+            'subjects',
         ]);
 
         $rawStatus = $student->status instanceof BackedEnum
@@ -1901,6 +2106,106 @@ final class AdminRecordsApiController extends Controller
             ? (string) $student->scholarship_type->value
             : (string) ($student->scholarship_type ?? '');
 
+        $settingsService = app(GeneralSettingsService::class);
+        $currentSchoolYear = $settingsService->getCurrentSchoolYearString();
+        $currentSemester = $settingsService->getCurrentSemester();
+        $latestEnrollment = StudentEnrollment::query()
+            ->where('student_id', $student->id)
+            ->orderByRaw("CASE WHEN LOWER(COALESCE(status, '')) IN ('cancelled', 'rejected') THEN 1 ELSE 0 END")
+            ->latest('id')
+            ->first();
+
+        $checklistData = [
+            'checklist' => [],
+            'non_credited_subjects' => [],
+            'grading_config' => null,
+        ];
+        try {
+            $checklistData = app(StudentChecklistService::class)->buildAdminChecklistData(
+                $student,
+                $currentSchoolYear,
+                stringifyIds: true,
+            );
+        } catch (Throwable) {
+        }
+
+        $isGradeReleaseAdmin = $actor instanceof User && in_array($actor->role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+        ], true);
+        $canManageGradeClearance = $isGradeReleaseAdmin || ($actor instanceof User && (bool) $actor->can('manage_clearance'));
+        $canPublishGrades = $isGradeReleaseAdmin
+            || ($actor instanceof User
+                && ($actor->isAdministrative() || in_array($actor->role, [UserRole::Registrar, UserRole::AssistantRegistrar], true))
+                && (bool) $actor->can('Update:Student'));
+        $canViewGradeRelease = $canManageGradeClearance || $canPublishGrades || ($actor instanceof User && (bool) $actor->can('view_clearance'));
+
+        $gradeReleaseSettings = null;
+        $gradeReleasePeriods = [];
+        try {
+            $gradeReleases = app(GradeReleaseService::class);
+            $gradeReleaseSettings = $gradeReleases->config();
+            if ($canViewGradeRelease) {
+                $gradeReleasePeriods = array_map(static function (array $period): array {
+                    $notif = is_array($period['notification_status'] ?? null) ? $period['notification_status'] : null;
+                    $notifSummary = null;
+                    if ($notif !== null) {
+                        $parts = array_filter([
+                            isset($notif['mail']) ? 'Mail: '.$notif['mail'] : null,
+                            isset($notif['database']) ? 'Portal: '.$notif['database'] : null,
+                        ]);
+                        $notifSummary = $parts !== [] ? implode(' · ', $parts) : null;
+                    }
+
+                    $pendingChanges = array_map(static fn (array $change): array => [
+                        'subject_enrollment_id' => (string) ($change['subject_enrollment_id'] ?? ''),
+                        'label' => (string) ($change['label'] ?? ''),
+                        'old_grade' => isset($change['old_grade']) ? (string) $change['old_grade'] : null,
+                        'new_grade' => isset($change['new_grade']) ? (string) $change['new_grade'] : null,
+                        'change_type' => (string) ($change['change_type'] ?? 'changed'),
+                    ], is_array($period['pending_changes'] ?? null) ? $period['pending_changes'] : []);
+
+                    $events = array_map(static fn (array $event): array => [
+                        'id' => (string) ($event['id'] ?? ''),
+                        'event' => (string) ($event['event'] ?? ''),
+                        'actor' => isset($event['actor']) ? (string) $event['actor'] : null,
+                        'at' => isset($event['at']) ? (string) $event['at'] : null,
+                        'revision' => isset($event['revision']) && is_numeric($event['revision']) ? (int) $event['revision'] : null,
+                        'reason' => isset($event['reason']) ? (string) $event['reason'] : null,
+                        'forced' => (bool) ($event['forced'] ?? false),
+                    ], is_array($period['events'] ?? null) ? $period['events'] : []);
+
+                    return [
+                        'school_year' => (string) ($period['school_year'] ?? ''),
+                        'semester' => (int) ($period['semester'] ?? 1),
+                        'is_current' => (bool) ($period['is_current'] ?? false),
+                        'direct_visibility' => isset($period['direct_visibility']) ? (bool) $period['direct_visibility'] : null,
+                        'allow_partial_publish' => isset($period['allow_partial_publish']) ? (bool) $period['allow_partial_publish'] : null,
+                        'clearance_required' => (bool) ($period['clearance_required'] ?? false),
+                        'blocked_by_hold' => (bool) ($period['blocked_by_hold'] ?? false),
+                        'clearance' => $period['clearance'] ?? null,
+                        'total' => (int) ($period['total'] ?? 0),
+                        'graded' => (int) ($period['graded'] ?? 0),
+                        'missing' => (int) ($period['missing'] ?? 0),
+                        'missing_items' => array_values(array_map('strval', is_array($period['missing_items'] ?? null) ? $period['missing_items'] : [])),
+                        'published_at' => isset($period['published_at']) ? (string) $period['published_at'] : null,
+                        'revision' => isset($period['revision']) && is_numeric($period['revision']) ? (int) $period['revision'] : null,
+                        'needs_correction_reason' => (bool) ($period['needs_correction_reason'] ?? false),
+                        'has_changes' => (bool) ($period['has_changes'] ?? false),
+                        'pending_changes' => $pendingChanges,
+                        'is_partial_release' => (bool) ($period['is_partial_release'] ?? false),
+                        'published_graded_count' => (int) ($period['published_graded_count'] ?? 0),
+                        'student_can_view' => isset($period['student_can_view']) ? (bool) $period['student_can_view'] : null,
+                        'can_force_publish' => isset($period['can_force_publish']) ? (bool) $period['can_force_publish'] : null,
+                        'notification_summary' => $notifSummary,
+                        'events' => $events,
+                    ];
+                }, $gradeReleases->periods($student));
+            }
+        } catch (Throwable) {
+        }
+
         return [
             'id' => (string) $student->id,
             'student_id' => (string) ($student->student_id ?? '—'),
@@ -2003,6 +2308,20 @@ final class AdminRecordsApiController extends Controller
             'enrolled_classes' => $enrolledClasses,
             'recent_payments' => $recentPayments,
             'documents' => $documents,
+
+            // Current enrollment & authoritative curriculum checklist / grading policy
+            'current_enrollment_id' => $latestEnrollment instanceof StudentEnrollment ? (string) $latestEnrollment->id : null,
+            'current_enrollment_status' => $latestEnrollment instanceof StudentEnrollment ? (string) ($latestEnrollment->status ?? '') : null,
+            'current_school_year' => $latestEnrollment?->school_year ?: $currentSchoolYear,
+            'current_semester' => $latestEnrollment?->semester ? (int) $latestEnrollment->semester : $currentSemester,
+            'checklist' => $checklistData['checklist'],
+            'non_credited_subjects' => $checklistData['non_credited_subjects'],
+            'grading_config' => $checklistData['grading_config'],
+            'grade_release_settings' => $gradeReleaseSettings,
+            'grade_release_periods' => $gradeReleasePeriods,
+            'can_view_grade_release' => $canViewGradeRelease,
+            'can_publish_grades' => $canPublishGrades,
+            'can_manage_grade_clearance' => $canManageGradeClearance,
         ];
     }
 
@@ -2022,6 +2341,18 @@ final class AdminRecordsApiController extends Controller
         $end = $first?->end_time ? date('g:i A', strtotime((string) $first->end_time)) : '';
 
         return mb_trim("{$days} {$start}".($end !== '' ? "–{$end}" : '')) ?: 'Schedule TBA';
+    }
+
+    /** @return array<string, string|null> */
+    private function offlineStudentProfileValues(Student $student): array
+    {
+        $values = [];
+        foreach (array_keys(self::OFFLINE_PROFILE_RULES) as $field) {
+            $value = Str::trim((string) $student->getRawOriginal($field));
+            $values[$field] = $value === '' ? null : $value;
+        }
+
+        return $values;
     }
 
     private function requireAdmin(Request $request): ?User

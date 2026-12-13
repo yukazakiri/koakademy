@@ -16,6 +16,7 @@ export type SystemManagementSectionKey =
     | "api"
     | "notifications"
     | "finance_documents"
+    | "document_templates"
     | "tuition_payment_schedule"
     | "grading"
     | "identifiers"
@@ -567,6 +568,86 @@ export interface FinanceDocumentSettings {
     mail_delivery_available: boolean;
 }
 
+export type DocumentTemplateTypeKey =
+    | "assessment_form"
+    | "certificate_of_enrollment"
+    | "registration_form"
+    | "grade_report"
+    | "official_receipt"
+    | "official_invoice";
+
+export interface DocumentTemplateDefinition {
+    key: string;
+    label: string;
+    description: string;
+    is_default: boolean;
+    badge: string;
+    supported_types: string[];
+    preview_palette: {
+        primary: string;
+        accent: string;
+        surface: string;
+        border: string;
+    };
+}
+
+export interface DocumentTemplateProviderDefinition {
+    key: string;
+    label: string;
+    description: string;
+    supported_document_types: string[];
+    templates: DocumentTemplateDefinition[];
+}
+
+export interface DocumentTemplateTypeMeta {
+    key: DocumentTemplateTypeKey;
+    label: string;
+    description: string;
+    default_orientation: "landscape" | "portrait";
+}
+
+export interface DocumentTemplateSettings {
+    provider: string;
+    default_template: string;
+    document_templates: Record<DocumentTemplateTypeKey, string | null>;
+    options: {
+        paper_size: "A4" | "Letter" | "Legal";
+        accent_color: string;
+        effective_accent_color?: string;
+        use_school_brand_color: boolean;
+        show_logo: boolean;
+        show_qr_verification: boolean;
+        show_signatories: boolean;
+        show_document_control_number: boolean;
+        footer_note: string;
+        signatories: {
+            assessed_by_label: string;
+            registrar_label: string;
+            registrar_name: string;
+            cashier_label: string;
+            cashier_name: string;
+        };
+    };
+    revision: number;
+    updated_at: string | null;
+    updated_by: { id: number; name: string; email: string } | null;
+}
+
+export interface DocumentTemplateAuditEntry {
+    id: number;
+    event: string;
+    description: string;
+    revision: number | null;
+    reason: string | null;
+    changed_keys: string[];
+    old: Record<string, unknown>;
+    attributes: Record<string, unknown>;
+    ip_address: string | null;
+    causer: { id: number; name: string; email: string } | null;
+    created_at: string | null;
+    created_at_human: string;
+}
+
 export interface TuitionPaymentScheduleProfile {
     enabled: boolean;
     percentages: { prelim: number; midterm: number; finals: number };
@@ -930,6 +1011,10 @@ export interface SystemManagementPageProps {
     notification_channels: NotificationChannelConfig;
     push_notifications?: PushNotificationOverview;
     finance_document_settings: FinanceDocumentSettings;
+    document_template_settings?: DocumentTemplateSettings;
+    document_template_providers?: DocumentTemplateProviderDefinition[];
+    document_template_types?: DocumentTemplateTypeMeta[];
+    document_template_audit_logs?: DocumentTemplateAuditEntry[];
     tuition_payment_schedule_settings: TuitionPaymentScheduleSettings;
     application_integrations?: ApplicationIntegrationsConfig;
     third_party_services: ThirdPartyServicesConfig;

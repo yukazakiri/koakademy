@@ -14,7 +14,6 @@ use Modules\LibrarySystem\Enums\DigitalRightsBasis;
 use Modules\LibrarySystem\Models\Author;
 use Modules\LibrarySystem\Models\Book;
 use Modules\LibrarySystem\Models\BorrowRecord;
-use Modules\LibrarySystem\Models\Category;
 use Modules\LibrarySystem\Models\DigitalEdition;
 
 use function Pest\Laravel\actingAs;

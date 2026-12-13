@@ -73,6 +73,19 @@ export interface GradingConfig {
     policy_version?: number;
 }
 
+export interface ChecklistSummaryItemLike extends Omit<GwaItemLike, "history"> {
+    status?: string | null;
+}
+
+export interface ChecklistSummaryResult {
+    totalSubjects: number;
+    gradedSubjects: number;
+    passedSubjects: number;
+    failedSubjects: number;
+    totalUnits: number;
+    earnedUnits: number;
+}
+
 export interface GwaResult {
     gwa: number | null;
     totalUnits: number;
@@ -457,7 +470,7 @@ export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}
             continue;
         }
 
-        const isPassing = outcome === "pass" || (outcome === null && numericGrade !== null && isPassingGrade(numericGrade, config, item.classification));
+        const isPassing = isPassingOutcome(outcome) || (outcome === null && numericGrade !== null && isPassingGrade(numericGrade, config, item.classification));
         if (!config.include_failed_in_gwa && !isPassing) {
             continue;
         }
@@ -502,6 +515,163 @@ export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}
         divisor,
         divisorType,
         excludedCount,
+    };
+}
+
+export function isCollegeStudentType(studentType: string | null | undefined): boolean {
+    return (studentType ?? "college").trim().toLowerCase() !== "shs";
+}
+
+function hasRecordedChecklistGrade(item: ChecklistSummaryItemLike): boolean {
+    const rawGrade = item.grade;
+    const rawSymbol = item.grade_symbol;
+    const hasGrade = rawGrade !== null && rawGrade !== undefined && rawGrade !== "" && rawGrade !== "-" && rawGrade !== "—";
+    const hasSymbol = rawSymbol !== null && rawSymbol !== undefined && rawSymbol.trim() !== "" && rawSymbol.trim() !== "-" && rawSymbol.trim() !== "—";
+    const hasOutcome = typeof item.grade_outcome === "string" && item.grade_outcome.trim() !== "";
+
+    return hasGrade || hasSymbol || hasOutcome;
+}
+
+export function resolveChecklistItemOutcome(
+    item: ChecklistSummaryItemLike,
+    config?: Partial<GradingConfig> | null,
+): "pass" | "fail" | "dropped" | "incomplete" | "non_credit" | null {
+    const resolved = resolveConfig(config);
+    const zeroIsDropped = resolved.zero_is_dropped ?? false;
+    const numericGrade = parseNumericGrade(item.grade);
+    const normalizedOutcome = typeof item.grade_outcome === "string" ? item.grade_outcome.trim().toLowerCase() : "";
+
+    if (normalizedOutcome === "withdrawn" || normalizedOutcome === "dropped") {
+        return "dropped";
+    }
+    if (zeroIsDropped && numericGrade === 0) {
+        return "dropped";
+    }
+    if (normalizedOutcome === "pass" || normalizedOutcome === "passed") {
+        return "pass";
+    }
+    if (normalizedOutcome === "fail" || normalizedOutcome === "failed") {
+        return "fail";
+    }
+    if (normalizedOutcome === "incomplete") {
+        return "incomplete";
+    }
+    if (normalizedOutcome === "non_credit") {
+        return "non_credit";
+    }
+
+    const gradeCandidate = item.grade_symbol ?? item.grade;
+    const band = resolveItemBand(gradeCandidate, resolved, item.classification) ?? resolveItemBand(item.grade, resolved, item.classification);
+    if (band) {
+        return band.outcome === "withdrawn" ? "dropped" : band.outcome;
+    }
+
+    if (typeof gradeCandidate === "string") {
+        const token = gradeCandidate.trim().toUpperCase();
+        if (token === "P" || token === "PASSED" || token === "S" || token === "SATISFACTORY") {
+            return "pass";
+        }
+        if (token === "F" || token === "FAILED" || token === "FAIL") {
+            return "fail";
+        }
+        if (token === "DRP" || token === "DROPPED" || token === "DROP" || token === "W" || token === "WITHDRAWN") {
+            return "dropped";
+        }
+        if (token === "INC" || token === "INCOMPLETE") {
+            return "incomplete";
+        }
+    }
+
+    if (numericGrade !== null) {
+        return isPassingGrade(numericGrade, resolved, item.classification) ? "pass" : "fail";
+    }
+
+    const normalizedStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+    if (normalizedStatus === "completed" || normalizedStatus === "passed") {
+        return "pass";
+    }
+    if (normalizedStatus === "failed") {
+        return "fail";
+    }
+    if (normalizedStatus === "dropped" || normalizedStatus === "withdrawn") {
+        return "dropped";
+    }
+    if (normalizedStatus === "incomplete") {
+        return "incomplete";
+    }
+
+    return null;
+}
+
+export function isSubjectFailed(item: ChecklistSummaryItemLike, config?: Partial<GradingConfig> | null): boolean {
+    return resolveChecklistItemOutcome(item, config) === "fail";
+}
+
+export function resolveDisplayedSubjectUnits(
+    item: ChecklistSummaryItemLike,
+    config?: Partial<GradingConfig> | null,
+    isCollege = true,
+): number {
+    const rawUnits = Number(item.units);
+    const units = Number.isFinite(rawUnits) && rawUnits > 0 ? rawUnits : 0;
+
+    if (isCollege && isSubjectFailed(item, config)) {
+        return 0;
+    }
+
+    return units;
+}
+
+export function computeChecklistSummary(
+    items: ChecklistSummaryItemLike[],
+    options: ComputeGwaOptions = {},
+): ChecklistSummaryResult {
+    const config = resolveConfig(options.config);
+
+    let totalSubjects = 0;
+    let gradedSubjects = 0;
+    let passedSubjects = 0;
+    let failedSubjects = 0;
+    let totalUnits = 0;
+    let earnedUnits = 0;
+
+    for (const item of items) {
+        if (item.classification === "non_credited") {
+            continue;
+        }
+
+        const rawUnits = Number(item.units);
+        const units = Number.isFinite(rawUnits) && rawUnits > 0 ? rawUnits : 0;
+        totalSubjects += 1;
+        totalUnits += units;
+
+        const outcome = resolveChecklistItemOutcome(item, config);
+        const isGraded =
+            hasRecordedChecklistGrade(item) ||
+            outcome === "pass" ||
+            outcome === "fail" ||
+            outcome === "dropped" ||
+            outcome === "incomplete";
+
+        if (isGraded) {
+            gradedSubjects += 1;
+        }
+
+        if (outcome === "pass") {
+            passedSubjects += 1;
+            earnedUnits += units;
+        } else if (outcome === "fail") {
+            failedSubjects += 1;
+        }
+    }
+
+    return {
+        totalSubjects,
+        gradedSubjects,
+        passedSubjects,
+        failedSubjects,
+        totalUnits: Math.round(totalUnits * 100) / 100,
+        earnedUnits: Math.round(earnedUnits * 100) / 100,
     };
 }
 

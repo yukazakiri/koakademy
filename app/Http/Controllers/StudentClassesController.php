@@ -55,6 +55,7 @@ final class StudentClassesController extends Controller
                 'user' => $userData,
                 'student_name' => $user->name,
                 'student_number' => 'N/A',
+                'student_type' => 'college',
                 'course_name' => 'N/A',
                 'school' => $school,
                 'progress' => ['earned' => 0, 'total' => 0, 'percentage' => 0],
@@ -333,6 +334,7 @@ final class StudentClassesController extends Controller
             'user' => $userData,
             'student_name' => $student->full_name ?? $user->name,
             'student_number' => (string) ($student->student_id ?: $student->id),
+            'student_type' => $student->student_type?->value ?? 'college',
             'course_name' => $student->Course?->title ?? $student->shsStrand?->name ?? 'N/A',
             'school' => $school,
             'progress' => [

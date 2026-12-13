@@ -6,15 +6,20 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useGradingConfig } from "@/hooks/use-grading-config";
 import { resolveGradeStatusBadge } from "@/lib/grade-status";
 import {
+    computeChecklistSummary,
     computeGwa,
     convertTransfereePointToPercentage,
     formatGwa,
     gradeScaleLabel,
     gwaToneClass,
+    isCollegeStudentType,
     isPassingGrade,
     isPassingOutcome,
+    isSubjectFailed,
     isTransfereeDecimalGrade,
     parseNumericGrade,
+    resolveDisplayedSubjectUnits,
+    type ChecklistSummaryResult,
     type GradingConfig,
     type GwaItemLike,
     type GwaResult,
@@ -228,10 +233,12 @@ function VisibilityBadge({ visibility, isEnrolled }: { visibility?: SubjectVisib
 interface GwaSummaryProps {
     label: string;
     result: GwaResult;
+    summary: ChecklistSummaryResult;
+    isCollege: boolean;
     className?: string;
 }
 
-function GwaSummary({ label, result, className }: GwaSummaryProps) {
+function GwaSummary({ label, result, summary, isCollege, className }: GwaSummaryProps) {
     const gradingConfig = useGradingConfig();
     return (
         <div className={`bg-muted/30 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border px-3 py-2 text-sm ${className ?? ""}`}>
@@ -244,11 +251,16 @@ function GwaSummary({ label, result, className }: GwaSummaryProps) {
                 )}
             </span>
             <span className="text-muted-foreground text-xs">
-                {result.gradedCount}/{result.itemCount} subjects graded
+                {summary.gradedSubjects}/{summary.totalSubjects} subjects graded
             </span>
             <span className="text-muted-foreground text-xs">
-                {result.divisorType === "subjects" ? `${result.divisor} enrolled subjects` : `${result.gradedUnits}/${result.totalUnits} units`}
+                {result.divisorType === "subjects" && !isCollege
+                    ? `${result.divisor} enrolled subjects`
+                    : `${summary.earnedUnits}/${summary.totalUnits} units earned`}
             </span>
+            {result.excludedCount > 0 && (
+                <span className="text-muted-foreground text-xs">({result.excludedCount} excl. from GWA)</span>
+            )}
         </div>
     );
 }
@@ -262,6 +274,7 @@ export function StudentChecklistSection({
     onManageReleases,
 }: StudentChecklistSectionProps) {
     const gradingConfig = useGradingConfig();
+    const isCollege = isCollegeStudentType(student.type);
     const [viewMode, setViewMode] = useState<"admin" | "student">("admin");
     const [visibilityFilter, setVisibilityFilter] = useState<VisibilityFilter>("all");
     const [publishing, setPublishing] = useState<{ period: GradeReleasePeriod; force: boolean } | null>(null);
@@ -332,10 +345,23 @@ export function StudentChecklistSection({
         [effectiveChecklist, gradingConfig],
     );
 
+    const overallSummary = useMemo(
+        () => computeChecklistSummary(effectiveChecklist.flatMap(collectYearSubjects), { config: gradingConfig }),
+        [effectiveChecklist, gradingConfig],
+    );
+
     const yearGwaMap = useMemo(() => {
         const map = new Map<number, GwaResult>();
         for (const yearGroup of effectiveChecklist) {
             map.set(yearGroup.year, computeGwa(flattenSubjectsForGwa(collectYearSubjects(yearGroup), gradingConfig), { config: gradingConfig }));
+        }
+        return map;
+    }, [effectiveChecklist, gradingConfig]);
+
+    const yearSummaryMap = useMemo(() => {
+        const map = new Map<number, ChecklistSummaryResult>();
+        for (const yearGroup of effectiveChecklist) {
+            map.set(yearGroup.year, computeChecklistSummary(collectYearSubjects(yearGroup), { config: gradingConfig }));
         }
         return map;
     }, [effectiveChecklist, gradingConfig]);
@@ -347,6 +373,19 @@ export function StudentChecklistSection({
                 map.set(
                     `${yearGroup.year}-${semesterGroup.semester}`,
                     computeGwa(flattenSubjectsForGwa(semesterGroup.subjects, gradingConfig), { config: gradingConfig }),
+                );
+            }
+        }
+        return map;
+    }, [effectiveChecklist, gradingConfig]);
+
+    const semesterSummaryMap = useMemo(() => {
+        const map = new Map<string, ChecklistSummaryResult>();
+        for (const yearGroup of effectiveChecklist) {
+            for (const semesterGroup of yearGroup.semesters) {
+                map.set(
+                    `${yearGroup.year}-${semesterGroup.semester}`,
+                    computeChecklistSummary(semesterGroup.subjects, { config: gradingConfig }),
                 );
             }
         }
@@ -600,7 +639,12 @@ export function StudentChecklistSection({
                 </Card>
             )}
 
-            <GwaSummary label={viewMode === "student" ? "Student-Visible Overall GWA" : "Overall GWA"} result={overallGwa} />
+            <GwaSummary
+                label={viewMode === "student" ? "Student-Visible Overall GWA" : "Overall GWA"}
+                result={overallGwa}
+                summary={overallSummary}
+                isCollege={isCollege}
+            />
 
             {/* Visibility Quick Filter Chips */}
             <div className="flex flex-wrap items-center gap-1.5">
@@ -637,18 +681,23 @@ export function StudentChecklistSection({
 
                 {effectiveChecklist.map((yearGroup, yearIndex) => {
                     const yearResult = yearGwaMap.get(yearGroup.year);
+                    const yearSummary = yearSummaryMap.get(yearGroup.year);
                     const liveYearGroup = student.checklist[yearIndex];
                     return (
                         <TabsContent key={yearGroup.year} value={String(yearGroup.year)}>
                             <div className="space-y-6">
-                                {yearResult && (
+                                {yearResult && yearSummary && (
                                     <GwaSummary
                                         label={`${viewMode === "student" ? "Student-Visible " : ""}${getYearLabel(yearGroup.year)} GWA`}
                                         result={yearResult}
+                                        summary={yearSummary}
+                                        isCollege={isCollege}
                                     />
                                 )}
                                 {yearGroup.semesters.map((semesterGroup, semIndex) => {
-                                    const semesterResult = semesterGwaMap.get(`${yearGroup.year}-${semesterGroup.semester}`);
+                                    const semesterKey = `${yearGroup.year}-${semesterGroup.semester}`;
+                                    const semesterResult = semesterGwaMap.get(semesterKey);
+                                    const semesterSummary = semesterSummaryMap.get(semesterKey);
                                     const liveSemesterSubjects = liveYearGroup?.semesters[semIndex]?.subjects ?? semesterGroup.subjects;
                                     const filteredPairs = semesterGroup.subjects
                                         .map((subject, idx) => ({ displaySubject: subject, liveSubject: liveSemesterSubjects[idx] ?? subject }))
@@ -659,7 +708,7 @@ export function StudentChecklistSection({
                                             <CardHeader className="bg-muted/50 py-3">
                                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                                     <CardTitle className="text-base">{getSemesterLabel(semesterGroup.semester)}</CardTitle>
-                                                    {semesterResult && (
+                                                    {semesterResult && semesterSummary && (
                                                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                                                             <span className="flex items-baseline gap-1">
                                                                 <span className="text-muted-foreground text-xs uppercase">GWA</span>
@@ -675,13 +724,18 @@ export function StudentChecklistSection({
                                                                 )}
                                                             </span>
                                                             <span className="text-muted-foreground text-xs">
-                                                                {semesterResult.gradedCount}/{semesterResult.itemCount} subjects
+                                                                {semesterSummary.gradedSubjects}/{semesterSummary.totalSubjects} subjects
                                                             </span>
                                                             <span className="text-muted-foreground text-xs">
-                                                                {semesterResult.divisorType === "subjects"
+                                                                {semesterResult.divisorType === "subjects" && !isCollege
                                                                     ? `${semesterResult.divisor} enrolled subjects`
-                                                                    : `${semesterResult.gradedUnits}/${semesterResult.totalUnits} units`}
+                                                                    : `${semesterSummary.earnedUnits}/${semesterSummary.totalUnits} units earned`}
                                                             </span>
+                                                            {semesterResult.excludedCount > 0 && (
+                                                                <span className="text-muted-foreground text-xs">
+                                                                    ({semesterResult.excludedCount} excl. from GWA)
+                                                                </span>
+                                                            )}
                                                         </div>
                                                     )}
                                                 </div>
@@ -713,6 +767,8 @@ export function StudentChecklistSection({
                                                             filteredPairs.map(({ displaySubject: subject, liveSubject }, subjectIndex) => {
                                                                 const hasHistory = subject.history && subject.history.length > 1;
                                                                 const badgeInfo = resolveGradeStatusBadge(subject, gradingConfig);
+                                                                const displayedUnits = resolveDisplayedSubjectUnits(subject, gradingConfig, isCollege);
+                                                                const failedForUnits = isCollege && isSubjectFailed(subject, gradingConfig);
 
                                                                 return (
                                                                     <Fragment key={`${subject.id}-${subjectIndex}`}>
@@ -731,7 +787,16 @@ export function StudentChecklistSection({
                                                                                     )}
                                                                                 </div>
                                                                             </TableCell>
-                                                                            <TableCell className="text-right">{subject.units}</TableCell>
+                                                                            <TableCell
+                                                                                className={`text-right tabular-nums ${failedForUnits ? "text-destructive font-medium" : ""}`}
+                                                                                title={
+                                                                                    failedForUnits
+                                                                                        ? `0 units earned (${subject.units} curriculum units) — failed`
+                                                                                        : undefined
+                                                                                }
+                                                                            >
+                                                                                {displayedUnits}
+                                                                            </TableCell>
                                                                             <TableCell>
                                                                                 <ReuiBadge
                                                                                     variant={classificationBadgeVariant(subject.classification)}
@@ -829,6 +894,21 @@ export function StudentChecklistSection({
                                                                                               history.classification,
                                                                                           ));
 
+                                                                                const historyUnitItem = {
+                                                                                    units: subject.units,
+                                                                                    grade: history.grade,
+                                                                                    grade_symbol: history.grade_symbol,
+                                                                                    grade_outcome: history.grade_outcome,
+                                                                                    classification: history.classification ?? subject.classification,
+                                                                                };
+                                                                                const historyDisplayedUnits = resolveDisplayedSubjectUnits(
+                                                                                    historyUnitItem,
+                                                                                    gradingConfig,
+                                                                                    isCollege,
+                                                                                );
+                                                                                const historyFailedForUnits =
+                                                                                    isCollege && isSubjectFailed(historyUnitItem, gradingConfig);
+
                                                                                 return (
                                                                                     <TableRow
                                                                                         key={`history-${subjectIndex}-${historyIndex}`}
@@ -849,8 +929,19 @@ export function StudentChecklistSection({
                                                                                             {subject.title} - SY {history.school_year} (Sem{" "}
                                                                                             {history.semester})
                                                                                         </TableCell>
-                                                                                        <TableCell className="text-muted-foreground text-right">
-                                                                                            {subject.units}
+                                                                                        <TableCell
+                                                                                            className={`text-right tabular-nums ${
+                                                                                                historyFailedForUnits
+                                                                                                    ? "text-destructive/70"
+                                                                                                    : "text-muted-foreground"
+                                                                                            }`}
+                                                                                            title={
+                                                                                                historyFailedForUnits
+                                                                                                    ? `0 units earned (${subject.units} curriculum units) — failed`
+                                                                                                    : undefined
+                                                                                            }
+                                                                                        >
+                                                                                            {historyDisplayedUnits}
                                                                                         </TableCell>
                                                                                         <TableCell>
                                                                                             <ReuiBadge

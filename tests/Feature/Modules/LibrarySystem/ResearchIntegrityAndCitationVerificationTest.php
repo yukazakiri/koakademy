@@ -7,6 +7,7 @@ use App\Models\GeneralSetting;
 use App\Models\School;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -21,6 +22,7 @@ use function Pest\Laravel\postJson;
 
 beforeEach(function (): void {
     $this->withoutVite();
+    Http::preventStrayRequests();
     Config::set('inertia.testing.ensure_pages_exist', false);
     Config::set('librarysystem.research_integrity.external_driver', 'none');
     Config::set('librarysystem.research_integrity.auto_scan_on_submit', true);
@@ -195,6 +197,9 @@ TEXT,
             ->where('integrity_report.total_references_found', 3)
             ->where('integrity_report.retracted_references_count', 1));
 
+    Auth::forgetGuards();
+    $this->assertGuest();
+
     // Public repository detail exposes ONLY related_literature (never internal plagiarism scores)
     get(route('library.research.show', $paper))
         ->assertOk()
@@ -300,6 +305,9 @@ it('submits async Copyleaks scans and securely ingests verified completion webho
             ],
         ],
     ];
+
+    Auth::forgetGuards();
+    $this->assertGuest();
 
     // Reject missing or invalid webhook secret
     postJson("/api/v1/library/webhooks/copyleaks/completed/{$scanId}", $webhookPayload)

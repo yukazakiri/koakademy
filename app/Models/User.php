@@ -213,8 +213,17 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
      */
     public function toSearchableArray(): array
     {
+        if (config('scout.driver') === 'database') {
+            return [
+                'id' => $this->id,
+                'name' => $this->name,
+                'email' => $this->email,
+            ];
+        }
+
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'name' => $this->name,
             'email' => $this->email,
         ];

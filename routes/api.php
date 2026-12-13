@@ -14,6 +14,7 @@ use App\Http\Controllers\Api\V1\AdminDocumentTemplateSettingsApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentDocumentApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentOperationsApiController;
+use App\Http\Controllers\Api\V1\AdminGlobalSearchApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
@@ -115,14 +116,15 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         ->middleware(['auth:sanctum', 'api.ability:mobile:read', 'throttle:60,1'])
         ->name('broadcasting.auth');
 
-    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:120,1'])->prefix('desktop')->name('desktop.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('desktop')->name('desktop.')->group(function (): void {
         Route::get('/bootstrap', [DesktopBootstrapController::class, 'bootstrap'])->name('bootstrap');
     });
 
-    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:120,1'])->prefix('admin')->name('admin.')->group(function (): void {
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->name('organizations.index');
         Route::put('/context', [DesktopBootstrapController::class, 'updateContext'])->name('context.update');
         Route::get('/portal', AdminPortalController::class)->name('portal');
+        Route::get('/search', AdminGlobalSearchApiController::class)->name('search');
         Route::get('/presence', [AdminPortalController::class, 'presence'])->name('presence');
         Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
         Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->middleware('throttle:20,1')->name('broadcasts.store');

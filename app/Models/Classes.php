@@ -174,6 +174,7 @@ final class Classes extends Model
 
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'record_title' => $this->record_title,
             'subject_code' => $this->subject_code,
             'subject_title' => $this->subject_title,

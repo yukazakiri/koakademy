@@ -116,6 +116,7 @@ final class StudentEnrollment extends Model
 
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'student_id' => $this->student_id,
             'student_number' => $this->student?->student_id ?? $this->student_id,
             'student_name' => $this->student?->full_name ?? '',

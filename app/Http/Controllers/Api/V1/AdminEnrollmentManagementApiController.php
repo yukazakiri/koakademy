@@ -113,6 +113,15 @@ final class AdminEnrollmentManagementApiController extends Controller
         $cancelledCount = $activeAll->filter(fn (StudentEnrollment $e): bool => $this->isCancelled($e))->count();
         $nonCancelled = $activeAll->reject(fn (StudentEnrollment $e): bool => $this->isCancelled($e));
 
+        $tuitionsToPrime = [];
+        foreach ($nonCancelled as $enr) {
+            if ($enr->studentTuition instanceof StudentTuition) {
+                $enr->studentTuition->setRelation('enrollment', $enr);
+                $tuitionsToPrime[] = $enr->studentTuition;
+            }
+        }
+        $this->billing->primeVerifiedPaid($tuitionsToPrime);
+
         $statusCounts = [];
         $completedCount = 0;
         $unpaidCount = 0;
@@ -197,6 +206,15 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $studentIds = $paginator->getCollection()->pluck('student_id')->filter()->map(static fn ($id): int => (int) $id)->unique()->values()->all();
         $holdSummaries = $this->holdService->summariesForStudents($studentIds);
+
+        $pageTuitions = [];
+        foreach ($paginator->getCollection() as $enr) {
+            if ($enr->studentTuition instanceof StudentTuition) {
+                $enr->studentTuition->setRelation('enrollment', $enr);
+                $pageTuitions[] = $enr->studentTuition;
+            }
+        }
+        $this->billing->primeVerifiedPaid($pageTuitions);
 
         $rows = $paginator->getCollection()
             ->map(fn (StudentEnrollment $enr): array => $this->serializeListRow(
@@ -3588,7 +3606,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                 UserRole::Dean,
                 UserRole::DepartmentHead,
                 UserRole::Cashier,
-                UserRole::Accounting,
+                UserRole::AccountingOfficer,
             ], true)
         ) {
             return $user;
@@ -3608,7 +3626,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             ($user->role?->isAdministrative() ?? false)
             || in_array($user->role, [
                 UserRole::Cashier,
-                UserRole::Accounting,
+                UserRole::AccountingOfficer,
                 UserRole::Registrar,
                 UserRole::AssistantRegistrar,
             ], true)

@@ -161,19 +161,6 @@ final class OnlineUserPresenceService
             $cleanVariant = $isMobile ? 'official' : 'web';
         }
 
-        // Keep lightweight active web version in cache so live presence immediately reflects
-        // whether each online web user is on the current release or a previous tab build.
-        if (! $isMobile && $cleanVersion !== null) {
-            try {
-                Cache::put(
-                    $this->webVersionCacheKey($userId),
-                    $cleanVersion,
-                    now()->addMinutes(self::ONLINE_WINDOW_MINUTES + 5),
-                );
-            } catch (Throwable) {
-            }
-        }
-
         // Throttle durable writes to once per minute per user+platform, EXCEPT when app
         // version or variant changes — version changes must persist immediately so live
         // analytics never stay stuck on a previous version after an upgrade.
@@ -189,6 +176,19 @@ final class OnlineUserPresenceService
             Cache::put($cacheKey, $signature, 60);
         } catch (Throwable) {
             // Fall through to DB-level throttle when cache store is unavailable.
+        }
+
+        // Keep lightweight active web version in cache so live presence immediately reflects
+        // whether each online web user is on the current release or a previous tab build.
+        if (! $isMobile && $cleanVersion !== null) {
+            try {
+                Cache::put(
+                    $this->webVersionCacheKey($userId),
+                    $cleanVersion,
+                    now()->addMinutes(self::ONLINE_WINDOW_MINUTES + 5),
+                );
+            } catch (Throwable) {
+            }
         }
 
         $cutoff = $now->copy()->subMinute();

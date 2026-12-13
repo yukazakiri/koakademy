@@ -143,23 +143,30 @@ final class AdminPortalController extends Controller
             $diskUsedPercent = 0;
         }
 
-        // 7-day activity trend for mobile dashboard chart
+        // 7-day activity trend for mobile dashboard chart (single range query instead of 7 whereDate queries)
         $activitySeries = [];
+        $sevenDaysStart = now()->subDays(6)->startOfDay();
+        $activityByDate = [];
+        try {
+            $activityCol = Schema::hasColumn('users', 'last_active_at') ? 'last_active_at' : 'updated_at';
+            User::query()
+                ->where($activityCol, '>=', $sevenDaysStart)
+                ->pluck($activityCol)
+                ->each(static function (mixed $timestamp) use (&$activityByDate): void {
+                    if ($timestamp === null) {
+                        return;
+                    }
+                    $dateKey = mb_substr((string) $timestamp, 0, 10);
+                    $activityByDate[$dateKey] = ($activityByDate[$dateKey] ?? 0) + 1;
+                });
+        } catch (Throwable) {
+            $activityByDate = [];
+        }
         for ($i = 6; $i >= 0; $i--) {
             $day = now()->subDays($i);
-            $count = 0;
-            try {
-                if (Schema::hasColumn('users', 'last_active_at')) {
-                    $count = User::query()->whereDate('last_active_at', $day->toDateString())->count();
-                } else {
-                    $count = User::query()->whereDate('updated_at', $day->toDateString())->count();
-                }
-            } catch (Throwable) {
-                $count = 0;
-            }
             $activitySeries[] = [
                 'label' => $day->format('D'),
-                'value' => $count,
+                'value' => (int) ($activityByDate[$day->toDateString()] ?? 0),
             ];
         }
 
@@ -347,7 +354,7 @@ final class AdminPortalController extends Controller
         try {
             $users = User::query()->with(['departmentRelation:id,code,name'])->withCount('tokens')->latest('updated_at')->limit(50)->get();
             foreach ($users as $u) {
-                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $admin);
+                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $user);
             }
         } catch (Throwable) {
         }
@@ -424,7 +431,7 @@ final class AdminPortalController extends Controller
 
         $roster = [];
         try {
-            $students = Student::query()->latest()->limit(50)->get();
+            $students = Student::query()->with('course:id,code')->latest()->limit(50)->get();
             foreach ($students as $student) {
                 $roster[] = [
                     'student_id' => (string) ($student->student_id ?? ''),
@@ -562,21 +569,28 @@ final class AdminPortalController extends Controller
         })->count());
         $enrolledCount = $this->safeCount(static fn (): int => StudentEnrollment::query()->count());
 
-        // Pulse Analytics: 7-day revenue trend, top programs distribution, and tuition payment health
+        // Pulse Analytics: 7-day revenue trend (single range query instead of 7 whereDate queries)
         $revenueSeries = [];
+        $revenueByDate = [];
+        try {
+            StudentTransaction::query()
+                ->where('created_at', '>=', $sevenDaysStart)
+                ->get(['amount', 'created_at'])
+                ->each(static function (StudentTransaction $tx) use (&$revenueByDate): void {
+                    if ($tx->created_at === null) {
+                        return;
+                    }
+                    $dateKey = $tx->created_at->toDateString();
+                    $revenueByDate[$dateKey] = ($revenueByDate[$dateKey] ?? 0.0) + (float) ($tx->amount ?? 0);
+                });
+        } catch (Throwable) {
+            $revenueByDate = [];
+        }
         for ($i = 6; $i >= 0; $i--) {
             $day = now()->subDays($i);
-            $daySum = 0.0;
-            try {
-                $daySum = (float) StudentTransaction::query()
-                    ->whereDate('created_at', $day->toDateString())
-                    ->sum('amount');
-            } catch (Throwable) {
-                $daySum = 0.0;
-            }
             $revenueSeries[] = [
                 'label' => $day->format('D'),
-                'value' => round($daySum, 2),
+                'value' => round((float) ($revenueByDate[$day->toDateString()] ?? 0.0), 2),
             ];
         }
         $collectedToday = $revenueSeries !== [] ? (float) end($revenueSeries)['value'] : 0.0;
@@ -2002,6 +2016,17 @@ final class AdminPortalController extends Controller
             ->latest('id')
             ->limit(25)
             ->get();
+
+        if ($gradeReleases->requiresPublish()) {
+            $allStudentIds = $classes
+                ->flatMap(static fn (Classes $cls) => $cls->class_enrollments->pluck('student_id'))
+                ->filter()
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->unique()
+                ->values()
+                ->all();
+            $gradeReleases->primeReleases($allStudentIds);
+        }
 
         $items = $classes->map(static function (Classes $cls) use ($gradeReleases): array {
             $enrollments = $cls->class_enrollments;

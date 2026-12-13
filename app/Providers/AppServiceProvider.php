@@ -165,7 +165,12 @@ final class AppServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('api', function (Request $request): Limit {
-            return Limit::perMinute((int) config('api.rate_limit', 60))
+            $limit = (int) config('api.rate_limit', 60);
+            if ($request->user() !== null && $request->is('api/v1/desktop/*', 'api/v1/admin/*')) {
+                $limit = max($limit, (int) config('api.admin_rate_limit', 300));
+            }
+
+            return Limit::perMinute($limit)
                 ->by($request->user()?->getAuthIdentifier() ?? $request->ip());
         });
 

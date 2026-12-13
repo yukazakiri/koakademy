@@ -8,6 +8,7 @@ use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
 final class EnsureUserAccountAccess
@@ -16,6 +17,19 @@ final class EnsureUserAccountAccess
     {
         $user = $request->user();
         if ($user instanceof User) {
+            if (! $request->hasSession()) {
+                // Stateless API request: read only suspended_at instead of re-hydrating all user columns.
+                $suspendedAt = DB::table('users')
+                    ->where('id', $user->getKey())
+                    ->value('suspended_at');
+
+                if ($suspendedAt !== null) {
+                    abort(403, 'Account access is unavailable. Please contact an administrator or sign in again.');
+                }
+
+                return $next($request);
+            }
+
             // Read current DB state, including during long-running requests/test guard reuse.
             $user->refresh();
             $revoked = $request->hasSession()

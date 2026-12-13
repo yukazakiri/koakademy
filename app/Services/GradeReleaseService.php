@@ -301,6 +301,40 @@ final class GradeReleaseService
         });
     }
 
+    /**
+     * Batch-load grade releases for a list of students into the per-request cache.
+     *
+     * @param  list<int>  $studentIds
+     */
+    public function primeReleases(array $studentIds): void
+    {
+        $missing = array_values(array_unique(array_filter(
+            array_map(intval(...), $studentIds),
+            fn (int $id): bool => $id > 0 && ! array_key_exists($id, $this->releaseCache),
+        )));
+
+        if ($missing === []) {
+            return;
+        }
+
+        foreach ($missing as $studentId) {
+            $this->releaseCache[$studentId] = collect();
+        }
+
+        foreach (array_chunk($missing, 500) as $chunk) {
+            $grouped = GradeRelease::query()
+                ->whereIn('student_id', $chunk)
+                ->get()
+                ->groupBy('student_id');
+
+            foreach ($grouped as $studentId => $rows) {
+                $this->releaseCache[(int) $studentId] = $rows
+                    ->sortBy(fn (GradeRelease $row): string => ($row->updated_at?->format('Y-m-d H:i:s.u') ?? '').sprintf('%020d', $row->id))
+                    ->keyBy(fn (GradeRelease $release): string => $this->key($release->school_year, $release->semester));
+            }
+        }
+    }
+
     /** @return Collection<string, GradeRelease> */
     public function releases(Student $student): Collection
     {

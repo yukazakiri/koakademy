@@ -114,6 +114,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'api.ability' => EnsureMobileApiAbility::class,
             'api.tenant' => SetApiTenantContext::class,
             'api.enabled' => EnsureApiEnabled::class,
+            'api.etag' => App\Http\Middleware\SupportApiEtag::class,
             'mcp.enabled' => EnsureMcpEnabled::class,
             'auth.mcp' => App\Http\Middleware\AuthenticateMcp::class,
         ]);

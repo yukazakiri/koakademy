@@ -10,6 +10,7 @@ use App\Http\Controllers\AdministratorStudentManagementController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
+use App\Http\Controllers\Api\V1\AdminDeltaSyncApiController;
 use App\Http\Controllers\Api\V1\AdminDocumentTemplateSettingsApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentDocumentApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentManagementApiController;
@@ -121,10 +122,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('admin')->name('admin.')->group(function (): void {
-        Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->name('organizations.index');
+        Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->middleware('api.etag')->name('organizations.index');
         Route::put('/context', [DesktopBootstrapController::class, 'updateContext'])->name('context.update');
         Route::get('/portal', AdminPortalController::class)->name('portal');
         Route::get('/search', AdminGlobalSearchApiController::class)->name('search');
+        Route::get('/sync/delta', AdminDeltaSyncApiController::class)->name('sync.delta');
         Route::get('/presence', [AdminPortalController::class, 'presence'])->name('presence');
         Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
         Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->middleware('throttle:20,1')->name('broadcasts.store');
@@ -136,7 +138,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::delete('/templates/{template}', [AdminPushNotificationApiController::class, 'destroyTemplate'])->whereNumber('template')->name('templates.destroy');
         });
         Route::get('/users', [AdminPortalController::class, 'searchUsers'])->name('users.index');
-        Route::get('/users/options', [AdminUserManagementApiController::class, 'options'])->name('users.options');
+        Route::get('/users/options', [AdminUserManagementApiController::class, 'options'])->middleware('api.etag')->name('users.options');
         Route::post('/users', [AdminUserManagementApiController::class, 'store'])->name('users.store');
         Route::get('/users/{userId}', [AdminUserManagementApiController::class, 'show'])->whereNumber('userId')->name('users.show');
         Route::match(['put', 'patch'], '/users/{targetUser}', [AdminUserManagementApiController::class, 'update'])->whereNumber('targetUser')->name('users.update');
@@ -159,7 +161,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         });
         Route::post('/rooms/{room}/toggle-active', [AdminPortalController::class, 'toggleRoomActive'])->whereNumber('room')->name('rooms.toggle-active');
         Route::get('/students', [AdminPortalController::class, 'searchStudents'])->name('students.index');
-        Route::get('/students/options', [AdminStudentManagementApiController::class, 'options'])->name('students.options');
+        Route::get('/students/options', [AdminStudentManagementApiController::class, 'options'])->middleware('api.etag')->name('students.options');
         Route::post('/students', [AdminStudentManagementApiController::class, 'store'])->name('students.store');
         Route::post('/students/bulk-action', [AdminStudentManagementApiController::class, 'bulkAction'])->name('students.bulk-action');
         Route::post('/students/bulk-email', [AdministratorStudentManagementController::class, 'bulkSendEmail'])
@@ -233,7 +235,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
 
         Route::prefix('enrollments')->name('enrollments.')->group(function (): void {
             Route::get('/', [AdminEnrollmentManagementApiController::class, 'index'])->name('index');
-            Route::get('/options', [AdminEnrollmentManagementApiController::class, 'options'])->name('options');
+            Route::get('/options', [AdminEnrollmentManagementApiController::class, 'options'])->middleware('api.etag')->name('options');
             Route::post('/discounts', [AdminEnrollmentManagementApiController::class, 'storeDiscount'])->name('discounts.store');
             Route::post('/', [AdminEnrollmentManagementApiController::class, 'store'])->name('store');
             Route::post('/bulk-action', [AdminEnrollmentManagementApiController::class, 'bulkAction'])->name('bulk-action');
@@ -352,7 +354,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/classes/{classId}', [AdminRecordsApiController::class, 'classDetail'])->whereNumber('classId')->name('classes.show');
             Route::get('/schedules', [AdminRecordsApiController::class, 'schedules'])->name('schedules.index');
             Route::post('/schedules', [AdminRecordsApiController::class, 'storeSchedule'])->name('schedules.store');
-            Route::get('/room-schedules', [AdminRecordsApiController::class, 'roomSchedules'])->name('room-schedules.index');
+            Route::get('/room-schedules', [AdminRecordsApiController::class, 'roomSchedules'])->middleware('api.etag')->name('room-schedules.index');
             Route::match(['put', 'patch'], '/schedules/{schedule}', [AdminRecordsApiController::class, 'updateSchedule'])->whereNumber('schedule')->name('schedules.update');
             Route::delete('/schedules/{schedule}', [AdminRecordsApiController::class, 'destroySchedule'])->whereNumber('schedule')->name('schedules.destroy');
             Route::patch('/maintenance', [AdminRecordsApiController::class, 'toggleMaintenance'])->name('maintenance.toggle');

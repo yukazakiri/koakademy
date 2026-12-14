@@ -8,6 +8,7 @@ use App\Enums\PaymentMethod;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Enums\UserRole;
+use App\Finance\FinancePaymentChargeCatalog;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
@@ -49,6 +50,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Modules\Inventory\Models\InventoryProduct;
 use Throwable;
 
 final class AdminRecordsApiController extends Controller
@@ -811,6 +813,118 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
+    public function studentCashierContext(
+        Request $request,
+        Student $student,
+        EnrollmentBillingService $billing,
+        GeneralSettingsService $settingsService,
+    ): JsonResponse {
+        $admin = $this->requireFinanceAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Finance or system administrator permissions are required to view cashier balances.');
+        }
+
+        $student->loadMissing(['Course', 'shsStrand']);
+        $currentSy = $settingsService->getCurrentSchoolYearString();
+        $currentSem = $settingsService->getCurrentSemester();
+
+        $tuitions = StudentTuition::query()
+            ->where('student_id', $student->id)
+            ->with('enrollment:id,status,terminal_outcome')
+            ->orderBy('school_year')
+            ->orderBy('semester')
+            ->orderBy('id')
+            ->get();
+
+        $unpaidTuitions = [];
+        $currentTermBalance = 0.0;
+        $previousTermsBalance = 0.0;
+
+        foreach ($tuitions as $tuition) {
+            $enrollment = $tuition->enrollment;
+            if ($enrollment instanceof StudentEnrollment
+                && in_array(mb_strtolower((string) ($enrollment->terminal_outcome ?? $enrollment->status ?? '')), ['cancelled', 'rejected'], true)) {
+                continue;
+            }
+
+            $balanceDue = round($billing->balanceDue($tuition), 2);
+            if ($balanceDue <= 0.0) {
+                continue;
+            }
+
+            $sy = (string) ($tuition->school_year ?? '');
+            $sem = (int) ($tuition->semester ?? 1);
+            $isCurrent = $sy === (string) $currentSy && $sem === (int) $currentSem;
+            $overall = round((float) $tuition->overall_tuition, 2);
+
+            if ($isCurrent) {
+                $currentTermBalance = round($currentTermBalance + $balanceDue, 2);
+            } else {
+                $previousTermsBalance = round($previousTermsBalance + $balanceDue, 2);
+            }
+
+            $semOrdinal = match ($sem) {
+                1 => '1st Semester',
+                2 => '2nd Semester',
+                3 => 'Summer',
+                default => "Semester {$sem}",
+            };
+
+            $unpaidTuitions[] = [
+                'id' => (string) $tuition->id,
+                'enrollment_id' => $tuition->enrollment_id ? (string) $tuition->enrollment_id : null,
+                'school_year' => $sy,
+                'semester' => $sem,
+                'term_label' => mb_trim("SY {$sy} · {$semOrdinal}"),
+                'total_amount' => $overall,
+                'paid' => round(max(0.0, $overall - $balanceDue), 2),
+                'balance' => $balanceDue,
+                'is_current_term' => $isCurrent,
+            ];
+        }
+
+        $inventoryItems = [];
+        try {
+            if (class_exists(InventoryProduct::class) && Schema::hasTable((new InventoryProduct)->getTable())) {
+                $inventoryItems = InventoryProduct::query()
+                    ->where('is_active', true)
+                    ->where('price', '>', 0)
+                    ->select(['id', 'name', 'price', 'sku', 'category_id', 'track_stock', 'stock_quantity'])
+                    ->with('category:id,name')
+                    ->orderBy('name')
+                    ->get()
+                    ->map(static fn (InventoryProduct $product): array => [
+                        'id' => (string) $product->id,
+                        'name' => (string) $product->name,
+                        'price' => round((float) $product->price, 2),
+                        'sku' => (string) ($product->sku ?? ''),
+                        'category' => (string) ($product->category?->name ?? 'Campus Store'),
+                        'track_stock' => (bool) ($product->track_stock ?? false),
+                        'stock_quantity' => (int) ($product->stock_quantity ?? 0),
+                    ])
+                    ->values()
+                    ->all();
+            }
+        } catch (Throwable) {
+            $inventoryItems = [];
+        }
+
+        return response()->json([
+            'data' => [
+                'student_id' => (string) $student->id,
+                'student_number' => (string) ($student->student_id ?? ''),
+                'full_name' => (string) $student->full_name,
+                'program' => (string) ($student->Course?->code ?? $student->shsStrand?->strand_name ?? ''),
+                'outstanding_balance' => round($currentTermBalance + $previousTermsBalance, 2),
+                'current_term_balance' => $currentTermBalance,
+                'previous_terms_balance' => $previousTermsBalance,
+                'unpaid_tuitions' => $unpaidTuitions,
+                'fee_catalog' => FinancePaymentChargeCatalog::feeOptions(),
+                'inventory_items' => $inventoryItems,
+            ],
+        ]);
+    }
+
     public function recordPayment(
         Request $request,
         RecordFinancePayment $payments,
@@ -824,7 +938,14 @@ final class AdminRecordsApiController extends Controller
         $validated = $request->validate([
             'student_query' => ['required', 'string', 'max:120'],
             'tuition_id' => ['sometimes', 'required', 'integer', 'min:1'],
-            'amount' => ['required', 'numeric', 'min:0.01', 'max:9999999.99'],
+            'amount' => ['required_without:items', 'nullable', 'numeric', 'min:0.01', 'max:9999999.99'],
+            'items' => ['required_without:amount', 'nullable', 'array', 'min:1', 'max:50'],
+            'items.*.type' => ['required_with:items', 'string', Rule::in(['tuition', 'fee', 'item'])],
+            'items.*.tuition_id' => ['nullable', 'integer', 'min:1'],
+            'items.*.fee_key' => ['nullable', 'string', 'max:80'],
+            'items.*.id' => ['nullable', 'integer', 'min:1'],
+            'items.*.quantity' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'items.*.amount' => ['nullable', 'numeric', 'min:0.01', 'max:9999999.99'],
             'payment_method' => ['required', 'string', 'max:50'],
             'reference_number' => ['nullable', 'string', 'max:255'],
             'remarks' => ['nullable', 'string', 'max:500'],
@@ -843,30 +964,69 @@ final class AdminRecordsApiController extends Controller
             return response()->json(['error' => true, 'message' => "No student found matching '{$needle}'."], 404);
         }
 
-        if (array_key_exists('tuition_id', $validated)) {
-            $tuition = $this->studentPaymentAssessments($student)->find((int) $validated['tuition_id']);
+        $method = PaymentMethod::tryFrom((string) $validated['payment_method']) ?? PaymentMethod::Cash;
+        $submittedItems = is_array($validated['items'] ?? null) ? $validated['items'] : [];
+        $lineItemsForPayload = [];
+        $primaryTuition = null;
+        $isItemizedMode = $submittedItems !== [];
 
-            if (! $tuition instanceof StudentTuition) {
-                throw ValidationException::withMessages([
-                    'tuition_id' => 'The selected tuition assessment is unavailable for this student.',
-                ]);
+        if ($isItemizedMode) {
+            foreach ($submittedItems as $item) {
+                $type = (string) ($item['type'] ?? '');
+                if ($type === 'tuition') {
+                    $tuitionId = (int) ($item['tuition_id'] ?? 0);
+                    if ($primaryTuition === null && $tuitionId > 0) {
+                        $primaryTuition = $this->studentPaymentAssessments($student)->find($tuitionId);
+                    }
+                    $lineItemsForPayload[] = [
+                        'type' => 'tuition',
+                        'tuition_id' => $tuitionId,
+                        'amount' => round((float) ($item['amount'] ?? 0), 2),
+                    ];
+                } elseif ($type === 'fee') {
+                    $lineItemsForPayload[] = [
+                        'type' => 'fee',
+                        'fee_key' => (string) ($item['fee_key'] ?? ''),
+                        'amount' => round((float) ($item['amount'] ?? 0), 2),
+                    ];
+                } elseif ($type === 'item') {
+                    $lineItemsForPayload[] = [
+                        'type' => 'item',
+                        'id' => (int) ($item['id'] ?? 0),
+                        'quantity' => max(1, (int) ($item['quantity'] ?? 1)),
+                    ];
+                }
             }
         } else {
-            // Preserve the latest-assessment behavior for clients that don't send an explicit ID.
-            $tuition = StudentTuition::query()
-                ->where('student_id', $student->id)
-                ->orderByDesc('school_year')
-                ->orderByDesc('semester')
-                ->orderByDesc('id')
-                ->first();
+            if (array_key_exists('tuition_id', $validated)) {
+                $tuition = $this->studentPaymentAssessments($student)->find((int) $validated['tuition_id']);
 
-            if (! $tuition instanceof StudentTuition) {
-                return response()->json(['error' => true, 'message' => 'No active tuition assessment found for this student.'], 422);
+                if (! $tuition instanceof StudentTuition) {
+                    throw ValidationException::withMessages([
+                        'tuition_id' => 'The selected tuition assessment is unavailable for this student.',
+                    ]);
+                }
+            } else {
+                // Preserve the latest-assessment behavior for clients that don't send an explicit ID.
+                $tuition = StudentTuition::query()
+                    ->where('student_id', $student->id)
+                    ->orderByDesc('school_year')
+                    ->orderByDesc('semester')
+                    ->orderByDesc('id')
+                    ->first();
+
+                if (! $tuition instanceof StudentTuition) {
+                    return response()->json(['error' => true, 'message' => 'No active tuition assessment found for this student.'], 422);
+                }
             }
-        }
 
-        $method = PaymentMethod::tryFrom((string) $validated['payment_method']) ?? PaymentMethod::Cash;
-        $amount = round((float) $validated['amount'], 2);
+            $primaryTuition = $tuition;
+            $lineItemsForPayload[] = [
+                'type' => 'tuition',
+                'tuition_id' => $tuition->id,
+                'amount' => round((float) $validated['amount'], 2),
+            ];
+        }
 
         $recorded = $payments->record($admin, [
             'student_id' => $student->id,
@@ -877,33 +1037,58 @@ final class AdminRecordsApiController extends Controller
                 : null,
             'remarks' => isset($validated['remarks']) && mb_trim((string) $validated['remarks']) !== ''
                 ? mb_trim((string) $validated['remarks'])
-                : 'Cashier payment recorded via mobile admin',
-            'items' => [
-                [
-                    'type' => 'tuition',
-                    'tuition_id' => $tuition->id,
-                    'amount' => $amount,
-                ],
-            ],
+                : null,
+            'items' => $lineItemsForPayload,
         ]);
 
-        $tuition->refresh();
-        $balanceAfter = $billing->balanceDue($tuition);
+        $settlements = is_array($recorded->transaction->settlements) ? $recorded->transaction->settlements : [];
+        $recordedAmount = round(array_sum(array_map(static fn (mixed $value): float => (float) $value, $settlements)), 2);
+
+        if ($isItemizedMode) {
+            $remainingTuitions = StudentTuition::query()
+                ->where('student_id', $student->id)
+                ->with('enrollment:id,status,terminal_outcome')
+                ->get();
+
+            $balanceAfter = 0.0;
+            foreach ($remainingTuitions as $tuitionRow) {
+                $enrollment = $tuitionRow->enrollment;
+                if ($enrollment instanceof StudentEnrollment
+                    && in_array(mb_strtolower((string) ($enrollment->terminal_outcome ?? $enrollment->status ?? '')), ['cancelled', 'rejected'], true)) {
+                    continue;
+                }
+                $balanceAfter = round($balanceAfter + max(0.0, $billing->balanceDue($tuitionRow)), 2);
+            }
+        } else {
+            $balanceAfter = round(max(0.0, $billing->balanceDue($primaryTuition->fresh())), 2);
+        }
+
+        $receiptLines = [];
+        if (($settlements['tuition_fee'] ?? 0) > 0) {
+            $receiptLines[] = ['label' => 'Tuition Payment', 'amount' => round((float) $settlements['tuition_fee'], 2)];
+        }
+        foreach (FinancePaymentChargeCatalog::feeLabels() as $feeKey => $feeLabel) {
+            $feeVal = (float) ($settlements[$feeKey] ?? 0);
+            if ($feeVal > 0) {
+                $receiptLines[] = ['label' => $feeLabel, 'amount' => round($feeVal, 2)];
+            }
+        }
 
         return response()->json([
-            'message' => 'Recorded ₱'.number_format($amount, 2).' for '.$student->full_name.'. Remaining balance: ₱'.number_format($balanceAfter, 2).'.',
+            'message' => 'Recorded ₱'.number_format($recordedAmount, 2).' for '.$student->full_name.'. Remaining balance: ₱'.number_format($balanceAfter, 2).'.',
             'data' => [
                 'id' => (string) $recorded->transaction->id,
                 'receipt_number' => (string) ($recorded->transaction->invoicenumber ?: $recorded->transaction->transaction_number ?: 'TX-'.$recorded->transaction->id),
                 'student_name' => (string) $student->full_name,
                 'student_id' => (string) $student->student_id,
-                'amount' => $amount,
+                'amount' => $recordedAmount,
                 'payment_method' => $method->value,
                 'balance_after' => $balanceAfter,
-                'tuition_id' => $tuition->id,
-                'school_year' => $tuition->school_year,
-                'semester' => $tuition->semester,
+                'tuition_id' => $primaryTuition?->id,
+                'school_year' => $primaryTuition?->school_year,
+                'semester' => $primaryTuition?->semester,
                 'paid_at' => $recorded->transaction->transaction_date?->toISOString(),
+                'line_items' => $receiptLines,
             ],
         ], 201);
     }

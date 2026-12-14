@@ -66,6 +66,15 @@ return [
         'max_response_bytes' => (int) env('AI_MAX_RESPONSE_BYTES', 2 * 1024 * 1024),
     ],
 
+    'mcp' => [
+        'allow_local_transport' => (bool) env('AI_MCP_ALLOW_LOCAL_TRANSPORT', false),
+        'allowed_local_commands' => array_values(array_filter(array_map(
+            static fn (string $command): string => mb_trim($command),
+            explode(',', (string) env('AI_MCP_ALLOWED_LOCAL_COMMANDS', '')),
+        ))),
+        'allow_non_destructive_auto_approve' => (bool) env('AI_MCP_ALLOW_AUTO_APPROVE', false),
+    ],
+
     /*
     |--------------------------------------------------------------------------
     | AI Providers

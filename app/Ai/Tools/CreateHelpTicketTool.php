@@ -7,6 +7,7 @@ namespace App\Ai\Tools;
 use App\Models\HelpTicket;
 use App\Models\User;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Support\Facades\Auth;
 use Laravel\Ai\Contracts\Tool;
 use Laravel\Ai\Tools\Request;
 use Stringable;
@@ -15,24 +16,24 @@ final class CreateHelpTicketTool implements Tool
 {
     public function description(): Stringable|string
     {
-        return 'Create an official support help ticket for staff follow-up when an issue cannot be resolved conversationally.';
+        return 'Create an official support help ticket for the authenticated user when an issue cannot be resolved conversationally.';
     }
 
     public function handle(Request $request): Stringable|string
     {
-        $validated = $request->validate([
-            'user_id' => 'required|integer',
-            'subject' => 'required|string|max:255',
-            'type' => 'required|string',
-            'message' => 'required|string',
-            'priority' => 'required|string',
-        ]);
-
-        $user = User::query()->find($validated['user_id']);
+        $user = Auth::user();
         if (! $user instanceof User) {
-            return "User ID {$validated['user_id']} was not found.";
+            return json_encode(['error' => true, 'message' => 'Authentication is required.'], JSON_PRETTY_PRINT);
         }
 
+        $validated = $request->validate([
+            'subject' => 'required|string|max:255',
+            'type' => 'required|string|max:100',
+            'message' => 'required|string|max:5000',
+            'priority' => 'required|string|in:low,medium,high,urgent',
+        ]);
+
+        // Always attribute tickets strictly to the authenticated user (prevents impersonation/IDOR).
         $ticket = HelpTicket::query()->create([
             'user_id' => $user->id,
             'type' => $validated['type'],
@@ -53,7 +54,6 @@ final class CreateHelpTicketTool implements Tool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'user_id' => $schema->integer()->required(),
             'subject' => $schema->string()->required(),
             'type' => $schema->string()->required(),
             'message' => $schema->string()->required(),

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Ai\Tools;
 
+use App\Enrollment\EnrollmentFeeCalculator;
+use App\Enrollment\EnrollmentFeePolicy;
+use App\Enums\UserRole;
 use App\Models\ClassEnrollment;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\Student;
@@ -12,7 +15,11 @@ use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
+use App\Services\GeneralSettingsService;
+use App\Services\GradeReleaseService;
+use App\Services\TenantContext;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Laravel\Ai\Approvals\Approval;
@@ -44,17 +51,17 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'Authentication is required.']);
         }
 
-        $action = mb_strtolower((string) $request['action']);
+        $action = is_scalar($request['action'] ?? null) ? mb_strtolower((string) $request['action']) : '';
 
         if ($action === 'get') {
-            if (! $user->hasRole('super_admin') && ! $user->can('View:StudentEnrollment')) {
+            if (! $this->isPlatformSuperAdmin($user) && ! $user->can('View:StudentEnrollment')) {
                 return json_encode(['error' => true, 'message' => 'You are not permitted to view subject enrollments.']);
             }
 
             return $this->handleGet($request);
         }
 
-        if (! $user->hasRole('super_admin') && ! $user->can('Update:StudentEnrollment')) {
+        if (! $this->isPlatformSuperAdmin($user) && ! $user->can('Update:StudentEnrollment')) {
             return json_encode(['error' => true, 'message' => 'You are not permitted to modify subject enrollments.']);
         }
 
@@ -117,13 +124,15 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
 
     protected function needsApproval(Request $request): Approval|bool
     {
-        if (session('ai_auto_approve_actions', false) || request()->boolean('auto_approve', false)) {
+        $rawAction = $request['action'] ?? '';
+        $action = is_scalar($rawAction) ? mb_trim(mb_strtolower((string) $rawAction)) : '';
+
+        if ($action === 'get') {
             return false;
         }
 
-        $action = mb_strtolower((string) ($request['action'] ?? ''));
-
-        if ($action === 'get') {
+        $isHighImpact = in_array($action, ['drop', 'update_grade', 'transfer_to_student', 'delete'], true);
+        if (! $isHighImpact && $this->mayAutoApproveNonDestructive()) {
             return false;
         }
 
@@ -154,7 +163,7 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
         }
 
         if ($action === 'transfer_to_student') {
-            if (request()->boolean('preview', false) || ($request['preview'] ?? false)) {
+            if ($this->isPreviewRequested($request)) {
                 return false;
             }
 
@@ -175,11 +184,11 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
 
     private function handleGet(Request $request): string
     {
-        $id = $request['subject_enrollment_id'] ? (int) $request['subject_enrollment_id'] : null;
+        $id = ! empty($request['subject_enrollment_id']) ? (int) $request['subject_enrollment_id'] : null;
         $studentId = $request['student_id'] ?? null;
 
         if ($id !== null) {
-            $record = SubjectEnrollment::query()->with(['student', 'enrollment', 'subject', 'class'])->find($id);
+            $record = $this->scopedSubjectEnrollmentQuery()->with(['student', 'enrollment', 'subject', 'class'])->find($id);
             if (! $record instanceof SubjectEnrollment) {
                 return json_encode(['found' => false, 'message' => "Subject enrollment #{$id} not found."]);
             }
@@ -196,7 +205,7 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
                 return json_encode(['found' => false, 'message' => "Student '{$studentId}' not found."]);
             }
 
-            $records = SubjectEnrollment::query()
+            $records = $this->scopedSubjectEnrollmentQuery()
                 ->where('student_id', $student->id)
                 ->with(['subject', 'class', 'enrollment'])
                 ->orderBy('id', 'desc')
@@ -222,13 +231,13 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
     private function handleEnroll(Request $request, User $actor): string
     {
         $studentId = $request['student_id'] ?? null;
-        $enrollmentId = $request['enrollment_id'] ? (int) $request['enrollment_id'] : null;
+        $enrollmentId = ! empty($request['enrollment_id']) ? (int) $request['enrollment_id'] : null;
 
         $student = null;
         $enrollment = null;
 
         if ($enrollmentId !== null) {
-            $enrollment = StudentEnrollment::query()->find($enrollmentId);
+            $enrollment = $this->scopedEnrollmentQuery()->find($enrollmentId);
             if ($enrollment instanceof StudentEnrollment) {
                 $student = $enrollment->student;
             }
@@ -239,27 +248,34 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
             }
         }
 
-        if (! $student instanceof Student) {
+        if (! $student instanceof Student || ! $student->exists) {
             return json_encode(['error' => true, 'message' => 'Valid student or enrollment record required.']);
         }
 
-        // If no enrollment exists for the student, establish an official enrollment first
-        if (! $enrollment instanceof StudentEnrollment) {
-            $settings = app(\App\Services\GeneralSettingsService::class);
-            $currentSy = (string) ($settings->getCurrentSchoolYearString() ?: date('Y').' - '.(date('Y') + 1));
-            $currentSem = (int) ($settings->getCurrentSemester() ?: 1);
-            $schoolId = $student->school_id ?: 1;
+        $excludeFromTuition = $this->parseBoolean($request['exclude_from_tuition'] ?? false);
+        $isModular = $this->parseBoolean($request['is_modular'] ?? false);
+        $isCredited = $this->parseBoolean($request['is_credited'] ?? false);
 
-            $enrollment = StudentEnrollment::query()->create([
-                'student_id' => (string) $student->id,
-                'school_id' => $schoolId,
-                'course_id' => $student->course_id,
-                'academic_year' => $student->academic_year ?: 1,
-                'semester' => $currentSem,
-                'school_year' => $currentSy,
-                'status' => 'enrolled',
-                'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
-            ]);
+        $hasFeeOverride = isset($request['lecture_fee'])
+            || isset($request['laboratory_fee'])
+            || $excludeFromTuition;
+
+        if ($hasFeeOverride) {
+            if (! $this->canManageSubjectFees($actor)) {
+                return json_encode([
+                    'error' => true,
+                    'message' => 'You are not permitted to override subject fees or exclude subjects from tuition.',
+                ]);
+            }
+
+            foreach (['lecture_fee', 'laboratory_fee'] as $feeField) {
+                if (isset($request[$feeField]) && ! $this->isNonNegativeFiniteNumber($request[$feeField])) {
+                    return json_encode([
+                        'error' => true,
+                        'message' => "{$feeField} must be a non-negative amount.",
+                    ]);
+                }
+            }
         }
 
         $subject = null;
@@ -277,21 +293,54 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
         $schoolId = $student->school_id ?: 1;
         $classId = ! empty($request['class_id']) ? (int) $request['class_id'] : null;
 
-        $createdRecord = DB::transaction(function () use ($student, $enrollment, $subject, $classId, $schoolId, $request, $actor): SubjectEnrollment {
+        $createdRecord = DB::transaction(function () use ($student, $enrollment, $subject, $classId, $schoolId, $request, $actor, $hasFeeOverride, $isModular, $isCredited, $excludeFromTuition): SubjectEnrollment {
+            if (! $enrollment instanceof StudentEnrollment) {
+                $settings = app(GeneralSettingsService::class);
+                $currentSy = (string) ($settings->getCurrentSchoolYearString() ?: date('Y').' - '.(date('Y') + 1));
+                $currentSem = (int) ($settings->getCurrentSemester() ?: 1);
+
+                $enrollment = StudentEnrollment::query()->create([
+                    'student_id' => (string) $student->id,
+                    'school_id' => $schoolId,
+                    'course_id' => $student->course_id,
+                    'academic_year' => $student->academic_year ?: 1,
+                    'semester' => $currentSem,
+                    'school_year' => $currentSy,
+                    'status' => 'enrolled',
+                    'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
+                ]);
+            }
+
+            $overrides = [];
+            if ($hasFeeOverride) {
+                foreach (['lecture_fee', 'laboratory_fee'] as $key) {
+                    if (isset($request[$key])) {
+                        $overrides[$key] = max(0.0, (float) $request[$key]);
+                    }
+                }
+            }
+
+            $fees = (new EnrollmentFeeCalculator)->subject(
+                $subject->toArray(),
+                (new EnrollmentFeePolicy)->forEnrollment($enrollment),
+                $isModular,
+                $overrides,
+            );
+
             $record = SubjectEnrollment::query()->create([
                 'student_id' => $student->id,
-                'enrollment_id' => $enrollment?->id ?? 0,
+                'enrollment_id' => $enrollment->id,
                 'subject_id' => $subject->id,
                 'class_id' => $classId,
                 'school_id' => $schoolId,
-                'school_year' => $enrollment?->school_year ?? 'Current',
-                'semester' => $enrollment?->semester ?? 1,
-                'academic_year' => $enrollment?->academic_year ?? $student->academic_year ?? 1,
-                'is_modular' => (bool) ($request['is_modular'] ?? false),
-                'is_credited' => (bool) ($request['is_credited'] ?? false),
-                'exclude_from_tuition' => (bool) ($request['exclude_from_tuition'] ?? false),
-                'lecture_fee' => isset($request['lecture_fee']) ? (float) $request['lecture_fee'] : 0.0,
-                'laboratory_fee' => isset($request['laboratory_fee']) ? (float) $request['laboratory_fee'] : 0.0,
+                'school_year' => $enrollment->school_year ?? 'Current',
+                'semester' => $enrollment->semester ?? 1,
+                'academic_year' => $enrollment->academic_year ?? $student->academic_year ?? 1,
+                'is_modular' => $isModular,
+                'is_credited' => $isCredited,
+                'exclude_from_tuition' => $hasFeeOverride && $excludeFromTuition,
+                'lecture_fee' => $fees['lecture_fee'],
+                'laboratory_fee' => $fees['laboratory_fee'],
             ]);
 
             if ($classId !== null) {
@@ -304,16 +353,20 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
                 ]);
             }
 
-            if ($enrollment instanceof StudentEnrollment) {
-                $this->billingService->recalculateEnrollmentTuition($enrollment);
-            }
+            $this->billingService->recalculateEnrollmentTuition($enrollment);
 
             EnrollmentWorkflowEvent::query()->create([
-                'student_enrollment_id' => $enrollment?->id ?? 0,
+                'student_enrollment_id' => $enrollment->id,
                 'actor_id' => $actor->id,
-                'event_type' => 'subject_enrolled',
+                'event_type' => $hasFeeOverride ? 'subject_enrolled_with_fee_override' : 'subject_enrolled',
                 'reason' => "Enrolled into {$subject->code} via AI ManageSubjectEnrollmentTool.",
-                'result' => ['subject_id' => $subject->id, 'class_id' => $classId],
+                'result' => [
+                    'subject_id' => $subject->id,
+                    'class_id' => $classId,
+                    'lecture_fee' => $fees['lecture_fee'],
+                    'laboratory_fee' => $fees['laboratory_fee'],
+                    'exclude_from_tuition' => (bool) $record->exclude_from_tuition,
+                ],
             ]);
 
             return $record;
@@ -332,7 +385,7 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
         $id = (int) ($request['subject_enrollment_id'] ?? 0);
         $reason = (string) ($request['reason'] ?? 'Subject dropped via AI copilot.');
 
-        $record = SubjectEnrollment::query()->find($id);
+        $record = $this->scopedSubjectEnrollmentQuery()->find($id);
         if (! $record instanceof SubjectEnrollment) {
             return json_encode(['error' => true, 'message' => "Subject enrollment #{$id} not found."]);
         }
@@ -375,13 +428,44 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
     private function handleUpdateGrade(Request $request, User $actor): string
     {
         $id = (int) ($request['subject_enrollment_id'] ?? 0);
-        $record = SubjectEnrollment::query()->find($id);
+        $record = $this->scopedSubjectEnrollmentQuery()->with(['student', 'enrollment'])->find($id);
         if (! $record instanceof SubjectEnrollment) {
             return json_encode(['error' => true, 'message' => "Subject enrollment #{$id} not found."]);
         }
 
+        // Respect published grade-release lock unless caller holds Manage:GradeRelease,
+        // including when the student or parent enrollment has been soft-deleted.
+        $enrollment = $record->enrollment
+            ?? ($record->enrollment_id !== null
+                ? StudentEnrollment::withTrashed()->withoutSchoolScope()->find($record->enrollment_id)
+                : null);
+        $student = $record->student;
+        if (! $student instanceof Student || ! $student->exists) {
+            $studentLookupId = $record->student_id ?? $enrollment?->student_id;
+            $student = $studentLookupId !== null
+                ? Student::withTrashed()->withoutSchoolScope()->find($studentLookupId)
+                : null;
+        }
+        $schoolYear = filled($record->school_year) ? $record->school_year : $enrollment?->school_year;
+        $semester = $record->semester ?: $enrollment?->semester;
+        if ($student instanceof Student && $student->exists && filled($schoolYear) && $semester !== null) {
+            $gradeRelease = app(GradeReleaseService::class);
+            $releases = $gradeRelease->releases($student);
+            $periodKey = $gradeRelease->key($schoolYear, $semester);
+
+            if ($releases->has($periodKey) && ! $this->isPlatformSuperAdmin($actor) && ! $actor->can('Manage:GradeRelease')) {
+                return json_encode([
+                    'error' => true,
+                    'message' => 'Grades for this term have already been published and locked. Unpublish or obtain Manage:GradeRelease permission before modifying.',
+                ]);
+            }
+        }
+
         $fields = [];
         if (isset($request['grade'])) {
+            if (! $this->isNonNegativeFiniteNumber($request['grade'])) {
+                return json_encode(['error' => true, 'message' => 'grade must be a non-negative finite numeric value.']);
+            }
             $fields['grade'] = (float) $request['grade'];
         }
         if (isset($request['grade_symbol'])) {
@@ -424,25 +508,42 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
     private function handleUpdateDetails(Request $request, User $actor): string
     {
         $id = (int) ($request['subject_enrollment_id'] ?? 0);
-        $record = SubjectEnrollment::query()->find($id);
+        $record = $this->scopedSubjectEnrollmentQuery()->find($id);
         if (! $record instanceof SubjectEnrollment) {
             return json_encode(['error' => true, 'message' => "Subject enrollment #{$id} not found."]);
         }
 
+        $touchesFinance = isset($request['exclude_from_tuition'])
+            || isset($request['lecture_fee'])
+            || isset($request['laboratory_fee']);
+
+        if ($touchesFinance && ! $this->canManageSubjectFees($actor)) {
+            return json_encode([
+                'error' => true,
+                'message' => 'You are not permitted to override subject fees or exclude subjects from tuition.',
+            ]);
+        }
+
         $fields = [];
         if (isset($request['is_modular'])) {
-            $fields['is_modular'] = (bool) $request['is_modular'];
+            $fields['is_modular'] = $this->parseBoolean($request['is_modular']);
         }
         if (isset($request['is_credited'])) {
-            $fields['is_credited'] = (bool) $request['is_credited'];
+            $fields['is_credited'] = $this->parseBoolean($request['is_credited']);
         }
         if (isset($request['exclude_from_tuition'])) {
-            $fields['exclude_from_tuition'] = (bool) $request['exclude_from_tuition'];
+            $fields['exclude_from_tuition'] = $this->parseBoolean($request['exclude_from_tuition']);
         }
         if (isset($request['lecture_fee'])) {
+            if (! $this->isNonNegativeFiniteNumber($request['lecture_fee'])) {
+                return json_encode(['error' => true, 'message' => 'lecture_fee must be a non-negative amount.']);
+            }
             $fields['lecture_fee'] = (float) $request['lecture_fee'];
         }
         if (isset($request['laboratory_fee'])) {
+            if (! $this->isNonNegativeFiniteNumber($request['laboratory_fee'])) {
+                return json_encode(['error' => true, 'message' => 'laboratory_fee must be a non-negative amount.']);
+            }
             $fields['laboratory_fee'] = (float) $request['laboratory_fee'];
         }
 
@@ -474,7 +575,7 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'target_student_id is required.']);
         }
 
-        $record = SubjectEnrollment::query()->find($id);
+        $record = $this->scopedSubjectEnrollmentQuery()->find($id);
         if (! $record instanceof SubjectEnrollment) {
             return json_encode(['error' => true, 'message' => "Subject enrollment #{$id} not found."]);
         }
@@ -484,10 +585,10 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => "Target student '{$targetId}' not found."]);
         }
 
-        // Resolve or validate enrollment owned by target student
+        // Read-only resolution of existing destination enrollment (NEVER create rows during preview!)
         $targetEnrollment = null;
         if ($targetEnrollmentId !== null) {
-            $targetEnrollment = StudentEnrollment::query()
+            $targetEnrollment = $this->scopedEnrollmentQuery()
                 ->where('id', $targetEnrollmentId)
                 ->where('student_id', (string) $target->id)
                 ->first();
@@ -499,16 +600,34 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
                 ]);
             }
         } else {
-            $targetEnrollment = StudentEnrollment::query()
+            $targetEnrollment = $this->scopedEnrollmentQuery()
                 ->where('student_id', (string) $target->id)
                 ->where('school_year', $record->school_year)
                 ->where('semester', $record->semester)
                 ->first()
-                ?? StudentEnrollment::query()
+                ?? $this->scopedEnrollmentQuery()
                     ->where('student_id', (string) $target->id)
                     ->latest('id')
                     ->first();
+        }
 
+        if ($this->isPreviewRequested($request)) {
+            return json_encode([
+                'success' => true,
+                'action' => 'transfer_subject_preview',
+                'will_create_target_enrollment' => ! $targetEnrollment instanceof StudentEnrollment,
+                'subject' => $record->subject?->code,
+                'current_student_id' => $record->student_id,
+                'target_student_id' => $target->id,
+                'target_student_name' => $target->full_name,
+                'target_enrollment_id' => $targetEnrollment?->id,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        }
+
+        $oldStudentId = $record->student_id;
+        $oldEnrollment = $record->enrollment;
+
+        DB::transaction(function () use ($record, $target, $targetEnrollment, $oldEnrollment, $oldStudentId): void {
             if (! $targetEnrollment instanceof StudentEnrollment) {
                 $targetEnrollment = StudentEnrollment::query()->create([
                     'student_id' => (string) $target->id,
@@ -521,30 +640,11 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
                     'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
                 ]);
             }
-        }
 
-        $targetEnrollmentIdResolved = $targetEnrollment->id;
-
-        if ($request['preview'] ?? false) {
-            return json_encode([
-                'success' => true,
-                'action' => 'transfer_subject_preview',
-                'subject' => $record->subject?->code,
-                'current_student_id' => $record->student_id,
-                'target_student_id' => $target->id,
-                'target_student_name' => $target->full_name,
-                'target_enrollment_id' => $targetEnrollmentIdResolved,
-            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        }
-
-        $oldStudentId = $record->student_id;
-        $oldEnrollment = $record->enrollment;
-
-        DB::transaction(function () use ($record, $target, $targetEnrollmentIdResolved, $oldEnrollment, $oldStudentId): void {
             $classId = $record->class_id;
 
             $record->student_id = $target->id;
-            $record->enrollment_id = $targetEnrollmentIdResolved;
+            $record->enrollment_id = $targetEnrollment->id;
             $record->save();
 
             if ($classId !== null) {
@@ -558,9 +658,8 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
                 $this->billingService->recalculateEnrollmentTuition($oldEnrollment);
             }
 
-            $newEnrollment = $record->enrollment;
-            if ($newEnrollment instanceof StudentEnrollment && $newEnrollment->id !== $oldEnrollment?->id) {
-                $this->billingService->recalculateEnrollmentTuition($newEnrollment);
+            if ($targetEnrollment->id !== $oldEnrollment?->id) {
+                $this->billingService->recalculateEnrollmentTuition($targetEnrollment);
             }
         });
 
@@ -575,7 +674,7 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
     private function handleDelete(Request $request, User $actor): string
     {
         $id = (int) ($request['subject_enrollment_id'] ?? 0);
-        $record = SubjectEnrollment::query()->find($id);
+        $record = $this->scopedSubjectEnrollmentQuery()->find($id);
         if (! $record instanceof SubjectEnrollment) {
             return json_encode(['error' => true, 'message' => "Subject enrollment #{$id} not found."]);
         }
@@ -630,17 +729,110 @@ final class ManageSubjectEnrollmentTool implements Approvable, Tool
 
     private function resolveStudent(string $identifier, bool $withTrashed = false): ?Student
     {
+        $schoolId = $this->resolveSchoolId(Auth::user());
         $query = $withTrashed ? Student::withTrashed() : Student::query();
+        if ($schoolId !== null) {
+            $query->where('school_id', $schoolId);
+        }
 
-        if (is_numeric($identifier)) {
+        if (ctype_digit($identifier) && (string) (int) $identifier === $identifier) {
             $found = (clone $query)->find((int) $identifier);
             if ($found) {
                 return $found;
             }
         }
 
-        return $query->where('student_id', $identifier)
-            ->orWhere('email', $identifier)
-            ->first();
+        return $query->where(function ($q) use ($identifier): void {
+            $q->where('student_id', $identifier)
+                ->orWhere('email', $identifier);
+        })->first();
+    }
+
+    /** @return Builder<SubjectEnrollment> */
+    private function scopedSubjectEnrollmentQuery(): Builder
+    {
+        $schoolId = $this->resolveSchoolId(Auth::user());
+        $query = SubjectEnrollment::query();
+
+        if ($schoolId !== null) {
+            $query->where('school_id', $schoolId);
+        }
+
+        return $query;
+    }
+
+    /** @return Builder<StudentEnrollment> */
+    private function scopedEnrollmentQuery(): Builder
+    {
+        $schoolId = $this->resolveSchoolId(Auth::user());
+        $query = StudentEnrollment::query();
+
+        if ($schoolId !== null) {
+            $query->where('school_id', $schoolId);
+        }
+
+        return $query;
+    }
+
+    private function resolveSchoolId(mixed $user): ?int
+    {
+        $tenantSchoolId = app()->bound(TenantContext::class)
+            ? app(TenantContext::class)->getCurrentSchoolId()
+            : null;
+
+        return $tenantSchoolId ?? ($user instanceof User ? $user->school_id : null);
+    }
+
+    private function isPreviewRequested(Request $request): bool
+    {
+        return $this->parseBoolean($request['preview'] ?? false);
+    }
+
+    private function parseBoolean(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value) || is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return false;
+    }
+
+    private function isNonNegativeFiniteNumber(mixed $value): bool
+    {
+        return is_numeric($value) && is_finite((float) $value) && (float) $value >= 0.0;
+    }
+
+    private function isPlatformSuperAdmin(User $user): bool
+    {
+        $superAdminRole = (string) config('filament-shield.super_admin.name', UserRole::SuperAdmin->value);
+
+        return $user->hasAnyRole([$superAdminRole, UserRole::SuperAdmin->value, UserRole::Developer->value])
+            || in_array($user->role, [UserRole::SuperAdmin, UserRole::Developer], true);
+    }
+
+    private function canManageSubjectFees(User $user): bool
+    {
+        return $this->isPlatformSuperAdmin($user)
+            || $user->can('manage_tuition_fees')
+            || $user->can('process_payments');
+    }
+
+    private function mayAutoApproveNonDestructive(): bool
+    {
+        if (! (bool) config('ai.mcp.allow_non_destructive_auto_approve', false)) {
+            return false;
+        }
+
+        $user = Auth::user();
+        if (! $user instanceof User || ! $user->isMcpAdmin()) {
+            return false;
+        }
+
+        return (bool) session('ai_auto_approve_actions', false)
+            || request()->boolean('auto_approve', false);
     }
 }

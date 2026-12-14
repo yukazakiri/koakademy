@@ -349,6 +349,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::post('/payments', [AdminRecordsApiController::class, 'recordPayment'])->name('payments.store');
             Route::get('/students/{student}/payment-assessments', [AdminRecordsApiController::class, 'paymentAssessments'])->whereNumber('student')->name('students.payment-assessments.index');
             Route::get('/students/{student}', [AdminRecordsApiController::class, 'studentDetail'])->whereNumber('student')->name('students.show');
+            Route::get('/students/{student}/cashier-context', [AdminRecordsApiController::class, 'studentCashierContext'])->whereNumber('student')->name('students.cashier-context');
             Route::match(['put', 'patch'], '/students/{student}', [AdminRecordsApiController::class, 'updateStudent'])->whereNumber('student')->name('students.update');
             Route::patch('/students/{student}/offline-profile', [AdminRecordsApiController::class, 'syncStudentProfile'])->whereNumber('student')->name('students.offline-profile.sync');
             Route::get('/classes/{classId}', [AdminRecordsApiController::class, 'classDetail'])->whereNumber('classId')->name('classes.show');

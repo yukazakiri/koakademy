@@ -10,6 +10,7 @@ use App\Http\Controllers\AdministratorStudentManagementController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
+use App\Http\Controllers\Api\V1\AdminDashboardDeskApiController;
 use App\Http\Controllers\Api\V1\AdminDeltaSyncApiController;
 use App\Http\Controllers\Api\V1\AdminDocumentTemplateSettingsApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentDocumentApiController;
@@ -19,6 +20,7 @@ use App\Http\Controllers\Api\V1\AdminGlobalSearchApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
+use App\Http\Controllers\Api\V1\AdminReportingApiController;
 use App\Http\Controllers\Api\V1\AdminStudentIdCardApiController;
 use App\Http\Controllers\Api\V1\AdminStudentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminTransactionAnalyticsApiController;
@@ -124,6 +126,17 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->middleware('api.etag')->name('organizations.index');
         Route::put('/context', [DesktopBootstrapController::class, 'updateContext'])->name('context.update');
+        Route::get('/desks', [AdminDashboardDeskApiController::class, 'index'])->middleware('api.etag')->name('desks.index');
+        Route::get('/desks/{desk}', [AdminDashboardDeskApiController::class, 'show'])->middleware('api.etag')->name('desks.show');
+        Route::get('/monitoring/overview', [AdminDashboardDeskApiController::class, 'monitoringOverview'])->name('monitoring.overview');
+        Route::prefix('reports')->name('reports.')->group(function (): void {
+            Route::get('/catalog', [AdminReportingApiController::class, 'catalog'])->middleware('api.etag')->name('catalog');
+            Route::post('/regulatory/export', [AdminReportingApiController::class, 'queueRegulatoryExport'])->name('regulatory.export');
+            Route::get('/exports/{assessmentExport}/download', [AdminReportingApiController::class, 'downloadExport'])->name('exports.download');
+            Route::get('/financial-audit', [AdminReportingApiController::class, 'financialAudit'])->middleware('api.etag')->name('financial-audit');
+            Route::get('/academic-census', [AdminReportingApiController::class, 'academicCensus'])->middleware('api.etag')->name('academic-census');
+            Route::get('/consolidated', [AdminReportingApiController::class, 'consolidated'])->middleware('api.etag')->name('consolidated');
+        });
         Route::get('/portal', AdminPortalController::class)->name('portal');
         Route::get('/search', AdminGlobalSearchApiController::class)->name('search');
         Route::get('/sync/delta', AdminDeltaSyncApiController::class)->name('sync.delta');

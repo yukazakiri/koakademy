@@ -1449,6 +1449,7 @@ final class AdminPortalController extends Controller
 
         if ($isSuspending) {
             $targetUser->tokens()->delete();
+            $targetUser->revokeMcpOAuthTokens();
         }
 
         return response()->json([
@@ -1475,6 +1476,7 @@ final class AdminPortalController extends Controller
         ])->save();
 
         $revokedTokens = $targetUser->tokens()->delete();
+        $targetUser->revokeMcpOAuthTokens();
         try {
             $sessionTable = (string) config('session.table', 'sessions');
             if (Schema::hasTable($sessionTable)) {

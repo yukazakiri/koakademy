@@ -37,6 +37,12 @@ final class EnrollmentWorkflowEvent extends Model
         return $this->belongsTo(EnrollmentPolicySnapshot::class, 'enrollment_policy_snapshot_id');
     }
 
+    /** @return BelongsTo<User, $this> */
+    public function actor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'actor_id');
+    }
+
     protected function casts(): array
     {
         return ['result' => 'array'];

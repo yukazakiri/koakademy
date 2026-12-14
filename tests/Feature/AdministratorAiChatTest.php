@@ -397,6 +397,12 @@ it('returns 503 service unavailable when AI features are disabled in system sett
 });
 
 it('resolves room, student, and faculty schedules via QueryTimetableScheduleTool', function (): void {
+    foreach (['ViewAny:Classes', 'View:Room', 'ViewAny:Faculty', 'View:Student'] as $perm) {
+        Spatie\Permission\Models\Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'web']);
+    }
+    $admin = User::factory()->create(['role' => UserRole::Admin]);
+    $admin->givePermissionTo(['ViewAny:Classes', 'View:Room', 'ViewAny:Faculty', 'View:Student']);
+
     $room = App\Models\Room::create(['name' => 'Lecture Hall 101', 'is_active' => true]);
     $faculty = App\Models\Faculty::factory()->create([
         'first_name' => 'Alan',
@@ -420,6 +426,15 @@ it('resolves room, student, and faculty schedules via QueryTimetableScheduleTool
     ]);
 
     $tool = new App\Ai\Tools\QueryTimetableScheduleTool();
+
+    // Unauthenticated callers are denied
+    $unauthResult = json_decode((string) $tool->handle(new Laravel\Ai\Tools\Request([
+        'target_type' => 'room',
+        'identifier' => 'Lecture Hall 101',
+    ])), true);
+    expect($unauthResult['error'] ?? false)->toBeTrue();
+
+    $this->actingAs($admin);
 
     // Query room schedule
     $roomResult = json_decode((string) $tool->handle(new Laravel\Ai\Tools\Request([
@@ -1320,11 +1335,26 @@ it('searches students case-insensitively and supports batch name queries', funct
 it('synchronizes auto_approve parameter in administrator AI chat session', function (): void {
     App\Ai\Agents\AdminExecutiveAgent::fake([
         'Confirmed.',
+        'Confirmed.',
+        'Confirmed.',
     ]);
 
     $admin = User::factory()->create(['role' => UserRole::Admin]);
 
-    // Send auto_approve = true
+    // Default config disables auto_approve even when requested
+    config(['ai.mcp.allow_non_destructive_auto_approve' => false]);
+    $this->actingAs($admin)
+        ->post(portalUrlForAdministrators('/administrators/ai/chat'), [
+            'agent' => 'admin_executive',
+            'message' => 'Check enrollment records',
+            'auto_approve' => true,
+        ])
+        ->assertOk();
+
+    expect(session('ai_auto_approve_actions'))->toBeFalse();
+
+    // When explicitly enabled in config, send auto_approve = true
+    config(['ai.mcp.allow_non_destructive_auto_approve' => true]);
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/ai/chat'), [
             'agent' => 'admin_executive',
@@ -1348,8 +1378,15 @@ it('synchronizes auto_approve parameter in administrator AI chat session', funct
 });
 
 it('automatically creates official enrollment for applicant using current academic settings in EnrollStudentSubjectTool', function (): void {
-    $admin = User::factory()->create(['role' => UserRole::Admin]);
     $school = App\Models\School::factory()->create(['is_active' => true]);
+    app(App\Services\TenantContext::class)->setCurrentSchool($school);
+
+    foreach (['Create:StudentEnrollment', 'Update:StudentEnrollment'] as $perm) {
+        Spatie\Permission\Models\Permission::firstOrCreate(['name' => $perm, 'guard_name' => 'web']);
+    }
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $admin->givePermissionTo(['Create:StudentEnrollment', 'Update:StudentEnrollment']);
+
     $course = App\Models\Course::factory()->create(['school_id' => $school->id]);
     $subject = App\Models\Subject::factory()->create([
         'school_id' => $school->id,
@@ -1366,13 +1403,22 @@ it('automatically creates official enrollment for applicant using current academ
         'academic_year' => 1,
     ]);
 
-    $tool = new App\Mcp\Tools\EnrollStudentSubjectTool;
+    // Refuses to silently auto-create an enrollment without explicit opt-in
+    App\Mcp\Servers\KoAkademyServer::actingAs($admin)
+        ->tool(App\Mcp\Tools\EnrollStudentSubjectTool::class, [
+            'student_id' => (string) $student->student_id,
+            'subject_code' => 'TEST101',
+            'idempotency_key' => 'auto-enroll-applicant-denied',
+        ])
+        ->assertHasErrors(['create_enrollment_if_missing']);
 
-    // Call tool acting as admin
+    // Call tool acting as authorized admin with explicit auto-create flag
     $response = App\Mcp\Servers\KoAkademyServer::actingAs($admin)
         ->tool(App\Mcp\Tools\EnrollStudentSubjectTool::class, [
             'student_id' => (string) $student->student_id,
             'subject_code' => 'TEST101',
+            'create_enrollment_if_missing' => true,
+            'idempotency_key' => 'auto-enroll-applicant-1',
         ]);
 
     $response->assertOk();

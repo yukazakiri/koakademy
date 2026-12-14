@@ -4,25 +4,36 @@ declare(strict_types=1);
 
 namespace App\Ai\Tools;
 
+use App\Ai\Concerns\ResolvesFacultyScope;
 use App\Models\Classes;
 use App\Models\Faculty;
+use App\Models\User;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Laravel\Ai\Contracts\Tool;
 use Laravel\Ai\Tools\Request;
 use Stringable;
 
 final class GetFacultyAssignedClassesTool implements Tool
 {
+    use ResolvesFacultyScope;
+
     public function description(): Stringable|string
     {
-        return 'Retrieve all assigned classes, sections, schedules, and total student counts for a specific faculty member or instructor.';
+        return 'Retrieve assigned classes, sections, schedules, and total student counts for the authenticated faculty member (or a specified instructor for authorized administrators).';
     }
 
     public function handle(Request $request): Stringable|string
     {
+        $user = Auth::user();
+        if (! $user instanceof User) {
+            return json_encode(['error' => true, 'message' => 'Authentication is required.'], JSON_PRETTY_PRINT);
+        }
+
         $validated = $request->validate([
-            'faculty_id' => 'nullable|integer',
-            'faculty_name' => 'nullable|string',
+            'faculty_id' => 'nullable|string|max:64',
+            'faculty_name' => 'nullable|string|max:120',
         ]);
 
         $facultyQuery = Faculty::query()->with([
@@ -31,20 +42,41 @@ final class GetFacultyAssignedClassesTool implements Tool
             'classes.class_enrollments',
         ]);
 
-        if (filled($validated['faculty_id'] ?? null)) {
-            $faculty = $facultyQuery->find($validated['faculty_id']);
-        } elseif (filled($validated['faculty_name'] ?? null)) {
-            $name = mb_trim((string) $validated['faculty_name']);
-            $param = "%{$name}%";
+        if (! $this->hasFullClassVisibility($user)) {
+            if (! $user->isFaculty()) {
+                return json_encode(['error' => true, 'denied' => true, 'message' => 'You are not permitted to view faculty class assignments.'], JSON_PRETTY_PRINT);
+            }
 
-            $faculty = $facultyQuery->where(function ($q) use ($param) {
-                $q->whereRaw('LOWER(first_name) LIKE LOWER(?)', [$param])
-                    ->orWhereRaw('LOWER(last_name) LIKE LOWER(?)', [$param])
-                    ->orWhereRaw('LOWER(email) LIKE LOWER(?)', [$param])
-                    ->orWhereRaw("LOWER(first_name || ' ' || last_name) LIKE LOWER(?)", [$param]);
-            })->first();
+            $ownFaculty = $this->resolveFacultyScope($user);
+            if (! $ownFaculty instanceof Faculty) {
+                return json_encode(['error' => true, 'denied' => true, 'message' => 'No faculty profile is associated with your account.'], JSON_PRETTY_PRINT);
+            }
+
+            $faculty = $facultyQuery->whereKey($ownFaculty->id)->first();
         } else {
-            return 'Please specify either a faculty_id or faculty_name to query teaching assignments.';
+            if (! $user->hasAnyRole(['super_admin', 'developer']) && ! $user->can('ViewAny:Faculty') && ! $user->can('View:Faculty')) {
+                return json_encode(['error' => true, 'denied' => true, 'message' => 'You are not permitted to search faculty teaching assignments.'], JSON_PRETTY_PRINT);
+            }
+
+            if (filled($validated['faculty_id'] ?? null)) {
+                $id = mb_trim((string) $validated['faculty_id']);
+                $faculty = Str::isUuid($id)
+                    ? $facultyQuery->whereKey($id)->first()
+                    : $facultyQuery->where('faculty_id_number', $id)->first();
+            } elseif (filled($validated['faculty_name'] ?? null)) {
+                $name = mb_trim((string) $validated['faculty_name']);
+                $escaped = addcslashes($name, '%_\\');
+                $param = "%{$escaped}%";
+
+                $faculty = $facultyQuery->where(function ($q) use ($param) {
+                    $q->whereRaw('LOWER(first_name) LIKE LOWER(?)', [$param])
+                        ->orWhereRaw('LOWER(last_name) LIKE LOWER(?)', [$param])
+                        ->orWhereRaw('LOWER(email) LIKE LOWER(?)', [$param])
+                        ->orWhereRaw("LOWER(CONCAT_WS(' ', first_name, last_name)) LIKE LOWER(?)", [$param]);
+                })->first();
+            } else {
+                return 'Please specify either a faculty_id or faculty_name to query teaching assignments.';
+            }
         }
 
         if (! $faculty instanceof Faculty) {
@@ -85,8 +117,8 @@ final class GetFacultyAssignedClassesTool implements Tool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'faculty_id' => $schema->integer()->description('Faculty ID number'),
-            'faculty_name' => $schema->string()->description('Faculty name or partial name to search for'),
+            'faculty_id' => $schema->string()->description('Faculty UUID or faculty ID number (administrators only; faculty callers always resolve to themselves)'),
+            'faculty_name' => $schema->string()->description('Faculty name or partial name to search for (administrators only)'),
         ];
     }
 }

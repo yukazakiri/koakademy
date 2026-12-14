@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace App\Ai\Agents;
 
+use App\Ai\Middleware\AuditAiUsageMiddleware;
+use App\Ai\Middleware\SanitizePromptMiddleware;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Ai\Contracts\Agent;
 use Laravel\Ai\Contracts\CanActAsTool;
+use Laravel\Ai\Contracts\HasMiddleware;
 use Laravel\Ai\Contracts\HasStructuredOutput;
 use Laravel\Ai\Promptable;
 use Stringable;
 
-final class AssessmentGeneratorAgent implements Agent, CanActAsTool, HasStructuredOutput
+final class AssessmentGeneratorAgent implements Agent, CanActAsTool, HasMiddleware, HasStructuredOutput
 {
     use Promptable;
 
@@ -32,6 +35,14 @@ INSTRUCTIONS;
     public function description(): Stringable|string
     {
         return 'Generate structured educational quizzes, multiple choice tests, and assignments mapped to Bloom Taxonomy levels.';
+    }
+
+    public function middleware(): array
+    {
+        return [
+            new SanitizePromptMiddleware,
+            new AuditAiUsageMiddleware,
+        ];
     }
 
     public function schema(JsonSchema $schema): array

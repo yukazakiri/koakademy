@@ -6,27 +6,39 @@ namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\EnrollmentWorkflowEvent;
+use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Models\SubjectEnrollment;
+use App\Services\EnrollmentBillingService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 use Laravel\Mcp\Server\Tools\Annotations\IsIdempotent;
-use Throwable;
 
 #[Description('Drop or remove a subject enrollment from a student\'s record, releasing any linked class seat. Requires MCP write access, Update:StudentEnrollment permission, and an idempotency key.')]
+#[IsDestructive]
 #[IsIdempotent]
 final class DropStudentSubjectEnrollmentTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('Update:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireWrite($request);
+        $user = $this->requireAdminWrite($request);
         $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to drop student subject enrollments.');
 
         $validated = $request->validate([
@@ -40,14 +52,13 @@ final class DropStudentSubjectEnrollmentTool extends Tool
             'reason.required' => 'An explanatory reason is required to drop an enrolled subject.',
         ]);
 
-        $idempotencyKey = $validated['idempotency_key'] ?? (string) \Illuminate\Support\Str::uuid();
+        $school = $this->school(forMutation: true);
+        $idempotencyKey = $validated['idempotency_key'] ?? (string) Str::uuid();
+        $subjectEnrollment = null;
 
-        // When the caller references a record by ID, check the idempotency
-        // log first so replaying a drop after the row was deleted still
-        // returns the original result instead of "record not found".
         if (filled($validated['subject_enrollment_id'] ?? null)) {
             $providedId = (int) $validated['subject_enrollment_id'];
-            $replayKey = hash('sha256', "mcp:drop-subject:{$providedId}:{$idempotencyKey}");
+            $replayKey = hash('sha256', "mcp:drop-subject:{$school->id}:{$providedId}:{$idempotencyKey}");
             $replayedEvent = EnrollmentWorkflowEvent::query()->where('idempotency_key', $replayKey)->first();
             if ($replayedEvent instanceof EnrollmentWorkflowEvent) {
                 return Response::structured([
@@ -60,12 +71,18 @@ final class DropStudentSubjectEnrollmentTool extends Tool
                 ]);
             }
 
-            $subjectEnrollment = SubjectEnrollment::query()->with(['enrollment', 'subject'])->find($providedId);
+            $subjectEnrollment = SubjectEnrollment::query()
+                ->where('school_id', $school->id)
+                ->with(['enrollment', 'subject'])
+                ->find($providedId);
         } elseif (filled($validated['student_id'] ?? null)) {
-            $subjectEnrollment = null;
-            $student = $this->resolveStudent((string) $validated['student_id']);
-            if ($student instanceof \App\Models\Student) {
-                $query = SubjectEnrollment::query()->where('student_id', $student->id)->with(['enrollment', 'subject'])->latest('id');
+            $student = $this->resolveSchoolStudent((string) $validated['student_id'], school: $school);
+            if ($student instanceof Student) {
+                $query = SubjectEnrollment::query()
+                    ->where('school_id', $school->id)
+                    ->where('student_id', $student->id)
+                    ->with(['enrollment', 'subject'])
+                    ->latest('id');
                 if (filled($validated['subject_id'] ?? null)) {
                     $query->where('subject_id', (int) $validated['subject_id']);
                 } elseif (filled($validated['subject_code'] ?? null)) {
@@ -77,13 +94,17 @@ final class DropStudentSubjectEnrollmentTool extends Tool
         }
 
         if (! $subjectEnrollment instanceof SubjectEnrollment) {
-            throw \Illuminate\Validation\ValidationException::withMessages([
+            throw ValidationException::withMessages([
                 'subject_enrollment_id' => 'Subject enrollment record not found. Please provide a valid subject_enrollment_id or student_id and subject_code.',
             ]);
         }
 
+        if (! $subjectEnrollment->belongsToCurrentSchool() || ($subjectEnrollment->enrollment && ! $subjectEnrollment->enrollment->belongsToCurrentSchool())) {
+            throw new AuthorizationException('The subject enrollment record does not belong to the selected school.');
+        }
+
         $subjectEnrollmentId = (int) $subjectEnrollment->id;
-        $scopedKey = hash('sha256', "mcp:drop-subject:{$subjectEnrollmentId}:{$idempotencyKey}");
+        $scopedKey = hash('sha256', "mcp:drop-subject:{$school->id}:{$subjectEnrollmentId}:{$idempotencyKey}");
 
         $existingEvent = EnrollmentWorkflowEvent::query()->where('idempotency_key', $scopedKey)->first();
         if ($existingEvent instanceof EnrollmentWorkflowEvent) {
@@ -95,10 +116,6 @@ final class DropStudentSubjectEnrollmentTool extends Tool
                 'idempotency_key' => $idempotencyKey,
                 'message' => 'This subject enrollment was already dropped.',
             ]);
-        }
-
-        if (! $subjectEnrollment->belongsToCurrentSchool() && ($subjectEnrollment->enrollment && ! $subjectEnrollment->enrollment->belongsToCurrentSchool())) {
-            throw new \Illuminate\Auth\Access\AuthorizationException('The subject enrollment record does not belong to the selected school.');
         }
 
         $meta = [
@@ -115,8 +132,8 @@ final class DropStudentSubjectEnrollmentTool extends Tool
         DB::transaction(function () use ($subjectEnrollment, $enrollment, $meta, $validated, $scopedKey, $user): void {
             $subjectEnrollment->delete();
 
-            if ($enrollment instanceof \App\Models\StudentEnrollment && $enrollment->studentTuition()->exists()) {
-                app(\App\Services\EnrollmentBillingService::class)->recalculateEnrollmentTuition($enrollment);
+            if ($enrollment instanceof StudentEnrollment && $enrollment->studentTuition()->exists()) {
+                app(EnrollmentBillingService::class)->recalculateEnrollmentTuition($enrollment);
             }
 
             EnrollmentWorkflowEvent::query()->create([
@@ -153,55 +170,5 @@ final class DropStudentSubjectEnrollmentTool extends Tool
             'reason' => $schema->string()->min(3)->max(1000)->required()->description('The documented reason for dropping this subject.'),
             'idempotency_key' => $schema->string()->min(1)->max(96)->description('A unique key to guarantee safe replay.'),
         ];
-    }
-
-    private function resolveStudent(string $identifier): ?\App\Models\Student
-    {
-        $query = \App\Models\Student::query()
-            ->where(function ($query) use ($identifier) {
-                if (is_numeric($identifier)) {
-                    if ((string) (int) $identifier === $identifier) {
-                        $query->where('id', (int) $identifier);
-                    }
-                }
-                $query->orWhere('student_id', $identifier)
-                    ->orWhere('email', $identifier);
-            });
-
-        $school = null;
-        try {
-            $school = $this->school();
-        } catch (Throwable) {
-            // Context resolution fallback
-        }
-
-        if ($school instanceof \App\Models\School) {
-            $scoped = (clone $query)
-                ->where(fn ($q) => $q->where('school_id', $school->id)->orWhere('institution_id', $school->id))
-                ->first();
-
-            if ($scoped instanceof \App\Models\Student) {
-                return $scoped;
-            }
-        }
-
-        // Cross-school lookup for administrators
-        $user = $this->currentCaller ?? \Illuminate\Support\Facades\Auth::user();
-        if ($user instanceof \App\Models\User && ($user->canAccessAdminPortal() || $user->hasRole('super_admin') || $user->isAdministrative())) {
-            $student = $query->first();
-            if ($student instanceof \App\Models\Student) {
-                $targetSchoolId = $student->school_id ?: $student->institution_id;
-                if ($targetSchoolId) {
-                    $targetSchool = \App\Models\School::query()->find($targetSchoolId);
-                    if ($targetSchool instanceof \App\Models\School) {
-                        app(\App\Services\TenantContext::class)->setCurrentSchool($targetSchool);
-                    }
-                }
-
-                return $student;
-            }
-        }
-
-        return null;
     }
 }

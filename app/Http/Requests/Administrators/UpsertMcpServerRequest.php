@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Administrators;
 
+use App\Enums\UserRole;
 use App\Models\GeneralSetting;
 use App\Models\McpServer;
+use App\Models\User;
 use App\Services\Ai\AiEndpointGuard;
+use App\Services\TenantContext;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
@@ -20,6 +23,53 @@ use Illuminate\Validation\Validator;
  */
 final class UpsertMcpServerRequest extends FormRequest
 {
+    /**
+     * Shell and script interpreters that must never be invoked via local MCP transport.
+     *
+     * @var list<string>
+     */
+    public const array DISALLOWED_LOCAL_INTERPRETERS = [
+        'sh',
+        'bash',
+        'zsh',
+        'dash',
+        'fish',
+        'cmd',
+        'cmd.exe',
+        'powershell',
+        'powershell.exe',
+        'pwsh',
+        'pwsh.exe',
+        'php',
+        'php.exe',
+        'python',
+        'python3',
+        'node',
+        'ruby',
+        'perl',
+    ];
+
+    public static function isCommandAllowed(string $command): bool
+    {
+        $trimmed = mb_trim($command);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        $baseName = mb_strtolower(basename(str_replace('\\', '/', $trimmed)));
+        if (in_array($baseName, self::DISALLOWED_LOCAL_INTERPRETERS, true)) {
+            return false;
+        }
+
+        /** @var array<int, string> $allowlist */
+        $allowlist = array_values(array_filter(
+            (array) config('ai.mcp.allowed_local_commands', []),
+            static fn (mixed $item): bool => is_string($item) && mb_trim($item) !== '',
+        ));
+
+        return in_array($trimmed, $allowlist, true);
+    }
+
     public function authorize(): bool
     {
         return $this->user()?->can('updateAi', GeneralSetting::class) === true;
@@ -35,7 +85,6 @@ final class UpsertMcpServerRequest extends FormRequest
         return [
             'name' => [
                 'required', 'string', 'max:64', 'regex:/^[a-z0-9][a-z0-9_-]*$/',
-                // Also the Mcp::registerClient() key, so it must be unique.
                 Rule::unique('mcp_servers', 'name')
                     ->where('school_id', $this->currentSchoolId())
                     ->ignore($serverId),
@@ -50,18 +99,22 @@ final class UpsertMcpServerRequest extends FormRequest
                 McpServer::AUTH_NONE,
                 McpServer::AUTH_BEARER,
             ])],
-            // Required when creating a bearer-authenticated server or switching
-            // a server without a stored token to bearer auth. Optional on edit
-            // when a token is already stored, since the field is write-only.
+            // Required when creating a bearer-authenticated server, switching a server
+            // without a stored token to bearer auth, or changing the endpoint URL/transport
+            // (prevents exfiltrating a write-only stored token by pointing URL elsewhere).
             'token' => [
                 'nullable', 'string', 'max:4096',
                 Rule::requiredIf(
                     $this->input('auth_type') === McpServer::AUTH_BEARER
-                    && ($this->isCreating() || $this->existingServer()?->bearerToken() === null),
+                    && ($this->isCreating()
+                        || $this->existingServer()?->bearerToken() === null
+                        || $this->endpointChanged()),
                 ),
             ],
             'enabled_tools' => ['nullable', 'array', 'max:200'],
             'enabled_tools.*' => ['string', 'max:120'],
+            'read_only_tools' => ['nullable', 'array', 'max:200'],
+            'read_only_tools.*' => ['string', 'max:120'],
             'allowed_agents' => ['nullable', 'array', 'max:10'],
             'allowed_agents.*' => [Rule::in($this->agentKeys())],
             'is_active' => ['nullable', 'boolean'],
@@ -84,12 +137,15 @@ final class UpsertMcpServerRequest extends FormRequest
                     );
                 }
 
-                if ($this->input('transport') === McpServer::TRANSPORT_LOCAL
-                    && $this->input('auth_type') === McpServer::AUTH_BEARER) {
-                    $validator->errors()->add(
-                        'auth_type',
-                        'Bearer authentication requires the web transport. Configure local MCP servers without HTTP bearer authentication.',
-                    );
+                if ($this->input('transport') === McpServer::TRANSPORT_LOCAL) {
+                    if ($this->input('auth_type') === McpServer::AUTH_BEARER) {
+                        $validator->errors()->add(
+                            'auth_type',
+                            'Bearer authentication requires the web transport. Configure local MCP servers without HTTP bearer authentication.',
+                        );
+                    }
+
+                    $this->validateLocalTransportSecurity($validator);
                 }
 
                 if ($this->input('transport') === McpServer::TRANSPORT_WEB && is_string($this->input('url')) && filled($this->input('url'))) {
@@ -115,9 +171,62 @@ final class UpsertMcpServerRequest extends FormRequest
         ];
     }
 
-    /**
-     * The server being updated, if this is an update rather than a create.
-     */
+    private function validateLocalTransportSecurity(Validator $validator): void
+    {
+        if (! (bool) config('ai.mcp.allow_local_transport', false)) {
+            $validator->errors()->add(
+                'transport',
+                'Local command-based MCP servers are disabled for security. Use the web transport or explicitly enable AI_MCP_ALLOW_LOCAL_TRANSPORT.',
+            );
+
+            return;
+        }
+
+        $user = $this->user();
+        $isPlatformSuperAdmin = $user instanceof User
+            && ($user->hasAnyRole([UserRole::SuperAdmin->value, UserRole::Developer->value])
+                || in_array($user->role, [UserRole::SuperAdmin, UserRole::Developer], true));
+
+        if (! $isPlatformSuperAdmin) {
+            $validator->errors()->add(
+                'transport',
+                'Only platform super administrators may configure local MCP servers.',
+            );
+
+            return;
+        }
+
+        $command = $this->input('command');
+        if (is_string($command) && filled($command) && ! self::isCommandAllowed($command)) {
+            $validator->errors()->add(
+                'command',
+                'The specified local MCP command is not on the operator allowlist (AI_MCP_ALLOWED_LOCAL_COMMANDS).',
+            );
+        }
+    }
+
+    private function endpointChanged(): bool
+    {
+        $existing = $this->existingServer();
+        if (! $existing instanceof McpServer) {
+            return false;
+        }
+
+        if ((string) $this->input('transport') !== (string) $existing->transport) {
+            return true;
+        }
+
+        if ($this->input('transport') !== McpServer::TRANSPORT_WEB) {
+            return false;
+        }
+
+        $guard = app(AiEndpointGuard::class);
+        $incomingUrl = is_string($this->input('url')) ? $guard->normalize($this->input('url')) : '';
+        $existingUrl = is_string($existing->url) ? $guard->normalize($existing->url) : '';
+
+        return $incomingUrl !== $existingUrl;
+    }
+
     private function existingServer(): ?McpServer
     {
         $route = $this->route('mcpServer');
@@ -140,6 +249,6 @@ final class UpsertMcpServerRequest extends FormRequest
 
     private function currentSchoolId(): ?int
     {
-        return app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+        return app(TenantContext::class)->getCurrentSchoolId();
     }
 }

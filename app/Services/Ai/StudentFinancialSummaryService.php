@@ -243,7 +243,9 @@ final class StudentFinancialSummaryService
 
                 $enrollment = $record->relationLoaded('enrollment')
                     ? $record->enrollment
-                    : StudentEnrollment::withTrashed()->find($record->enrollment_id);
+                    : ($record->student_enrollment_id !== null
+                        ? StudentEnrollment::withTrashed()->find($record->student_enrollment_id)
+                        : null);
 
                 if (! $enrollment instanceof StudentEnrollment) {
                     return false;
@@ -268,15 +270,15 @@ final class StudentFinancialSummaryService
 
         return $records->map(function (StudentTransaction $record): array {
             $transaction = $record->transaction;
-            $settlements = is_array($transaction->settlements) ? $transaction->settlements : [];
+            $settlements = is_array($transaction?->settlements) ? $transaction->settlements : [];
 
             return [
                 'student_transaction_id' => $record->id,
-                'transaction_number' => $transaction->transaction_number,
-                'reference_number' => $transaction->invoicenumber,
-                'date' => $transaction->transaction_date?->toDateString()
+                'transaction_number' => $transaction?->transaction_number,
+                'reference_number' => $transaction?->invoicenumber,
+                'date' => $transaction?->transaction_date?->toDateString()
                     ?? $record->created_at?->toDateString(),
-                'method' => $transaction->payment_method,
+                'method' => $transaction?->payment_method,
                 'status' => $record->status,
                 'amount' => round((float) $record->amount, 2),
                 'tuition_portion' => round((float) ($settlements['tuition_fee'] ?? 0), 2),

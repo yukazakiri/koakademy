@@ -7,6 +7,7 @@ namespace App\Mcp\Tools;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\EnrollmentRequirement;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
@@ -27,9 +28,14 @@ final class VerifyEnrollmentRequirementTool extends Tool
         $this->enrollments ??= app(EnrollmentWorkflowCoordinator::class);
     }
 
-    public function handle(Request $request): ResponseFactory
+    public function shouldRegister(): bool
     {
-        $user = $this->requireWrite($request);
+        return $this->canRegisterForAdmin('Update:StudentEnrollment');
+    }
+
+    public function handle(Request $request): Response|ResponseFactory
+    {
+        $user = $this->requireAdminWrite($request);
         $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to verify enrollment requirements.');
         $validated = $request->validate([
             'requirement_id' => ['required', 'integer', 'min:1'],
@@ -38,12 +44,15 @@ final class VerifyEnrollmentRequirementTool extends Tool
             'idempotency_key.required' => 'An idempotency key is required so this verification can be safely retried.',
         ]);
 
-        $requirement = EnrollmentRequirement::query()
-            ->with('enrollment:id,school_id')
-            ->findOrFail($validated['requirement_id']);
+        $school = $this->school(forMutation: true);
 
-        if ($requirement->enrollment === null || ! $requirement->enrollment->belongsToCurrentSchool()) {
-            throw new \Illuminate\Auth\Access\AuthorizationException('The enrollment requirement is not available in the selected school.');
+        $requirement = EnrollmentRequirement::query()
+            ->whereHas('enrollment', fn ($q) => $q->where('school_id', $school->id))
+            ->with('enrollment:id,school_id')
+            ->find($validated['requirement_id']);
+
+        if (! $requirement instanceof EnrollmentRequirement || $requirement->enrollment === null || ! $requirement->enrollment->belongsToCurrentSchool()) {
+            throw new AuthorizationException('The enrollment requirement is not available in the selected school.');
         }
 
         if ($requirement->status === EnrollmentRequirement::Waived) {

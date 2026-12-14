@@ -45,8 +45,12 @@ final class PinnedHttpTransport extends HttpTransport
         // ensures every request, streamed or not, connects directly to the
         // validated pinned addresses instead of delegating DNS to a proxy.
         $request = parent::request($headers)
+            ->withoutRedirecting()
             ->setHandler(new CurlHandler)
-            ->withOptions(['proxy' => '']);
+            ->withOptions([
+                'proxy' => '',
+                'allow_redirects' => false,
+            ]);
 
         if ($resolved !== []) {
             $request = $request->withOptions(['curl' => [CURLOPT_RESOLVE => $resolved]]);

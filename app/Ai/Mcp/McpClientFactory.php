@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Ai\Mcp;
 
+use App\Http\Requests\Administrators\UpsertMcpServerRequest;
 use App\Models\McpServer;
 use App\Services\Ai\AiEndpointGuard;
 use Illuminate\Support\Str;
@@ -27,11 +28,19 @@ final class McpClientFactory
             throw new InvalidArgumentException('OAuth authentication for external MCP servers is not yet supported.');
         }
 
-        if ($server->transport === McpServer::TRANSPORT_LOCAL && $server->auth_type === McpServer::AUTH_BEARER) {
-            throw new InvalidArgumentException('Bearer authentication requires the web transport. Configure local MCP servers without HTTP bearer authentication.');
-        }
+        if ($server->transport === McpServer::TRANSPORT_LOCAL) {
+            if ($server->auth_type === McpServer::AUTH_BEARER) {
+                throw new InvalidArgumentException('Bearer authentication requires the web transport. Configure local MCP servers without HTTP bearer authentication.');
+            }
 
-        if ($server->transport !== McpServer::TRANSPORT_LOCAL) {
+            if (! (bool) config('ai.mcp.allow_local_transport', false)) {
+                throw new InvalidArgumentException('Local command-based MCP servers are disabled for security.');
+            }
+
+            if (! UpsertMcpServerRequest::isCommandAllowed((string) $server->command)) {
+                throw new InvalidArgumentException('The configured local MCP command is not permitted by the operator allowlist.');
+            }
+        } else {
             app(AiEndpointGuard::class)->assertSafe((string) $server->url, resolveDns: false);
         }
 

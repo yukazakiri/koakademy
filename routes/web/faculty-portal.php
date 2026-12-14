@@ -465,6 +465,8 @@ Route::middleware(['auth', 'faculty.verified', 'faculty.only', 'ensure.feature']
         Route::post('/profile/api-keys', [ApiKeyController::class, 'store'])->name('api-keys.store');
         Route::delete('/profile/api-keys/{id}', [ApiKeyController::class, 'destroy'])->name('api-keys.destroy');
         Route::get('/profile/api-keys/developer-mode', [ApiKeyController::class, 'checkDeveloperMode'])->name('api-keys.developer-mode');
+        Route::get('/profile/oauth-connections', [ApiKeyController::class, 'oauthConnections'])->name('oauth-connections.index');
+        Route::delete('/profile/oauth-connections/{tokenId}', [ApiKeyController::class, 'revokeOAuthConnection'])->name('oauth-connections.destroy');
 
         // Settings
         Route::put('/settings/semester', [UserSettingController::class, 'updateSemester'])->name('settings.semester.update');

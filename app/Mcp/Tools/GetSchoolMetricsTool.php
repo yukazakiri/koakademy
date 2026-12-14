@@ -35,6 +35,11 @@ final class GetSchoolMetricsTool extends Tool
         $this->pipeline ??= app(EnrollmentPipelineService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin();
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $this->requireAdmin($request);
@@ -42,12 +47,13 @@ final class GetSchoolMetricsTool extends Tool
         $schoolYear = $this->settings->getCurrentSchoolYearString();
         $semester = $this->settings->getCurrentSemester();
 
-        $totalStudents = Student::query()->count();
-        $enrolledStudents = Student::query()->where('status', StudentStatus::Enrolled->value)->count();
-        $applicants = Student::query()->where('status', StudentStatus::Applicant->value)->count();
-        $graduated = Student::query()->where('status', StudentStatus::Graduated->value)->count();
+        $totalStudents = Student::query()->where('school_id', $school->id)->count();
+        $enrolledStudents = Student::query()->where('school_id', $school->id)->where('status', StudentStatus::Enrolled->value)->count();
+        $applicants = Student::query()->where('school_id', $school->id)->where('status', StudentStatus::Applicant->value)->count();
+        $graduated = Student::query()->where('school_id', $school->id)->where('status', StudentStatus::Graduated->value)->count();
 
         $enrolledThisPeriod = StudentEnrollment::query()
+            ->where('school_id', $school->id)
             ->forAcademicPeriod($schoolYear, $semester)
             ->whereIn('status', [
                 $this->pipeline->getCashierVerifiedStatus(),
@@ -58,15 +64,17 @@ final class GetSchoolMetricsTool extends Tool
             ->count();
 
         $pendingEnrollments = StudentEnrollment::query()
+            ->where('school_id', $school->id)
             ->forAcademicPeriod($schoolYear, $semester)
             ->where('status', $this->pipeline->getPendingStatus())
             ->count();
 
         $activeClassesCount = Classes::query()
+            ->where('school_id', $school->id)
             ->forAcademicPeriod($schoolYear, $semester)
             ->count();
 
-        $facultyCount = Faculty::query()->count();
+        $facultyCount = Faculty::query()->where('school_id', $school->id)->count();
 
         return Response::structured([
             'school' => [

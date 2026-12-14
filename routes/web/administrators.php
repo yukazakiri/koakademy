@@ -96,6 +96,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/settings/api-keys', [ApiKeyController::class, 'store'])->name('settings.api-keys.store');
         Route::delete('/settings/api-keys/{id}', [ApiKeyController::class, 'destroy'])->name('settings.api-keys.destroy');
         Route::get('/settings/api-keys/developer-mode', [ApiKeyController::class, 'checkDeveloperMode'])->name('settings.api-keys.developer-mode');
+        Route::get('/settings/oauth-connections', [ApiKeyController::class, 'oauthConnections'])->name('settings.oauth-connections.index');
+        Route::delete('/settings/oauth-connections/{tokenId}', [ApiKeyController::class, 'revokeOAuthConnection'])->name('settings.oauth-connections.destroy');
 
         Route::post('/settings/experimental-features', [App\Http\Controllers\ProfileController::class, 'toggleExperimentalFeatures'])->name('settings.experimental-features');
 
@@ -573,6 +575,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::put('/users/{user}/access', [App\Http\Controllers\AdministratorUserAccessController::class, 'update'])->name('users.access.update');
         Route::delete('/users/{user}/sessions', [App\Http\Controllers\AdministratorUserAccessController::class, 'destroySessions'])->name('users.sessions.destroy');
         Route::delete('/users/{user}/tokens/{token}', [App\Http\Controllers\AdministratorUserAccessController::class, 'destroyToken'])->whereNumber('token')->name('users.tokens.destroy');
+        Route::get('/users/{user}/oauth-connections', [App\Http\Controllers\AdministratorUserAccessController::class, 'oauthConnections'])->name('users.oauth-connections.index');
+        Route::delete('/users/{user}/oauth-connections/{tokenId}', [App\Http\Controllers\AdministratorUserAccessController::class, 'revokeOAuthConnection'])->name('users.oauth-connections.destroy');
         Route::get('/users/{user}/edit', [AdministratorUserManagementController::class, 'edit'])->name('users.edit');
         Route::put('/users/{user}', [AdministratorUserManagementController::class, 'update'])->name('users.update');
         Route::delete('/users/{user}', [AdministratorUserManagementController::class, 'destroy'])->name('users.destroy');
@@ -676,7 +680,7 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/system-management/ai/mcp-servers', [App\Http\Controllers\AdministratorSystemManagementController::class, 'storeMcpServer'])->name('system-management.ai.mcp-servers.store');
         Route::put('/system-management/ai/mcp-servers/{mcpServer}', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateMcpServer'])->name('system-management.ai.mcp-servers.update');
         Route::delete('/system-management/ai/mcp-servers/{mcpServer}', [App\Http\Controllers\AdministratorSystemManagementController::class, 'destroyMcpServer'])->name('system-management.ai.mcp-servers.destroy');
-        Route::post('/system-management/ai/mcp-servers/{mcpServer}/discover', [App\Http\Controllers\AdministratorSystemManagementController::class, 'discoverMcpServerTools'])->name('system-management.ai.mcp-servers.discover');
+        Route::post('/system-management/ai/mcp-servers/{mcpServer}/discover', [App\Http\Controllers\AdministratorSystemManagementController::class, 'discoverMcpServerTools'])->middleware('throttle:10,1')->name('system-management.ai.mcp-servers.discover');
         Route::put('/system-management/enrollment-pipeline', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateEnrollmentPipeline'])->name('system-management.enrollment-pipeline.update');
         Route::put('/system-management/email-templates/{policy}', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateEmailTemplate'])->whereNumber('policy')->name('system-management.email-templates.update');
         Route::post('/system-management/enrollment-policies', [AdministratorEnrollmentPolicyController::class, 'store'])->name('system-management.enrollment-policies.store');

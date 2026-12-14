@@ -14,8 +14,10 @@ final class McpOAuthRegisterController extends OAuthRegisterController
             return false;
         }
 
+        $scheme = mb_strtolower((string) parse_url($value, PHP_URL_SCHEME));
+
         // HTTP callbacks are safe only for native clients using loopback.
-        return parse_url($value, PHP_URL_SCHEME) !== 'http'
+        return $scheme !== 'http'
             || $this->isLocalhostUrl($value);
     }
 }

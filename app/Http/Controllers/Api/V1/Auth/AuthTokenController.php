@@ -194,7 +194,9 @@ final class AuthTokenController extends Controller
 
     public function logoutAll(): JsonResponse
     {
-        request()->user()?->tokens()->delete();
+        $user = request()->user();
+        $user?->tokens()->delete();
+        $user?->revokeMcpOAuthTokens();
 
         return response()->json(['message' => 'All mobile devices were signed out.']);
     }

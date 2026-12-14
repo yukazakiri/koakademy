@@ -17,11 +17,18 @@ use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[Description('Manage curriculum subjects: create new subjects under degree programs, update credits/prerequisites, delete unassigned subjects, or inspect details.')]
+#[IsDestructive]
 final class ManageCurriculumSubjectTool extends Tool
 {
     use AuthorizesMcpRequests;
+
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin(['View:Subject', 'Create:Subject', 'Update:Subject', 'Delete:Subject']);
+    }
 
     public function handle(Request $request): ResponseFactory
     {
@@ -64,7 +71,7 @@ final class ManageCurriculumSubjectTool extends Tool
         $action = mb_strtolower((string) $request->get('action'));
 
         if ($action === 'get') {
-            $user = $this->requireRead($request);
+            $user = $this->requireAdmin($request);
             $this->requirePermission($user, 'View:Subject', 'You are not permitted to view curriculum subjects.');
 
             $subject = $this->resolveSubject($request);
@@ -84,8 +91,18 @@ final class ManageCurriculumSubjectTool extends Tool
             ]);
         }
 
-        $user = $this->requireWrite($request);
-        $this->requirePermission($user, 'Update:Subject', 'You are not permitted to modify curriculum subjects.');
+        $user = $this->requireAdminWrite($request);
+
+        if ($action === 'create') {
+            $this->requirePermission($user, 'Create:Subject', 'You are not permitted to create curriculum subjects.');
+        } elseif ($action === 'delete') {
+            $this->requirePermission($user, 'Delete:Subject', 'You are not permitted to delete curriculum subjects.');
+        } elseif ($action === 'batch_upsert') {
+            $this->requirePermission($user, 'Create:Subject', 'You are not permitted to create curriculum subjects.');
+            $this->requirePermission($user, 'Update:Subject', 'You are not permitted to modify curriculum subjects.');
+        } else {
+            $this->requirePermission($user, 'Update:Subject', 'You are not permitted to modify curriculum subjects.');
+        }
 
         return match ($action) {
             'create' => $this->handleCreate($request),
@@ -118,14 +135,15 @@ final class ManageCurriculumSubjectTool extends Tool
         }
 
         if (! $courseId) {
-            $courseId = Course::query()->where('school_id', $school->id)->value('id') ?? Course::query()->value('id') ?? 1;
+            $courseId = Course::query()->where('school_id', $school->id)->value('id');
         }
 
-        // A subject may only be attached to a program of the current school.
-        if (! Course::query()->where('school_id', $school->id)->whereKey($courseId)->exists()) {
+        if (! $courseId || ! Course::query()->where('school_id', $school->id)->whereKey($courseId)->exists()) {
             return Response::structured([
                 'error' => true,
-                'message' => "Program {$courseId} does not belong to this school.",
+                'message' => isset($validated['course_id'])
+                    ? "Program {$validated['course_id']} does not belong to this school."
+                    : 'No valid program belonging to this school was found.',
             ]);
         }
 
@@ -168,7 +186,7 @@ final class ManageCurriculumSubjectTool extends Tool
     private function handleBatchUpsert(Request $request): ResponseFactory
     {
         $validated = $request->validate([
-            'subjects' => ['required', 'array', 'min:1'],
+            'subjects' => ['required', 'array', 'min:1', 'max:100'],
             'subjects.*.code' => ['required', 'string', 'max:50'],
             'subjects.*.title' => ['required', 'string', 'max:150'],
             'subjects.*.units' => ['required', 'integer', 'between:0,12'],
@@ -179,8 +197,8 @@ final class ManageCurriculumSubjectTool extends Tool
             'subjects.*.course_code' => ['nullable', 'string', 'max:50'],
         ]);
 
-        $school = $this->school();
-        $defaultCourse = Course::query()->where('school_id', $school->id)->first() ?? Course::query()->first();
+        $school = $this->school(forMutation: true);
+        $defaultCourse = Course::query()->where('school_id', $school->id)->first();
         $created = [];
         $updated = [];
 
@@ -200,13 +218,11 @@ final class ManageCurriculumSubjectTool extends Tool
                     $courseId = $c?->id;
                 }
                 if (! $courseId) {
-                    $courseId = $defaultCourse?->id ?? 1;
+                    $courseId = $defaultCourse?->id;
                 }
 
-                // A subject may only be attached to a program of the current
-                // school.
-                if (! Course::query()->where('school_id', $school->id)->whereKey($courseId)->exists()) {
-                    throw new InvalidArgumentException("Program {$courseId} does not belong to this school.");
+                if (! $courseId || ! Course::query()->where('school_id', $school->id)->whereKey($courseId)->exists()) {
+                    throw new InvalidArgumentException('Program does not belong to this school.');
                 }
 
                 $existing = Subject::query()->where('course_id', $courseId)->where('code', $code)->first();

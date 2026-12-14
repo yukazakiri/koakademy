@@ -27,10 +27,16 @@ final class AdvanceEnrollmentStepTool extends Tool
         $this->coordinator ??= app(EnrollmentWorkflowCoordinator::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('Update:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireAdminWrite($request);
         $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to advance enrollment workflow steps.');
+        $school = $this->school(forMutation: true);
 
         $validated = $request->validate([
             'enrollment_id' => ['required', 'integer', 'min:1'],
@@ -41,7 +47,9 @@ final class AdvanceEnrollmentStepTool extends Tool
             'idempotency_key.required' => 'An idempotency key is required so this transition can be safely retried.',
         ]);
 
-        $enrollment = StudentEnrollment::query()->findOrFail($validated['enrollment_id']);
+        $enrollment = StudentEnrollment::query()
+            ->where('school_id', $school->id)
+            ->findOrFail($validated['enrollment_id']);
 
         if (! $enrollment->belongsToCurrentSchool()) {
             throw new \Illuminate\Auth\Access\AuthorizationException('The enrollment record does not belong to the selected school.');

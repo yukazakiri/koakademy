@@ -32,10 +32,16 @@ final class ListPendingEnrollmentsTool extends Tool
         $this->pipeline ??= app(EnrollmentPipelineService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('ViewAny:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireAdmin($request);
         $this->requirePermission($user, 'ViewAny:StudentEnrollment', 'You are not permitted to view enrollment lists.');
+        $school = $this->school();
 
         $validated = $request->validate([
             'status' => ['nullable', 'string', 'max:50'],
@@ -46,11 +52,13 @@ final class ListPendingEnrollmentsTool extends Tool
         $status = $validated['status'] ?? null;
         $courseId = isset($validated['course_id']) ? (int) $validated['course_id'] : null;
         $limit = (int) ($validated['limit'] ?? 20);
+        $scopedDepartmentId = $this->isDepartmentScopedRole($user) ? $this->resolveScopedDepartmentId($user) : null;
 
         $schoolYear = $this->settings->getCurrentSchoolYearString();
         $semester = $this->settings->getCurrentSemester();
 
         $query = StudentEnrollment::query()
+            ->where('school_id', $school->id)
             ->forAcademicPeriod($schoolYear, $semester)
             ->with([
                 'student:id,student_id,first_name,middle_name,last_name,suffix',
@@ -59,6 +67,10 @@ final class ListPendingEnrollmentsTool extends Tool
             ->withCount([
                 'requirements as pending_requirements_count' => fn ($q) => $q->where('status', EnrollmentRequirement::Pending),
             ]);
+
+        if ($scopedDepartmentId !== null) {
+            $query->whereHas('course', fn ($q) => $q->where('department_id', $scopedDepartmentId));
+        }
 
         if ($status !== null && $status !== '') {
             $query->where('status', $status);

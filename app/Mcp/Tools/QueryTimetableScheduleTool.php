@@ -26,10 +26,19 @@ final class QueryTimetableScheduleTool extends Tool
         $this->scheduleService ??= app(ComprehensiveScheduleService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin(['ViewAny:Classes', 'ViewAny:ClassSchedule']);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
-        $this->requirePermission($user, 'ViewAny:ClassSchedule', 'You are not permitted to view institutional timetable schedules.');
+        $user = $this->requireAdmin($request);
+        $this->requireAnyPermission(
+            $user,
+            ['ViewAny:Classes', 'ViewAny:ClassSchedule'],
+            'You are not permitted to view institutional timetable schedules.'
+        );
 
         $validated = $request->validate([
             'target_type' => ['nullable', 'string', 'in:auto,room,student,faculty,class'],
@@ -44,13 +53,27 @@ final class QueryTimetableScheduleTool extends Tool
             'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
 
+        $targetType = (string) ($validated['target_type'] ?? 'auto');
+
+        if ($targetType === 'student') {
+            $this->requirePermission($user, 'View:Student', 'You are not permitted to view student timetable schedules.');
+        } elseif ($targetType === 'faculty') {
+            $this->requirePermission($user, 'ViewAny:Faculty', 'You are not permitted to view faculty timetable schedules.');
+        } elseif ($targetType === 'auto') {
+            $canViewStudent = $this->isPlatformSuperAdmin($user) || $user->can('View:Student');
+            $canViewFaculty = $this->isPlatformSuperAdmin($user) || $user->can('ViewAny:Faculty');
+            if (! $canViewStudent || ! $canViewFaculty) {
+                $targetType = 'class';
+            }
+        }
+
         $classId = isset($validated['class_id']) ? (int) $validated['class_id'] : null;
-        if (! $classId && is_numeric($validated['identifier'] ?? null)) {
+        if (! $classId && in_array($targetType, ['auto', 'class'], true) && is_numeric($validated['identifier'] ?? null)) {
             $classId = (int) $validated['identifier'];
         }
 
         $results = $this->scheduleService->query(
-            targetType: $validated['target_type'] ?? 'auto',
+            targetType: $targetType,
             identifier: $validated['identifier'] ?? null,
             dayOfWeek: $validated['day_of_week'] ?? null,
             schoolYear: $validated['school_year'] ?? null,

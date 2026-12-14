@@ -29,15 +29,25 @@ final class GetAvailableSubjectsTool extends Tool
         $this->settings ??= app(GeneralSettingsService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, student: true, adminAnyPermission: 'View:Student');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
         $studentId = $request->get('student_id') !== null ? (int) $request->get('student_id') : null;
-        $student = $this->resolveStudentForCaller($user, $studentId);
 
         if (! $user->isStudentRole()) {
-            $this->requirePermission($user, 'View:Student', 'You are not permitted to view student subject eligibility.');
+            if (! $user->isMcpAdmin()) {
+                throw new \Illuminate\Auth\Access\AuthorizationException('You are not permitted to view student subject eligibility.');
+            }
+
+            $this->authorizeBeforeStudentResolve($user, 'View:Student', 'You are not permitted to view student subject eligibility.');
         }
+
+        $student = $this->resolveStudentForCaller($user, $studentId);
 
         if (! $student->course_id) {
             return Response::structured([

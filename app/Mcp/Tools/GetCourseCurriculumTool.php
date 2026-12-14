@@ -9,6 +9,7 @@ use App\Models\Course;
 use App\Models\Subject;
 use App\Services\CurriculumCapabilityResolver;
 use BackedEnum;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
@@ -29,11 +30,20 @@ final class GetCourseCurriculumTool extends Tool
         $this->resolver ??= app(CurriculumCapabilityResolver::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, faculty: true, student: true, adminAnyPermission: 'View:Course');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
 
-        if (! $user->isStudentRole()) {
+        if (! $user->isStudentRole() && ! $user->isFaculty()) {
+            if (! $user->isMcpAdmin()) {
+                throw new AuthorizationException('You are not permitted to view course curriculum details.');
+            }
+
             $this->requirePermission($user, 'View:Course', 'You are not permitted to view course curriculum details.');
         }
 
@@ -44,11 +54,9 @@ final class GetCourseCurriculumTool extends Tool
         ]);
 
         $school = $this->school();
-        $course = Course::query()->findOrFail($validated['course_id']);
-
-        if (! $course->belongsToSchool($school) && (int) $course->school_id !== (int) $school->id) {
-            throw new \Illuminate\Auth\Access\AuthorizationException('The course does not belong to the selected school.');
-        }
+        $course = Course::query()
+            ->where('school_id', $school->id)
+            ->findOrFail($validated['course_id']);
 
         $subjectsQuery = Subject::query()
             ->where('course_id', $course->id)

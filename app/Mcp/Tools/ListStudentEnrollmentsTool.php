@@ -21,15 +21,25 @@ final class ListStudentEnrollmentsTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, student: true, adminAnyPermission: 'View:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
         $studentId = $request->get('student_id') !== null ? (int) $request->get('student_id') : null;
-        $student = $this->resolveStudentForCaller($user, $studentId);
 
         if (! $user->isStudentRole()) {
-            $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view student enrollment history.');
+            if (! $user->isMcpAdmin()) {
+                throw new \Illuminate\Auth\Access\AuthorizationException('You are not permitted to view student enrollment history.');
+            }
+
+            $this->authorizeBeforeStudentResolve($user, 'View:StudentEnrollment', 'You are not permitted to view student enrollment history.');
         }
+
+        $student = $this->resolveStudentForCaller($user, $studentId);
 
         $limit = min(max((int) ($request->get('limit') ?? 20), 1), 50);
 

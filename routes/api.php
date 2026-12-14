@@ -10,6 +10,7 @@ use App\Http\Controllers\AdministratorStudentManagementController;
 use App\Http\Controllers\Api\ActiveJobsController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\V1\AdminCredentialRequestApiController;
+use App\Http\Controllers\Api\V1\AdminDashboardDeskApiController;
 use App\Http\Controllers\Api\V1\AdminDeltaSyncApiController;
 use App\Http\Controllers\Api\V1\AdminDocumentTemplateSettingsApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentDocumentApiController;
@@ -124,6 +125,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->middleware('api.etag')->name('organizations.index');
         Route::put('/context', [DesktopBootstrapController::class, 'updateContext'])->name('context.update');
+        Route::get('/desks', [AdminDashboardDeskApiController::class, 'index'])->middleware('api.etag')->name('desks.index');
+        Route::get('/desks/{desk}', [AdminDashboardDeskApiController::class, 'show'])->middleware('api.etag')->name('desks.show');
+        Route::get('/monitoring/overview', [AdminDashboardDeskApiController::class, 'monitoringOverview'])->name('monitoring.overview');
         Route::get('/portal', AdminPortalController::class)->name('portal');
         Route::get('/search', AdminGlobalSearchApiController::class)->name('search');
         Route::get('/sync/delta', AdminDeltaSyncApiController::class)->name('sync.delta');

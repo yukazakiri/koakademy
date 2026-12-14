@@ -74,6 +74,7 @@ use App\Mcp\Tools\ListAcademicOfferingsTool;
 use App\Mcp\Tools\ListPendingEnrollmentsTool;
 use App\Mcp\Tools\ListStudentEnrollmentsTool;
 use App\Mcp\Tools\ManageClassScheduleTool;
+use App\Mcp\Tools\ManageCurriculumProgramTool;
 use App\Mcp\Tools\ManageCurriculumSubjectTool;
 use App\Mcp\Tools\ManageEnrollmentTool;
 use App\Mcp\Tools\ManageRoomTool;
@@ -178,6 +179,7 @@ final class KoAkademyServer extends Server
         TransferStudentSectionTool::class,
         QueryTimetableScheduleTool::class,
         ManageStudentTool::class,
+        ManageCurriculumProgramTool::class,
         ManageCurriculumSubjectTool::class,
         ManageClassScheduleTool::class,
         ManageRoomTool::class,

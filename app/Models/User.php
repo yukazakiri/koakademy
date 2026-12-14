@@ -792,6 +792,31 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
         return $this->isSupportStaff();
     }
 
+    public function isMcpAdmin(): bool
+    {
+        if ($this->suspended_at !== null) {
+            return false;
+        }
+
+        $superAdminRole = (string) config('filament-shield.super_admin.name', UserRole::SuperAdmin->value);
+        if ($this->hasAnyRole([$superAdminRole, UserRole::SuperAdmin->value, UserRole::Developer->value])) {
+            return true;
+        }
+
+        if (! $this->role instanceof UserRole) {
+            return false;
+        }
+
+        if ($this->role->isStudent() || $this->role->isFaculty()) {
+            return false;
+        }
+
+        return $this->role->isAdministrative()
+            || $this->role->isStudentServices()
+            || $this->role->isFinance()
+            || in_array($this->role, [UserRole::ITSupport, UserRole::AdministrativeAssistant], true);
+    }
+
     public function isSupportStaff(): bool
     {
         if (! $this->role) {

@@ -19,10 +19,12 @@ return [
     ],
     'mcp' => [
         'enabled' => (bool) env('MCP_ENABLED', true),
+        'student_self_service_enabled' => (bool) env('MCP_STUDENT_SELF_SERVICE_ENABLED', false),
         'rate_limit' => (int) env('MCP_RATE_LIMIT', 30),
         'abilities' => [
             'read' => 'mcp:read',
             'write' => 'mcp:write',
+            'student_action' => 'mcp:student-action',
         ],
     ],
 ];

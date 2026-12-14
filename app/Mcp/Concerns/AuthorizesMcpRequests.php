@@ -6,10 +6,14 @@ namespace App\Mcp\Concerns;
 
 use App\Mcp\McpOAuth;
 use App\Models\School;
+use App\Models\Student;
 use App\Models\User;
+use App\Services\ApiIdentityService;
+use App\Services\GeneralSettingsService;
 use App\Services\TenantContext;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 use Laravel\Mcp\Request;
@@ -18,6 +22,8 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 trait AuthorizesMcpRequests
 {
+    use ScopesMcpPersona;
+
     protected ?User $currentCaller = null;
 
     protected function user(Request $request): User
@@ -30,6 +36,10 @@ trait AuthorizesMcpRequests
 
         if (! $user instanceof User) {
             throw new AuthenticationException('Authentication is required.');
+        }
+
+        if ($user->suspended_at !== null) {
+            throw new AuthorizationException('Your account has been suspended.');
         }
 
         $this->currentCaller = $user;
@@ -48,14 +58,14 @@ trait AuthorizesMcpRequests
         return $user;
     }
 
-    protected function school(): School
+    protected function school(bool $forMutation = false): School
     {
         $tenantContext = app(TenantContext::class);
         $school = $tenantContext->getCurrentSchool();
 
         $user = $this->currentCaller ?? Auth::user();
 
-        if (! $school instanceof School && $user?->school_id) {
+        if (! $school instanceof School && $user instanceof User && $user->school_id) {
             $school = $user->school;
             if ($school instanceof School) {
                 $tenantContext->setCurrentSchool($school);
@@ -63,20 +73,13 @@ trait AuthorizesMcpRequests
         }
 
         if (! $school instanceof School) {
-            if ($user instanceof User && ($user->canAccessAdminPortal() || $user->hasRole('super_admin') || $user->hasRole('admin') || $user->isAdministrative())) {
+            if ($user instanceof User && ($this->isPlatformSuperAdmin($user) || $user->hasRole('admin') || $tenantContext->canAccessAllOrganizations())) {
+                if ($forMutation) {
+                    throw new AuthorizationException('An explicit school selection (X-KoAkademy-School) or primary school assignment is required for data modifications.');
+                }
+
                 $school = School::query()->where('is_active', true)->first()
                     ?? School::query()->first();
-                if ($school instanceof School) {
-                    $tenantContext->setCurrentSchool($school);
-                }
-            }
-        }
-
-        if (! $school instanceof School) {
-            $school = School::query()->where('is_active', true)->first()
-                ?? School::query()->first();
-            if ($school instanceof School) {
-                $tenantContext->setCurrentSchool($school);
             }
         }
 
@@ -87,43 +90,78 @@ trait AuthorizesMcpRequests
         return $school;
     }
 
-    protected function requireRead(Request $request): User
+    protected function requireRead(Request $request, bool $forMutation = false): User
     {
         $user = $this->user($request);
 
         if ($user->currentAccessToken() !== null) {
             $this->requireTokenAbility($user, (string) config('api.mcp.abilities.read', 'mcp:read'));
-        } elseif (! $user->canAccessAdminPortal() && ! $user->hasRole('super_admin') && ! $user->isStudentRole()) {
+        } elseif (! $user->isMcpAdmin() && ! $user->isFaculty() && ! $user->isStudentRole()) {
             throw new AuthorizationException('The caller does not have read access.');
         }
 
-        $this->school();
+        $this->school(forMutation: $forMutation);
 
         return $user;
     }
 
     protected function requireWrite(Request $request): User
     {
-        $user = $this->requireRead($request);
+        $user = $this->requireRead($request, forMutation: true);
 
-        if (! app(\App\Services\GeneralSettingsService::class)->isMcpWriteEnabled()) {
+        if (! app(GeneralSettingsService::class)->isMcpWriteEnabled()) {
             throw new AuthorizationException('MCP data modifications are disabled in system settings.');
+        }
+
+        if (! McpOAuth::userMayWrite($user)) {
+            throw new AuthorizationException('The caller does not have write access.');
         }
 
         if ($user->currentAccessToken() !== null) {
             $this->requireTokenAbility($user, (string) config('api.mcp.abilities.write', 'mcp:write'));
-        } elseif (! $user->canAccessAdminPortal() && ! $user->hasRole('super_admin')) {
-            throw new AuthorizationException('The caller does not have write access.');
         }
 
+        $this->school(forMutation: true);
+
         return $user;
+    }
+
+    /**
+     * Authorize an opt-in student self-service action using the dedicated student-action scope.
+     * Students can NEVER pass staff requireWrite() or use staff mcp:write tokens.
+     *
+     * @return array{user: User, student: Student}
+     */
+    protected function requireStudentSelfService(Request $request): array
+    {
+        $user = $this->requireRead($request, forMutation: true);
+
+        if (! $user->isStudentRole()) {
+            throw new AuthorizationException('This self-service action is restricted to students.');
+        }
+
+        if (! app(GeneralSettingsService::class)->isMcpStudentSelfServiceEnabled()) {
+            throw new AuthorizationException('MCP student self-service actions are disabled in system settings.');
+        }
+
+        if ($user->currentAccessToken() !== null) {
+            $this->requireTokenAbility(
+                $user,
+                (string) config('api.mcp.abilities.student_action', McpOAuth::STUDENT_ACTION)
+            );
+        }
+
+        $this->school(forMutation: true);
+        $student = $this->resolveStudentForCaller($user);
+
+        return ['user' => $user, 'student' => $student];
     }
 
     protected function requireAdmin(Request $request): User
     {
         $user = $this->requireRead($request);
 
-        if (! $user->canAccessAdminPortal() && ! $user->hasRole('super_admin')) {
+        if (! $user->isMcpAdmin()) {
             throw new AuthorizationException('This tool is restricted to administrators.');
         }
 
@@ -134,7 +172,7 @@ trait AuthorizesMcpRequests
     {
         $user = $this->requireWrite($request);
 
-        if (! $user->canAccessAdminPortal() && ! $user->hasRole('super_admin')) {
+        if (! $user->isMcpAdmin()) {
             throw new AuthorizationException('This tool is restricted to administrators.');
         }
 
@@ -143,7 +181,7 @@ trait AuthorizesMcpRequests
 
     protected function requirePermission(User $user, string $permission, string $message): void
     {
-        if ($user->hasRole('super_admin') || $user->hasRole('developer') || $user->isAdministrative()) {
+        if ($this->isPlatformSuperAdmin($user)) {
             return;
         }
 
@@ -152,14 +190,34 @@ trait AuthorizesMcpRequests
         }
     }
 
-    protected function resolveStudentForCaller(User $user, ?int $studentId = null): \App\Models\Student
+    /**
+     * Require at least one permission from the provided list.
+     *
+     * @param  array<int, string>  $permissions
+     */
+    protected function requireAnyPermission(User $user, array $permissions, string $message): void
+    {
+        if ($this->isPlatformSuperAdmin($user)) {
+            return;
+        }
+
+        foreach ($permissions as $permission) {
+            if ($user->can($permission)) {
+                return;
+            }
+        }
+
+        throw new AuthorizationException($message);
+    }
+
+    protected function resolveStudentForCaller(User $user, ?int $studentId = null): Student
     {
         $school = $this->school();
 
         if ($user->isStudentRole()) {
-            $student = app(\App\Services\ApiIdentityService::class)->studentFor($user);
+            $student = app(ApiIdentityService::class)->studentFor($user);
 
-            if (! $student instanceof \App\Models\Student) {
+            if (! $student instanceof Student) {
                 throw new AuthorizationException('No student profile is associated with your account.');
             }
 
@@ -178,19 +236,10 @@ trait AuthorizesMcpRequests
             throw new InvalidArgumentException('A student_id is required.');
         }
 
-        $student = \App\Models\Student::query()
-            ->where(function ($query) use ($studentId): void {
-                $query->where('id', $studentId)
-                    ->orWhere('student_id', $studentId);
-            })
-            ->first();
+        $student = $this->resolveSchoolStudent($studentId, withTrashed: false, school: $school);
 
-        if (! $student instanceof \App\Models\Student) {
-            throw new \Illuminate\Database\Eloquent\ModelNotFoundException('Student record not found.');
-        }
-
-        if (! $student->belongsToSchool($school) && (int) $student->institution_id !== (int) $school->id) {
-            throw new AuthorizationException('The student does not belong to the selected school.');
+        if (! $student instanceof Student) {
+            throw new ModelNotFoundException('Student record not found.');
         }
 
         return $student;
@@ -199,6 +248,9 @@ trait AuthorizesMcpRequests
     protected function tokenHasExplicitAbility(User $user, string $ability): bool
     {
         $token = $user->currentAccessToken();
+        $readAbility = (string) config('api.mcp.abilities.read', 'mcp:read');
+        $writeAbility = (string) config('api.mcp.abilities.write', 'mcp:write');
+        $studentActionAbility = (string) config('api.mcp.abilities.student_action', McpOAuth::STUDENT_ACTION);
 
         if ($token instanceof AccessToken) {
             $scopes = $token->toArray()['oauth_scopes'] ?? [];
@@ -207,20 +259,56 @@ trait AuthorizesMcpRequests
                 return false;
             }
 
-            if ($ability === (string) config('api.mcp.abilities.read', 'mcp:read')) {
+            if ($ability === $readAbility) {
                 return true;
             }
 
-            return $ability === (string) config('api.mcp.abilities.write', 'mcp:write')
-                && McpOAuth::userMayWrite($user)
-                && in_array(McpOAuth::WRITE, $scopes, true);
+            if ($ability === $writeAbility) {
+                return McpOAuth::userMayWrite($user)
+                    && in_array(McpOAuth::WRITE, $scopes, true);
+            }
+
+            if ($ability === $studentActionAbility) {
+                return McpOAuth::studentActionGrantable($user)
+                    && in_array(McpOAuth::STUDENT_ACTION, $scopes, true);
+            }
+
+            return false;
         }
 
         $abilities = $token instanceof PersonalAccessToken ? $token->abilities : null;
 
-        return is_array($abilities)
-            && ! in_array('*', $abilities, true)
-            && in_array($ability, $abilities, true);
+        if (! is_array($abilities) || in_array('*', $abilities, true) || ! in_array($ability, $abilities, true)) {
+            return false;
+        }
+
+        if ($ability === $writeAbility) {
+            return McpOAuth::userMayWrite($user);
+        }
+
+        if ($ability === $studentActionAbility) {
+            return McpOAuth::studentActionGrantable($user);
+        }
+
+        return true;
+    }
+
+    protected function parseBoolean(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value) || is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return false;
+    }
+
+    protected function isNonNegativeFiniteNumber(mixed $value): bool
+    {
+        return is_numeric($value) && is_finite((float) $value) && (float) $value >= 0.0;
     }
 
     private function requireTokenAbility(User $user, string $ability): void

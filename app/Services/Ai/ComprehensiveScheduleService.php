@@ -11,6 +11,7 @@ use App\Models\Schedule;
 use App\Models\Student;
 use App\Services\GeneralSettingsService;
 use App\Services\StudentScheduleService;
+use App\Services\TenantContext;
 use Illuminate\Database\Eloquent\Builder;
 
 final class ComprehensiveScheduleService
@@ -226,19 +227,32 @@ final class ComprehensiveScheduleService
             ];
         }
 
+        $schoolId = app(TenantContext::class)->getCurrentSchoolId();
         $studentQuery = Student::query();
 
-        if (is_numeric($identifier)) {
-            $studentQuery->where('id', (int) $identifier)
-                ->orWhere('student_id', $identifier);
-        } else {
-            $term = '%'.addcslashes($identifier, '%_\\').'%';
-            $studentQuery->where('student_id', 'like', $term)
-                ->orWhere('email', 'like', $term)
-                ->orWhere('first_name', 'like', $term)
-                ->orWhere('last_name', 'like', $term)
-                ->orWhereRaw("TRIM(CONCAT_WS(' ', first_name, middle_name, last_name, suffix)) LIKE ?", [$term]);
+        if ($schoolId !== null) {
+            $studentQuery->where(function (Builder $scope) use ($schoolId): void {
+                $scope->where('school_id', $schoolId)
+                    ->orWhere(function (Builder $legacy) use ($schoolId): void {
+                        $legacy->whereNull('school_id')
+                            ->where('institution_id', $schoolId);
+                    });
+            });
         }
+
+        $studentQuery->where(function (Builder $query) use ($identifier): void {
+            if (is_numeric($identifier)) {
+                $query->where('id', (int) $identifier)
+                    ->orWhere('student_id', $identifier);
+            } else {
+                $term = '%'.addcslashes($identifier, '%_\\').'%';
+                $query->where('student_id', 'like', $term)
+                    ->orWhere('email', 'like', $term)
+                    ->orWhere('first_name', 'like', $term)
+                    ->orWhere('last_name', 'like', $term)
+                    ->orWhereRaw("TRIM(CONCAT_WS(' ', first_name, middle_name, last_name, suffix)) LIKE ?", [$term]);
+            }
+        });
 
         $student = $studentQuery->first();
 
@@ -297,10 +311,6 @@ final class ComprehensiveScheduleService
                     ->orWhere('first_name', 'like', "%{$identifier}%")
                     ->orWhere('last_name', 'like', "%{$identifier}%")
                     ->orWhereRaw("TRIM(CONCAT_WS(' ', first_name, last_name)) LIKE ?", ["%{$identifier}%"]);
-
-                if (is_numeric($identifier)) {
-                    $q->orWhere('id', (int) $identifier);
-                }
 
                 if (filled($cleanName) && $cleanName !== $identifier) {
                     $q->orWhereRaw("TRIM(CONCAT_WS(' ', first_name, last_name)) LIKE ?", ["%{$cleanName}%"]);

@@ -31,6 +31,7 @@ final class UpdateApiManagementRequest extends FormRequest
             ],
             'mcp_enabled' => ['sometimes', 'boolean'],
             'mcp_write_enabled' => ['sometimes', 'boolean'],
+            'mcp_student_self_service_enabled' => ['sometimes', 'boolean'],
             'site_name' => ['nullable', 'string', 'max:255'],
             'site_description' => ['nullable', 'string'],
             'theme_color' => ['nullable', 'string', 'max:50'],

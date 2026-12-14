@@ -13,15 +13,27 @@ final class McpOAuth
 
     public const string WRITE = 'mcp:write';
 
+    public const string STUDENT_ACTION = 'mcp:student-action';
+
     public static function userMayWrite(User $user): bool
     {
-        return ! $user->isStudentRole() && ($user->isFaculty() || $user->canAccessAdminPortal());
+        return $user->suspended_at === null
+            && ! $user->isStudentRole()
+            && ($user->isFaculty() || $user->isMcpAdmin());
     }
 
     public static function writeGrantable(User $user): bool
     {
         return self::userMayWrite($user)
             && app(GeneralSettingsService::class)->isMcpWriteEnabled()
+            && config('api.enabled', true);
+    }
+
+    public static function studentActionGrantable(User $user): bool
+    {
+        return $user->suspended_at === null
+            && $user->isStudentRole()
+            && app(GeneralSettingsService::class)->isMcpStudentSelfServiceEnabled()
             && config('api.enabled', true);
     }
 }

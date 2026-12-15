@@ -209,8 +209,26 @@ final class Classes extends Model
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['faculty_id', 'section', 'semester', 'school_year', 'maximum_slots', 'subject_code'])
+            ->logOnly([
+                'faculty_id',
+                'section',
+                'semester',
+                'school_year',
+                'maximum_slots',
+                'subject_code',
+                'subject_id',
+                'subject_ids',
+                'course_codes',
+                'room_id',
+                'delivery_mode',
+                'classification',
+                'academic_year',
+                'grade_level',
+                'shs_track_id',
+                'shs_strand_id',
+            ])
             ->logOnlyDirty()
+            ->dontLogEmptyChanges()
             ->setDescriptionForEvent(fn (string $eventName): string => "Class {$this->record_title} was {$eventName}")
             ->useLogName('classes');
     }

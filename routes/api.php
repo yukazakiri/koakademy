@@ -371,7 +371,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/students/{student}/cashier-context', [AdminRecordsApiController::class, 'studentCashierContext'])->whereNumber('student')->name('students.cashier-context');
             Route::match(['put', 'patch'], '/students/{student}', [AdminRecordsApiController::class, 'updateStudent'])->whereNumber('student')->name('students.update');
             Route::patch('/students/{student}/offline-profile', [AdminRecordsApiController::class, 'syncStudentProfile'])->whereNumber('student')->name('students.offline-profile.sync');
+            Route::get('/classes-form-options', [AdminRecordsApiController::class, 'classFormOptions'])->name('classes.form-options');
             Route::get('/classes/{classId}', [AdminRecordsApiController::class, 'classDetail'])->whereNumber('classId')->name('classes.show');
+            Route::match(['put', 'patch'], '/classes/{classId}', [AdminRecordsApiController::class, 'updateClass'])->whereNumber('classId')->name('classes.update');
             Route::get('/schedules', [AdminRecordsApiController::class, 'schedules'])->name('schedules.index');
             Route::post('/schedules', [AdminRecordsApiController::class, 'storeSchedule'])->name('schedules.store');
             Route::get('/room-schedules', [AdminRecordsApiController::class, 'roomSchedules'])->middleware('api.etag')->name('room-schedules.index');

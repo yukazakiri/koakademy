@@ -12,6 +12,7 @@ use App\Finance\FinancePaymentChargeCatalog;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
 use App\Models\Classes;
+use App\Models\ClassScheduleChange;
 use App\Models\Course;
 use App\Models\Department;
 use App\Models\Event;
@@ -21,6 +22,9 @@ use App\Models\PendingEnrollment;
 use App\Models\Room;
 use App\Models\Schedule;
 use App\Models\School;
+use App\Models\ShsStrand;
+use App\Models\ShsTrack;
+use App\Models\StrandSubject;
 use App\Models\Student;
 use App\Models\StudentContact;
 use App\Models\StudentCredentialRequest;
@@ -32,7 +36,10 @@ use App\Models\StudentParentsInfo;
 use App\Models\StudentsPersonalInfo;
 use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
+use App\Models\Subject;
 use App\Models\User;
+use App\Services\ClassCurriculumPlacementService;
+use App\Services\ClassScheduleChangeNotificationService;
 use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeReleaseService;
@@ -44,6 +51,7 @@ use BackedEnum;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -1454,6 +1462,118 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
+    public function classFormOptions(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden();
+        }
+
+        $courses = Course::query()
+            ->where(static function (Builder $q): void {
+                $q->where('is_active', true)->orWhereNull('is_active');
+            })
+            ->orderBy('code')
+            ->orderBy('curriculum_year')
+            ->get(['id', 'code', 'title', 'curriculum_year']);
+
+        $courseIds = $courses->pluck('id')->all();
+        $requestedCourseIds = $request->input('course_ids');
+        $subjectCourseFilter = is_array($requestedCourseIds) && $requestedCourseIds !== []
+            ? array_values(array_intersect($courseIds, array_map(intval(...), $requestedCourseIds)))
+            : $courseIds;
+
+        $subjects = $subjectCourseFilter === []
+            ? collect()
+            : Subject::query()
+                ->with('course:id,code,curriculum_year')
+                ->whereIn('course_id', $subjectCourseFilter)
+                ->orderBy('code')
+                ->get(['id', 'code', 'title', 'course_id', 'academic_year', 'semester', 'units']);
+
+        $shsTracks = [];
+        $shsStrands = [];
+        $shsSubjects = [];
+        try {
+            if (Schema::hasTable('shs_tracks')) {
+                $shsTracks = ShsTrack::query()
+                    ->orderBy('track_name')
+                    ->get(['id', 'track_name'])
+                    ->map(static fn (ShsTrack $track): array => [
+                        'id' => (int) $track->id,
+                        'name' => (string) $track->track_name,
+                    ])
+                    ->values()
+                    ->all();
+            }
+            if (Schema::hasTable('shs_strands')) {
+                $shsStrands = ShsStrand::query()
+                    ->orderBy('strand_name')
+                    ->get(['id', 'track_id', 'strand_name'])
+                    ->map(static fn (ShsStrand $strand): array => [
+                        'id' => (int) $strand->id,
+                        'track_id' => (int) $strand->track_id,
+                        'name' => (string) $strand->strand_name,
+                    ])
+                    ->values()
+                    ->all();
+            }
+            if (Schema::hasTable('strand_subjects')) {
+                $shsSubjects = StrandSubject::query()
+                    ->orderBy('code')
+                    ->get(['id', 'strand_id', 'code', 'title', 'grade_year'])
+                    ->map(static fn (StrandSubject $subj): array => [
+                        'id' => (int) $subj->id,
+                        'strand_id' => (int) $subj->strand_id,
+                        'code' => (string) $subj->code,
+                        'title' => (string) $subj->title,
+                        'grade_year' => $subj->grade_year !== null ? (string) $subj->grade_year : null,
+                        'label' => $subj->grade_year
+                            ? sprintf('%s - %s (Grade %s)', $subj->code, $subj->title, preg_replace('/^Grade\s*/i', '', (string) $subj->grade_year))
+                            : sprintf('%s - %s', $subj->code, $subj->title),
+                    ])
+                    ->values()
+                    ->all();
+            }
+        } catch (Throwable) {
+        }
+
+        return response()->json([
+            'data' => [
+                'courses' => $courses->map(static fn (Course $course): array => [
+                    'id' => (int) $course->id,
+                    'code' => (string) $course->code,
+                    'title' => (string) ($course->title ?? ''),
+                    'curriculum_year' => $course->curriculum_year ? (string) $course->curriculum_year : null,
+                    'label' => $course->curriculum_year
+                        ? sprintf('%s (%s)', $course->code, $course->curriculum_year)
+                        : (string) $course->code,
+                ])->values()->all(),
+                'subjects' => $subjects->map(static fn (Subject $subject): array => [
+                    'id' => (int) $subject->id,
+                    'code' => (string) $subject->code,
+                    'title' => (string) ($subject->title ?? ''),
+                    'course_id' => (int) $subject->course_id,
+                    'course_code' => (string) ($subject->course?->code ?? ''),
+                    'academic_year' => $subject->academic_year ? (int) $subject->academic_year : null,
+                    'semester' => $subject->semester !== null ? (string) $subject->semester : null,
+                    'units' => $subject->units !== null ? (int) $subject->units : null,
+                    'label' => sprintf(
+                        '%s - %s (%s)',
+                        $subject->code,
+                        $subject->title,
+                        $subject->course?->curriculum_year
+                            ? sprintf('%s %s', $subject->course->code, $subject->course->curriculum_year)
+                            : ($subject->course?->code ?? 'No Course'),
+                    ),
+                ])->values()->all(),
+                'shs_tracks' => $shsTracks,
+                'shs_strands' => $shsStrands,
+                'shs_subjects' => $shsSubjects,
+            ],
+        ]);
+    }
+
     public function classDetail(Request $request, int $classId): JsonResponse
     {
         $admin = $this->requireAdmin($request);
@@ -1462,7 +1582,7 @@ final class AdminRecordsApiController extends Controller
         }
 
         $cls = Classes::query()
-            ->with(['Faculty', 'Room', 'Subject', 'schedules.room', 'class_enrollments.student.Course'])
+            ->with(['Faculty', 'Room', 'Subject', 'ShsTrack', 'ShsStrand', 'schedules.room', 'class_enrollments.student.Course'])
             ->withCount('class_enrollments')
             ->find($classId);
 
@@ -1470,6 +1590,182 @@ final class AdminRecordsApiController extends Controller
             return response()->json(['error' => true, 'message' => 'Class not found.'], 404);
         }
 
+        return response()->json([
+            'data' => $this->serializeClassDetail($cls),
+        ]);
+    }
+
+    public function updateClass(
+        Request $request,
+        int $classId,
+        ClassCurriculumPlacementService $curriculumPlacement,
+    ): JsonResponse {
+        $admin = $this->requireAcademicOrRegistrarAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbidden('Academic or registrar permissions are required to update classes.');
+        }
+
+        $cls = Classes::query()->find($classId);
+        if (! $cls instanceof Classes) {
+            return response()->json(['error' => true, 'message' => 'Class not found.'], 404);
+        }
+
+        $validated = $request->validate([
+            'classification' => ['sometimes', 'nullable', 'string', 'in:college,shs'],
+            'course_codes' => ['sometimes', 'nullable', 'array'],
+            'course_codes.*' => ['integer'],
+            'subject_ids' => ['sometimes', 'nullable', 'array'],
+            'subject_ids.*' => ['integer'],
+            'subject_id' => ['sometimes', 'nullable', 'integer'],
+            'subject_code' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'shs_track_id' => ['sometimes', 'nullable', 'integer'],
+            'shs_strand_id' => ['sometimes', 'nullable', 'integer'],
+            'faculty_id' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'room_id' => ['sometimes', 'nullable', 'integer'],
+            'delivery_mode' => ['sometimes', 'nullable', 'string', 'in:face_to_face,online_synchronous,online,online_asynchronous'],
+            'section' => ['sometimes', 'nullable', 'string', 'max:80'],
+            'maximum_slots' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:500'],
+            'academic_year' => ['sometimes', 'nullable'],
+            'grade_level' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'school_year' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'semester' => ['sometimes', 'nullable'],
+        ]);
+
+        if (array_key_exists('academic_year', $validated) && $validated['academic_year'] !== null) {
+            $validated['academic_year'] = mb_trim((string) $validated['academic_year']);
+            if ($validated['academic_year'] === '') {
+                $validated['academic_year'] = null;
+            }
+        }
+        if (array_key_exists('semester', $validated) && $validated['semester'] !== null) {
+            $validated['semester'] = mb_trim((string) $validated['semester']);
+        }
+
+        $previousClassification = $cls->classification === 'shs' ? 'shs' : 'college';
+        $classification = isset($validated['classification']) && is_string($validated['classification'])
+            ? $validated['classification']
+            : $previousClassification;
+        $classificationChanged = array_key_exists('classification', $validated) && $classification !== $previousClassification;
+
+        if (array_key_exists('faculty_id', $validated)) {
+            $facId = is_string($validated['faculty_id']) ? mb_trim($validated['faculty_id']) : '';
+            if ($facId === '') {
+                $validated['faculty_id'] = null;
+            } elseif (! Faculty::query()->whereKey($facId)->exists()) {
+                return response()->json(['error' => true, 'message' => 'Selected faculty does not belong to this school.'], 422);
+            } else {
+                $validated['faculty_id'] = $facId;
+            }
+        }
+
+        if (array_key_exists('delivery_mode', $validated) && $validated['delivery_mode'] !== null) {
+            $validated['delivery_mode'] = ScheduleDelivery::canonicalize($validated['delivery_mode']);
+        }
+        $effectiveDelivery = (string) ($validated['delivery_mode'] ?? $cls->delivery_mode ?? Classes::DELIVERY_FACE_TO_FACE);
+        if (ScheduleDelivery::isOnline($effectiveDelivery)) {
+            $validated['room_id'] = null;
+        } elseif (array_key_exists('room_id', $validated) && $validated['room_id'] !== null) {
+            $roomId = (int) $validated['room_id'];
+            if (! Room::query()->whereKey($roomId)->exists()) {
+                return response()->json(['error' => true, 'message' => 'Selected room does not belong to this school.'], 422);
+            }
+            $validated['room_id'] = $roomId;
+        }
+
+        if ($classification === 'shs') {
+            if ($classificationChanged) {
+                $validated['course_codes'] = null;
+                $validated['subject_ids'] = null;
+                $validated['subject_id'] = null;
+                $validated['academic_year'] = null;
+            }
+
+            if (array_key_exists('shs_track_id', $validated) && $validated['shs_track_id'] !== null) {
+                if (! ShsTrack::query()->whereKey((int) $validated['shs_track_id'])->exists()) {
+                    return response()->json(['error' => true, 'message' => 'Selected SHS track does not exist.'], 422);
+                }
+            }
+            if (array_key_exists('shs_track_id', $validated) && ! array_key_exists('shs_strand_id', $validated) && $cls->shs_strand_id !== null) {
+                $existingStrand = ShsStrand::query()->find((int) $cls->shs_strand_id);
+                if ($validated['shs_track_id'] === null
+                    || ! $existingStrand instanceof ShsStrand
+                    || (int) $existingStrand->track_id !== (int) $validated['shs_track_id']) {
+                    $validated['shs_strand_id'] = null;
+                }
+            }
+            if (array_key_exists('shs_strand_id', $validated) && $validated['shs_strand_id'] !== null) {
+                $strand = ShsStrand::query()->find((int) $validated['shs_strand_id']);
+                if (! $strand instanceof ShsStrand) {
+                    return response()->json(['error' => true, 'message' => 'Selected SHS strand does not exist.'], 422);
+                }
+                $effectiveTrackId = $validated['shs_track_id'] ?? $cls->shs_track_id;
+                if ($effectiveTrackId !== null && (int) $strand->track_id !== (int) $effectiveTrackId) {
+                    return response()->json(['error' => true, 'message' => 'Selected SHS strand does not belong to the chosen track.'], 422);
+                }
+            }
+        } else {
+            if ($classificationChanged) {
+                $validated['shs_track_id'] = null;
+                $validated['shs_strand_id'] = null;
+                $validated['grade_level'] = null;
+            }
+
+            $updatingCurriculum = array_key_exists('course_codes', $validated)
+                || array_key_exists('subject_ids', $validated)
+                || array_key_exists('subject_id', $validated);
+
+            if ($updatingCurriculum) {
+                $courseCodes = array_values(array_unique(array_filter(
+                    array_map(intval(...), Arr::wrap($validated['course_codes'] ?? $cls->course_codes ?? [])),
+                    static fn (int $id): bool => $id > 0,
+                )));
+                $subjectIds = array_values(array_unique(array_filter(
+                    array_map(intval(...), Arr::wrap($validated['subject_ids'] ?? ($validated['subject_id'] ?? $cls->subject_ids ?? []))),
+                    static fn (int $id): bool => $id > 0,
+                )));
+
+                $validated['course_codes'] = $courseCodes;
+                $validated['subject_ids'] = $subjectIds;
+
+                if ($courseCodes !== [] || $subjectIds !== []) {
+                    $validated = $curriculumPlacement->normalizeCollegeAttributes($validated, $cls);
+                }
+
+                if ($subjectIds !== []) {
+                    $validated['subject_id'] = $subjectIds[0];
+                    $codes = Subject::query()->whereIn('id', $subjectIds)->pluck('code')->filter()->unique()->values();
+                    $generatedCode = $codes->implode(', ');
+                    if (! isset($validated['subject_code']) || ! is_string($validated['subject_code']) || mb_trim($validated['subject_code']) === '') {
+                        $validated['subject_code'] = $generatedCode;
+                    }
+                } else {
+                    $validated['subject_id'] = null;
+                }
+            }
+        }
+
+        DB::transaction(static function () use ($cls, $validated): void {
+            $locked = Classes::query()->whereKey($cls->id)->lockForUpdate()->firstOrFail();
+            $locked->fill($validated);
+            $locked->save();
+        });
+
+        $fresh = Classes::query()
+            ->with(['Faculty', 'Room', 'Subject', 'ShsTrack', 'ShsStrand', 'schedules.room', 'class_enrollments.student.Course'])
+            ->withCount('class_enrollments')
+            ->findOrFail($cls->id);
+
+        return response()->json([
+            'message' => 'Class details updated.',
+            'data' => $this->serializeClassDetail($fresh),
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeClassDetail(Classes $cls): array
+    {
         $capacity = max(1, (int) ($cls->maximum_slots ?? 40));
         $enrolled = (int) ($cls->class_enrollments_count ?? 0);
         $fillPercent = (int) min(100, round(($enrolled / $capacity) * 100));
@@ -1515,27 +1811,136 @@ final class AdminRecordsApiController extends Controller
             ->values()
             ->all();
 
-        return response()->json([
-            'data' => [
-                'id' => (string) $cls->id,
-                'subject_code' => (string) ($cls->subject_code ?: 'CLASS'),
-                'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_title ?? $cls->subject_code ?? 'Class'),
-                'section' => (string) ($cls->section ?: 'Section A'),
-                'school_year' => (string) ($cls->school_year ?? ''),
-                'semester' => (int) ($cls->semester ?? 1),
-                'delivery_mode' => Str::headline((string) ($cls->delivery_mode ?: 'face_to_face')),
-                'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
-                'faculty_email' => (string) ($cls->Faculty?->email ?? ''),
-                'room_name' => (string) ($cls->Room?->name ?? $cls->schedules->first()?->room?->name ?? 'TBA'),
-                'building' => (string) ($cls->Room?->building ?? $cls->schedules->first()?->room?->building ?? ''),
-                'enrolled_count' => $enrolled,
-                'capacity' => $capacity,
-                'fill_percent' => $fillPercent,
-                'schedule_summary' => $this->formatClassScheduleSummary($cls),
-                'schedules' => $slots,
-                'roster' => $roster,
-            ],
-        ]);
+        $courseCodes = array_values(array_unique(array_filter(
+            array_map(intval(...), Arr::wrap($cls->course_codes ?? [])),
+            static fn (int $id): bool => $id > 0,
+        )));
+        $subjectIds = array_values(array_unique(array_filter(
+            array_map(intval(...), Arr::wrap($cls->subject_ids ?: ($cls->subject_id ? [$cls->subject_id] : []))),
+            static fn (int $id): bool => $id > 0,
+        )));
+
+        $associatedCoursesLabel = '';
+        if ($cls->isShs()) {
+            $associatedCoursesLabel = (string) ($cls->formatted_track_strand ?? '');
+        } elseif ($courseCodes !== []) {
+            $associatedCoursesLabel = Course::query()
+                ->whereIn('id', $courseCodes)
+                ->orderBy('code')
+                ->get(['code', 'curriculum_year'])
+                ->map(static fn (Course $c): string => $c->curriculum_year ? "{$c->code} ({$c->curriculum_year})" : (string) $c->code)
+                ->implode(', ');
+        }
+
+        $scheduleAuditHistory = $this->buildClassScheduleAuditHistory($cls);
+
+        return [
+            'id' => (string) $cls->id,
+            'subject_code' => (string) ($cls->subject_code ?: 'CLASS'),
+            'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_title ?? $cls->subject_code ?? 'Class'),
+            'section' => (string) ($cls->section ?: 'Section A'),
+            'school_year' => (string) ($cls->school_year ?? ''),
+            'semester' => (int) ($cls->semester ?? 1),
+            'delivery_mode' => Str::headline((string) ($cls->delivery_mode ?: 'face_to_face')),
+            'delivery_mode_raw' => ScheduleDelivery::canonicalize($cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
+            'classification' => $cls->classification === 'shs' ? 'shs' : 'college',
+            'academic_year' => $cls->academic_year !== null ? (string) $cls->academic_year : null,
+            'grade_level' => $cls->grade_level !== null ? (string) $cls->grade_level : null,
+            'faculty_id' => $cls->faculty_id !== null ? (string) $cls->faculty_id : null,
+            'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
+            'faculty_email' => (string) ($cls->Faculty?->email ?? ''),
+            'room_id' => $cls->room_id !== null ? (string) $cls->room_id : null,
+            'room_name' => (string) ($cls->Room?->name ?? $cls->schedules->first()?->room?->name ?? 'TBA'),
+            'building' => (string) ($cls->Room?->building ?? $cls->schedules->first()?->room?->building ?? ''),
+            'course_codes' => $courseCodes,
+            'subject_id' => $cls->subject_id !== null ? (int) $cls->subject_id : null,
+            'subject_ids' => $subjectIds,
+            'shs_track_id' => $cls->shs_track_id !== null ? (int) $cls->shs_track_id : null,
+            'shs_strand_id' => $cls->shs_strand_id !== null ? (int) $cls->shs_strand_id : null,
+            'associated_courses' => $associatedCoursesLabel,
+            'enrolled_count' => $enrolled,
+            'capacity' => $capacity,
+            'fill_percent' => $fillPercent,
+            'schedule_summary' => $this->formatClassScheduleSummary($cls),
+            'schedules' => $slots,
+            'roster' => $roster,
+            'schedule_audit_history' => $scheduleAuditHistory,
+        ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function buildClassScheduleAuditHistory(Classes $cls): array
+    {
+        $entries = [];
+
+        try {
+            if (Schema::hasTable('activity_log')) {
+                $scheduleIds = Schedule::withTrashed()
+                    ->where('class_id', $cls->id)
+                    ->pluck('id')
+                    ->all();
+
+                $activities = Activity::query()
+                    ->with('causer:id,name,email')
+                    ->where(static function (Builder $q) use ($cls, $scheduleIds): void {
+                        $q->where(static function (Builder $sub) use ($cls): void {
+                            $sub->where('subject_type', Classes::class)
+                                ->where('subject_id', $cls->id);
+                        });
+                        if ($scheduleIds !== []) {
+                            $q->orWhere(static function (Builder $sub) use ($scheduleIds): void {
+                                $sub->where('subject_type', Schedule::class)
+                                    ->whereIn('subject_id', $scheduleIds);
+                            });
+                        }
+                    })
+                    ->latest('created_at')
+                    ->limit(15)
+                    ->get();
+
+                foreach ($activities as $activity) {
+                    $entries[] = [
+                        'id' => 'act-'.$activity->id,
+                        'source' => $activity->subject_type === Schedule::class ? 'schedule' : 'class',
+                        'event' => (string) ($activity->event ?? 'updated'),
+                        'description' => (string) ($activity->description ?? 'Record updated'),
+                        'actor' => (string) ($activity->causer?->name ?? 'System'),
+                        'created_at' => $activity->created_at?->toIso8601String() ?? '',
+                        'created_at_display' => $activity->created_at?->format('M j, Y · g:i A') ?? '',
+                    ];
+                }
+            }
+
+            if ($entries === [] && Schema::hasTable('class_schedule_changes')) {
+                $changes = ClassScheduleChange::query()
+                    ->with('changedBy:id,name')
+                    ->where('class_id', $cls->id)
+                    ->latest('created_at')
+                    ->limit(10)
+                    ->get();
+
+                foreach ($changes as $change) {
+                    $entries[] = [
+                        'id' => 'chg-'.$change->id,
+                        'source' => 'schedule',
+                        'event' => 'updated',
+                        'description' => sprintf(
+                            'Schedule changed (%d -> %d meeting slot(s))',
+                            count((array) ($change->old_schedule ?? [])),
+                            count((array) ($change->new_schedule ?? [])),
+                        ),
+                        'actor' => (string) ($change->changedBy?->name ?? 'System'),
+                        'created_at' => $change->created_at?->toIso8601String() ?? '',
+                        'created_at_display' => $change->created_at?->format('M j, Y · g:i A') ?? '',
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        return $entries;
     }
 
     public function schedules(Request $request): JsonResponse
@@ -1665,6 +2070,9 @@ final class AdminRecordsApiController extends Controller
             : 'published';
         $force = (bool) ($validated['force'] ?? false);
 
+        $scheduleNotifications = app(ClassScheduleChangeNotificationService::class);
+        $oldSnapshot = $scheduleNotifications->snapshot($targetClass);
+
         $result = DB::transaction(function () use ($classId, $roomId, $day, $startStr, $endStr, $deliveryMode, $status, $force): Schedule|array {
             app(SchedulingService::class)->lockScheduleWrites();
 
@@ -1703,6 +2111,10 @@ final class AdminRecordsApiController extends Controller
             ], 409);
         }
 
+        $targetClass->unsetRelation('schedules');
+        $targetClass->unsetRelation('Schedule');
+        $scheduleNotifications->notifyIfChanged($targetClass, $oldSnapshot, $admin);
+
         $schedule = $result;
 
         $schedule->load([
@@ -1723,7 +2135,8 @@ final class AdminRecordsApiController extends Controller
             return $this->forbidden('Academic or registrar permissions are required to update schedules.');
         }
 
-        if ($schedule->class_id === null || ! Classes::query()->whereKey($schedule->class_id)->exists()) {
+        $targetClass = $schedule->class_id !== null ? Classes::query()->find($schedule->class_id) : null;
+        if (! $targetClass instanceof Classes) {
             return response()->json([
                 'error' => true,
                 'message' => 'Schedule not found.',
@@ -1759,6 +2172,9 @@ final class AdminRecordsApiController extends Controller
             ? mb_trim((string) $validated['status'])
             : ($schedule->status ?: 'published');
         $force = (bool) ($validated['force'] ?? false);
+
+        $scheduleNotifications = app(ClassScheduleChangeNotificationService::class);
+        $oldSnapshot = $scheduleNotifications->snapshot($targetClass);
 
         $conflict = DB::transaction(function () use ($schedule, $roomId, $day, $startStr, $endStr, $deliveryMode, $status, $force): ?array {
             app(SchedulingService::class)->lockScheduleWrites();
@@ -1799,6 +2215,10 @@ final class AdminRecordsApiController extends Controller
             ], 409);
         }
 
+        $targetClass->unsetRelation('schedules');
+        $targetClass->unsetRelation('Schedule');
+        $scheduleNotifications->notifyIfChanged($targetClass, $oldSnapshot, $admin);
+
         $schedule->load([
             'room',
             'class' => static fn ($b) => $b->with(['Faculty', 'Subject', 'Room'])->withCount('class_enrollments'),
@@ -1817,15 +2237,23 @@ final class AdminRecordsApiController extends Controller
             return $this->forbidden('Academic or registrar permissions are required to delete schedules.');
         }
 
-        if ($schedule->class_id === null || ! Classes::query()->whereKey($schedule->class_id)->exists()) {
+        $targetClass = $schedule->class_id !== null ? Classes::query()->find($schedule->class_id) : null;
+        if (! $targetClass instanceof Classes) {
             return response()->json([
                 'error' => true,
                 'message' => 'Schedule not found.',
             ], 404);
         }
 
+        $scheduleNotifications = app(ClassScheduleChangeNotificationService::class);
+        $oldSnapshot = $scheduleNotifications->snapshot($targetClass);
+
         $scheduleId = (string) $schedule->id;
         $schedule->delete();
+
+        $targetClass->unsetRelation('schedules');
+        $targetClass->unsetRelation('Schedule');
+        $scheduleNotifications->notifyIfChanged($targetClass, $oldSnapshot, $admin);
 
         return response()->json([
             'message' => 'Schedule slot removed successfully.',

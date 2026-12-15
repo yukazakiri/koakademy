@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Classes;
 use App\Models\Faculty;
+use App\Models\Schedule;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
@@ -247,8 +248,9 @@ final class AdministratorAuditLogController extends Controller
         $enrollmentsTable = (new StudentEnrollment)->getTable();
         $facultyTable = (new Faculty)->getTable();
         $classesTable = (new Classes)->getTable();
+        $scheduleTable = (new Schedule)->getTable();
 
-        return $query->where(function (Builder $scoped) use ($schoolId, $usersTable, $studentsTable, $enrollmentsTable, $facultyTable, $classesTable): void {
+        return $query->where(function (Builder $scoped) use ($schoolId, $usersTable, $studentsTable, $enrollmentsTable, $facultyTable, $classesTable, $scheduleTable): void {
             $scoped->where(function (Builder $causerQuery) use ($schoolId, $usersTable): void {
                 $causerQuery->where('causer_type', User::class)
                     ->where(function (Builder $userMatch) use ($schoolId, $usersTable): void {
@@ -277,6 +279,14 @@ final class AdministratorAuditLogController extends Controller
                 $subjectClass->where('subject_type', Classes::class)
                     ->whereIn('subject_id', function ($sub) use ($schoolId, $classesTable): void {
                         $sub->select('id')->from($classesTable)->where('school_id', $schoolId);
+                    });
+            })->orWhere(function (Builder $subjectSchedule) use ($schoolId, $classesTable, $scheduleTable): void {
+                $subjectSchedule->where('subject_type', Schedule::class)
+                    ->whereIn('subject_id', function ($sub) use ($schoolId, $classesTable, $scheduleTable): void {
+                        $sub->select("{$scheduleTable}.id")
+                            ->from($scheduleTable)
+                            ->join($classesTable, "{$classesTable}.id", '=', "{$scheduleTable}.class_id")
+                            ->where("{$classesTable}.school_id", $schoolId);
                     });
             })->orWhere(function (Builder $subjectUser) use ($schoolId, $usersTable): void {
                 $subjectUser->where('subject_type', User::class)
@@ -435,6 +445,11 @@ final class AdministratorAuditLogController extends Controller
             'Faculty' => "/administrators/faculties/{$id}",
             'User' => "/administrators/users/{$id}",
             'Classes' => "/administrators/classes/{$id}",
+            'Schedule' => (function () use ($id): ?string {
+                $classId = Schedule::withTrashed()->whereKey($id)->value('class_id');
+
+                return $classId !== null ? "/administrators/classes/{$classId}" : null;
+            })(),
             'Course' => "/administrators/curriculum/programs/{$id}",
             'HelpTicket' => "/administrators/help-tickets/{$id}",
             default => null,

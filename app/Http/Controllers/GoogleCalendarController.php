@@ -5,10 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\ConnectedAccount;
-use App\Models\Faculty;
-use App\Models\Student;
 use App\Models\User;
 use App\Services\ApplicationIntegrationSettingsService;
+use App\Services\CalendarScheduleService;
 use Exception;
 use Google\Client;
 use Google\Service\Calendar;
@@ -22,6 +21,10 @@ use RuntimeException;
 final class GoogleCalendarController extends Controller
 {
     private const string OWNER_PROPERTY = 'koakademy_schedule_owner';
+
+    public function __construct(
+        private readonly CalendarScheduleService $calendarScheduleService,
+    ) {}
 
     public function connect()
     {
@@ -99,33 +102,27 @@ final class GoogleCalendarController extends Controller
             $client = $this->getGoogleClient($account);
             $service = new Calendar($client);
 
-            // Fetch schedules based on user role
-            $schedules = $this->getUserSchedules($user);
-            $ownerMarker = $schedules === [] ? null : $this->calendarOwnerMarker($user);
+            // Fetch schedules based on user role and the current academic period.
+            $occurrences = $this->calendarScheduleService->getOccurrences($user);
+            $ownerMarker = $occurrences === [] ? null : $this->calendarOwnerMarker($user);
 
             $calendarId = 'primary';
             $insertedCount = 0;
 
-            foreach ($schedules as $scheduleItem) {
-                // Check if event already exists (this is a simplified check, ideally we'd store event ID)
-                // For now, we'll just add "Current Semester" events.
-                // To avoid duplicates, we could search for events with the same summary and time.
-                // But for this implementation, let's just insert upcoming events for the next week as a demo.
-
+            foreach ($occurrences as $occurrence) {
                 $event = new Event([
-                    'summary' => $scheduleItem['title'],
-                    'location' => $scheduleItem['room'],
-                    'description' => $scheduleItem['description'],
+                    'summary' => $occurrence['title'],
+                    'location' => $occurrence['room'],
+                    'description' => $occurrence['description'],
                     'start' => [
-                        'dateTime' => $scheduleItem['start_time'],
+                        'dateTime' => $occurrence['starts_at']->format('Y-m-d\TH:i:s'),
                         'timeZone' => config('app.timezone'),
                     ],
                     'end' => [
-                        'dateTime' => $scheduleItem['end_time'],
+                        'dateTime' => $occurrence['ends_at']->format('Y-m-d\TH:i:s'),
                         'timeZone' => config('app.timezone'),
                     ],
-                    // Recurrence rule could be added here
-                    'recurrence' => ['RRULE:FREQ=WEEKLY;COUNT=18'], // Assuming ~18 weeks semester
+                    'recurrence' => ['RRULE:'.$occurrence['rrule']],
                     'extendedProperties' => [
                         'private' => [
                             self::OWNER_PROPERTY => $ownerMarker,
@@ -133,9 +130,7 @@ final class GoogleCalendarController extends Controller
                     ],
                 ]);
 
-                // Determine the next occurrence of this day
-                // This logic needs to be robust.
-                // For now, let's just use the start_time provided by getUserSchedules which should calculate the next occurrence.
+                $event->setICalUID($occurrence['uid']);
 
                 $service->events->insert($calendarId, $event);
                 $insertedCount++;
@@ -271,81 +266,5 @@ final class GoogleCalendarController extends Controller
         $user->setAttribute('google_calendar_marker', $marker);
 
         return $marker;
-    }
-
-    private function getUserSchedules(User $user)
-    {
-        $events = [];
-
-        // Check if Student
-        $student = Student::where('email', $user->email)
-            ->orWhere('user_id', $user->id)
-            ->first();
-
-        if ($student) {
-            $enrollments = $student->getCurrentClasses();
-            foreach ($enrollments as $enrollment) {
-                $class = $enrollment->class;
-                if (! $class) {
-                    continue;
-                }
-
-                $this->processClassSchedules($class, $events, 'Class: '.($class->subject->title ?? $class->subject_code));
-            }
-        }
-
-        // Check if Faculty (Faculty model might not be directly linked to User via user_id in all setups, but let's try email)
-        // Based on Faculty model, it uses UUID.
-        $faculty = Faculty::where('email', $user->email)->first();
-        if ($faculty) {
-            $classes = $faculty->classes;
-            foreach ($classes as $class) {
-                $this->processClassSchedules($class, $events, 'Teaching: '.($class->subject->title ?? $class->subject_code));
-            }
-        }
-
-        return $events;
-    }
-
-    private function processClassSchedules($class, &$events, string $titlePrefix): void
-    {
-        $class->load('schedules');
-        foreach ($class->schedules as $schedule) {
-            // Calculate next occurrence of the day
-            $nextDate = $this->getNextDateForDay($schedule->day_of_week);
-
-            // Format start and end datetime
-            $startDateTime = $nextDate.'T'.$schedule->start_time->format('H:i:s');
-            $endDateTime = $nextDate.'T'.$schedule->end_time->format('H:i:s');
-
-            $events[] = [
-                'title' => $titlePrefix,
-                'room' => $schedule->room->name ?? 'TBA',
-                'description' => 'Section: '.$class->section,
-                'start_time' => $startDateTime,
-                'end_time' => $endDateTime,
-            ];
-        }
-    }
-
-    private function getNextDateForDay(string $dayName): string
-    {
-        $days = [
-            'monday' => 1, 'mon' => 1,
-            'tuesday' => 2, 'tue' => 2,
-            'wednesday' => 3, 'wed' => 3,
-            'thursday' => 4, 'thu' => 4,
-            'friday' => 5, 'fri' => 5,
-            'saturday' => 6, 'sat' => 6,
-            'sunday' => 7, 'sun' => 7,
-        ];
-
-        $dayNumber = $days[mb_strtolower($dayName)] ?? null;
-
-        if (! $dayNumber) {
-            return date('Y-m-d');
-        } // Fallback
-
-        return date('Y-m-d', strtotime('next '.$dayName));
     }
 }

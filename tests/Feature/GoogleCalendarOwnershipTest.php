@@ -6,8 +6,11 @@ use App\Enums\UserRole;
 use App\Models\Classes;
 use App\Models\ConnectedAccount;
 use App\Models\Faculty;
+use App\Models\GeneralSetting;
 use App\Models\Schedule;
 use App\Models\User;
+use App\Services\CalendarScheduleService;
+use Carbon\Carbon;
 use Google\Client as GoogleClient;
 use GuzzleHttp\Client as HttpClient;
 use GuzzleHttp\Handler\MockHandler;
@@ -16,6 +19,14 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\DB;
 use Psr\Http\Message\RequestInterface;
+
+beforeEach(function (): void {
+    Carbon::setTestNow(Carbon::parse('2026-06-01 07:00:00', 'UTC'));
+});
+
+afterEach(function (): void {
+    Carbon::setTestNow();
+});
 
 function connectCalendarUser(User $user): void
 {
@@ -30,8 +41,20 @@ function connectCalendarUser(User $user): void
 
 function addCalendarSchedule(User $user): Classes
 {
+    if (GeneralSetting::query()->doesntExist()) {
+        GeneralSetting::factory()->create([
+            'school_starting_date' => '2026-06-01',
+            'school_ending_date' => '2027-03-31',
+            'semester' => 1,
+        ]);
+    }
+
     $faculty = Faculty::factory()->create(['email' => $user->email]);
-    $class = Classes::factory()->create(['faculty_id' => $faculty->id]);
+    $class = Classes::factory()->create([
+        'faculty_id' => $faculty->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
     Schedule::factory()->create([
         'class_id' => $class->id,
         'day_of_week' => 'Monday',
@@ -318,6 +341,30 @@ it('reports a partial deletion failure and allows a later retry', function (): v
     $this->postJson('/integrations/google/unsync')->assertOk()
         ->assertJsonPath('message', 'Removed 1 events from Google Calendar.');
     expect($history[1]['request']->getUri()->getPath())->toEndWith('/events/two');
+});
+
+it('uses the current academic term instead of a hardcoded 18-week recurrence', function (): void {
+    $user = User::factory()->create(['role' => UserRole::Instructor]);
+    connectCalendarUser($user);
+    GeneralSetting::factory()->create([
+        'school_starting_date' => '2026-06-01',
+        'school_ending_date' => '2026-06-10',
+        'semester' => 1,
+    ]);
+    addCalendarSchedule($user);
+    $history = [];
+    fakeCalendarHttp([calendarJson(['id' => 'series'])], $history);
+
+    $this->actingAs($user)->postJson('/integrations/google/sync')
+        ->assertOk()->assertJsonPath('message', 'Synced 1 events to Google Calendar.');
+
+    $body = json_decode((string) $history[0]['request']->getBody(), true);
+    $feedUid = app(CalendarScheduleService::class)->getOccurrences($user)[0]['uid'];
+
+    expect($body['start']['dateTime'])->toBe('2026-06-01T08:00:00')
+        ->and($body['end']['dateTime'])->toBe('2026-06-01T09:00:00')
+        ->and($body['recurrence'])->toBe(['RRULE:FREQ=WEEKLY;UNTIL=20260608T080000Z'])
+        ->and($body['iCalUID'])->toBe($feedUid);
 });
 
 it('does not use a different user connected account and requires authentication', function (): void {

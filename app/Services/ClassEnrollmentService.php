@@ -37,8 +37,21 @@ final class ClassEnrollmentService
 
         if ($existing instanceof ClassEnrollment) {
             $desiredStatus = $attributes['status'] ?? null;
+            $updates = [];
             if ($desiredStatus !== null && (bool) $existing->status !== (bool) $desiredStatus) {
-                $existing->forceFill(['status' => (bool) $desiredStatus])->save();
+                $updates['status'] = (bool) $desiredStatus;
+            }
+            if ((bool) ($desiredStatus ?? $existing->status) === true) {
+                $desiredEnrollmentStatus = $attributes['enrollment_status'] ?? ClassEnrollment::STATUS_ENROLLED;
+                if ($existing->enrollment_status !== $desiredEnrollmentStatus) {
+                    $updates['enrollment_status'] = $desiredEnrollmentStatus;
+                }
+            } elseif (isset($attributes['enrollment_status']) && $existing->enrollment_status !== $attributes['enrollment_status']) {
+                $updates['enrollment_status'] = $attributes['enrollment_status'];
+            }
+
+            if ($updates !== []) {
+                $existing->forceFill($updates)->save();
             }
 
             return $existing;

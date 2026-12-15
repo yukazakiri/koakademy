@@ -50,7 +50,7 @@ final class StudentEnrollmentApiController extends Controller
         $validated = $request->validate([
             'subject_ids' => ['required', 'array', 'min:1', 'max:20'],
             'subject_ids.*' => ['required', 'integer', 'distinct'],
-            'academic_year' => ['nullable', 'integer', 'min:1', 'max:6'],
+            'academic_year' => ['nullable', 'integer', 'in:1,2,3,4,5,6,11,12'],
             'remarks' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -91,6 +91,7 @@ final class StudentEnrollmentApiController extends Controller
                 $query->where('user_id', $user->id)
                     ->orWhere(function ($unclaimed) use ($user): void {
                         $unclaimed->whereNull('user_id')
+                            ->when($user->school_id !== null, static fn ($q) => $q->where('school_id', $user->school_id))
                             ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))]);
                     });
             })

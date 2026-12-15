@@ -271,7 +271,7 @@ final class EnrollmentBillingService
                 $studentId = (int) ($tuition->student_id ?: ($enrollment?->student_id ?? 0));
                 $schoolYear = $this->normalizeSchoolYear($tuition->school_year);
                 $semester = (int) $tuition->semester;
-                if ($studentId <= 0 || $schoolYear === null || ! in_array($semester, [1, 2], true)) {
+                if ($studentId <= 0 || $schoolYear === null || ! in_array($semester, [1, 2, 3], true)) {
                     $this->rememberVerifiedPaid($cacheKey, 0.0);
 
                     continue;
@@ -513,7 +513,7 @@ final class EnrollmentBillingService
         }
 
         $semester = (int) $tuition->semester;
-        if (! in_array($semester, [1, 2], true)) {
+        if (! in_array($semester, [1, 2, 3], true)) {
             return 0.0;
         }
 

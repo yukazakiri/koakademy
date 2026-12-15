@@ -158,7 +158,12 @@ final class StudentTuitionController extends Controller
             ->map(fn ($h): array => [
                 'school_year' => $h->school_year,
                 'semester' => $h->semester,
-                'label' => $h->school_year.' - '.($h->semester === 1 ? '1st' : '2nd').' Sem',
+                'label' => $h->school_year.' - '.match ((int) $h->semester) {
+                    1 => '1st Sem',
+                    2 => '2nd Sem',
+                    3 => 'Summer',
+                    default => "Sem {$h->semester}",
+                },
             ]);
 
         $termEnrollment = $tuition?->enrollment

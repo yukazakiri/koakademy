@@ -105,7 +105,7 @@ final class StudentTermEnrollmentStateService
         $isOfficiallyEnrolledRecord = $currentEnrollment instanceof StudentEnrollment
             && ! $isRejectedOrCancelled
             && (
-                $terminalOutcome === 'enrolled'
+                in_array($terminalOutcome, ['completed', 'enrolled'], true)
                 || in_array($normalizedEnrollStatus, [
                     mb_strtolower(EnrollStat::Enrolled->value),
                     mb_strtolower(EnrollStat::VerifiedByCashier->value),
@@ -273,6 +273,17 @@ final class StudentTermEnrollmentStateService
             $unpaidBalance = round(max(0.0, (float) StudentTuition::query()
                 ->where('student_id', $student->id)
                 ->where('total_balance', '>', 0)
+                ->where(static function ($query): void {
+                    $query->whereNull('enrollment_id')
+                        ->orWhereHas('enrollment', static function ($enr): void {
+                            $enr->withoutSchoolScope()
+                                ->whereNull('deleted_at')
+                                ->where(static function ($outcome): void {
+                                    $outcome->whereNull('terminal_outcome')
+                                        ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                                });
+                        });
+                })
                 ->sum('total_balance')), 2);
         } catch (Throwable) {
             $unpaidBalance = 0.0;
@@ -567,6 +578,17 @@ final class StudentTermEnrollmentStateService
             $priorBalance = (float) StudentTuition::query()
                 ->where('student_id', $student->id)
                 ->where('total_balance', '>', 0)
+                ->where(static function ($query): void {
+                    $query->whereNull('enrollment_id')
+                        ->orWhereHas('enrollment', static function ($enr): void {
+                            $enr->withoutSchoolScope()
+                                ->whereNull('deleted_at')
+                                ->where(static function ($outcome): void {
+                                    $outcome->whereNull('terminal_outcome')
+                                        ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                                });
+                        });
+                })
                 ->where(static function ($nested) use ($currentSyVariants, $currentSemester): void {
                     $nested->whereNotIn('school_year', $currentSyVariants)
                         ->orWhere('semester', '!=', $currentSemester);

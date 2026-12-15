@@ -632,8 +632,29 @@ final class AdminEnrollmentOperationsApiController extends Controller
     private function requireAdmin(Request $request): ?User
     {
         $user = $request->user();
+        if (! $user instanceof User || ! $user->canAccessAdminPortal()) {
+            return null;
+        }
 
-        return $user instanceof User && $user->canAccessAdminPortal() ? $user : null;
+        if (
+            ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [
+                UserRole::Registrar,
+                UserRole::AssistantRegistrar,
+                UserRole::Dean,
+                UserRole::AssociateDean,
+                UserRole::DepartmentHead,
+                UserRole::ProgramChair,
+                UserRole::Cashier,
+                UserRole::AccountingOfficer,
+                UserRole::BursarOfficer,
+            ], true)
+            || $user->can('View:StudentEnrollment')
+        ) {
+            return $user;
+        }
+
+        return null;
     }
 
     private function requireEnrollmentStaff(Request $request): ?User
@@ -649,10 +670,14 @@ final class AdminEnrollmentOperationsApiController extends Controller
                 UserRole::Registrar,
                 UserRole::AssistantRegistrar,
                 UserRole::Dean,
+                UserRole::AssociateDean,
                 UserRole::DepartmentHead,
+                UserRole::ProgramChair,
                 UserRole::Cashier,
-                UserRole::Accounting,
+                UserRole::AccountingOfficer,
+                UserRole::BursarOfficer,
             ], true)
+            || $user->can('Update:StudentEnrollment')
         ) {
             return $user;
         }

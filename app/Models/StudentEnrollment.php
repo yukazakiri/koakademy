@@ -511,6 +511,12 @@ final class StudentEnrollment extends Model
             }
         });
 
+        self::deleting(function (self $model): void {
+            if (! $model->isForceDeleting() && $model->deduplication_key !== null) {
+                $model->forceFill(['deduplication_key' => null])->saveQuietly();
+            }
+        });
+
         // delete also the subjects enrolled
         self::forceDeleting(function (self $model): void {
             if ($model->hasFinancialRecords()) {
@@ -724,6 +730,7 @@ final class StudentEnrollment extends Model
             ? []
             : ClassEnrollment::query()
                 ->whereIn('class_id', $classes->modelKeys())
+                ->where('status', true)
                 ->groupBy('class_id')
                 ->selectRaw('class_id, COUNT(*) as aggregate')
                 ->pluck('aggregate', 'class_id')

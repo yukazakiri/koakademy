@@ -1525,7 +1525,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                 ...$tuitionSummary,
                 'active_revision_id' => $enrollment->studentTuition->active_revision_id,
                 'needs_finance_review' => (bool) $enrollment->studentTuition->needs_finance_review,
-                'credit' => (float) ($enrollment->studentTuition->credit ?? 0),
+                'credit' => (float) ($tuitionSummary['credit'] ?? 0),
                 'assessment_adjustment' => (float) ($enrollment->studentTuition->assessment_adjustment ?? 0),
                 'discount_id' => $enrollment->studentTuition->discount_id,
                 'discount_name' => $discountRecord?->name,
@@ -2573,22 +2573,13 @@ final class AdministratorEnrollmentManagementController extends Controller
         }
 
         $force = $request->boolean('force_enrollment', false);
-        $originalConfig = config('enrollment.force_enroll_when_full');
-
-        if ($force) {
-            config(['enrollment.force_enroll_when_full' => true]);
-        }
 
         try {
-            $enrollment->student->autoEnrollInClasses($enrollment->id);
+            $enrollment->student->autoEnrollInClasses($enrollment->id, $force);
 
             return back()->with('flash', ['success' => 'Enrollment retry process completed.']);
         } catch (Exception $e) {
             return back()->with('flash', ['error' => $e->getMessage()]);
-        } finally {
-            if ($force) {
-                config(['enrollment.force_enroll_when_full' => $originalConfig]);
-            }
         }
     }
 
@@ -2822,6 +2813,10 @@ final class AdministratorEnrollmentManagementController extends Controller
                 $studentTransaction->update([
                     'amount' => $newAmount,
                 ]);
+
+                \App\Models\AdminTransaction::query()
+                    ->where('transaction_id', $lockedTx->id)
+                    ->update(['amount' => $newAmount]);
 
                 $tuition = $enrollment->studentTuition;
                 if ($tuition instanceof StudentTuition) {
@@ -3271,10 +3266,31 @@ final class AdministratorEnrollmentManagementController extends Controller
                     fn (SubjectEnrollment $subject): bool => ! in_array((int) $subject->subject_id, $incomingSubjectIds, true)
                 );
 
+                $removedClassIds = $removedSubjects->pluck('class_id')->filter()->map(fn ($id): int => (int) $id)->unique()->values()->all();
+                $gradedClassIds = $removedClassIds !== []
+                    ? ClassEnrollment::query()
+                        ->where('student_id', $enrollment->student_id)
+                        ->whereIn('class_id', $removedClassIds)
+                        ->where(function ($query): void {
+                            $query->whereNotNull('prelim_grade')
+                                ->orWhereNotNull('midterm_grade')
+                                ->orWhereNotNull('finals_grade')
+                                ->orWhereNotNull('total_average')
+                                ->orWhereNotNull('grade_symbol')
+                                ->orWhereNotNull('grade_outcome')
+                                ->orWhere('is_grades_finalized', true)
+                                ->orWhere('is_grades_verified', true);
+                        })
+                        ->pluck('class_id')
+                        ->map(fn ($id): int => (int) $id)
+                        ->all()
+                    : [];
+
                 $gradedRemovals = $removedSubjects->filter(
                     fn (SubjectEnrollment $subject): bool => $subject->grade !== null
                         || filled($subject->grade_symbol)
                         || filled($subject->grade_outcome)
+                        || ($subject->class_id !== null && in_array((int) $subject->class_id, $gradedClassIds, true))
                 );
 
                 if ($gradedRemovals->isNotEmpty() && ! (bool) ($validated['confirm_grade_loss'] ?? false)) {
@@ -3669,11 +3685,15 @@ final class AdministratorEnrollmentManagementController extends Controller
                     overrideReason: isset($validated['override_holds_reason']) ? (string) $validated['override_holds_reason'] : null,
                 );
 
-                // Check for existing enrollment in the same period
+                // Check for existing active enrollment in the same period
                 $existingEnrollment = StudentEnrollment::query()
                     ->where('student_id', $student->id)
-                    ->where('school_year', $schoolYear)
+                    ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
                     ->where('semester', $validated['semester'])
+                    ->where(static function ($active): void {
+                        $active->whereNull('terminal_outcome')
+                            ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                    })
                     ->first();
 
                 if ($existingEnrollment) {
@@ -4136,7 +4156,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             'enrollment_id' => ['nullable', 'integer'],
             'student_id' => ['nullable', 'integer'],
             'is_modular' => ['sometimes', 'boolean'],
-            'semester' => ['sometimes', 'integer', 'in:1,2'],
+            'semester' => ['sometimes', 'integer', 'in:1,2,3'],
             'school_year' => ['sometimes', 'string', 'max:50'],
         ]);
         $subjectId = $request->input('subject_id');

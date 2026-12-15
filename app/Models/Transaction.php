@@ -333,7 +333,7 @@ final class Transaction extends Model
     {
         $parsedSchoolYear = $this->parseSchoolYearRange($schoolYear);
 
-        if ($parsedSchoolYear === null || ! in_array($semester, [1, 2], true)) {
+        if ($parsedSchoolYear === null || ! in_array($semester, [1, 2, 3], true)) {
             return $query->whereNull('transactions.id');
         }
 
@@ -344,11 +344,16 @@ final class Transaction extends Model
             // Range: StartYear-01-01 to StartYear+1-02-28
             $startDate = $startYear.'-01-01 00:00:00';
             $endDate = ($startYear + 1).'-02-28 23:59:59';
-        } else {
+        } elseif ($semester === 2) {
             // Second semester: January to July (extended to StartYear-11-01 to cover early downpayments)
             // Range: StartYear-11-01 to EndYear-07-31
             $startDate = $startYear.'-11-01 00:00:00';
             $endDate = $endYear.'-07-31 23:59:59';
+        } else {
+            // Summer / Intersession term
+            // Range: EndYear-04-01 to EndYear-08-31
+            $startDate = $endYear.'-04-01 00:00:00';
+            $endDate = $endYear.'-08-31 23:59:59';
         }
 
         return $query->whereBetween('transactions.created_at', [$startDate, $endDate]);

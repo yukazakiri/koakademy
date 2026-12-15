@@ -8,6 +8,7 @@ use App\Data\Enrollment\EnrollmentContext;
 use App\Data\Enrollment\EnrollmentSubmissionData;
 use App\Data\Enrollment\TransitionResult;
 use App\Enrollment\Exceptions\EnrollmentTransitionException;
+use App\Enums\UserRole;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\StudentEnrollment;
 use App\Models\User;
@@ -75,7 +76,9 @@ final readonly class EnrollmentTransitionEngine
                 );
             }
             $actionResults = $this->executeActions($entry['actions'] ?? [], $context, $actionPayloads, $idempotencyKey);
-            if (($entry['terminal'] ?? false) === true) {
+            $isTerminalCompletion = ($entry['terminal'] ?? false) === true
+                && in_array(mb_strtolower((string) ($entry['outcome'] ?? '')), ['completed', 'enrolled'], true);
+            if ($isTerminalCompletion) {
                 $this->assertCompletionRules($snapshot->configuration['rules'] ?? [], $context);
             }
 
@@ -195,12 +198,15 @@ final readonly class EnrollmentTransitionEngine
                 $locked->current_step_key = (string) $target['key'];
                 $locked->status = (string) ($target['status'] ?? $locked->status);
                 $locked->terminal_outcome = ($target['terminal'] ?? false) ? ($target['outcome'] ?? $locked->terminal_outcome) : null;
+                if (in_array(mb_strtolower((string) ($locked->terminal_outcome ?? '')), ['cancelled', 'rejected'], true)) {
+                    $locked->deduplication_key = null;
+                }
                 $locked->save();
 
                 $context = EnrollmentContext::fromEnrollment($locked, actor: $actor);
 
                 $actionResults = $this->executeActions($target['actions'] ?? [], $context, $payload, $idempotencyKey);
-                if (($target['terminal'] ?? false) === true) {
+                if ($isTerminalCompletion) {
                     $this->assertCompletionRules($snapshot->configuration['rules'] ?? [], $context);
                 }
 
@@ -250,6 +256,8 @@ final readonly class EnrollmentTransitionEngine
 
                 return new TransitionResult(true, $current['key'], $target['key'], $locked->terminal_outcome, $actionResults);
             }, 3);
+        } catch (AuthorizationException $exception) {
+            throw $exception;
         } catch (Throwable $exception) {
             EnrollmentWorkflowEvent::query()->firstOrCreate(
                 ['idempotency_key' => $idempotencyKey],
@@ -303,9 +311,12 @@ final readonly class EnrollmentTransitionEngine
                 if ($targetStepKey !== null) {
                     throw new EnrollmentTransitionException('Undo this cancellation before reopening a completed verification.');
                 }
+                $restoredDedupKey = $this->resolveAvailableDeduplicationKey($locked);
                 $locked->forceFill([
-                    'terminal_outcome' => 'completed', 'status' => data_get($cancellation->result, 'from_status', $locked->status),
+                    'terminal_outcome' => 'completed',
+                    'status' => data_get($cancellation->result, 'from_status', $locked->status),
                     'current_step_key' => $cancellation->from_step_key,
+                    ...($restoredDedupKey !== null ? ['deduplication_key' => $restoredDedupKey] : []),
                 ])->save();
                 EnrollmentWorkflowEvent::query()->create([
                     'student_enrollment_id' => $locked->id, 'enrollment_policy_snapshot_id' => $locked->enrollment_policy_snapshot_id,
@@ -331,10 +342,12 @@ final readonly class EnrollmentTransitionEngine
             $fromStepKey = $locked->current_step_key;
             $studentStateReversal = $this->reverseStudentSynchronization($locked, (string) $fromStepKey);
             $reversal = $this->reversePaymentsForReopen($locked);
+            $restoredDedupKey = $this->resolveAvailableDeduplicationKey($locked);
             $locked->update([
                 'current_step_key' => $target['key'],
                 'terminal_outcome' => null,
                 'status' => $target['status'] ?? $locked->status,
+                ...($restoredDedupKey !== null ? ['deduplication_key' => $restoredDedupKey] : []),
             ]);
             EnrollmentWorkflowEvent::query()->create([
                 'student_enrollment_id' => $locked->id,
@@ -368,6 +381,16 @@ final readonly class EnrollmentTransitionEngine
     ): TransitionResult {
         $idempotencyKey = $this->scopedIdempotencyKey('rollback', $enrollment, $idempotencyKey);
         $this->ensurePolicyRuntime($enrollment);
+        if (
+            ! $actor->can('Update:StudentEnrollment')
+            && ! $actor->can('Reopen:StudentEnrollment')
+            && ! $actor->hasRole('super_admin')
+            && ! $actor->isAdministrative()
+            && $actor->role !== UserRole::SuperAdmin
+            && $actor->role !== UserRole::Developer
+        ) {
+            throw new AuthorizationException('You are not allowed to roll back enrollment workflow steps.');
+        }
 
         $existing = EnrollmentWorkflowEvent::query()->where('idempotency_key', $idempotencyKey)->first();
         if ($existing) {
@@ -384,6 +407,17 @@ final readonly class EnrollmentTransitionEngine
             $locked = StudentEnrollment::query()->lockForUpdate()->findOrFail($enrollment->id);
             $this->ensurePolicyRuntime($locked);
 
+            $existing = EnrollmentWorkflowEvent::query()->where('idempotency_key', $idempotencyKey)->first();
+            if ($existing) {
+                return new TransitionResult(
+                    true,
+                    $existing->from_step_key,
+                    $existing->to_step_key,
+                    $existing->terminal_outcome,
+                    message: 'This step rollback was already processed.',
+                );
+            }
+
             if ($locked->terminal_outcome !== null) {
                 throw new EnrollmentTransitionException('Terminal enrollments must be reopened rather than rolled back.');
             }
@@ -395,6 +429,9 @@ final readonly class EnrollmentTransitionEngine
             $target = null;
             if ($targetStepKey !== null && $targetStepKey !== '') {
                 $target = $steps->firstWhere('key', $targetStepKey);
+                if (is_array($target) && ! $this->stepReaches($steps, (string) $target['key'], $fromStepKey)) {
+                    throw new EnrollmentTransitionException('Rollback target must be an earlier workflow step than the current step.');
+                }
             } else {
                 $previousEvent = EnrollmentWorkflowEvent::query()
                     ->where('student_enrollment_id', $locked->id)
@@ -475,7 +512,7 @@ final readonly class EnrollmentTransitionEngine
     {
         $terminalEvent = EnrollmentWorkflowEvent::query()
             ->where('student_enrollment_id', $enrollment->id)
-            ->whereIn('event_type', ['cancelled', 'transition_succeeded'])
+            ->whereIn('event_type', ['cancelled', 'transition_succeeded', 'reopened'])
             ->latest('id')
             ->first();
 
@@ -626,5 +663,71 @@ final readonly class EnrollmentTransitionEngine
     private function scopedIdempotencyKey(string $operation, StudentEnrollment $enrollment, string $key): string
     {
         return hash('sha256', "{$operation}:{$enrollment->getKey()}:{$key}");
+    }
+
+    /**
+     * Recompute the enrollment's normalized deduplication key on reopen when no other active record holds it.
+     */
+    private function resolveAvailableDeduplicationKey(StudentEnrollment $enrollment): ?string
+    {
+        if ($enrollment->deduplication_key !== null) {
+            return null;
+        }
+
+        $normalizedSchoolYear = preg_replace('/\s+/', '', mb_trim((string) $enrollment->school_year)) ?? (string) $enrollment->school_year;
+        $candidate = hash('sha256', implode('|', [
+            (string) $enrollment->student_id,
+            (string) $enrollment->school_id,
+            $normalizedSchoolYear,
+            (string) $enrollment->semester,
+        ]));
+
+        $taken = StudentEnrollment::withTrashed()
+            ->where('deduplication_key', $candidate)
+            ->whereKeyNot($enrollment->getKey())
+            ->exists();
+
+        return $taken ? null : $candidate;
+    }
+
+    /**
+     * Determine whether $destinationKey is reachable from $originKey via forward workflow edges.
+     *
+     * @param  \Illuminate\Support\Collection<int, mixed>  $steps
+     */
+    private function stepReaches(\Illuminate\Support\Collection $steps, string $originKey, string $destinationKey): bool
+    {
+        if ($originKey === '' || $destinationKey === '' || $originKey === $destinationKey) {
+            return false;
+        }
+
+        $byKey = $steps->filter(static fn (mixed $step): bool => is_array($step))->keyBy('key');
+        $visited = [];
+        $queue = [$originKey];
+
+        while ($queue !== []) {
+            $current = array_shift($queue);
+            if (isset($visited[$current])) {
+                continue;
+            }
+            $visited[$current] = true;
+
+            $step = $byKey->get($current);
+            if (! is_array($step)) {
+                continue;
+            }
+
+            foreach ($step['transitions'] ?? [] as $transition) {
+                $next = (string) ($transition['to'] ?? '');
+                if ($next === $destinationKey) {
+                    return true;
+                }
+                if ($next !== '' && ! isset($visited[$next])) {
+                    $queue[] = $next;
+                }
+            }
+        }
+
+        return false;
     }
 }

@@ -310,6 +310,20 @@ final class StudentContinuingEnrollmentService
             $computedSubjects,
             $trimmedRemarks,
         ): StudentEnrollment {
+            $priorCancelledAttempts = StudentEnrollment::withTrashed()
+                ->where('student_id', $student->id)
+                ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
+                ->where('semester', $semester)
+                ->whereIn('terminal_outcome', ['cancelled', 'rejected'])
+                ->count();
+            $idempotencyKey = sprintf(
+                'continuing-%d-%s-%d%s',
+                $student->id,
+                str_replace(' ', '', $schoolYear),
+                $semester,
+                $priorCancelledAttempts > 0 ? '-attempt-'.($priorCancelledAttempts + 1) : '',
+            );
+
             $submission = new EnrollmentSubmissionData(
                 enrollmentAttributes: [
                     'school_id' => $schoolId,
@@ -324,7 +338,7 @@ final class StudentContinuingEnrollmentService
                 subjects: $computedSubjects,
                 billingOverrides: ['discount_percentage' => 0, 'downpayment' => 0],
                 channel: 'continuing',
-                idempotencyKey: sprintf('continuing-%d-%s-%d', $student->id, str_replace(' ', '', $schoolYear), $semester),
+                idempotencyKey: $idempotencyKey,
                 actor: $actor,
             );
 

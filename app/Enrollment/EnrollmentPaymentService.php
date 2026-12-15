@@ -8,6 +8,7 @@ use App\Data\Enrollment\ActionResult;
 use App\Data\Enrollment\EnrollmentContext;
 use App\Enums\PaymentMethod;
 use App\Models\AdminTransaction;
+use App\Models\PaymentAllocation;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTransaction;
 use App\Models\Transaction;
@@ -228,6 +229,7 @@ final readonly class EnrollmentPaymentService
             if (StudentTransaction::query()->where('transaction_id', $transactionId)->exists()) {
                 continue;
             }
+            PaymentAllocation::query()->where('transaction_id', $transactionId)->delete();
             AdminTransaction::query()->where('transaction_id', $transactionId)->delete();
             Transaction::query()->whereKey($transactionId)->delete();
         }

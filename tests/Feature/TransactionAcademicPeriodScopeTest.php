@@ -21,8 +21,18 @@ it('returns an empty-safe query for invalid school year format', function () {
         ->and($query->getBindings())->toBeEmpty();
 });
 
-it('returns an empty-safe query for invalid semester value', function () {
+it('builds summer academic period bounds correctly', function () {
     $query = Transaction::query()->forAcademicPeriod('2024-2025', 3);
+
+    expect($query->toSql())->toContain('between ? and ?')
+        ->and($query->getBindings())->toBe([
+            '2025-04-01 00:00:00',
+            '2025-08-31 23:59:59',
+        ]);
+});
+
+it('returns an empty-safe query for invalid semester value', function () {
+    $query = Transaction::query()->forAcademicPeriod('2024-2025', 4);
 
     expect($query->toSql())->toContain('"transactions"."id" is null')
         ->and($query->getBindings())->toBeEmpty();

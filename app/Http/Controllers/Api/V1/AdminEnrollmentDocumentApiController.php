@@ -162,11 +162,27 @@ final class AdminEnrollmentDocumentApiController extends Controller
             return $this->forbidden('You do not have access to this school enrollment.');
         }
 
+        $tuitionId = $enrollment->studentTuition()->value('id');
         $studentTransaction = StudentTransaction::query()
             ->where('student_id', $enrollment->student_id)
             ->where(function ($query) use ($transactionId): void {
                 $query->where('id', $transactionId)
                     ->orWhere('transaction_id', $transactionId);
+            })
+            ->where(function ($scope) use ($enrollment, $tuitionId): void {
+                $scope->where('student_enrollment_id', $enrollment->id);
+                if ($tuitionId !== null) {
+                    $scope->orWhereHas('transaction.paymentAllocations', static function ($alloc) use ($tuitionId): void {
+                        $alloc->where('target_type', 'assessment')
+                            ->where('student_tuition_id', $tuitionId);
+                    });
+                }
+                $scope->orWhere(function ($legacy) use ($enrollment): void {
+                    $legacy->whereNull('student_enrollment_id')
+                        ->whereHas('transaction', static function ($tx) use ($enrollment): void {
+                            $tx->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester);
+                        });
+                });
             })
             ->latest('id')
             ->first();

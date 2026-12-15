@@ -2063,19 +2063,11 @@ final class AdminEnrollmentManagementApiController extends Controller
         }
 
         $force = $request->boolean('force_overload', $request->boolean('force_enrollment', false));
-        $originalConfig = config('enrollment.force_enroll_when_full');
-        if ($force) {
-            config(['enrollment.force_enroll_when_full' => true]);
-        }
 
         try {
-            $enrollment->student?->autoEnrollInClasses($enrollment->id);
+            $enrollment->student?->autoEnrollInClasses($enrollment->id, $force);
         } catch (Throwable $e) {
             return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
-        } finally {
-            if ($force) {
-                config(['enrollment.force_enroll_when_full' => $originalConfig]);
-            }
         }
 
         $enrollment->refresh()->load($this->detailRelations());
@@ -2506,6 +2498,14 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         if ($withoutReceipt && $reason === '') {
             return response()->json(['error' => true, 'message' => 'A reason is required for payment verification without a receipt.'], 422);
+        }
+
+        if (
+            $withoutReceipt
+            && $enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimeLegacy
+            && ! ($admin->hasRole('super_admin') || in_array($admin->role, [UserRole::SuperAdmin, UserRole::Developer], true))
+        ) {
+            return $this->forbidden('Only super administrators can verify legacy payments without a receipt.');
         }
 
         $payload = [
@@ -3426,9 +3426,10 @@ final class AdminEnrollmentManagementApiController extends Controller
         $grossLecture = $tuition instanceof StudentTuition && $tuition->gross_lecture !== null
             ? round((float) $tuition->gross_lecture, 2)
             : round((float) $enr->subjectsEnrolled->where('exclude_from_tuition', false)->sum('lecture_fee'), 2);
+        $grossLaboratory = round((float) $enr->subjectsEnrolled->where('exclude_from_tuition', false)->sum('laboratory_fee'), 2);
         $totalLectures = round((float) ($tuition?->total_lectures ?? $grossLecture), 2);
-        $totalLaboratory = round((float) ($tuition?->total_laboratory ?? $enr->subjectsEnrolled->where('exclude_from_tuition', false)->sum('laboratory_fee')), 2);
-        $discountAmount = max(0.0, round($grossLecture - $totalLectures, 2));
+        $totalLaboratory = round((float) ($tuition?->total_laboratory ?? $grossLaboratory), 2);
+        $discountAmount = max(0.0, round(($grossLecture - $totalLectures) + max(0.0, $grossLaboratory - $totalLaboratory), 2));
         $miscFeeValue = round((float) ($tuition?->total_miscelaneous_fees ?? $enr->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']), 2);
         $discountName = (string) ($tuition?->enrollmentDiscount?->name ?? '');
 
@@ -3587,8 +3588,29 @@ final class AdminEnrollmentManagementApiController extends Controller
     private function requireAdmin(Request $request): ?User
     {
         $user = $request->user();
+        if (! $user instanceof User || ! $user->canAccessAdminPortal()) {
+            return null;
+        }
 
-        return $user instanceof User && $user->canAccessAdminPortal() ? $user : null;
+        if (
+            ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [
+                UserRole::Registrar,
+                UserRole::AssistantRegistrar,
+                UserRole::Dean,
+                UserRole::AssociateDean,
+                UserRole::DepartmentHead,
+                UserRole::ProgramChair,
+                UserRole::Cashier,
+                UserRole::AccountingOfficer,
+                UserRole::BursarOfficer,
+            ], true)
+            || $user->can('View:StudentEnrollment')
+        ) {
+            return $user;
+        }
+
+        return null;
     }
 
     private function requireEnrollmentStaff(Request $request): ?User
@@ -3604,10 +3626,14 @@ final class AdminEnrollmentManagementApiController extends Controller
                 UserRole::Registrar,
                 UserRole::AssistantRegistrar,
                 UserRole::Dean,
+                UserRole::AssociateDean,
                 UserRole::DepartmentHead,
+                UserRole::ProgramChair,
                 UserRole::Cashier,
                 UserRole::AccountingOfficer,
+                UserRole::BursarOfficer,
             ], true)
+            || $user->can('Update:StudentEnrollment')
         ) {
             return $user;
         }
@@ -3627,6 +3653,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             || in_array($user->role, [
                 UserRole::Cashier,
                 UserRole::AccountingOfficer,
+                UserRole::BursarOfficer,
                 UserRole::Registrar,
                 UserRole::AssistantRegistrar,
             ], true)

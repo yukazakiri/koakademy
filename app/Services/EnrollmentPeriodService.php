@@ -191,9 +191,9 @@ final class EnrollmentPeriodService
                 : 'Registration closed';
         }
 
-        $addDropOpen = ! $period->is_manually_closed && (
-            $addDropDeadline === null || $clock->lte($addDropDeadline)
-        );
+        $addDropOpen = ! $period->is_manually_closed
+            && $phase !== 'upcoming'
+            && ($addDropDeadline === null || $clock->lte($addDropDeadline));
 
         return [
             'id' => $period->id,

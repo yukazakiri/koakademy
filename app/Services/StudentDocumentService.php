@@ -1625,6 +1625,7 @@ final class StudentDocumentService
 
         $enrollmentIds = StudentEnrollment::query()
             ->where('student_id', $student->id)
+            ->whereNull('terminal_outcome')
             ->whereNotIn('status', ['cancelled', 'rejected', 'withdrawn'])
             ->pluck('id');
 

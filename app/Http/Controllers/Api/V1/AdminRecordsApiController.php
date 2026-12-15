@@ -51,6 +51,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Modules\Inventory\Models\InventoryProduct;
+use Spatie\Activitylog\Models\Activity;
 use Throwable;
 
 final class AdminRecordsApiController extends Controller
@@ -2507,7 +2508,37 @@ final class AdminRecordsApiController extends Controller
             'can_view_grade_release' => $canViewGradeRelease,
             'can_publish_grades' => $canPublishGrades,
             'can_manage_grade_clearance' => $canManageGradeClearance,
+            'audit_logs' => $this->buildStudentAuditLogs($student),
         ];
+    }
+
+    /** @return list<array{id: string, action: string, description: string, actor: string, at: string}> */
+    private function buildStudentAuditLogs(Student $student): array
+    {
+        try {
+            if (! Schema::hasTable('activity_log')) {
+                return [];
+            }
+
+            return Activity::query()
+                ->with('causer:id,name')
+                ->where('subject_type', Student::class)
+                ->where('subject_id', $student->id)
+                ->latest('created_at')
+                ->limit(40)
+                ->get()
+                ->map(static fn (Activity $activity): array => [
+                    'id' => (string) $activity->id,
+                    'action' => (string) ($activity->event ?? $activity->log_name ?? 'activity'),
+                    'description' => (string) ($activity->description ?: 'Student activity recorded'),
+                    'actor' => (string) ($activity->causer?->name ?? 'System'),
+                    'at' => $activity->created_at?->format('M j, Y g:i A') ?? 'Recently',
+                ])
+                ->values()
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     private function formatClassScheduleSummary(Classes $cls): string

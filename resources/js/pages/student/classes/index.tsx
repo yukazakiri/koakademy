@@ -1,4 +1,5 @@
 import { ClassData } from "@/components/data-table";
+import { GwaBreakdownButton } from "@/components/gwa-breakdown-dialog";
 import StudentLayout from "@/components/student/student-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import {
     computeChecklistSummary,
     computeGwa,
     formatGwa,
+    getGwaExclusionMatch,
     gradeScaleLabel,
     gwaToneClass,
     isCollegeStudentType,
@@ -122,12 +124,14 @@ const GwaChip = ({
     label,
     result,
     summary,
+    items,
     size = "md",
     className,
 }: {
     label: string;
     result: GwaResult;
     summary: ChecklistSummaryResult;
+    items: GwaItemLike[];
     size?: "sm" | "md";
     className?: string;
 }) => {
@@ -137,7 +141,7 @@ const GwaChip = ({
     return (
         <div
             className={cn(
-                "border-border/60 bg-background/55 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border px-3 py-1.5 text-xs",
+                "border-border/60 bg-background/55 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border px-3 py-1 text-xs",
                 className,
             )}
         >
@@ -151,6 +155,7 @@ const GwaChip = ({
                 {summary.gradedSubjects}/{summary.totalSubjects} • {summary.earnedUnits}/{summary.totalUnits}u
                 {result.excludedCount > 0 && <span className="ml-1 text-amber-600">• {result.excludedCount} excl</span>}
             </span>
+            <GwaBreakdownButton title={label} items={items} config={gradingConfig} compact className="rounded-full" />
         </div>
     );
 };
@@ -237,6 +242,7 @@ const InteractiveSubjectRow = ({
         : false;
     const displayedUnits = resolveDisplayedSubjectUnits(subject, gradingConfig, isCollege);
     const failedForUnits = isCollege && isSubjectFailed(subject, gradingConfig);
+    const gwaExclusion = getGwaExclusionMatch(subject, gradingConfig);
 
     return (
         <TableRow
@@ -255,16 +261,27 @@ const InteractiveSubjectRow = ({
             <TableCell className="text-muted-foreground w-[100px] py-3 font-mono text-xs font-medium">{subject.code}</TableCell>
             <TableCell>
                 <div className="flex flex-col">
-                    {targetClassId ? (
-                        <Link
-                            href={`/student/classes/${targetClassId}`}
-                            className="text-foreground group-hover:text-primary text-sm font-medium underline-offset-4 transition-colors hover:underline"
-                        >
-                            {subject.title}
-                        </Link>
-                    ) : (
-                        <span className="text-foreground group-hover:text-primary text-sm font-medium transition-colors">{subject.title}</span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {targetClassId ? (
+                            <Link
+                                href={`/student/classes/${targetClassId}`}
+                                className="text-foreground group-hover:text-primary text-sm font-medium underline-offset-4 transition-colors hover:underline"
+                            >
+                                {subject.title}
+                            </Link>
+                        ) : (
+                            <span className="text-foreground group-hover:text-primary text-sm font-medium transition-colors">{subject.title}</span>
+                        )}
+                        {gwaExclusion && (
+                            <Badge
+                                variant="outline"
+                                title={gwaExclusion.reason}
+                                className="border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                            >
+                                {gwaExclusion.shortLabel}
+                            </Badge>
+                        )}
+                    </div>
                     {activeClass && (
                         <div className="text-muted-foreground mt-1 flex items-center gap-2 text-xs">
                             <span className="flex items-center gap-1 text-blue-600 dark:text-blue-400">
@@ -675,7 +692,17 @@ export default function StudentClasses({
     const gradingConfig = useGradingConfig();
 
     // GWA & checklist summary computations (overall, per year, per year+semester)
-    const { overallGwa, overallSummary, yearGwaMap, yearSummaryMap, semesterGwaMap, semesterSummaryMap } = useMemo(() => {
+    const {
+        overallGwa,
+        overallSummary,
+        overallItems,
+        yearGwaMap,
+        yearSummaryMap,
+        yearItemsMap,
+        semesterGwaMap,
+        semesterSummaryMap,
+        semesterItemsMap,
+    } = useMemo(() => {
         const toGwaItem = (s: CurriculumSubject): GwaItemLike & { status: string } => ({
             id: s.id,
             subject_id: s.id,
@@ -715,8 +742,10 @@ export default function StudentClasses({
 
         const yearMap = new Map<number, GwaResult>();
         const yearSummaries = new Map<number, ChecklistSummaryResult>();
+        const yearItems = new Map<number, GwaItemLike[]>();
         const semesterMap = new Map<string, GwaResult>();
         const semesterSummaries = new Map<string, ChecklistSummaryResult>();
+        const semesterItems = new Map<string, GwaItemLike[]>();
         const all: CurriculumSubject[] = [];
 
         Object.entries(curriculum).forEach(([yearStr, sems]) => {
@@ -729,28 +758,37 @@ export default function StudentClasses({
                     ...s,
                     is_enrolled: s.is_enrolled ?? (s.status !== "pending" && s.enrollment_id != null),
                 }));
-                semesterMap.set(`${year}-${semester}`, computeGwa(flattenForGwa(subjects, gradingConfig), { config: gradingConfig }));
+                const semFlattened = flattenForGwa(subjects, gradingConfig);
+                semesterItems.set(`${year}-${semester}`, semFlattened);
+                semesterMap.set(`${year}-${semester}`, computeGwa(semFlattened, { config: gradingConfig }));
                 semesterSummaries.set(`${year}-${semester}`, computeChecklistSummary(subjects.map(toGwaItem), { config: gradingConfig }));
                 yearSubjects.push(...subjects);
             });
 
-            yearMap.set(year, computeGwa(flattenForGwa(yearSubjects, gradingConfig), { config: gradingConfig }));
+            const yrFlattened = flattenForGwa(yearSubjects, gradingConfig);
+            yearItems.set(year, yrFlattened);
+            yearMap.set(year, computeGwa(yrFlattened, { config: gradingConfig }));
             yearSummaries.set(year, computeChecklistSummary(yearSubjects.map(toGwaItem), { config: gradingConfig }));
             all.push(...yearSubjects);
         });
 
+        const allFlattened = flattenForGwa(all, gradingConfig);
         return {
-            overallGwa: computeGwa(flattenForGwa(all, gradingConfig), { config: gradingConfig }),
+            overallGwa: computeGwa(allFlattened, { config: gradingConfig }),
             overallSummary: computeChecklistSummary(all.map(toGwaItem), { config: gradingConfig }),
+            overallItems: allFlattened,
             yearGwaMap: yearMap,
             yearSummaryMap: yearSummaries,
+            yearItemsMap: yearItems,
             semesterGwaMap: semesterMap,
             semesterSummaryMap: semesterSummaries,
+            semesterItemsMap: semesterItems,
         };
     }, [curriculum, gradingConfig]);
 
     const activeYearGwa = selectedYear === "all" ? null : (yearGwaMap.get(selectedYear) ?? null);
     const activeYearSummary = selectedYear === "all" ? null : (yearSummaryMap.get(selectedYear) ?? null);
+    const activeYearItems = selectedYear === "all" ? [] : (yearItemsMap.get(selectedYear) ?? []);
 
     useEffect(() => {
         const [, queryString = ""] = url.split("?");
@@ -938,12 +976,22 @@ export default function StudentClasses({
                                                 />
                                             </div>
                                         </div>
-                                        <p className="text-foreground/45 mt-4 line-clamp-1 text-[10px] font-medium sm:mt-6 sm:text-xs">
-                                            {overallSummary.gradedSubjects}/{overallSummary.totalSubjects} subjects • {overallSummary.earnedUnits}/
-                                            {overallSummary.totalUnits} units earned
-                                            {gradeScaleLabel(overallGwa.scale, gradingConfig) &&
-                                                ` • ${gradeScaleLabel(overallGwa.scale, gradingConfig)}`}
-                                        </p>
+                                        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 sm:mt-5">
+                                            <p className="text-foreground/45 text-[10px] font-medium sm:text-xs">
+                                                {overallSummary.gradedSubjects}/{overallSummary.totalSubjects} subjects • {overallSummary.earnedUnits}/
+                                                {overallSummary.totalUnits} units earned
+                                                {gradeScaleLabel(overallGwa.scale, gradingConfig) &&
+                                                    ` • ${gradeScaleLabel(overallGwa.scale, gradingConfig)}`}
+                                                {overallGwa.excludedCount > 0 && ` • ${overallGwa.excludedCount} excl. from GWA`}
+                                            </p>
+                                            <GwaBreakdownButton
+                                                title="Overall GWA"
+                                                items={overallItems}
+                                                config={gradingConfig}
+                                                compact
+                                                label="How it's calculated"
+                                            />
+                                        </div>
                                     </CardContent>
                                 </Card>
                             </motion.div>
@@ -1090,6 +1138,7 @@ export default function StudentClasses({
                                                         label={`${yearLabel(selectedYear as number)} GWA`}
                                                         result={activeYearGwa}
                                                         summary={activeYearSummary}
+                                                        items={activeYearItems}
                                                     />
                                                 </div>
                                             )}
@@ -1098,6 +1147,7 @@ export default function StudentClasses({
                                                     const semesterKey = `${section.year}-${section.semester}`;
                                                     const semesterResult = semesterGwaMap.get(semesterKey);
                                                     const semesterSummary = semesterSummaryMap.get(semesterKey);
+                                                    const semesterItems = semesterItemsMap.get(semesterKey) ?? [];
                                                     return (
                                                         <motion.div
                                                             key={semesterKey}
@@ -1121,9 +1171,10 @@ export default function StudentClasses({
                                                                 <div className="bg-border/50 h-px flex-1" />
                                                                 {semesterResult && semesterSummary && (
                                                                     <GwaChip
-                                                                        label="Sem GWA"
+                                                                        label={`${yearLabel(section.year)} · ${section.semester === 1 ? "1st Sem" : section.semester === 2 ? "2nd Sem" : "Summer"} GWA`}
                                                                         result={semesterResult}
                                                                         summary={semesterSummary}
+                                                                        items={semesterItems}
                                                                         size="sm"
                                                                     />
                                                                 )}

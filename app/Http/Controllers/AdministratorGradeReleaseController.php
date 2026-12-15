@@ -29,7 +29,10 @@ final class AdministratorGradeReleaseController extends Controller
             'enforce_grade_holds' => ['sometimes', 'boolean'],
         ]);
 
-        DB::transaction(function () use ($data): void {
+        $before = app(GradeReleaseService::class)->config();
+        $updatedSetting = null;
+
+        DB::transaction(function () use ($data, &$updatedSetting): void {
             $settings = GeneralSetting::firstOrCreateGlobal();
             $locked = GeneralSetting::query()->whereKey($settings->id)->lockForUpdate()->firstOrFail();
             $config = is_array($locked->more_configs) ? $locked->more_configs : [];
@@ -40,9 +43,30 @@ final class AdministratorGradeReleaseController extends Controller
                 }
             }
             $locked->update(['more_configs' => $config]);
+            $updatedSetting = $locked;
         });
 
         \App\Services\GeneralSettingsService::flushGlobalSetting();
+        $after = app(GradeReleaseService::class)->config();
+
+        if ($updatedSetting instanceof GeneralSetting) {
+            activity('grading_settings')
+                ->performedOn($updatedSetting)
+                ->causedBy($request->user())
+                ->event('grade_release_settings_updated')
+                ->withProperties([
+                    'source' => 'web_admin',
+                    'before' => $before,
+                    'after' => $after,
+                ])
+                ->log(sprintf(
+                    'Updated grade-release visibility settings (Manual Publish: %s, Clearance: %s, Force Publish: %s, Grade Holds: %s).',
+                    $after['require_publish'] ? 'ON' : 'Direct',
+                    $after['require_clearance'] ? 'Required' : 'Optional',
+                    $after['allow_partial_publish'] ? 'ON' : 'OFF',
+                    $after['enforce_grade_holds'] ? 'Enforced' : 'Advisory',
+                ));
+        }
 
         return back()->with('success', 'Grade-release settings updated.');
     }
@@ -138,6 +162,18 @@ final class AdministratorGradeReleaseController extends Controller
             ->where('semester', $data['semester'])->whereNotNull('published_by')->orderByDesc('updated_at')->orderByDesc('id')->firstOrFail();
         abort_unless(app(GradeReleaseService::class)->canViewPeriod($student, $release->school_year, $release->semester), 403, 'The student must be cleared before grade notifications can be sent.');
         $status = $notifications->send($release, $student, retry: true);
+
+        activity('grade_release')
+            ->performedOn($student)
+            ->causedBy($request->user())
+            ->event('grade_notifications_retried')
+            ->withProperties([
+                'school_year' => $release->school_year,
+                'semester' => $release->semester,
+                'revision' => $release->revision,
+                'warnings' => $status['warnings'] ?? [],
+            ])
+            ->log("Retried grade-release notifications for SY {$release->school_year}, Sem {$release->semester} (rev {$release->revision}).");
 
         return $this->result($request, $status['warnings'] ? 'Notification retry completed with warnings.' : 'Notification retry queued.');
     }

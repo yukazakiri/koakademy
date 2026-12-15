@@ -23,7 +23,7 @@ export interface GwaItemLike {
     enrollment_id?: number | string | null;
     is_enrolled?: boolean;
     classification?: string | null;
-    history?: GwaItemLike[];
+    history?: Array<Partial<GwaItemLike>>;
 }
 
 export interface GradingConfig {
@@ -97,6 +97,57 @@ export interface GwaResult {
     divisor: number;
     divisorType: "units" | "subjects";
     excludedCount: number;
+    weightedSum?: number;
+}
+
+export interface GwaExclusionMatch {
+    kind: "excluded_keyword" | "excluded_subject" | "non_credited" | "credited_disabled" | "zero_units";
+    keyword?: string;
+    shortLabel: string;
+    reason: string;
+}
+
+export interface GwaBreakdownRow {
+    key: string;
+    code: string;
+    title: string;
+    units: number;
+    rawGrade: string | null;
+    effectiveScore: number | null;
+    scoreNote: string | null;
+    weightUsed: number;
+    contribution: number | null;
+    category: "included" | "excluded_policy" | "excluded_status" | "pending";
+    badgeLabel: string;
+    reason: string;
+    outcome: string | null;
+}
+
+export interface GwaBreakdownRule {
+    label: string;
+    value: string;
+    tone?: "default" | "amber" | "emerald";
+}
+
+export interface GwaBreakdown {
+    result: GwaResult;
+    weightedSum: number;
+    rawGwa: number | null;
+    formattedGwa: string;
+    formula: "weighted_units" | "weighted_subjects" | "unweighted";
+    formulaLabel: string;
+    formulaExpression: string;
+    divisorLabel: string;
+    policyName: string;
+    policyVersion: number | null;
+    excludedKeywords: string[];
+    excludedSubjectIdsCount: number;
+    activeRules: GwaBreakdownRule[];
+    includedRows: GwaBreakdownRow[];
+    excludedPolicyRows: GwaBreakdownRow[];
+    excludedStatusRows: GwaBreakdownRow[];
+    pendingRows: GwaBreakdownRow[];
+    allRows: GwaBreakdownRow[];
 }
 
 export const DEFAULT_GRADING_CONFIG: GradingConfig = {
@@ -164,18 +215,22 @@ function itemSubjectId(item: GwaItemLike): number | null {
     return Number.isFinite(asNumber) ? asNumber : null;
 }
 
-function itemMatchesKeyword(item: GwaItemLike, keywords: string[]): boolean {
+function findMatchedKeyword(item: GwaItemLike, keywords: string[]): string | null {
     if (keywords.length === 0) {
-        return false;
+        return null;
     }
     const haystack = `${item.code ?? ""} ${item.title ?? ""}`.toLowerCase();
     if (!haystack.trim()) {
-        return false;
+        return null;
     }
-    return keywords.some((keyword) => {
-        const needle = keyword.trim().toLowerCase();
-        return needle !== "" && haystack.includes(needle);
-    });
+    for (const keyword of keywords) {
+        const trimmed = keyword.trim();
+        const needle = trimmed.toLowerCase();
+        if (needle !== "" && haystack.includes(needle)) {
+            return trimmed;
+        }
+    }
+    return null;
 }
 
 export function isItemExcluded(item: GwaItemLike, config: GradingConfig): boolean {
@@ -183,7 +238,56 @@ export function isItemExcluded(item: GwaItemLike, config: GradingConfig): boolea
     if (id !== null && config.excluded_subject_ids.includes(id)) {
         return true;
     }
-    return itemMatchesKeyword(item, config.excluded_keywords);
+    return findMatchedKeyword(item, config.excluded_keywords) !== null;
+}
+
+export function getGwaExclusionMatch(item: Omit<GwaItemLike, "history">, config?: Partial<GradingConfig> | null): GwaExclusionMatch | null {
+    const resolved = resolveConfig(config);
+    const id = itemSubjectId(item);
+    if (id !== null && resolved.excluded_subject_ids.includes(id)) {
+        return {
+            kind: "excluded_subject",
+            shortLabel: "Excluded by policy",
+            reason: "Explicitly exempted in your school's Grading Policy subject exclusions (configured setting, not hardcoded).",
+        };
+    }
+
+    const matchedKeyword = findMatchedKeyword(item, resolved.excluded_keywords);
+    if (matchedKeyword !== null) {
+        return {
+            kind: "excluded_keyword",
+            keyword: matchedKeyword,
+            shortLabel: `Excl. ("${matchedKeyword}")`,
+            reason: `Excluded because "${matchedKeyword}" is listed in your school's Grading Policy keyword exclusions (configured setting, not hardcoded).`,
+        };
+    }
+
+    if (item.classification === "non_credited") {
+        return {
+            kind: "non_credited",
+            shortLabel: "Non-credited",
+            reason: "Non-credited external subjects are recorded for reference only and do not count toward GWA.",
+        };
+    }
+
+    if (item.classification === "credited" && !(resolved.include_credited_in_gwa ?? true)) {
+        return {
+            kind: "credited_disabled",
+            shortLabel: "Credited excl.",
+            reason: "Excluded because your school's Grading Policy has \"Include credited / transfer subjects\" turned OFF.",
+        };
+    }
+
+    const units = Number(item.units) || 0;
+    if ((resolved.exclude_zero_unit_subjects ?? true) && units <= 0) {
+        return {
+            kind: "zero_units",
+            shortLabel: "0 units",
+            reason: "Excluded because this subject has 0 units and your school's Grading Policy excludes 0-unit subjects.",
+        };
+    }
+
+    return null;
 }
 
 export function parseNumericGrade(grade: number | string | null | undefined): number | null {
@@ -387,7 +491,7 @@ export function isPassingGrade(
     return gradeOutcome(grade, resolved, classification) === "pass";
 }
 
-export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}): GwaResult {
+export function computeGwaBreakdown(items: GwaItemLike[], options: ComputeGwaOptions = {}): GwaBreakdown {
     const config = resolveConfig(options.config);
     const gwaFormula = config.gwa_formula ?? "weighted_units";
     const divisorBasis = config.gwa_subject_divisor_basis ?? "enrolled_subjects";
@@ -406,23 +510,42 @@ export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}
     let excludedCount = 0;
     const scale: GradeScale = "numeric";
 
-    for (const item of items) {
-        if (isItemExcluded(item, config)) {
-            excludedCount += 1;
-            continue;
-        }
+    const includedRows: GwaBreakdownRow[] = [];
+    const excludedPolicyRows: GwaBreakdownRow[] = [];
+    const excludedStatusRows: GwaBreakdownRow[] = [];
+    const pendingRows: GwaBreakdownRow[] = [];
 
-        const isCredited = item.classification === "credited";
-        const isNonCredited = item.classification === "non_credited";
-        if (isNonCredited || (isCredited && !includeCredited)) {
-            excludedCount += 1;
-            continue;
-        }
-
+    items.forEach((item, index) => {
+        const code = (item.code ?? "").trim() || `SUBJ-${index + 1}`;
+        const title = (item.title ?? "").trim() || code;
         const units = Number(item.units) || 0;
-        if (excludeZeroUnits && units <= 0) {
+        const rawGradeToken =
+            item.grade_symbol && item.grade_symbol.trim() !== "" && item.grade_symbol.trim() !== "-"
+                ? item.grade_symbol.trim()
+                : item.grade !== null && item.grade !== undefined && String(item.grade).trim() !== "" && String(item.grade).trim() !== "-"
+                  ? String(item.grade).trim()
+                  : null;
+        const rowKey = `${item.subject_id ?? item.id ?? code}-${item.enrollment_id ?? index}`;
+
+        const exclusion = getGwaExclusionMatch(item, config);
+        if (exclusion !== null) {
             excludedCount += 1;
-            continue;
+            excludedPolicyRows.push({
+                key: rowKey,
+                code,
+                title,
+                units,
+                rawGrade: rawGradeToken,
+                effectiveScore: null,
+                scoreNote: null,
+                weightUsed: 0,
+                contribution: null,
+                category: "excluded_policy",
+                badgeLabel: exclusion.shortLabel,
+                reason: exclusion.reason,
+                outcome: item.grade_outcome ?? null,
+            });
+            return;
         }
 
         totalUnits += units;
@@ -439,73 +562,180 @@ export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}
 
         const isDropped = outcome === "withdrawn" || outcome === "dropped" || (zeroIsDropped && numericGrade === 0);
         if (isDropped) {
-            continue;
+            excludedStatusRows.push({
+                key: rowKey,
+                code,
+                title,
+                units,
+                rawGrade: rawGradeToken,
+                effectiveScore: null,
+                scoreNote: null,
+                weightUsed: 0,
+                contribution: null,
+                category: "excluded_status",
+                badgeLabel: outcome === "withdrawn" ? "Withdrawn" : "Dropped",
+                reason:
+                    zeroIsDropped && numericGrade === 0
+                        ? "Not counted because grade 0 is treated as Dropped under the active Grading Policy."
+                        : "Dropped and withdrawn subjects are excluded from GWA.",
+                outcome: outcome ?? "dropped",
+            });
+            return;
         }
 
         if (outcome === "non_credit") {
-            continue;
+            excludedStatusRows.push({
+                key: rowKey,
+                code,
+                title,
+                units,
+                rawGrade: rawGradeToken,
+                effectiveScore: null,
+                scoreNote: null,
+                weightUsed: 0,
+                contribution: null,
+                category: "excluded_status",
+                badgeLabel: "Non-credit band",
+                reason: "Not counted because this grade maps to a Non-credit achievement band in the active Grading Policy.",
+                outcome,
+            });
+            return;
         }
+
         if (outcome === "incomplete" && treatIncompleteAs === "exclude") {
-            continue;
+            excludedStatusRows.push({
+                key: rowKey,
+                code,
+                title,
+                units,
+                rawGrade: rawGradeToken,
+                effectiveScore: null,
+                scoreNote: null,
+                weightUsed: 0,
+                contribution: null,
+                category: "excluded_status",
+                badgeLabel: "Incomplete (INC)",
+                reason: "Not counted because Incomplete (INC) grades are excluded until completed under the active Grading Policy.",
+                outcome,
+            });
+            return;
         }
 
         let gradeValue: number | null = null;
+        let scoreNote: string | null = null;
         const isTransfereeDecimal = numericGrade !== null && isTransfereeDecimalGrade(numericGrade, config, item.classification);
 
         if (metric === "quality_points" || config.input_type === "symbol") {
             const qp = parseNumericGrade(item.grade_quality_points) ?? band?.quality_points ?? null;
             if (qp !== null) {
                 gradeValue = qp;
+                scoreNote = rawGradeToken ? `Quality points for ${rawGradeToken}` : "Band quality points";
             } else if (numericGrade !== null && !isTransfereeDecimal) {
                 gradeValue = numericGrade;
             }
         } else if (isTransfereeDecimal) {
             const { equivalent } = convertTransfereePointToPercentage(numericGrade, config);
             gradeValue = equivalent;
+            scoreNote = `Transferee ${numericGrade} → ${equivalent}% eq.`;
         } else {
             gradeValue = numericGrade ?? parseNumericGrade(item.grade_quality_points);
         }
 
         if (gradeValue === null) {
-            continue;
+            pendingRows.push({
+                key: rowKey,
+                code,
+                title,
+                units,
+                rawGrade: rawGradeToken,
+                effectiveScore: null,
+                scoreNote: null,
+                weightUsed: 0,
+                contribution: null,
+                category: "pending",
+                badgeLabel: rawGradeToken ? "Non-numeric grade" : isEnrolled ? "Pending grade" : "Not taken",
+                reason: rawGradeToken
+                    ? `Grade "${rawGradeToken}" has no numeric or quality-point value configured for GWA.`
+                    : isEnrolled
+                      ? "Enrolled, but no published numeric grade is recorded yet."
+                      : "Subject not taken or graded yet.",
+                outcome,
+            });
+            return;
         }
 
         const isPassing = isPassingOutcome(outcome) || (outcome === null && numericGrade !== null && isPassingGrade(numericGrade, config, item.classification));
         if (!config.include_failed_in_gwa && !isPassing) {
-            continue;
+            excludedStatusRows.push({
+                key: rowKey,
+                code,
+                title,
+                units,
+                rawGrade: rawGradeToken,
+                effectiveScore: gradeValue,
+                scoreNote,
+                weightUsed: 0,
+                contribution: null,
+                category: "excluded_status",
+                badgeLabel: "Failed (excl.)",
+                reason: "Not counted because your school's Grading Policy has \"Include failed grades in GWA\" turned OFF.",
+                outcome: outcome ?? "fail",
+            });
+            return;
         }
 
-        if (gwaFormula === "unweighted") {
-            weightedSum += gradeValue;
-        } else {
-            weightedSum += gradeValue * units;
-        }
-
+        const weightUsed = gwaFormula === "unweighted" ? 1 : units;
+        const contribution = gwaFormula === "unweighted" ? gradeValue : gradeValue * units;
+        weightedSum += contribution;
         gradedUnits += units;
         gradedCount += 1;
-    }
+
+        includedRows.push({
+            key: rowKey,
+            code,
+            title,
+            units,
+            rawGrade: rawGradeToken ?? String(gradeValue),
+            effectiveScore: gradeValue,
+            scoreNote,
+            weightUsed,
+            contribution,
+            category: "included",
+            badgeLabel: "Included",
+            reason:
+                gwaFormula === "unweighted"
+                    ? `Counted with equal weight (${gradeValue}).`
+                    : `Weighted by ${units} unit${units === 1 ? "" : "s"}: ${gradeValue} × ${units} = ${contribution.toFixed(2)}.`,
+            outcome,
+        });
+    });
 
     let divisor = 0;
     let divisorType: "units" | "subjects" = "units";
+    let divisorLabel = "0 graded units";
 
     if (gwaFormula === "weighted_units") {
         divisor = gradedUnits;
         divisorType = "units";
+        divisorLabel = `${gradedUnits} graded unit${gradedUnits === 1 ? "" : "s"}`;
     } else {
         divisorType = "subjects";
         if (divisorBasis === "graded_subjects") {
             divisor = gradedCount;
+            divisorLabel = `${gradedCount} graded subject${gradedCount === 1 ? "" : "s"}`;
         } else if (divisorBasis === "curriculum_subjects") {
             divisor = eligibleItemCount;
+            divisorLabel = `${eligibleItemCount} curriculum subject${eligibleItemCount === 1 ? "" : "s"}`;
         } else {
             divisor = enrolledCount > 0 ? enrolledCount : gradedCount;
+            divisorLabel = `${divisor} enrolled subject${divisor === 1 ? "" : "s"}`;
         }
     }
 
-    const gwa = divisor > 0 && gradedCount > 0 ? weightedSum / divisor : null;
+    const rawGwa = divisor > 0 && gradedCount > 0 ? weightedSum / divisor : null;
 
-    return {
-        gwa,
+    const result: GwaResult = {
+        gwa: rawGwa,
         totalUnits,
         gradedUnits,
         scale,
@@ -515,7 +745,100 @@ export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}
         divisor,
         divisorType,
         excludedCount,
+        weightedSum,
     };
+
+    const formulaLabel =
+        gwaFormula === "unweighted"
+            ? "Unweighted Mean"
+            : gwaFormula === "weighted_subjects"
+              ? "Weighted by Units ÷ Subjects"
+              : "Standard Weighted (by Units)";
+
+    const formulaExpression =
+        gwaFormula === "unweighted"
+            ? "Σ(Grade) ÷ Subject Count"
+            : gwaFormula === "weighted_subjects"
+              ? "Σ(Grade × Units) ÷ Subject Count"
+              : "Σ(Grade × Units) ÷ Σ(Graded Units)";
+
+    const retakeLabels: Record<string, string> = {
+        latest: "Latest attempt replaces prior",
+        highest: "Highest / best attempt used",
+        first: "First graded attempt kept",
+        all: "All attempts counted",
+    };
+
+    const excludedKeywords = (config.excluded_keywords ?? []).map((kw) => kw.trim()).filter(Boolean);
+    const excludedSubjectIdsCount = (config.excluded_subject_ids ?? []).length;
+
+    const activeRules: GwaBreakdownRule[] = [
+        { label: "Formula", value: `${formulaLabel} (${formulaExpression})` },
+        {
+            label: "Grade metric",
+            value:
+                metric === "quality_points" || config.input_type === "symbol"
+                    ? "Band Quality Points"
+                    : `Numeric Grade (${config.numeric_min}–${config.numeric_max}, ${config.direction === "lower_is_better" ? "lower is better" : "higher is better"})`,
+        },
+        { label: "Retakes", value: retakeLabels[config.retake_strategy ?? "latest"] ?? "Latest attempt" },
+        {
+            label: "Failed grades",
+            value: config.include_failed_in_gwa ? "Included in GWA" : "Excluded from GWA",
+            tone: config.include_failed_in_gwa ? "default" : "amber",
+        },
+        {
+            label: "Credited subjects",
+            value: includeCredited ? "Included in GWA" : "Excluded from GWA",
+            tone: includeCredited ? "default" : "amber",
+        },
+        {
+            label: "Incomplete (INC)",
+            value: treatIncompleteAs === "fail" ? "Treated as failing" : "Excluded until completed",
+        },
+        {
+            label: "0-unit subjects",
+            value: excludeZeroUnits ? "Excluded from GWA" : "Included",
+        },
+        {
+            label: "Keyword exclusions",
+            value: excludedKeywords.length > 0 ? `${excludedKeywords.join(", ")} (configured in Grading Policy)` : "None configured",
+            tone: excludedKeywords.length > 0 ? "amber" : "default",
+        },
+    ];
+
+    if (excludedSubjectIdsCount > 0) {
+        activeRules.push({
+            label: "Subject exclusions",
+            value: `${excludedSubjectIdsCount} specific subject${excludedSubjectIdsCount === 1 ? "" : "s"} exempted in Grading Policy`,
+            tone: "amber",
+        });
+    }
+
+    return {
+        result,
+        weightedSum,
+        rawGwa,
+        formattedGwa: formatGwa(result, config),
+        formula: gwaFormula,
+        formulaLabel,
+        formulaExpression,
+        divisorLabel,
+        policyName: config.name || "School Grading Policy",
+        policyVersion: config.policy_version ?? null,
+        excludedKeywords,
+        excludedSubjectIdsCount,
+        activeRules,
+        includedRows,
+        excludedPolicyRows,
+        excludedStatusRows,
+        pendingRows,
+        allRows: [...includedRows, ...excludedPolicyRows, ...excludedStatusRows, ...pendingRows],
+    };
+}
+
+export function computeGwa(items: GwaItemLike[], options: ComputeGwaOptions = {}): GwaResult {
+    return computeGwaBreakdown(items, options).result;
 }
 
 export function isCollegeStudentType(studentType: string | null | undefined): boolean {

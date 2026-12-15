@@ -233,6 +233,12 @@ export default function AdministratorStudentShow({ user, student, options }: Stu
                 processing={processing}
                 onSubmit={handleSave}
                 onDelete={selectedEnrollmentId !== "new" && selectedEnrollmentId !== null ? () => setIsDeleteDialogOpen(true) : undefined}
+                gradeReleaseSettings={student.grade_release_settings}
+                clearanceRequired={student.grade_release_clearance_required}
+                hasBlockingHold={
+                    (student.grade_release_settings?.enforce_grade_holds ?? true) &&
+                    (student.active_holds ?? []).some((hold) => hold.blocks_grade_release)
+                }
             />
 
             <AlertDialog open={isDeleteDialogOpen} onOpenChange={(open) => !open && setIsDeleteDialogOpen(false)}>
@@ -370,6 +376,9 @@ export default function AdministratorStudentShow({ user, student, options }: Stu
                                 selectedTab={selectedStudentTab}
                                 onTabChange={setSelectedStudentTab}
                                 onAdjustTuition={() => router.visit(tuitionAdjustments.url({ query: { student: student.id } }))}
+                                onJumpToChecklist={() => {
+                                    document.getElementById("student-checklist-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                }}
                             />
                         </div>
 
@@ -382,17 +391,19 @@ export default function AdministratorStudentShow({ user, student, options }: Stu
                             onPrintSchedule={() => handleOpenPrintDialog("both")}
                         />
 
-                        <StudentChecklistSection
-                            student={student}
-                            onPrintTranscript={() => handleOpenPrintDialog("transcript")}
-                            onAddNonCreditedSubject={handleAddNonCreditedSubject}
-                            onSubjectClick={handleSubjectClick}
-                            classificationBadgeVariant={classificationBadgeVariant}
-                            onManageReleases={() => {
-                                setSelectedStudentTab("clearance");
-                                document.getElementById("student-detail-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
-                            }}
-                        />
+                        <div id="student-checklist-section">
+                            <StudentChecklistSection
+                                student={student}
+                                onPrintTranscript={() => handleOpenPrintDialog("transcript")}
+                                onAddNonCreditedSubject={handleAddNonCreditedSubject}
+                                onSubjectClick={handleSubjectClick}
+                                classificationBadgeVariant={classificationBadgeVariant}
+                                onManageReleases={() => {
+                                    setSelectedStudentTab("clearance");
+                                    document.getElementById("student-detail-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                                }}
+                            />
+                        </div>
                     </div>
 
                     <StudentSidebar student={student} />

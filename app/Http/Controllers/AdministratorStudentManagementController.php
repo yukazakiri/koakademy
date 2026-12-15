@@ -2176,9 +2176,25 @@ final class AdministratorStudentManagementController extends Controller
             );
         }, 3);
 
+        $gradeReleases = app(GradeReleaseService::class);
+        $visibility = $gradeReleases->subjectVisibility($record, $gradeReleases->releases($student), $student);
+        $hasGrade = $record->grade !== null || $record->grade_symbol !== null || (bool) $record->is_credited;
+        $message = match (true) {
+            ! $hasGrade => 'Subject enrollment saved.',
+            $visibility['state'] === 'draft' => 'Grade saved as draft (hidden from student). Publish or force-publish the semester in Grade Visibility to make it visible.',
+            $visibility['state'] === 'modified' => 'Grade updated (student still sees previous published grade). Republish the semester in Grade Visibility to show the update.',
+            $visibility['state'] === 'awaiting_clearance' => 'Grade saved, but hidden from the student until clearance is approved for this semester.',
+            $visibility['state'] === 'blocked_by_hold' => 'Grade saved, but hidden because the student has an active hold blocking grade release.',
+            $visibility['state'] === 'visible' => 'Grade saved and visible to the student immediately.',
+            default => 'Subject record saved.',
+        };
+
         return response()->json([
-            'message' => 'Subject record saved.',
-            'data' => ['id' => (string) $record->id],
+            'message' => $message,
+            'data' => [
+                'id' => (string) $record->id,
+                'visibility' => $visibility,
+            ],
         ], $record->wasRecentlyCreated ? 201 : 200);
     }
 
@@ -4050,7 +4066,36 @@ final class AdministratorStudentManagementController extends Controller
             abort(403);
         }
 
+        $subjectCode = $subjectEnrollment->subject?->code ?: ($subjectEnrollment->external_subject_code ?: 'Subject #'.$subjectEnrollment->subject_id);
+        $subjectTitle = $subjectEnrollment->subject?->title ?: ($subjectEnrollment->external_subject_title ?: $subjectCode);
+        $previousGrade = $subjectEnrollment->grade_symbol ?? ($subjectEnrollment->grade !== null ? (string) $subjectEnrollment->grade : null);
+        $schoolYear = (string) ($subjectEnrollment->school_year ?? '');
+        $semester = $subjectEnrollment->semester;
+        $classification = (string) ($subjectEnrollment->classification?->value ?? $subjectEnrollment->classification ?? 'internal');
+        $removedId = $subjectEnrollment->id;
+
         $subjectEnrollment->delete();
+
+        activity('students')
+            ->performedOn($student)
+            ->causedBy($request->user())
+            ->event('checklist_subject_removed')
+            ->withProperties([
+                'source' => $request->is('api/*') ? 'desktop_api' : 'web_admin',
+                'subject_enrollment_id' => $removedId,
+                'subject_code' => $subjectCode,
+                'subject_title' => $subjectTitle,
+                'previous_grade' => $previousGrade,
+                'school_year' => $schoolYear,
+                'semester' => $semester,
+                'classification' => $classification,
+            ])
+            ->log(
+                "Removed checklist record for {$subjectCode}"
+                .($schoolYear !== '' ? " (SY {$schoolYear}, Sem {$semester})" : '')
+                .($previousGrade !== null ? " [previous grade: {$previousGrade}]" : '')
+                .'.'
+            );
 
         if ($request->is('api/*')) {
             return response()->json(['message' => 'Subject removed successfully.']);
@@ -4390,12 +4435,55 @@ final class AdministratorStudentManagementController extends Controller
             }
         }
 
+        $subjectCode = $subjectModel?->code
+            ?? $strandSubject?->code
+            ?? ($validated['external_subject_code'] ?? null)
+            ?? 'Subject';
+        $subjectTitle = $subjectModel?->title
+            ?? $strandSubject?->title
+            ?? ($validated['external_subject_title'] ?? null)
+            ?? $subjectCode;
+        $afterGrade = $data['grade_symbol'] ?? ($data['grade'] !== null ? (string) $data['grade'] : null);
+
         if ($subjectEnrollment) {
+            $beforeSnapshot = [
+                'grade' => $subjectEnrollment->grade_symbol ?? ($subjectEnrollment->grade !== null ? (string) $subjectEnrollment->grade : null),
+                'remarks' => $subjectEnrollment->remarks,
+                'classification' => $subjectEnrollment->classification instanceof SubjectEnrolledEnum
+                    ? $subjectEnrollment->classification->value
+                    : (string) ($subjectEnrollment->classification ?? 'internal'),
+                'academic_year' => $subjectEnrollment->academic_year,
+                'school_year' => $subjectEnrollment->school_year,
+                'semester' => $subjectEnrollment->semester,
+            ];
+
             if ($validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value) {
                 $data['subject_id'] = null;
             }
 
             $subjectEnrollment->update($data);
+
+            $gradeDiff = ($beforeSnapshot['grade'] ?? 'none').' → '.($afterGrade ?? 'none');
+            activity('students')
+                ->performedOn($student)
+                ->causedBy($request->user())
+                ->event('checklist_grade_updated')
+                ->withProperties([
+                    'source' => $api ? 'desktop_api' : 'web_admin',
+                    'subject_enrollment_id' => $subjectEnrollment->id,
+                    'subject_code' => $subjectCode,
+                    'subject_title' => $subjectTitle,
+                    'school_year' => $data['school_year'],
+                    'semester' => $data['semester'],
+                    'before' => $beforeSnapshot,
+                    'after' => [
+                        'grade' => $afterGrade,
+                        'remarks' => $data['remarks'],
+                        'classification' => $data['classification'],
+                        'academic_year' => $data['academic_year'],
+                    ],
+                ])
+                ->log("Updated checklist grade for {$subjectCode} ({$gradeDiff}) — SY {$data['school_year']}, Sem {$data['semester']}.");
 
             return $subjectEnrollment;
         }
@@ -4429,7 +4517,29 @@ final class AdministratorStudentManagementController extends Controller
         $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subjectModel?->id;
         $data['enrollment_id'] = $enrollment->id;
 
-        return SubjectEnrollment::create($data);
+        $createdRecord = SubjectEnrollment::create($data);
+
+        activity('students')
+            ->performedOn($student)
+            ->causedBy($request->user())
+            ->event('checklist_grade_created')
+            ->withProperties([
+                'source' => $api ? 'desktop_api' : 'web_admin',
+                'subject_enrollment_id' => $createdRecord->id,
+                'subject_code' => $subjectCode,
+                'subject_title' => $subjectTitle,
+                'school_year' => $data['school_year'],
+                'semester' => $data['semester'],
+                'classification' => $data['classification'],
+                'grade' => $afterGrade,
+                'remarks' => $data['remarks'],
+            ])
+            ->log(
+                ($afterGrade !== null ? "Posted checklist grade {$afterGrade} for {$subjectCode}" : "Added checklist enrollment for {$subjectCode}")
+                ." — SY {$data['school_year']}, Sem {$data['semester']}."
+            );
+
+        return $createdRecord;
     }
 
     /**

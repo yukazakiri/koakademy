@@ -25,7 +25,9 @@ const {
     DEFAULT_GRADING_CONFIG,
     computeChecklistSummary,
     computeGwa,
+    computeGwaBreakdown,
     formatGwa,
+    getGwaExclusionMatch,
     isCollegeStudentType,
     isSubjectFailed,
     resolveDisplayedSubjectUnits,
@@ -167,4 +169,47 @@ test("failed college subjects display 0 units and earn 0 units while keeping cur
     const gwa = computeGwa([passedSubject, failedSubject, pendingSubject], { config });
     assert.strictEqual(gwa.gwa, 77.5);
     assert.strictEqual(gwa.gradedUnits, 6);
+});
+
+test("computeGwaBreakdown exposes exact weighted contributions and explains configured NSTP exclusion", () => {
+    const config = {
+        ...DEFAULT_GRADING_CONFIG,
+        name: "DCCP College Policy",
+        policy_version: 3,
+        excluded_keywords: ["NSTP"],
+        excluded_subject_ids: [77],
+        include_failed_in_gwa: false,
+    };
+
+    const items = [
+        { subject_id: 1, code: "GE-1", title: "Understanding the Self", units: 3, grade: 90, grade_outcome: "pass", is_enrolled: true },
+        { subject_id: 2, code: "IT-101", title: "Programming", units: 4, grade: 85, grade_outcome: "pass", is_enrolled: true },
+        { subject_id: 3, code: "NSTP 1", title: "Civic Welfare Training Service", units: 3, grade: 98, grade_outcome: "pass", is_enrolled: true },
+        { subject_id: 77, code: "SEM-1", title: "Orientation", units: 1, grade: 95, grade_outcome: "pass", is_enrolled: true },
+        { subject_id: 4, code: "MATH-1", title: "Calculus", units: 3, grade: 70, grade_outcome: "fail", is_enrolled: true },
+        { subject_id: 5, code: "IT-102", title: "Data Structures", units: 3, grade: null, is_enrolled: true },
+    ];
+
+    const breakdown = computeGwaBreakdown(items, { config });
+    assert.strictEqual(breakdown.includedRows.length, 2);
+    assert.strictEqual(breakdown.weightedSum, 610); // 90*3 + 85*4 = 270 + 340
+    assert.strictEqual(breakdown.result.divisor, 7);
+    assert.strictEqual(breakdown.formattedGwa, "87.14");
+
+    assert.strictEqual(breakdown.excludedPolicyRows.length, 2);
+    const nstpRow = breakdown.excludedPolicyRows.find((row) => row.code === "NSTP 1");
+    assert.ok(nstpRow);
+    assert.match(nstpRow.reason, /"NSTP"/);
+    assert.match(nstpRow.reason, /configured setting, not hardcoded/i);
+
+    const nstpMatch = getGwaExclusionMatch(items[2], config);
+    assert.strictEqual(nstpMatch?.kind, "excluded_keyword");
+    assert.strictEqual(nstpMatch?.keyword, "NSTP");
+
+    assert.strictEqual(breakdown.excludedStatusRows.length, 1);
+    assert.strictEqual(breakdown.excludedStatusRows[0].code, "MATH-1");
+    assert.match(breakdown.excludedStatusRows[0].reason, /Include failed grades in GWA/i);
+
+    assert.strictEqual(breakdown.pendingRows.length, 1);
+    assert.strictEqual(breakdown.pendingRows[0].code, "IT-102");
 });

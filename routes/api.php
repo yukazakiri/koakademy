@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\V1\AdminEnrollmentDocumentApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminEnrollmentOperationsApiController;
 use App\Http\Controllers\Api\V1\AdminGlobalSearchApiController;
+use App\Http\Controllers\Api\V1\AdminGradingSettingsApiController;
 use App\Http\Controllers\Api\V1\AdminPortalController;
 use App\Http\Controllers\Api\V1\AdminPushNotificationApiController;
 use App\Http\Controllers\Api\V1\AdminRecordsApiController;
@@ -171,6 +172,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::put('/', [AdminDocumentTemplateSettingsApiController::class, 'update'])->name('update');
             Route::post('/reset', [AdminDocumentTemplateSettingsApiController::class, 'reset'])->name('reset');
             Route::get('/audit-logs', [AdminDocumentTemplateSettingsApiController::class, 'auditLogs'])->name('audit-logs');
+        });
+        Route::prefix('settings/grading')->name('settings.grading.')->group(function (): void {
+            Route::get('/', [AdminGradingSettingsApiController::class, 'show'])->name('show');
+            Route::put('/', [AdminGradingSettingsApiController::class, 'updateGrading'])->name('update');
+            Route::put('/grade-release', [AdminGradingSettingsApiController::class, 'updateGradeRelease'])->name('grade-release.update');
         });
         Route::post('/rooms/{room}/toggle-active', [AdminPortalController::class, 'toggleRoomActive'])->whereNumber('room')->name('rooms.toggle-active');
         Route::get('/students', [AdminPortalController::class, 'searchStudents'])->name('students.index');

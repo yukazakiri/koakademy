@@ -36,9 +36,10 @@ interface StudentTabsProps {
     onAdjustTuition?: () => void;
     selectedTab: string;
     onTabChange: (tab: string) => void;
+    onJumpToChecklist?: () => void;
 }
 
-export function StudentTabs({ student, options, onAdjustTuition, selectedTab, onTabChange }: StudentTabsProps) {
+export function StudentTabs({ student, options, onAdjustTuition, selectedTab, onTabChange, onJumpToChecklist }: StudentTabsProps) {
     const { props } = usePage<{ branding?: Branding }>();
     const currency = props.branding?.currency || "PHP";
     const zeroString = currency === "USD" ? "$ 0.00" : "₱ 0.00";
@@ -663,7 +664,7 @@ export function StudentTabs({ student, options, onAdjustTuition, selectedTab, on
                     )}
                 </TabsContent>
                 <TabsContent value="clearance">
-                    <GradeReleaseSection student={student} />
+                    <GradeReleaseSection student={student} onJumpToChecklist={onJumpToChecklist} />
                 </TabsContent>
                 <TabsContent value="audit">
                     <Card>

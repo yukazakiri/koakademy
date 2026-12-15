@@ -30,6 +30,7 @@ use App\Mcp\Tools\GetStudentProfileTool;
 use App\Models\Classes;
 use App\Models\HelpTicket;
 use App\Models\Student;
+use App\Models\Subject;
 use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Laravel\Ai\Tools\McpServerTool;
@@ -96,8 +97,8 @@ it('calculates degree progress and remaining units for student advisor and repor
         ->and($unconfigured['deficiencies'])->toBe([]);
 
     $course = App\Models\Course::factory()->create(['school_id' => $school->id, 'title' => 'BS Information Technology']);
-    $sub1 = App\Models\Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT101', 'title' => 'Intro to IT', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
-    $sub2 = App\Models\Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT102', 'title' => 'Programming 1', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
+    $sub1 = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT101', 'title' => 'Intro to IT', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
+    $sub2 = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT102', 'title' => 'Programming 1', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
 
     $student = Student::factory()->create(['school_id' => $school->id, 'course_id' => $course->id]);
     $enrollment = App\Models\StudentEnrollment::factory()->create([
@@ -132,8 +133,8 @@ it('calculates degree progress and remaining units for student advisor and repor
 it('stages enrollment courses in student cart prior to submission', function (): void {
     $studentUser = User::factory()->create(['role' => App\Enums\UserRole::Student]);
     $student = Student::factory()->create(['user_id' => $studentUser->id]);
-    $classA = Classes::factory()->create();
-    $classB = Classes::factory()->create();
+    $classA = Classes::factory()->create(['subject_id' => Subject::factory()->create(['units' => 3])->id]);
+    $classB = Classes::factory()->create(['subject_id' => Subject::factory()->create(['units' => 3])->id]);
 
     $this->actingAs($studentUser);
     $tool = new DraftEnrollmentCartTool;

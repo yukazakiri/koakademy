@@ -32,7 +32,7 @@ Scout indexing is queued on its own `scout` queue, so saving a record never wait
 ## Job inventory (by purpose)
 
 - **PDF documents** — `GenerateAssessmentPdfJob`, `GenerateTimetablePdfJob`, `GenerateStudentSoaPdfJob`, plus chunked bulk-assessment jobs that render in slices and merge results.
-- **Notifications** — `SendBulkNotificationJob` for template-based bulk sends (see [Modules & feature flags](./modules-flags/)).
+- **Notifications** — `SendBulkNotificationJob` for template-based bulk sends (see [Modules & feature flags](/koakademy/system/modules-flags/)).
 - **Exports** — `ExportJob` records drive maatwebsite/excel exports (enrollment reports, student lists); completed files are delivered through **signed download routes** with authorization checks.
 - **Housekeeping** — backups (spatie/laravel-backup panel page), search indexing, notification delivery.
 

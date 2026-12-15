@@ -1,10 +1,12 @@
 ---
-title: Development
+title: Run KoAkademy locally
 description: Set up and validate a KoAkademy development environment.
 ---
 
 
-This guide covers native development and testing. Production operators should use [Getting Started](../self-hosting/installation/) instead.
+Use this guide to run a test instance you can change without affecting a school. If you are installing a live server, use the [installation guide](/koakademy/self-hosting/installation/) instead.
+
+Choose **Native setup** if you already have the supported PHP and Node versions. Choose **Docker Compose** if you prefer to keep the development services in containers.
 
 ## Toolchain
 
@@ -108,7 +110,7 @@ Successful deployments publish to `https://yukazakiri.github.io/koakademy/`.
 - `docs/` — Astro documentation site and in-app Markdown sources
 - `docker/` — production image and runtime scripts
 
-See [Architecture](./architecture/) for boundaries and production dependencies.
+See [Architecture](/koakademy/start-here/architecture/) for boundaries and production dependencies.
 
 ## Database changes
 

@@ -16,7 +16,7 @@ Enrollment is KoAkademy's deepest subsystem. It has two cooperating layers: an *
 3. **Cashier verification** — payment is confirmed or recorded; the enrollment becomes official.
 4. **Post-enrollment** — authorized transitions: undo, reopen, schedule-change notifications, class enrollment adjustments.
 
-For policy enrollments, configured actions run in their listed order: entry-step actions during creation and target-step actions during transitions. An omitted action has no side effect. Every status change goes through the **transition engine** rather than direct edits, so the history of an enrollment is reconstructable. Assessment PDFs and notifications are queued only after the transaction commits (see [Queues & PDF](./queues-pdf/)).
+For policy enrollments, configured actions run in their listed order: entry-step actions during creation and target-step actions during transitions. An omitted action has no side effect. Every status change goes through the **transition engine** rather than direct edits, so the history of an enrollment is reconstructable. Assessment PDFs and notifications are queued only after the transaction commits (see [Queues & PDF](/koakademy/system/queues-pdf/)).
 
 ### Reading the execution map
 
@@ -79,7 +79,7 @@ Key invariants:
 ## For operators vs. for developers
 
 - **Operators** configure blueprints without code — see the **Enrollment Blueprints** guides in the User Guide section (overview, quick start, scopes and inheritance, approvals, simulation and publication, troubleshooting).
-- **Developers** extend the engine through the documented contracts — rule handlers, action handlers, assignment/billing strategies, registry registration, and import envelopes. See [Extending the enrollment engine](../development/enrollment-policy-extensions/).
+- **Developers** extend the engine through the documented contracts — rule handlers, action handlers, assignment/billing strategies, registry registration, and import envelopes. See [Extending the enrollment engine](/koakademy/development/enrollment-policy-extensions/).
 
 ## Contributing rules of thumb
 

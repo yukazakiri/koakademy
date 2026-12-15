@@ -177,8 +177,11 @@ export function ReadinessActionRail({
         (hold) => hold.severity === "blocking" || hold.blocks_enrollment,
     );
     const totalRequirements = enrollment.requirements.length;
+    const rejectedRequirements = enrollment.requirements.filter(
+        (requirement) => requirement.status === "rejected",
+    ).length;
     const pendingRequirements = enrollment.requirements.filter(
-        (requirement) => requirement.status === "pending",
+        (requirement) => requirement.status === "pending" || requirement.status === "rejected",
     ).length;
     const missingSections = enrollment.missing_classes.length;
     const totalSubjects = enrollment.subjects_enrolled.length;
@@ -224,7 +227,9 @@ export function ReadinessActionRail({
                     ? "None required"
                     : pendingRequirements === 0
                       ? `${totalRequirements}/${totalRequirements} verified`
-                      : `${pendingRequirements} pending`,
+                      : rejectedRequirements > 0
+                        ? `${rejectedRequirements} rejected · ${pendingRequirements - rejectedRequirements} pending`
+                        : `${pendingRequirements} pending`,
         },
         {
             id: "sections",

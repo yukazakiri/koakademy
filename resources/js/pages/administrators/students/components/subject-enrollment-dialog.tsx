@@ -6,9 +6,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { useGradingConfig } from "@/hooks/use-grading-config";
 import { convertTransfereePointToPercentage, isTransfereeDecimalGrade, parseNumericGrade } from "@/lib/gwa";
-import { AlertTriangle, BookOpen, CheckCircle, ExternalLink, Eye, EyeOff, FileText, Lock, ShieldAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle, ExternalLink, Eye, EyeOff, FileText, Info, Lock, ShieldAlert, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
-import type { ChecklistHistoryRecord, ChecklistSubject, StudentOptions, SubjectEnrollmentFormData } from "../types";
+import type { ChecklistHistoryRecord, ChecklistSubject, GradeReleaseSettings, StudentOptions, SubjectEnrollmentFormData } from "../types";
 
 interface SubjectEnrollmentDialogProps {
     open: boolean;
@@ -24,6 +24,9 @@ interface SubjectEnrollmentDialogProps {
     processing: boolean;
     onSubmit: (event: FormEvent) => void;
     onDelete?: () => void;
+    gradeReleaseSettings?: GradeReleaseSettings | null;
+    clearanceRequired?: boolean;
+    hasBlockingHold?: boolean;
 }
 
 export function SubjectEnrollmentDialog({
@@ -40,8 +43,13 @@ export function SubjectEnrollmentDialog({
     processing,
     onSubmit,
     onDelete,
+    gradeReleaseSettings,
+    clearanceRequired = false,
+    hasBlockingHold = false,
 }: SubjectEnrollmentDialogProps) {
     const gradingConfig = useGradingConfig();
+    const requiresPublish = gradeReleaseSettings?.require_publish ?? true;
+    const requiresClearance = gradeReleaseSettings?.require_clearance ?? clearanceRequired;
     const activeVisibility =
         !isStandaloneNonCredited && selectedEnrollmentId !== "new"
             ? (selectedSubject?.history?.find((h) => h.id === Number(selectedEnrollmentId))?.visibility ?? selectedSubject?.visibility ?? null)
@@ -159,6 +167,21 @@ export function SubjectEnrollmentDialog({
                                     </p>
                                     <p className="opacity-90">{activeVisibility.reason}</p>
                                 </div>
+                            </div>
+                        )}
+                        {!isStandaloneNonCredited && (
+                            <div className="bg-muted/35 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs text-slate-700 dark:text-slate-300">
+                                <Info className="text-primary mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <p>
+                                    <strong className="text-foreground">What happens when you save:</strong>{" "}
+                                    {hasBlockingHold
+                                        ? "The grade will be saved, but stays hidden from the student while an active grade-release hold is on their account."
+                                        : requiresPublish
+                                          ? "Saving records an admin draft (hidden from the student). After saving, click Publish or Force publish in the Checklist's Grade Visibility card to show it to the student."
+                                          : requiresClearance
+                                            ? "Direct visibility mode is ON — saving makes this grade visible as soon as the student's semester clearance is approved."
+                                            : "Direct visibility mode is ON — saving makes this grade visible to the student immediately."}
+                                </p>
                             </div>
                         )}
                         <div className="space-y-3">

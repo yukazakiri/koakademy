@@ -150,9 +150,15 @@ export function EnrollmentKanbanBoard({
 
         const targetLane = lanes[targetLaneIndex];
 
-        // Dynamic policy_v1: allow dragging to ANY target lane that matches an allowed_transition
+        // Dynamic policy_v1: never fall through to legacy sequential logic when 0 transitions are available
         const policyTransitions = movedRow.allowed_transitions ?? [];
-        if (movedRow.workflow_runtime === "policy_v1" && policyTransitions.length > 0) {
+        if (movedRow.workflow_runtime === "policy_v1") {
+            if (policyTransitions.length === 0) {
+                setColumns(groupedFromProps);
+                toast.info("No workflow transitions are currently available for this enrollment from your role or current blockers.");
+                return;
+            }
+
             const matchedTransition = policyTransitions.find((t) => t.to === targetLane.stepKey || targetLane.matchStatuses.includes(t.to_status));
 
             if (!matchedTransition) {

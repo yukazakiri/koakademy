@@ -6,7 +6,10 @@ namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\StudentEnrollment;
+use App\Models\User;
 use App\Services\EnrollmentBillingService;
+use App\Services\StudentFinanceAccessService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
@@ -16,7 +19,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Description('Get the actual statement-of-account summary for an enrollment. Requires finance access in addition to MCP read access.')]
+#[Description('Get the actual statement-of-account summary for an enrollment. Students may inspect their own enrollment SOA when student finance access is enabled; staff require finance permissions.')]
 #[IsReadOnly]
 final class GetStatementOfAccountTool extends Tool
 {
@@ -27,21 +30,72 @@ final class GetStatementOfAccountTool extends Tool
         $this->billing ??= app(EnrollmentBillingService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        $user = $this->currentRegistrationUser();
+        if ($user instanceof User && $user->isStudentRole()) {
+            return $user->suspended_at === null && app(StudentFinanceAccessService::class)->isEnabledForUser($user);
+        }
+
+        return $this->canRegisterForAdmin(['View:Cashier', 'view_tuition_fees']);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
-        if (! $user->can('View:Cashier') && ! $user->can('view_tuition_fees')) {
-            throw new \Illuminate\Auth\Access\AuthorizationException('You are not permitted to view statements of account.');
-        }
+        $school = $this->school();
 
-        $validated = $request->validate(['enrollment_id' => ['required', 'integer', 'min:1']]);
-        $enrollment = StudentEnrollment::query()
-            ->with([
-                'student:id,student_id,first_name,middle_name,last_name,suffix',
-                'studentTuition',
-                'additionalFees:id,enrollment_id,amount',
-            ])
-            ->findOrFail($validated['enrollment_id']);
+        if ($user->isStudentRole()) {
+            if (! app(StudentFinanceAccessService::class)->isEnabledForUser($user)) {
+                throw new AuthorizationException('Student tuition and statement-of-account viewing is currently disabled for your account.');
+            }
+
+            $student = $this->resolveStudentForCaller($user);
+            $validated = $request->validate(['enrollment_id' => ['nullable', 'integer', 'min:1']]);
+
+            $query = StudentEnrollment::query()
+                ->where('school_id', $school->id)
+                ->with([
+                    'student:id,student_id,first_name,middle_name,last_name,suffix',
+                    'studentTuition',
+                    'additionalFees:id,enrollment_id,amount',
+                ]);
+
+            if (isset($validated['enrollment_id'])) {
+                $enrollment = $query->find($validated['enrollment_id']);
+                if (! $enrollment instanceof StudentEnrollment || (int) $enrollment->student_id !== (int) $student->id) {
+                    throw new AuthorizationException('Students can only view statements of account for their own enrollments.');
+                }
+            } else {
+                $enrollment = $query->where('student_id', (string) $student->id)->latest('id')->first();
+                if (! $enrollment instanceof StudentEnrollment) {
+                    return Response::structured([
+                        'statement_available' => false,
+                        'message' => 'No enrollment record found for your account.',
+                    ]);
+                }
+            }
+        } else {
+            if (! $user->isMcpAdmin()) {
+                throw new AuthorizationException('You are not permitted to view statements of account.');
+            }
+
+            $this->requireAnyPermission(
+                $user,
+                ['View:Cashier', 'view_tuition_fees'],
+                'You are not permitted to view statements of account.'
+            );
+
+            $validated = $request->validate(['enrollment_id' => ['required', 'integer', 'min:1']]);
+            $enrollment = StudentEnrollment::query()
+                ->where('school_id', $school->id)
+                ->with([
+                    'student:id,student_id,first_name,middle_name,last_name,suffix',
+                    'studentTuition',
+                    'additionalFees:id,enrollment_id,amount',
+                ])
+                ->findOrFail($validated['enrollment_id']);
+        }
 
         if ($enrollment->studentTuition === null) {
             return Response::structured([
@@ -76,7 +130,7 @@ final class GetStatementOfAccountTool extends Tool
     public function schema(JsonSchema $schema): array
     {
         return [
-            'enrollment_id' => $schema->integer()->min(1)->required()->description('The internal enrollment ID.'),
+            'enrollment_id' => $schema->integer()->min(1)->description('The internal enrollment ID. Optional for student callers (defaults to latest own enrollment).'),
         ];
     }
 }

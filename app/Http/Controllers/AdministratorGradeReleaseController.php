@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
 use App\Services\TenantContext;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,10 @@ final class AdministratorGradeReleaseController extends Controller
             'enforce_grade_holds' => ['sometimes', 'boolean'],
         ]);
 
-        DB::transaction(function () use ($data): void {
+        $before = app(GradeReleaseService::class)->config();
+        $updatedSetting = null;
+
+        DB::transaction(function () use ($data, &$updatedSetting): void {
             $settings = GeneralSetting::firstOrCreateGlobal();
             $locked = GeneralSetting::query()->whereKey($settings->id)->lockForUpdate()->firstOrFail();
             $config = is_array($locked->more_configs) ? $locked->more_configs : [];
@@ -39,14 +43,35 @@ final class AdministratorGradeReleaseController extends Controller
                 }
             }
             $locked->update(['more_configs' => $config]);
+            $updatedSetting = $locked;
         });
 
         \App\Services\GeneralSettingsService::flushGlobalSetting();
+        $after = app(GradeReleaseService::class)->config();
+
+        if ($updatedSetting instanceof GeneralSetting) {
+            activity('grading_settings')
+                ->performedOn($updatedSetting)
+                ->causedBy($request->user())
+                ->event('grade_release_settings_updated')
+                ->withProperties([
+                    'source' => 'web_admin',
+                    'before' => $before,
+                    'after' => $after,
+                ])
+                ->log(sprintf(
+                    'Updated grade-release visibility settings (Manual Publish: %s, Clearance: %s, Force Publish: %s, Grade Holds: %s).',
+                    $after['require_publish'] ? 'ON' : 'Direct',
+                    $after['require_clearance'] ? 'Required' : 'Optional',
+                    $after['allow_partial_publish'] ? 'ON' : 'OFF',
+                    $after['enforce_grade_holds'] ? 'Enforced' : 'Advisory',
+                ));
+        }
 
         return back()->with('success', 'Grade-release settings updated.');
     }
 
-    public function clearance(Request $request, Student $student, GradeReleaseService $service): RedirectResponse
+    public function clearance(Request $request, Student $student, GradeReleaseService $service): RedirectResponse|JsonResponse
     {
         $this->authorizeStudent($request, $student, true);
         $data = $request->validate([
@@ -68,10 +93,10 @@ final class AdministratorGradeReleaseController extends Controller
             }
         });
 
-        return back()->with('success', 'Grade-release clearance updated.');
+        return $this->result($request, 'Grade-release clearance updated.');
     }
 
-    public function publish(Request $request, Student $student, GradeReleaseService $service, GradeReleaseNotificationService $notifications): RedirectResponse
+    public function publish(Request $request, Student $student, GradeReleaseService $service, GradeReleaseNotificationService $notifications): RedirectResponse|JsonResponse
     {
         $this->authorizeStudent($request, $student, false);
         $data = $request->validate([
@@ -96,22 +121,22 @@ final class AdministratorGradeReleaseController extends Controller
             return $result;
         });
         if (! $result['changed']) {
-            return back()->with('success', 'These grades are already published.');
+            return $this->result($request, 'These grades are already published.');
         }
 
         $canView = $service->canViewPeriod($student, $data['school_year'], (int) $data['semester']);
         if ($result['forced']) {
-            return back()->with('success', $canView
+            return $this->result($request, $canView
                 ? "Grades force-published ({$result['graded_count']}/{$result['total_count']} subjects). Ungraded subjects remain hidden until graded and republished."
                 : "Grades force-posted ({$result['graded_count']}/{$result['total_count']} subjects). They will be visible after the student is cleared for this semester.");
         }
 
-        return back()->with('success', $canView
+        return $this->result($request, $canView
             ? 'Grades published. Notification delivery is queued after the publication is committed.'
             : 'Grades posted. They will be visible after the student is cleared for this semester.');
     }
 
-    public function unpublish(Request $request, Student $student, GradeReleaseService $service): RedirectResponse
+    public function unpublish(Request $request, Student $student, GradeReleaseService $service): RedirectResponse|JsonResponse
     {
         $this->authorizeStudent($request, $student, false);
         $data = $request->validate([
@@ -122,10 +147,10 @@ final class AdministratorGradeReleaseController extends Controller
 
         $service->unpublish($student, $data['school_year'], (int) $data['semester'], $request->user(), $data['reason']);
 
-        return back()->with('success', 'Grade release retracted. Grades for this semester are hidden from the student again.');
+        return $this->result($request, 'Grade release retracted. Grades for this semester are hidden from the student again.');
     }
 
-    public function retryNotifications(Request $request, Student $student, GradeReleaseNotificationService $notifications): RedirectResponse
+    public function retryNotifications(Request $request, Student $student, GradeReleaseNotificationService $notifications): RedirectResponse|JsonResponse
     {
         $this->authorizeStudent($request, $student, false);
         $data = $request->validate([
@@ -138,7 +163,26 @@ final class AdministratorGradeReleaseController extends Controller
         abort_unless(app(GradeReleaseService::class)->canViewPeriod($student, $release->school_year, $release->semester), 403, 'The student must be cleared before grade notifications can be sent.');
         $status = $notifications->send($release, $student, retry: true);
 
-        return back()->with('success', $status['warnings'] ? 'Notification retry completed with warnings.' : 'Notification retry queued.');
+        activity('grade_release')
+            ->performedOn($student)
+            ->causedBy($request->user())
+            ->event('grade_notifications_retried')
+            ->withProperties([
+                'school_year' => $release->school_year,
+                'semester' => $release->semester,
+                'revision' => $release->revision,
+                'warnings' => $status['warnings'] ?? [],
+            ])
+            ->log("Retried grade-release notifications for SY {$release->school_year}, Sem {$release->semester} (rev {$release->revision}).");
+
+        return $this->result($request, $status['warnings'] ? 'Notification retry completed with warnings.' : 'Notification retry queued.');
+    }
+
+    private function result(Request $request, string $message): RedirectResponse|JsonResponse
+    {
+        return $request->is('api/*')
+            ? response()->json(['message' => $message])
+            : back()->with('success', $message);
     }
 
     private function authorizeStudent(Request $request, Student $student, bool $clearance): void

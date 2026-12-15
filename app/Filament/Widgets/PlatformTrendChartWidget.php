@@ -16,7 +16,7 @@ final class PlatformTrendChartWidget extends ChartWidget
     protected static ?int $sort = 3;
 
     #[Override]
-    protected ?string $heading = 'Mobile App vs. Web Portal Daily Active Users';
+    protected ?string $heading = 'Web, Mobile & Desktop Daily Active Users';
 
     #[Override]
     protected ?string $pollingInterval = '60s';
@@ -40,16 +40,22 @@ final class PlatformTrendChartWidget extends ChartWidget
         return [
             'datasets' => [
                 [
+                    'label' => 'Web Portal',
+                    'data' => array_map(static fn (array $p): int => (int) $p['web'], $trend),
+                    'backgroundColor' => '#10B981',
+                    'borderColor' => '#10B981',
+                ],
+                [
                     'label' => 'Mobile App',
                     'data' => array_map(static fn (array $p): int => (int) $p['mobile'], $trend),
                     'backgroundColor' => '#3B5BDB',
                     'borderColor' => '#3B5BDB',
                 ],
                 [
-                    'label' => 'Web Portal',
-                    'data' => array_map(static fn (array $p): int => (int) $p['web'], $trend),
-                    'backgroundColor' => '#10B981',
-                    'borderColor' => '#10B981',
+                    'label' => 'Desktop App',
+                    'data' => array_map(static fn (array $p): int => (int) $p['desktop'], $trend),
+                    'backgroundColor' => '#8B5CF6',
+                    'borderColor' => '#8B5CF6',
                 ],
             ],
             'labels' => array_map(static fn (array $p): string => (string) $p['label'], $trend),

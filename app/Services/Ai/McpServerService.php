@@ -78,14 +78,25 @@ final class McpServerService
      */
     public function update(McpServer $server, array $validated): McpServer
     {
+        $guard = app(AiEndpointGuard::class);
+        $previousTransport = (string) $server->transport;
+        $previousUrl = is_string($server->url) ? $guard->normalize($server->url) : '';
+
+        $incomingTransport = (string) ($validated['transport'] ?? $previousTransport);
+        $incomingUrl = $incomingTransport === McpServer::TRANSPORT_WEB && is_string($validated['url'] ?? null)
+            ? $guard->normalize($validated['url'])
+            : '';
+
+        $endpointChanged = $incomingTransport !== $previousTransport || $incomingUrl !== $previousUrl;
+
         $server->fill($this->attributes($validated));
 
-        // An empty token on an update means "leave the stored one alone", so an
-        // administrator editing the tool list cannot silently un-authenticate
-        // the integration.
+        // An empty token on an update keeps the stored credential ONLY when the
+        // transport and normalized URL did not change. If the endpoint changed,
+        // clear the previous write-only token so it can never be exfiltrated.
         if (filled($validated['token'] ?? null)) {
             $server->credentials = ['token' => $validated['token']];
-        } elseif (($validated['auth_type'] ?? null) === McpServer::AUTH_NONE) {
+        } elseif (($validated['auth_type'] ?? null) === McpServer::AUTH_NONE || $endpointChanged) {
             $server->credentials = null;
         }
 
@@ -113,6 +124,7 @@ final class McpServerService
             'command_arguments' => $validated['command_arguments'] ?? null,
             'auth_type' => $validated['auth_type'],
             'enabled_tools' => $validated['enabled_tools'] ?? [],
+            'read_only_tools' => $validated['read_only_tools'] ?? [],
             'allowed_agents' => $validated['allowed_agents'] ?? [],
             'is_active' => $validated['is_active'] ?? true,
             'timeout_seconds' => $validated['timeout_seconds'] ?? 15,
@@ -138,6 +150,7 @@ final class McpServerService
             // Presence only. The value is write-only.
             'has_token' => $server->bearerToken() !== null,
             'enabled_tools' => $server->enabled_tools ?? [],
+            'read_only_tools' => $server->read_only_tools ?? [],
             'allowed_agents' => $server->allowed_agents ?? [],
             'is_active' => $server->is_active,
             'timeout_seconds' => $server->timeout_seconds,

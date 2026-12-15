@@ -186,7 +186,7 @@ export function StageFocusHero({
     );
     const discountPercent = Number(enrollment.tuition?.discount ?? 0);
     const pendingRequirements = enrollment.requirements.filter(
-        (requirement) => requirement.status === "pending",
+        (requirement) => requirement.status === "pending" || requirement.status === "rejected",
     );
     const activeHoldsCount = enrollment.holds.filter((hold) => hold.status === "active").length;
     const prereqIssuesCount = enrollment.subjects_enrolled.filter(
@@ -676,7 +676,7 @@ export function StageFocusHero({
                                     <Mail className="mr-1.5 size-3.5" />
                                     {busyAction === "resend_assessment"
                                         ? "Sending…"
-                                        : "Send eInvoice"}
+                                        : "Resend Assessment"}
                                 </Button>
                             )}
                         </div>

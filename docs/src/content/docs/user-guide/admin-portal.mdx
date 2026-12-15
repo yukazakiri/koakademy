@@ -1,11 +1,17 @@
 ---
-title: Admin Portal
+title: School staff guide
 description: Daily work in the KoAkademy administration panel and admin workspace — records, enrollment, finance, and system management.
 ---
 
-# Admin Portal
+Sign in with your staff account and select the school, year, and semester you want to work in. Your school may give you two links: the **administration panel** (the `/admin` address) for records and settings, and the **admin workspace** for processing enrollments and payments. Both show only what your role can access.
 
-Administrative staff work in two connected areas: the **administration panel** at `/admin` (records, resources, and settings) and the **admin workspace** (guided operational screens such as enrollment processing and finance). What you see depends on your role and permissions.
+| I'm trying to… | Where to start |
+| --- | --- |
+| Find a student, user, or class | Open the command palette in the admin workspace. |
+| Review an enrollment | [Process an enrollment](/koakademy/features/enrollment-management/) |
+| Update a class meeting | [Classes and schedules](/koakademy/features/academics-scheduling/) |
+| Check a balance or post a payment | [Tuition and payments](/koakademy/features/finance-cashiering/) |
+| Change documents or approval rules for future enrollments | [Set up an enrollment blueprint](/koakademy/enrollment-policies/quick-start/) |
 
 ## Sign-in and security
 
@@ -51,7 +57,7 @@ Additional panel pages cover **Timetable** management, **Student Clearances**, *
 
 ## Developer observability
 
-The admin panel sidebar has an **Observability** group linking to the developer tools (each opens in a new tab, only when enabled and permitted): **Laralyze** (`/laralyze`, `developer`/`super_admin`), **Pulse** (`/pulse`, `super_admin`), **Telescope** (`/telescope`, `developer`), and **Horizon** (`/horizon`, production images only). See **Core Concepts → Observability** in the docs for roles, enable flags, and 403 troubleshooting. The same group links to **Logs & Retention** (System Settings), where you purge or schedule the cleanup of the data those tools record.
+The admin panel sidebar has an **Observability** group linking to the developer tools (each opens in a new tab, only when enabled and permitted): **Laralyze** (`/laralyze`, `developer`/`super_admin`), **Pulse** (`/pulse`, `super_admin`), **Telescope** (`/telescope`, `developer`), and **Horizon** (`/horizon`, production images only). See [logs and monitoring](/koakademy/system/observability/) for access requirements and troubleshooting. The same group links to **Logs & Retention** (System Settings), where you purge or schedule the cleanup of the data those tools record.
 
 ## Enrollment processing
 
@@ -121,13 +127,7 @@ Add a provider with the picker at the top of the page. Its form is generated fro
 Every entry can be given a name, so two instances of the same provider stay distinguishable, and a **custom snippet override** field lets you replace the generated markup when a service needs something the generator cannot express.
 
 :::caution[Student data]
-Providers marked *Hosted* send visitor data to a third party, which makes them a data processor for your institution. You have a `StudentMedicalRecords` module and minors' records in scope, so review your obligations under the Data Privacy Act and your guardian-consent position before enabling Google Analytics, Clarity, or Yandex Metrica. Prefer the self-hosted options.
-
-Session replay (Umami, OpenPanel, Clarity, Yandex) records what appears on screen, including student names, grades, and medical details. If you enable it, use the strictest masking your provider offers and set a low sample rate.
-:::
-
-:::tip[Which one for click and heatmap data?]
-Since Umami v3.2, self-hosted Umami gives you click and scroll heatmaps with no third-party processor involved. PostHog's autocapture is the stronger choice if you want dead-click and rage-click detection as queryable data rather than a visual overlay.
+Analytics can send visitor activity to an external provider. Avoid session recording on pages that display names, grades, health records, or other student information. Ask your school's privacy lead to review any provider before you enable it.
 :::
 
 :::tip[Audit trail]

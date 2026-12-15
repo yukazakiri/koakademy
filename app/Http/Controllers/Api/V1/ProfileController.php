@@ -25,6 +25,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Pennant\Feature;
+use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
 final class ProfileController extends Controller
@@ -802,6 +803,22 @@ final class ProfileController extends Controller
 
     private function notifyEmailChanged(User $user, string $previousEmail, string $newEmail, Request $request): void
     {
+        try {
+            $currentToken = $user->currentAccessToken();
+            $user->forceFill([
+                'session_version' => ((int) ($user->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ])->saveQuietly();
+
+            $tokens = $user->tokens();
+            if ($currentToken instanceof PersonalAccessToken) {
+                $tokens->whereKeyNot($currentToken->getKey());
+            }
+            $tokens->delete();
+        } catch (Throwable) {
+            // Do not abort a committed profile update if token cleanup fails.
+        }
+
         try {
             app(UserSecurityActivityService::class)->record($user, 'email_changed', 'success');
 

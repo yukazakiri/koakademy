@@ -497,11 +497,23 @@ export default function AdministratorEnrollmentsIndex({
                 label: "Year Level",
                 type: "select",
                 icon: <GraduationCap className="h-4 w-4" />,
-                options: [1, 2, 3, 4].map((yearLevel) => ({
-                    value: String(yearLevel),
-                    label: `Year ${yearLevel}`,
-                    icon: <GraduationCap className="text-muted-foreground h-4 w-4" />,
-                })),
+                options: [
+                    ...[1, 2, 3, 4, 5].map((yearLevel) => ({
+                        value: String(yearLevel),
+                        label: `Year ${yearLevel}`,
+                        icon: <GraduationCap className="text-muted-foreground h-4 w-4" />,
+                    })),
+                    {
+                        value: "11",
+                        label: "Grade 11 (SHS)",
+                        icon: <GraduationCap className="text-muted-foreground h-4 w-4" />,
+                    },
+                    {
+                        value: "12",
+                        label: "Grade 12 (SHS)",
+                        icon: <GraduationCap className="text-muted-foreground h-4 w-4" />,
+                    },
+                ],
             },
         ],
         [departmentChips, enrollmentCourseOptions, enrollment_pipeline.status_options],
@@ -540,6 +552,7 @@ export default function AdministratorEnrollmentsIndex({
                                 ? err.response.data.message
                                 : "Unable to execute workflow transition.";
                         toast.error(msg);
+                        reloadWorkspace();
                     });
                 return;
             }
@@ -568,6 +581,7 @@ export default function AdministratorEnrollmentsIndex({
                     },
                     onError: () => {
                         toast.error("Unable to advance enrollment stage.");
+                        reloadWorkspace();
                     },
                 },
             );

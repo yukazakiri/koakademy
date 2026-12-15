@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Data\Enrollment;
 
 use App\Enums\StudentType;
+use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
 
@@ -23,6 +24,7 @@ final readonly class EnrollmentContext
         public array $facts = [],
         public ?User $actor = null,
         public array $pinnedPolicyConfiguration = [],
+        public ?Student $student = null,
     ) {}
 
     /** @param array<string, mixed> $facts */
@@ -53,6 +55,7 @@ final readonly class EnrollmentContext
             facts: $facts,
             actor: $actor,
             pinnedPolicyConfiguration: is_array($pinnedPolicyConfiguration) ? $pinnedPolicyConfiguration : [],
+            student: $student instanceof Student ? $student : null,
         );
     }
 }

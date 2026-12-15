@@ -435,6 +435,33 @@ export default function AdministratorStudentHoldsPage({ user, holds, offices, st
                             ))
                         )}
                     </FramePanel>
+                    {holds.last_page > 1 && (
+                        <div className="flex items-center justify-between border-t px-4 py-3 text-xs">
+                            <span className="text-muted-foreground tabular-nums">
+                                Page {holds.current_page} of {holds.last_page} · {holds.total} hold{holds.total === 1 ? "" : "s"}
+                            </span>
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={!holds.prev_page_url}
+                                    onClick={() => holds.prev_page_url && router.visit(holds.prev_page_url, { preserveScroll: true, preserveState: true })}
+                                >
+                                    Previous
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    disabled={!holds.next_page_url}
+                                    onClick={() => holds.next_page_url && router.visit(holds.next_page_url, { preserveScroll: true, preserveState: true })}
+                                >
+                                    Next
+                                </Button>
+                            </div>
+                        </div>
+                    )}
                 </Frame>
             </div>
 

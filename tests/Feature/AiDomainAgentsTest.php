@@ -30,6 +30,7 @@ use App\Mcp\Tools\GetStudentProfileTool;
 use App\Models\Classes;
 use App\Models\HelpTicket;
 use App\Models\Student;
+use App\Models\Subject;
 use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Laravel\Ai\Tools\McpServerTool;
@@ -96,8 +97,8 @@ it('calculates degree progress and remaining units for student advisor and repor
         ->and($unconfigured['deficiencies'])->toBe([]);
 
     $course = App\Models\Course::factory()->create(['school_id' => $school->id, 'title' => 'BS Information Technology']);
-    $sub1 = App\Models\Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT101', 'title' => 'Intro to IT', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
-    $sub2 = App\Models\Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT102', 'title' => 'Programming 1', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
+    $sub1 = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT101', 'title' => 'Intro to IT', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
+    $sub2 = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT102', 'title' => 'Programming 1', 'units' => 3, 'academic_year' => 1, 'semester' => 1]);
 
     $student = Student::factory()->create(['school_id' => $school->id, 'course_id' => $course->id]);
     $enrollment = App\Models\StudentEnrollment::factory()->create([
@@ -130,10 +131,12 @@ it('calculates degree progress and remaining units for student advisor and repor
 });
 
 it('stages enrollment courses in student cart prior to submission', function (): void {
-    $student = Student::factory()->create();
-    $classA = Classes::factory()->create();
-    $classB = Classes::factory()->create();
+    $studentUser = User::factory()->create(['role' => App\Enums\UserRole::Student]);
+    $student = Student::factory()->create(['user_id' => $studentUser->id]);
+    $classA = Classes::factory()->create(['subject_id' => Subject::factory()->create(['units' => 3])->id]);
+    $classB = Classes::factory()->create(['subject_id' => Subject::factory()->create(['units' => 3])->id]);
 
+    $this->actingAs($studentUser);
     $tool = new DraftEnrollmentCartTool;
     $result = $tool->handle(new Request([
         'student_id' => $student->id,
@@ -186,12 +189,15 @@ it('requires human approval before committing grades to student submissions', fu
 });
 
 it('detects at-risk students based on missing submissions', function (): void {
-    $class = Classes::factory()->create();
+    $faculty = App\Models\Faculty::factory()->create();
+    $facultyUser = User::factory()->create(['role' => App\Enums\UserRole::Professor, 'record_id' => $faculty->id]);
+    $class = Classes::factory()->create(['faculty_id' => $faculty->id]);
     $student = Student::factory()->create();
     $class->class_enrollments()->create([
         'student_id' => $student->id,
     ]);
 
+    $this->actingAs($facultyUser);
     $tool = new DetectAtRiskStudentsTool;
     $result = $tool->handle(new Request([
         'class_id' => $class->id,
@@ -204,11 +210,18 @@ it('detects at-risk students based on missing submissions', function (): void {
 });
 
 it('drafts compassionate intervention notice for at-risk student', function (): void {
+    $faculty = App\Models\Faculty::factory()->create();
+    $facultyUser = User::factory()->create(['role' => App\Enums\UserRole::Professor, 'record_id' => $faculty->id]);
+    $class = Classes::factory()->create(['faculty_id' => $faculty->id]);
     $student = Student::factory()->create([
         'first_name' => 'Carlo',
         'last_name' => 'Aquino',
     ]);
+    $class->class_enrollments()->create([
+        'student_id' => $student->id,
+    ]);
 
+    $this->actingAs($facultyUser);
     $tool = new DraftInterventionNoticeTool;
     $result = $tool->handle(new Request([
         'student_id' => $student->id,
@@ -607,10 +620,10 @@ it('would fail the turn without the resilient wrapper, which is why it exists', 
 
 it('creates official support tickets when needed', function (): void {
     $user = User::factory()->create();
+    $this->actingAs($user);
 
     $tool = new CreateHelpTicketTool;
     $result = $tool->handle(new Request([
-        'user_id' => $user->id,
         'subject' => 'Unable to access LMS quiz',
         'type' => 'technical_issue',
         'message' => 'The quiz times out when loading from home network.',
@@ -625,10 +638,10 @@ it('creates official support tickets when needed', function (): void {
 
 it('escalates complex inquiries to the proper department desk', function (): void {
     $user = User::factory()->create();
+    $this->actingAs($user);
 
     $tool = new EscalateToDepartmentTool;
     $result = $tool->handle(new Request([
-        'user_id' => $user->id,
         'target_department' => 'Registrar',
         'summary_of_inquiry' => 'Transfer credentials from previous university need manual evaluation.',
         'urgency' => 'high',
@@ -1267,6 +1280,10 @@ it('retrieves faculty teaching load via GetFacultyAssignedClassesTool', function
         'first_name' => 'Juan',
         'last_name' => 'Luna',
     ]);
+    $admin = User::factory()->create(['role' => App\Enums\UserRole::Admin]);
+    $permission = Spatie\Permission\Models\Permission::firstOrCreate(['name' => 'ViewAny:Faculty', 'guard_name' => 'web']);
+    $admin->givePermissionTo($permission);
+    $this->actingAs($admin);
 
     Classes::factory()->create([
         'faculty_id' => $faculty->id,

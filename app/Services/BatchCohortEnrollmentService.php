@@ -52,8 +52,12 @@ final readonly class BatchCohortEnrollmentService
         );
 
         $alreadyEnrolledStudentIds = StudentEnrollment::query()
-            ->where('school_year', $resolvedYear)
+            ->whereIn('school_year', StudentEnrollment::schoolYearVariants($resolvedYear))
             ->where('semester', $targetSemester)
+            ->where(static function ($active): void {
+                $active->whereNull('terminal_outcome')
+                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+            })
             ->pluck('student_id')
             ->filter()
             ->map(fn ($id): int => (int) $id)
@@ -254,8 +258,12 @@ final readonly class BatchCohortEnrollmentService
                 ): array {
                     $existing = StudentEnrollment::query()
                         ->where('student_id', $student->id)
-                        ->where('school_year', $schoolYear)
+                        ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
                         ->where('semester', $targetSemester)
+                        ->where(static function ($active): void {
+                            $active->whereNull('terminal_outcome')
+                                ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                        })
                         ->first();
 
                     if ($existing instanceof StudentEnrollment) {
@@ -402,6 +410,7 @@ final readonly class BatchCohortEnrollmentService
                                         $classEnrollment->restore();
                                     }
                                     $classEnrollment->status = true;
+                                    $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
                                     $classEnrollment->save();
                                 }
                             }
@@ -490,9 +499,9 @@ final readonly class BatchCohortEnrollmentService
         $subjectCodes = $subjects->pluck('code')->filter()->map(fn ($c): string => mb_strtolower(mb_trim((string) $c)))->all();
 
         return Classes::query()
-            ->where('school_year', $schoolYear)
+            ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
             ->where('semester', $semester)
-            ->withCount('class_enrollments')
+            ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
             ->get()
             ->filter(function (Classes $class) use ($courseId, $subjectIds, $subjectCodes): bool {
                 $courseMatches = empty($class->course_codes)
@@ -603,7 +612,10 @@ final readonly class BatchCohortEnrollmentService
         $conflictFree = $alreadyAssigned instanceof Collection && $alreadyAssigned->isNotEmpty()
             ? $eligible->reject(fn (Classes $candidate): bool => $this->conflictsWithAssignedClasses($candidate, $alreadyAssigned))
             : $eligible;
-        $pool = $conflictFree->isNotEmpty() ? $conflictFree : $eligible;
+        if ($conflictFree->isEmpty()) {
+            return null;
+        }
+        $pool = $conflictFree;
 
         if ($blockSection !== null) {
             $preferred = $pool->first(

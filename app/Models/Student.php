@@ -348,6 +348,7 @@ final class Student extends Model implements RecordsActivity
 
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'student_id' => $this->student_id,
             'full_name' => $this->full_name,
             'first_name' => $this->first_name,
@@ -723,7 +724,7 @@ final class Student extends Model implements RecordsActivity
      *    - If already enrolled, skips creation
      * 4. Logs the enrollment process at key points
      */
-    public function autoEnrollInClasses($enrollment_id = null): void
+    public function autoEnrollInClasses($enrollment_id = null, ?bool $forceEnrollWhenFull = null): void
     {
         $subjectEnrollments = $this->subjectEnrolled->where(
             'enrollment_id',
@@ -735,7 +736,7 @@ final class Student extends Model implements RecordsActivity
         $errors = []; // Initialize $errors array
 
         // Flag to allow enrollment even when class appears full (override maximum_slots check)
-        $forceEnrollWhenFull = config(
+        $forceEnrollWhenFull ??= (bool) config(
             'enrollment.force_enroll_when_full',
             false
         );
@@ -913,7 +914,7 @@ final class Student extends Model implements RecordsActivity
                         return PHP_INT_MAX; // Sort classes with no maximum to the end
                     }
 
-                    $enrolledCount = ClassEnrollment::query()->where('class_id', $class->id)->count();
+                    $enrolledCount = ClassEnrollment::query()->where('class_id', $class->id)->where('status', true)->count();
 
                     // Calculate fill percentage
                     return ($enrolledCount / $class->maximum_slots) * 100;
@@ -923,7 +924,7 @@ final class Student extends Model implements RecordsActivity
                 $fullClasses = 0;
 
                 foreach ($availableClasses as $availableClass) {
-                    $enrolledCount = ClassEnrollment::query()->where('class_id', $availableClass->id)->count();
+                    $enrolledCount = ClassEnrollment::query()->where('class_id', $availableClass->id)->where('status', true)->count();
                     $maxSlots = $availableClass->maximum_slots ?: 0;
 
                     // Log detailed class information

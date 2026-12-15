@@ -129,13 +129,13 @@ final class ManageClassEnrollmentTool implements Approvable, Tool
 
     protected function needsApproval(Request $request): Approval|bool
     {
-        if (session('ai_auto_approve_actions', false) || request()->boolean('auto_approve', false)) {
-            return false;
-        }
-
         $action = mb_strtolower((string) ($request['action'] ?? ''));
 
         if ($action !== 'transfer') {
+            return false;
+        }
+
+        if (! (bool) ($request['force'] ?? false) && $this->mayAutoApproveNonDestructive()) {
             return false;
         }
 
@@ -164,5 +164,20 @@ final class ManageClassEnrollmentTool implements Approvable, Tool
     private function encode(array $payload): string
     {
         return json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    }
+
+    private function mayAutoApproveNonDestructive(): bool
+    {
+        if (! (bool) config('ai.mcp.allow_non_destructive_auto_approve', false)) {
+            return false;
+        }
+
+        $user = Auth::user();
+        if (! $user instanceof User || ! $user->isMcpAdmin()) {
+            return false;
+        }
+
+        return (bool) session('ai_auto_approve_actions', false)
+            || request()->boolean('auto_approve', false);
     }
 }

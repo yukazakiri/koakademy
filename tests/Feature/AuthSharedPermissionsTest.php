@@ -128,3 +128,24 @@ it('does not grant registrar finance or user-management permissions through the 
         ->and($permissionNames->contains('ViewAny:User'))->toBeFalse()
         ->and($permissionNames->contains('View:Cashier'))->toBeFalse();
 });
+
+it('grants librarian research paper permissions and read-only user and student access', function (): void {
+    $this->seed(RolesSeeder::class);
+
+    $librarianRole = Role::findByName(UserRole::Librarian->value, 'web');
+    $permissionNames = $librarianRole->permissions->pluck('name');
+
+    expect($permissionNames->contains('ViewAny:ResearchPaper'))->toBeTrue()
+        ->and($permissionNames->contains('Create:ResearchPaper'))->toBeTrue()
+        ->and($permissionNames->contains('Update:ResearchPaper'))->toBeTrue()
+        ->and($permissionNames->contains('Delete:ResearchPaper'))->toBeTrue()
+        ->and($permissionNames->contains('ViewAny:User'))->toBeTrue()
+        ->and($permissionNames->contains('View:User'))->toBeTrue()
+        ->and($permissionNames->contains('ViewAny:Student'))->toBeTrue()
+        ->and($permissionNames->contains('View:Student'))->toBeTrue()
+        ->and($permissionNames->contains('Delete:User'))->toBeFalse()
+        ->and($permissionNames->contains('ForceDelete:User'))->toBeFalse()
+        ->and($permissionNames->contains('Update:User'))->toBeFalse()
+        ->and($permissionNames->contains('Delete:Student'))->toBeFalse()
+        ->and($permissionNames->contains('ForceDelete:Student'))->toBeFalse();
+});

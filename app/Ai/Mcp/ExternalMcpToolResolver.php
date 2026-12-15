@@ -75,7 +75,7 @@ final class ExternalMcpToolResolver
                     $tools[] = new ExternalMcpTool(
                         tool: $tool,
                         serverName: $server->name,
-                        readOnly: ($tool->annotations['readOnlyHint'] ?? false) === true,
+                        readOnly: $server->isToolMarkedReadOnly($tool->name),
                     );
                 } catch (Throwable $e) {
                     $issues[] = ['server' => $server->name, 'tool' => $tool->name, 'status' => 'unsupported_schema', 'message' => $e->getMessage()];

@@ -7,7 +7,11 @@ namespace App\Mcp\Tools;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\ClassEnrollment;
 use App\Models\EnrollmentWorkflowEvent;
+use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Models\SubjectEnrollment;
+use App\Services\GradeReleaseService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\DB;
@@ -25,10 +29,24 @@ final class UpdateSubjectEnrollmentGradeTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('Update:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireWrite($request);
+        $user = $this->requireAdminWrite($request);
         $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to update student subject grades.');
+
+        foreach (['grade', 'prelim_grade', 'midterm_grade', 'finals_grade'] as $gradeField) {
+            $rawGrade = $request->get($gradeField);
+            if ($rawGrade !== null && is_float($rawGrade) && ! is_finite($rawGrade)) {
+                throw ValidationException::withMessages([
+                    $gradeField => "The {$gradeField} field must be a finite number between 0 and 100.",
+                ]);
+            }
+        }
 
         $validated = $request->validate([
             'subject_enrollment_id' => ['required', 'integer', 'min:1'],
@@ -43,11 +61,40 @@ final class UpdateSubjectEnrollmentGradeTool extends Tool
         ]);
 
         $subjectEnrollment = SubjectEnrollment::query()
-            ->with(['enrollment', 'subject'])
+            ->with(['student', 'enrollment', 'subject'])
             ->findOrFail($validated['subject_enrollment_id']);
 
-        if (! $subjectEnrollment->belongsToCurrentSchool() && ($subjectEnrollment->enrollment && ! $subjectEnrollment->enrollment->belongsToCurrentSchool())) {
-            throw new \Illuminate\Auth\Access\AuthorizationException('The subject enrollment record does not belong to the selected school.');
+        $enrollment = $subjectEnrollment->enrollment
+            ?? ($subjectEnrollment->enrollment_id !== null
+                ? StudentEnrollment::withTrashed()->withoutSchoolScope()->find($subjectEnrollment->enrollment_id)
+                : null);
+
+        if (! $subjectEnrollment->belongsToCurrentSchool() || ($enrollment && ! $enrollment->belongsToCurrentSchool())) {
+            throw new AuthorizationException('The subject enrollment record does not belong to the selected school.');
+        }
+
+        // Respect published grade-release lock unless caller holds Manage:GradeRelease,
+        // including when the student or parent enrollment has been soft-deleted.
+        $student = $subjectEnrollment->student;
+        if (! $student instanceof Student || ! $student->exists) {
+            $studentLookupId = $subjectEnrollment->student_id ?? $enrollment?->student_id;
+            $student = $studentLookupId !== null
+                ? Student::withTrashed()->withoutSchoolScope()->find($studentLookupId)
+                : null;
+        }
+        $schoolYear = filled($subjectEnrollment->school_year) ? $subjectEnrollment->school_year : $enrollment?->school_year;
+        $semester = $subjectEnrollment->semester ?: $enrollment?->semester;
+
+        if ($student instanceof Student && $student->exists && filled($schoolYear) && $semester !== null) {
+            $gradeRelease = app(GradeReleaseService::class);
+            $releases = $gradeRelease->releases($student);
+            $periodKey = $gradeRelease->key($schoolYear, $semester);
+
+            if ($releases->has($periodKey) && ! $this->isPlatformSuperAdmin($user) && ! $user->can('Manage:GradeRelease')) {
+                throw new AuthorizationException(
+                    'Grades for this term have already been published and locked. Unpublish or obtain Manage:GradeRelease permission before modifying.'
+                );
+            }
         }
 
         $hasTermGrades = isset($validated['prelim_grade']) || isset($validated['midterm_grade']) || isset($validated['finals_grade']);
@@ -58,7 +105,7 @@ final class UpdateSubjectEnrollmentGradeTool extends Tool
             ]);
         }
 
-        $scopedKey = hash('sha256', "mcp:update-grade:{$subjectEnrollment->id}:{$validated['idempotency_key']}");
+        $scopedKey = hash('sha256', "mcp:update-grade:{$this->school()->id}:{$subjectEnrollment->id}:{$validated['idempotency_key']}");
         $existingEvent = EnrollmentWorkflowEvent::query()->where('idempotency_key', $scopedKey)->first();
 
         if ($existingEvent instanceof EnrollmentWorkflowEvent) {

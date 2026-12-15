@@ -1006,7 +1006,21 @@ export default function EnrollmentCreate({
         });
 
         signaturePadRef.current.addEventListener("endStroke", () => {
-            setSignatureCaptured(!signaturePadRef.current?.isEmpty());
+            const hasStroke = !signaturePadRef.current?.isEmpty();
+            setSignatureCaptured(hasStroke);
+            if (hasStroke) {
+                canvas.toBlob((blob) => {
+                    if (!blob) return;
+                    const file = new File([blob], "signature.png", { type: "image/png" });
+                    const docFile: DocumentFile = {
+                        id: `signature-${Date.now()}`,
+                        type: "signature",
+                        file,
+                        preview: canvas.toDataURL("image/png"),
+                    };
+                    setUploadedDocuments((prev) => [...prev.filter((doc) => doc.type !== "signature"), docFile]);
+                }, "image/png");
+            }
         });
     }, []);
 
@@ -1096,11 +1110,10 @@ export default function EnrollmentCreate({
             if (payload.matched && payload.student) {
                 setMatchedStudent(payload.student);
 
-                // Auto-advance to the next year level (capped at 4).
-                // e.g. previous term = 1st year → default the re-enrollment to 2nd year.
+                // Default to the student's current year level on file so 2nd-semester,
+                // Summer, 5th-year, and SHS students are not inadvertently shifted to the wrong year.
                 const prevYear = payload.student.academic_year ?? 0;
-                const nextYear = prevYear > 0 ? Math.min(prevYear + 1, 4) : 0;
-                setContinuingYear(nextYear > 0 ? String(nextYear) : "");
+                setContinuingYear(prevYear > 0 ? String(prevYear) : "");
                 setContinuingSemester("");
                 setContinuingStep(0);
                 setSelectedSubjects([]);
@@ -1512,10 +1525,9 @@ export default function EnrollmentCreate({
                                         <Label htmlFor="lookup-student-id">Student ID</Label>
                                         <Input
                                             id="lookup-student-id"
-                                            inputMode="numeric"
-                                            placeholder="e.g. 200123"
+                                            placeholder="e.g. 200123 or 2026-00123"
                                             value={lookupStudentId}
-                                            onChange={(e) => setLookupStudentId(sanitizeNumberInput(e.target.value))}
+                                            onChange={(e) => setLookupStudentId(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ""))}
                                             onKeyDown={(e) => {
                                                 if (e.key === "Enter") handleLookup();
                                             }}
@@ -1716,37 +1728,51 @@ export default function EnrollmentCreate({
                                         <div className="space-y-2">
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <Label>Year Level</Label>
-                                                {matchedStudent.academic_year &&
-                                                    continuingYear === String(Math.min(matchedStudent.academic_year + 1, 4)) && (
-                                                        <span className="bg-primary/10 text-primary inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium">
-                                                            <ArrowRight className="h-3 w-3" /> Advanced from{" "}
-                                                            {matchedStudent.academic_year === 1
-                                                                ? "1st"
+                                                {matchedStudent.academic_year && (
+                                                    <span className="bg-muted text-muted-foreground inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium">
+                                                        Last recorded:{" "}
+                                                        {matchedStudent.academic_year === 11
+                                                            ? "Grade 11"
+                                                            : matchedStudent.academic_year === 12
+                                                              ? "Grade 12"
+                                                              : matchedStudent.academic_year === 1
+                                                                ? "1st Year"
                                                                 : matchedStudent.academic_year === 2
-                                                                  ? "2nd"
+                                                                  ? "2nd Year"
                                                                   : matchedStudent.academic_year === 3
-                                                                    ? "3rd"
-                                                                    : `${matchedStudent.academic_year}th`}{" "}
-                                                            year
-                                                        </span>
-                                                    )}
+                                                                    ? "3rd Year"
+                                                                    : `${matchedStudent.academic_year}th Year`}
+                                                    </span>
+                                                )}
                                             </div>
                                             <RadioGroup
                                                 value={continuingYear}
                                                 onValueChange={setContinuingYear}
-                                                className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                                                className="grid grid-cols-2 gap-2 sm:grid-cols-5"
                                             >
-                                                {["1", "2", "3", "4"].map((yr) => (
+                                                {(matchedStudent.academic_year && matchedStudent.academic_year >= 11
+                                                    ? [
+                                                          { value: "11", label: "Grade 11" },
+                                                          { value: "12", label: "Grade 12" },
+                                                      ]
+                                                    : [
+                                                          { value: "1", label: "1st Year" },
+                                                          { value: "2", label: "2nd Year" },
+                                                          { value: "3", label: "3rd Year" },
+                                                          { value: "4", label: "4th Year" },
+                                                          { value: "5", label: "5th Year" },
+                                                      ]
+                                                ).map((opt) => (
                                                     <Label
-                                                        key={yr}
-                                                        htmlFor={`cont-yr-${yr}`}
+                                                        key={opt.value}
+                                                        htmlFor={`cont-yr-${opt.value}`}
                                                         className={cn(
                                                             "hover:border-primary/60 flex cursor-pointer items-center justify-center gap-2 rounded-lg border-2 p-3 text-sm font-medium transition-colors",
-                                                            continuingYear === yr && "border-primary bg-primary/5",
+                                                            continuingYear === opt.value && "border-primary bg-primary/5",
                                                         )}
                                                     >
-                                                        <RadioGroupItem id={`cont-yr-${yr}`} value={yr} className="sr-only" />
-                                                        {yr === "1" ? "1st" : yr === "2" ? "2nd" : yr === "3" ? "3rd" : "4th"}&nbsp;Year
+                                                        <RadioGroupItem id={`cont-yr-${opt.value}`} value={opt.value} className="sr-only" />
+                                                        {opt.label}
                                                     </Label>
                                                 ))}
                                             </RadioGroup>
@@ -1758,12 +1784,13 @@ export default function EnrollmentCreate({
                                         <RadioGroup
                                             value={continuingSemester}
                                             onValueChange={setContinuingSemester}
-                                            className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                                            className="grid grid-cols-2 gap-2 sm:grid-cols-4"
                                         >
                                             {[
                                                 { value: "", label: "Use current" },
                                                 { value: "1", label: "1st Semester" },
                                                 { value: "2", label: "2nd Semester" },
+                                                { value: "3", label: "Summer" },
                                             ].map((opt) => (
                                                 <Label
                                                     key={opt.label}
@@ -4025,7 +4052,13 @@ export default function EnrollmentCreate({
                                                                                 fileInputRef.current.click();
                                                                             }
                                                                         }}
-                                                                        className="hover:bg-muted/30 active:bg-muted flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-6 text-center transition-colors"
+                                                                        onDragOver={handleDragOver}
+                                                                        onDragLeave={handleDragLeave}
+                                                                        onDrop={(e) => handleDrop(e, docType.key)}
+                                                                        className={cn(
+                                                                            "hover:bg-muted/30 active:bg-muted flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-6 text-center transition-colors",
+                                                                            isDragging && "border-primary bg-primary/5",
+                                                                        )}
                                                                     >
                                                                         <div className="bg-primary/10 text-primary flex h-10 w-10 items-center justify-center rounded-full">
                                                                             <Upload className="h-5 w-5" />

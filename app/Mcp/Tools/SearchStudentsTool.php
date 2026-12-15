@@ -21,9 +21,14 @@ final class SearchStudentsTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('ViewAny:Student');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
+        $user = $this->requireAdmin($request);
         $this->requirePermission($user, 'ViewAny:Student', 'You are not permitted to search student records.');
 
         $directory = app(StudentDirectoryQuery::class);
@@ -40,7 +45,7 @@ final class SearchStudentsTool extends Tool
                 ]);
             }
 
-            return Response::structured($directory->resolveBatch($identifiers));
+            return Response::structured($this->redact($directory->resolveBatch($identifiers), 'summary'));
         }
 
         $validated = $request->validate([

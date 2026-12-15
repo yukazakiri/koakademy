@@ -9,12 +9,14 @@ use App\Models\Department;
 use App\Models\Faculty;
 use App\Models\Room;
 use App\Models\Student;
+use App\Models\StudentCredentialRequest;
 use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\GeneralSettingsService;
 use App\Services\TenantContext;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 final readonly class AdministratorSidebarCounts
 {
@@ -25,7 +27,7 @@ final readonly class AdministratorSidebarCounts
     ) {}
 
     /**
-     * @return array{students: int, enrollments: int, faculties: int, users: int, classes: int, rooms: int, departments: int}|null
+     * @return array{students: int, enrollments: int, faculties: int, users: int, classes: int, rooms: int, departments: int, credential_requests: int}|null
      */
     public function resolve(Request $request): ?array
     {
@@ -47,7 +49,7 @@ final readonly class AdministratorSidebarCounts
     }
 
     /**
-     * @return array{enrollments: int, faculties: int, users: int, classes: int, rooms: int, departments: int}
+     * @return array{enrollments: int, faculties: int, users: int, classes: int, rooms: int, departments: int, credential_requests: int}
      */
     private function resolveCachedNonStudentCounts(): array
     {
@@ -64,6 +66,9 @@ final readonly class AdministratorSidebarCounts
                 'classes' => Classes::currentAcademicPeriod()->count(),
                 'rooms' => Room::query()->count(),
                 'departments' => Department::query()->count(),
+                'credential_requests' => Schema::hasTable('student_credential_requests')
+                    ? StudentCredentialRequest::query()->open()->count()
+                    : 0,
             ],
         );
     }

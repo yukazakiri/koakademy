@@ -43,7 +43,7 @@
         "koakademy/cashier": "^1.1",
         "koakademy/forms": "^1.10",
         "koakademy/inventory": "^1.1",
-        "koakademy/library-system": "^1.5",
+        "koakademy/library-system": "^1.7",
         "koakademy/notification-center": "^1.1",
         "koakademy/online-resources": "^1.3",
         "koakademy/student-medical-records": "^1.1",
@@ -164,7 +164,7 @@
             "url": "https://github.com/yukazakiri/koakademy-module-notification-center.git"
         },
         "module-online-resources": {
-            "type": "git",
+            "type": "github",
             "url": "https://github.com/yukazakiri/koakademy-module-online-resources.git"
         },
         "module-student-medical-records": {
@@ -204,7 +204,7 @@
         ],
         "dev": [
             "Composer\\Config::disableProcessTimeout",
-            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve --host=127.0.0.1 --port=8000\" \"php artisan queue:listen --queue=default,scout --tries=1\" \"php scripts/dev-logs.php\" \"npm run dev\" --names=server,queue,logs,vite"
+            "npx concurrently -c \"#93c5fd,#c4b5fd,#fb7185,#fdba74\" \"php artisan serve --host=127.0.0.1 --port=8000\" \"php artisan queue:listen --queue=default,pdf-generation,scout --tries=1 --timeout=360\" \"php scripts/dev-logs.php\" \"npm run dev\" --names=server,queue,logs,vite"
         ],
         "test": [
             "@php artisan config:clear --ansi",

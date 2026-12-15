@@ -176,11 +176,13 @@ final readonly class SchedulingService
                 }
             }
 
-            if ($usedIds === []) {
-                $class->schedules()->delete();
-            } else {
-                $class->schedules()->whereNotIn('id', $usedIds)->delete();
+            $toRemoveQuery = $class->schedules();
+            if ($usedIds !== []) {
+                $toRemoveQuery->whereNotIn('id', $usedIds);
             }
+            $toRemoveQuery->get()->each(static function (Schedule $removed): void {
+                $removed->delete();
+            });
 
             $class->unsetRelation('schedules');
             $class->unsetRelation('Schedule');
@@ -238,9 +240,15 @@ final readonly class SchedulingService
                 ->values()
                 ->all();
 
-            $updatedCount = $locked->schedules()
+            $draftsToPublish = $locked->schedules()
                 ->where('status', 'draft')
-                ->update(['status' => 'published']);
+                ->get();
+            $updatedCount = 0;
+            foreach ($draftsToPublish as $draftSchedule) {
+                $draftSchedule->status = 'published';
+                $draftSchedule->save();
+                $updatedCount++;
+            }
 
             $locked->unsetRelation('schedules');
             $locked->unsetRelation('Schedule');

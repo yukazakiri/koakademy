@@ -36,9 +36,10 @@ final class AdministratorStudentDocumentController extends Controller
         private readonly StudentConfigurationService $configuration,
     ) {}
 
-    public function listAll(Request $request): Response
+    public function listAll(Request $request): Response|JsonResponse
     {
         $this->authorizeDocumentAccess(['ViewAny:Student', 'View:Student']);
+        $forAdminApi = $request->is('api/*');
 
         $search = is_string($request->input('search')) ? mb_trim($request->input('search')) : '';
         $compliance = $request->string('compliance', 'all')->toString();
@@ -66,26 +67,15 @@ final class AdministratorStudentDocumentController extends Controller
         $direction = in_array($direction, ['asc', 'desc'], true) ? $direction : 'asc';
 
         $perPage = (int) $request->input('per_page', 15);
-        $perPage = in_array($perPage, [15, 25, 50, 100], true) ? $perPage : 15;
+        $perPage = $forAdminApi
+            ? max(10, min(100, $perPage))
+            : (in_array($perPage, [15, 25, 50, 100], true) ? $perPage : 15);
 
         $schoolId = $this->configuration->schoolId();
         $matrixColumns = $this->documentService->matrixColumnsForSchool($schoolId, $studentType !== '' ? $studentType : null);
         $hasDocRecordsTable = Schema::hasTable('student_document_records');
 
-        $scopeQuery = Student::query()
-            ->when($search !== '', function (Builder $query) use ($search): void {
-                $like = "%{$search}%";
-                $query->where(function (Builder $q) use ($like): void {
-                    $q->where('students.first_name', 'like', $like)
-                        ->orWhere('students.last_name', 'like', $like)
-                        ->orWhere('students.student_id', 'like', $like)
-                        ->orWhere('students.lrn', 'like', $like)
-                        ->orWhere('students.email', 'like', $like);
-                });
-            })
-            ->when($studentType !== '', fn (Builder $query) => $query->where('students.student_type', $studentType))
-            ->when($courseId !== null, fn (Builder $query) => $query->where('students.course_id', $courseId))
-            ->when($yearLevel !== null, fn (Builder $query) => $query->where('students.academic_year', $yearLevel));
+        $scopeQuery = $this->documentCohortQuery($search, $studentType, $courseId, $yearLevel);
 
         // Compute compliance KPIs & per-column readiness in SQL without hydrating the full roster
         $cohortGroups = $this->documentService->resolveCohortGroups($scopeQuery);
@@ -114,41 +104,65 @@ final class AdministratorStudentDocumentController extends Controller
 
         $paginated = $filteredQuery->paginate($perPage)->withQueryString();
 
-        $paginated->through(function (Student $student) use ($hasDocRecordsTable): array {
+        $paginated->through(function (Student $student) use ($hasDocRecordsTable, $forAdminApi): array {
             $summary = $this->documentService->rowSummaryFor(
                 $student,
                 $hasDocRecordsTable ? $student->documentRecords : collect(),
+                forAdminApi: $forAdminApi,
             );
+            $dynamicCount = (int) ($student->resources_count ?? 0);
 
             return [
-                'id' => $student->id,
-                'student_id' => $student->student_id,
+                'id' => $forAdminApi ? (string) $student->id : $student->id,
+                'student_id' => $student->student_id ?? '',
                 'lrn' => $student->lrn,
                 'first_name' => $student->first_name,
                 'last_name' => $student->last_name,
                 'middle_name' => $student->middle_name,
-                'full_name' => $student->full_name,
-                'email' => $student->email,
-                'student_type' => $student->student_type?->value,
-                'academic_year' => $student->formatted_academic_year,
-                'course_code' => $student->Course?->code ?? $student->shsStrand?->strand_name,
+                'full_name' => $student->full_name ?? '',
+                'email' => $student->email ?? '',
+                'student_type' => $student->student_type?->value ?? '',
+                'academic_year' => $student->formatted_academic_year ?? '',
+                'course_code' => $student->Course?->code ?? $student->shsStrand?->strand_name ?? '',
                 'course_title' => $student->Course?->title,
                 'avatar_url' => $student->picture1x1 !== '' ? $student->picture1x1 : null,
                 'document_location' => $student->DocumentLocation,
-                'dynamic_count' => (int) ($student->resources_count ?? 0),
+                'dynamic_count' => $dynamicCount,
                 'summary' => [
                     'required_total' => $summary['required_total'],
                     'compliant_count' => $summary['compliant_count'],
+                    'verified_count' => $summary['verified_count'],
+                    'physical_count' => $summary['physical_count'],
+                    'waived_count' => $summary['waived_count'],
                     'uploaded_count' => $summary['uploaded_count'],
                     'pending_review_count' => $summary['pending_review_count'],
                     'rejected_count' => $summary['rejected_count'],
                     'missing_count' => $summary['missing_count'],
+                    'dynamic_count' => $dynamicCount,
                     'compliance_percent' => $summary['compliance_percent'],
                     'is_complete' => $summary['is_complete'],
                 ],
-                'slots' => $summary['slots'],
+                'slots' => $forAdminApi ? array_values($summary['slots']) : $summary['slots'],
             ];
         });
+
+        if ($forAdminApi || ($request->expectsJson() && ! $request->header('X-Inertia'))) {
+            return response()->json([
+                'data' => [
+                    'students' => array_values($paginated->items()),
+                    'meta' => [
+                        'current_page' => $paginated->currentPage(),
+                        'per_page' => $paginated->perPage(),
+                        'total' => $paginated->total(),
+                        'last_page' => $paginated->lastPage(),
+                        'has_more' => $paginated->hasMorePages(),
+                    ],
+                    'matrix_columns' => array_values($matrixColumns),
+                    'column_stats' => array_values($columnStats),
+                    'kpis' => $kpis,
+                ],
+            ]);
+        }
 
         $config = $this->configuration->get($schoolId);
         $schoolProfile = $this->configuration->schoolProfile($schoolId);
@@ -232,11 +246,12 @@ final class AdministratorStudentDocumentController extends Controller
         ]);
     }
 
-    public function dossierJson(Student $student): JsonResponse
+    public function dossierJson(Request $request, Student $student): JsonResponse
     {
         $this->authorizeDocumentAccess(['ViewAny:Student', 'View:Student'], $student);
 
-        $dossier = $this->documentService->dossierFor($student);
+        $forAdminApi = $request->is('api/*');
+        $dossier = $this->documentService->dossierFor($student, forAdminApi: $forAdminApi);
 
         return response()->json([
             'student' => [
@@ -248,7 +263,10 @@ final class AdministratorStudentDocumentController extends Controller
                 'academic_year' => $student->formatted_academic_year,
             ],
             'dossier' => $dossier,
-            'export_zip_url' => route('administrators.students.documents.export-zip', $student->id),
+            'export_zip_url' => route(
+                $forAdminApi ? 'api.v1.admin.students.documents.export-zip' : 'administrators.students.documents.export-zip',
+                $student->id,
+            ),
         ]);
     }
 
@@ -285,7 +303,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document uploaded successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -309,7 +327,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document removed successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -362,11 +380,77 @@ final class AdministratorStudentDocumentController extends Controller
             return response()->json([
                 'message' => $message,
                 'record' => $record,
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
         return redirect()->back()->with('success', $message);
+    }
+
+    public function previewBulkReminder(Request $request): JsonResponse
+    {
+        $this->authorizeDocumentAccess('Update:Student');
+
+        $schoolId = app(TenantContext::class)->getCurrentSchoolId();
+        abort_if($schoolId === null, 403, 'Select an organization to preview reminders.');
+
+        $validated = $request->validate([
+            'document_key' => ['required', 'string', Rule::in(DocumentLocation::DOCUMENT_FIELDS)],
+            'search' => ['nullable', 'string', 'max:255'],
+            'student_type' => ['nullable', 'string', 'max:64'],
+            'course_id' => ['nullable', 'integer', 'min:1'],
+            'year_level' => ['nullable', 'integer', 'min:1'],
+            'compliance' => ['nullable', 'string', Rule::in(['all', 'pending_review', 'missing', 'rejected', 'complete'])],
+            'missing_doc' => ['nullable', 'string', Rule::in(DocumentLocation::DOCUMENT_FIELDS)],
+            'after_student_id' => ['nullable', 'integer', 'min:0'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'student_ids' => ['missing'],
+        ]);
+
+        $documentKey = $validated['document_key'];
+        $scopeQuery = $this->documentCohortQuery(
+            mb_trim($validated['search'] ?? ''),
+            mb_trim($validated['student_type'] ?? ''),
+            isset($validated['course_id']) ? (int) $validated['course_id'] : null,
+            isset($validated['year_level']) ? (int) $validated['year_level'] : null,
+        )->forSchool($schoolId)
+            ->where('students.id', '>', (int) ($validated['after_student_id'] ?? 0));
+
+        $cohortGroups = $this->documentService->resolveCohortGroups($scopeQuery);
+        $this->documentService->applyStrictMissingSlotFilter($scopeQuery, $cohortGroups, $documentKey);
+        $this->documentService->applyComplianceFilters(
+            $scopeQuery,
+            $cohortGroups,
+            $validated['compliance'] ?? 'all',
+            $validated['missing_doc'] ?? '',
+        );
+
+        $relations = ['DocumentLocation', 'user:id,email'];
+        if (Schema::hasTable('student_document_records')) {
+            $relations[] = 'documentRecords';
+        }
+
+        $perPage = (int) ($validated['per_page'] ?? 100);
+        $rows = $scopeQuery->with($relations)
+            ->orderBy('students.id')
+            ->limit($perPage + 1)
+            ->get();
+        $hasMore = $rows->count() > $perPage;
+        $page = $rows->take($perPage);
+        $last = $page->last();
+
+        $eligible = $page->filter(fn (Student $student): bool => $this->documentService
+            ->canReceiveMissingReminder($student, [$documentKey], missingStatusOnly: true))->count();
+
+        return response()->json([
+            'data' => [
+                'document_key' => $documentKey,
+                'examined_count' => $page->count(),
+                'eligible_count' => $eligible,
+                'has_more' => $hasMore,
+                'next_after_student_id' => $hasMore && $last instanceof Student ? (int) $last->id : null,
+            ],
+        ])->header('Cache-Control', 'private, no-store');
     }
 
     public function bulkRemind(Request $request): RedirectResponse|JsonResponse
@@ -435,20 +519,7 @@ final class AdministratorStudentDocumentController extends Controller
             $courseId = isset($validated['course_id']) && (int) $validated['course_id'] > 0 ? (int) $validated['course_id'] : null;
             $yearLevel = isset($validated['year_level']) && (int) $validated['year_level'] > 0 ? (int) $validated['year_level'] : null;
 
-            $scopeQuery = Student::query()
-                ->when($search !== '', function (Builder $q) use ($search): void {
-                    $like = "%{$search}%";
-                    $q->where(function (Builder $sub) use ($like): void {
-                        $sub->where('students.first_name', 'like', $like)
-                            ->orWhere('students.last_name', 'like', $like)
-                            ->orWhere('students.student_id', 'like', $like)
-                            ->orWhere('students.lrn', 'like', $like)
-                            ->orWhere('students.email', 'like', $like);
-                    });
-                })
-                ->when($studentType !== '', fn (Builder $q) => $q->where('students.student_type', $studentType))
-                ->when($courseId !== null, fn (Builder $q) => $q->where('students.course_id', $courseId))
-                ->when($yearLevel !== null, fn (Builder $q) => $q->where('students.academic_year', $yearLevel))
+            $scopeQuery = $this->documentCohortQuery($search, $studentType, $courseId, $yearLevel)
                 ->where('students.id', '>', $afterStudentId);
 
             $query = (clone $scopeQuery)->with(['DocumentLocation', 'user']);
@@ -543,7 +614,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document uploaded successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -583,7 +654,7 @@ final class AdministratorStudentDocumentController extends Controller
         if ($request->expectsJson() && ! $request->header('X-Inertia')) {
             return response()->json([
                 'message' => 'Document deleted successfully.',
-                'dossier' => $this->documentService->dossierFor($student->fresh()),
+                'dossier' => $this->documentService->dossierFor($student->fresh(), forAdminApi: $request->is('api/*')),
             ]);
         }
 
@@ -649,6 +720,25 @@ final class AdministratorStudentDocumentController extends Controller
     /**
      * @param  string|array<int, string>  $permissions
      */
+    /** @return Builder<Student> */
+    private function documentCohortQuery(string $search, string $studentType, ?int $courseId, ?int $yearLevel): Builder
+    {
+        return Student::query()
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $like = "%{$search}%";
+                $query->where(function (Builder $q) use ($like): void {
+                    $q->where('students.first_name', 'like', $like)
+                        ->orWhere('students.last_name', 'like', $like)
+                        ->orWhere('students.student_id', 'like', $like)
+                        ->orWhere('students.lrn', 'like', $like)
+                        ->orWhere('students.email', 'like', $like);
+                });
+            })
+            ->when($studentType !== '', fn (Builder $query) => $query->where('students.student_type', $studentType))
+            ->when($courseId !== null, fn (Builder $query) => $query->where('students.course_id', $courseId))
+            ->when($yearLevel !== null, fn (Builder $query) => $query->where('students.academic_year', $yearLevel));
+    }
+
     private function authorizeDocumentAccess(string|array $permissions, ?Student $student = null): void
     {
         /** @var User|null $user */

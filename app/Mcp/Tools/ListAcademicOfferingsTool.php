@@ -32,9 +32,14 @@ final class ListAcademicOfferingsTool extends Tool
         $this->settings ??= app(GeneralSettingsService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('ViewAny:Course');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
+        $user = $this->requireAdmin($request);
         $this->requirePermission($user, 'ViewAny:Course', 'You are not permitted to view academic offerings.');
         $this->requirePermission($user, 'ViewAny:Classes', 'You are not permitted to view scheduled classes.');
 
@@ -52,6 +57,7 @@ final class ListAcademicOfferingsTool extends Tool
         $limit = (int) ($validated['limit'] ?? 25);
 
         $courses = Course::query()
+            ->where('school_id', $school->id)
             ->where('is_active', true)
             ->orderBy('code')
             ->limit($limit)
@@ -69,6 +75,7 @@ final class ListAcademicOfferingsTool extends Tool
             ->all();
 
         $classes = Classes::query()
+            ->where('school_id', $school->id)
             ->forAcademicPeriod($schoolYear, $semester)
             ->with(['faculty:id,first_name,last_name', 'room:id,name'])
             ->withCount('class_enrollments')

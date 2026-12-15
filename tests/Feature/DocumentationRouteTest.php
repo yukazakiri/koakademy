@@ -13,11 +13,11 @@ it('uses the legacy introduction URL for the operator user guide', function () {
             ->component('docs/index', false)
             ->where('slug', 'introduction')
             ->where('type', 'guide')
-            ->where('page.title', 'Using KoAkademy')
-            ->where('page.content', fn (string $content): bool => str_contains($content, 'people who operate the school')
-                && str_contains($content, 'Configure enrollment without code')
+            ->where('page.title', 'Start using KoAkademy')
+            ->where('page.content', fn (string $content): bool => str_contains($content, 'Find your workspace')
+                && str_contains($content, 'enrollment blueprints')
                 && ! str_contains($content, 'composer install'))
-            ->where('page.tableOfContents.0.title', 'Start with your assigned workspace')
+            ->where('page.tableOfContents.0.title', 'Find your workspace')
             ->where('navigation', fn (Collection $navigation): bool => $navigation->pluck('id')->all() === [
                 'user-guide',
                 'enrollment-policies',
@@ -33,8 +33,8 @@ it('keeps setup and extension documentation in a separate developer area', funct
             ->component('docs/index', false)
             ->where('slug', 'developer-introduction')
             ->where('type', 'developer')
-            ->where('page.title', 'Introduction')
-            ->where('page.content', fn (string $content): bool => str_contains($content, 'Pick Your Path'))
+            ->where('page.title', 'Choose a guide')
+            ->where('page.content', fn (string $content): bool => str_contains($content, 'Start with a task'))
             ->where('navigation', fn (Collection $navigation): bool => $navigation->pluck('id')->all() === [
                 'start-here',
                 'system',

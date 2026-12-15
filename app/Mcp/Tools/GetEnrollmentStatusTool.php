@@ -21,13 +21,20 @@ final class GetEnrollmentStatusTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('View:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
+        $user = $this->requireAdmin($request);
         $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view enrollment records.');
+        $school = $this->school();
         $validated = $request->validate(['enrollment_id' => ['required', 'integer', 'min:1']]);
 
         $enrollment = StudentEnrollment::query()
+            ->where('school_id', $school->id)
             ->with([
                 'student:id,student_id,first_name,middle_name,last_name,suffix',
                 'course:id,code,title',

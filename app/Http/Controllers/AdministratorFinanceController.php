@@ -459,7 +459,7 @@ final class AdministratorFinanceController extends Controller
             $idempotencyKey = hash('sha256', $validated['batch_id'].'|'.$row['client_row_id']);
 
             try {
-                $recorded = $payments->record($user, $row, $idempotencyKey);
+                $recorded = $payments->record($user, [...$row, 'source' => 'batch_import'], $idempotencyKey);
 
                 return [
                     'client_row_id' => $row['client_row_id'],

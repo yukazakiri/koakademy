@@ -15,6 +15,7 @@ use Carbon\Carbon;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Laravel\Ai\Approvals\Approval;
 use Laravel\Ai\Concerns\InteractsWithApprovals;
 use Laravel\Ai\Contracts\Approvable;
@@ -45,7 +46,7 @@ final class ManageStudentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'Authentication is required.']);
         }
 
-        $action = mb_strtolower((string) $request['action']);
+        $action = is_scalar($request['action'] ?? null) ? mb_strtolower((string) $request['action']) : '';
 
         if ($action === 'get') {
             if (! $user->hasRole('super_admin') && ! $user->can('View:Student')) {
@@ -115,7 +116,7 @@ final class ManageStudentTool implements Approvable, Tool
                         'academic_year' => $s->integer()->description('Year level 1-5.'),
                         'status' => $s->string()->description('Student status (enrolled, applicant, etc.).'),
                         'gender' => $s->string()->description('Gender: Male, Female, Other.'),
-                        'student_type' => $s->string()->description('college or shs.'),
+                        'student_type' => $s->string()->description('college, shs, tesda, or dhrt.'),
                         'birth_date' => $s->string()->description('YYYY-MM-DD birth date.'),
                     ])
                 ),
@@ -147,13 +148,15 @@ final class ManageStudentTool implements Approvable, Tool
 
     protected function needsApproval(Request $request): Approval|bool
     {
-        if (session('ai_auto_approve_actions', false) || request()->boolean('auto_approve', false)) {
+        $rawAction = $request['action'] ?? '';
+        $action = is_scalar($rawAction) ? mb_trim(mb_strtolower((string) $rawAction)) : '';
+
+        if ($action === 'get') {
             return false;
         }
 
-        $action = mb_strtolower((string) ($request['action'] ?? ''));
-
-        if ($action === 'get') {
+        $isHighImpact = in_array($action, ['archive', 'delete', 'soft_delete', 'transfer_records'], true);
+        if (! $isHighImpact && $this->mayAutoApproveNonDestructive()) {
             return false;
         }
 
@@ -197,7 +200,7 @@ final class ManageStudentTool implements Approvable, Tool
         }
 
         if ($action === 'transfer_records') {
-            if (request()->boolean('preview', false) || ($request['preview'] ?? false)) {
+            if ($this->isPreviewRequested($request)) {
                 return false;
             }
 
@@ -228,34 +231,42 @@ final class ManageStudentTool implements Approvable, Tool
             'status' => 'nullable|string',
         ]);
 
+        $schoolId = $this->resolveSchoolId(Auth::user());
         $courseId = $validated['course_id'] ?? null;
-        if (! $courseId && filled($validated['course_code'] ?? null)) {
-            $course = Course::query()->where('code', $validated['course_code'])->first();
+        if ($courseId !== null) {
+            $course = $this->findScopedCourseById((int) $courseId, $schoolId);
+            if (! $course instanceof Course) {
+                return json_encode(['error' => true, 'message' => 'The specified course_id does not belong to the selected school.']);
+            }
+            $courseId = $course->id;
+        } elseif (filled($validated['course_code'] ?? null)) {
+            $course = $this->findScopedCourseByCode((string) $validated['course_code'], $schoolId);
             $courseId = $course?->id;
         }
 
         if (! $courseId) {
-            $defaultCourse = Course::query()->first();
+            $defaultCourse = $this->findDefaultScopedCourse($schoolId);
             $courseId = $defaultCourse?->id ?? 1;
         }
 
-        $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get()['default_type']);
+        $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($schoolId)['default_type']);
 
         try {
-            return DB::transaction(function () use ($validated, $courseId, $studentType) {
+            return DB::transaction(function () use ($validated, $courseId, $studentType, $schoolId) {
                 $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                     ...$validated, 'student_type' => $studentType->value,
                     'academic_year' => $validated['academic_year'] ?? 1,
-                ]);
+                ], $schoolId);
                 $birthDate = filled($validated['birth_date'] ?? null)
                     ? Carbon::parse($validated['birth_date'])
                     : now()->subYears(18);
 
                 $student = Student::query()->create([
                     'student_id' => $newStudentId,
-                    'institution_id' => app(TenantContext::class)->getCurrentSchoolId(),
+                    'institution_id' => $schoolId,
+                    'school_id' => $schoolId,
                     'student_type' => $studentType->value,
-                    'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value)['enabled'] ? ($validated['lrn'] ?? null) : null,
+                    'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value, $schoolId)['enabled'] ? ($validated['lrn'] ?? null) : null,
                     'first_name' => $validated['first_name'],
                     'last_name' => $validated['last_name'],
                     'middle_name' => $validated['middle_name'] ?? null,
@@ -307,10 +318,17 @@ final class ManageStudentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => "Student '{$validated['student_id']}' not found."]);
         }
 
+        $schoolId = $this->resolveSchoolId(Auth::user());
         $courseId = $validated['course_id'] ?? null;
-        if (! $courseId && filled($validated['course_code'] ?? null)) {
-            $course = Course::query()->where('code', $validated['course_code'])->first();
-            if ($course) {
+        if ($courseId !== null) {
+            $course = $this->findScopedCourseById((int) $courseId, $schoolId);
+            if (! $course instanceof Course) {
+                return json_encode(['error' => true, 'message' => 'The specified course_id does not belong to the selected school.']);
+            }
+            $courseId = $course->id;
+        } elseif (filled($validated['course_code'] ?? null)) {
+            $course = $this->findScopedCourseByCode((string) $validated['course_code'], $schoolId);
+            if ($course instanceof Course) {
                 $courseId = $course->id;
             }
         }
@@ -382,13 +400,11 @@ final class ManageStudentTool implements Approvable, Tool
             'students.*.middle_name' => 'nullable|string|max:100',
             'students.*.email' => 'required|email|max:150',
             'students.*.student_id' => 'nullable',
-            'students.*.lrn' => 'nullable|string|max:20',
+            'students.*.lrn' => 'nullable|string|max:32',
             'students.*.course_code' => 'nullable|string|max:50',
             'students.*.course_id' => 'nullable|integer',
             'students.*.academic_year' => 'nullable|integer|between:1,99',
             'students.*.student_type' => 'nullable|string|in:college,shs,tesda,dhrt',
-            'students.*.lrn' => 'nullable|string|max:32',
-            'students.*.student_type' => 'nullable|string|in:college,shs',
             'students.*.gender' => 'nullable|string|in:Male,Female,Other',
             'students.*.birth_date' => 'nullable|date',
             'students.*.status' => 'nullable|string',
@@ -398,9 +414,10 @@ final class ManageStudentTool implements Approvable, Tool
         $updated = [];
         $errors = [];
 
-        $defaultCourse = Course::query()->first();
+        $schoolId = $this->resolveSchoolId(Auth::user());
+        $defaultCourse = $this->findDefaultScopedCourse($schoolId);
 
-        DB::transaction(function () use ($validated, &$created, &$updated, &$errors, $defaultCourse) {
+        DB::transaction(function () use ($validated, &$created, &$updated, &$errors, $defaultCourse, $schoolId) {
             foreach ($validated['students'] as $idx => $sData) {
                 try {
                     $existing = null;
@@ -411,12 +428,22 @@ final class ManageStudentTool implements Approvable, Tool
                         $existing = $this->resolveStudent((string) $sData['email']);
                     }
                     if (! $existing && filled($sData['lrn'] ?? null)) {
-                        $existing = Student::query()->where('lrn', mb_trim((string) $sData['lrn']))->first();
+                        $lrnQuery = Student::query()->where('lrn', mb_trim((string) $sData['lrn']));
+                        if ($schoolId !== null) {
+                            $lrnQuery->where('school_id', $schoolId);
+                        }
+                        $existing = $lrnQuery->first();
                     }
 
                     $courseId = $sData['course_id'] ?? null;
-                    if (! $courseId && filled($sData['course_code'] ?? null)) {
-                        $c = Course::query()->where('code', $sData['course_code'])->first();
+                    if ($courseId !== null) {
+                        $course = $this->findScopedCourseById((int) $courseId, $schoolId);
+                        if (! $course instanceof Course) {
+                            throw new InvalidArgumentException('Specified course does not belong to the selected school.');
+                        }
+                        $courseId = $course->id;
+                    } elseif (filled($sData['course_code'] ?? null)) {
+                        $c = $this->findScopedCourseByCode((string) $sData['course_code'], $schoolId);
                         $courseId = $c?->id;
                     }
                     if (! $courseId && ! $existing) {
@@ -448,21 +475,22 @@ final class ManageStudentTool implements Approvable, Tool
                             'status' => $existing->status,
                         ];
                     } else {
-                        $studentType = StudentType::from($sData['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get()['default_type']);
+                        $studentType = StudentType::from($sData['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($schoolId)['default_type']);
 
                         $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                             ...$sData, 'student_type' => $studentType->value,
                             'academic_year' => $sData['academic_year'] ?? 1,
-                        ]);
+                        ], $schoolId);
                         $birthDate = filled($sData['birth_date'] ?? null)
                             ? Carbon::parse($sData['birth_date'])
                             : now()->subYears(18);
 
                         $newStudent = Student::query()->create([
                             'student_id' => $newStudentId,
-                            'institution_id' => app(TenantContext::class)->getCurrentSchoolId(),
+                            'institution_id' => $schoolId,
+                            'school_id' => $schoolId,
                             'student_type' => $studentType->value,
-                            'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value)['enabled'] ? ($sData['lrn'] ?? null) : null,
+                            'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value, $schoolId)['enabled'] ? ($sData['lrn'] ?? null) : null,
                             'first_name' => $sData['first_name'],
                             'last_name' => $sData['last_name'],
                             'middle_name' => $sData['middle_name'] ?? null,
@@ -473,7 +501,6 @@ final class ManageStudentTool implements Approvable, Tool
                             'birth_date' => $birthDate->format('Y-m-d'),
                             'age' => $birthDate->age,
                             'status' => $sData['status'] ?? StudentStatus::Applicant->value,
-                            'lrn' => $sData['lrn'] ?? null,
                         ]);
 
                         $created[] = [
@@ -574,9 +601,10 @@ final class ManageStudentTool implements Approvable, Tool
             'student_id' => 'required',
             'target_student_id' => 'required',
             'enrollment_id' => 'nullable|integer',
-            'preview' => 'nullable|boolean',
             'reason' => 'nullable|string|max:500',
         ]);
+
+        $isPreview = $this->isPreviewRequested($request);
 
         $source = $this->resolveStudent((string) $validated['student_id'], withTrashed: true);
         if (! $source instanceof Student) {
@@ -594,7 +622,7 @@ final class ManageStudentTool implements Approvable, Tool
         ];
 
         try {
-            if ($validated['preview'] ?? false) {
+            if ($isPreview) {
                 $preview = $this->transferService->preview($source, $target, $options);
 
                 return json_encode([
@@ -619,7 +647,7 @@ final class ManageStudentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'student_id is required to fetch details.']);
         }
 
-        $includeTrashed = (bool) ($request['include_trashed'] ?? false);
+        $includeTrashed = $this->parseBoolean($request['include_trashed'] ?? false);
         $student = $this->resolveStudent((string) $id, withTrashed: $includeTrashed);
         if (! $student instanceof Student) {
             return json_encode(['error' => true, 'message' => "Student '{$id}' not found."]);
@@ -643,8 +671,7 @@ final class ManageStudentTool implements Approvable, Tool
 
     private function resolveStudent(string $identifier, bool $withTrashed = false): ?Student
     {
-        $user = Auth::user();
-        $schoolId = $user?->school_id ?? (app()->bound(TenantContext::class) ? app(TenantContext::class)->getCurrentSchoolId() : null);
+        $schoolId = $this->resolveSchoolId(Auth::user());
 
         $query = $withTrashed ? Student::withTrashed() : Student::query();
         if ($schoolId !== null) {
@@ -662,5 +689,83 @@ final class ManageStudentTool implements Approvable, Tool
             $q->where('student_id', $identifier)
                 ->orWhere('email', $identifier);
         })->first();
+    }
+
+    private function resolveSchoolId(mixed $user): ?int
+    {
+        $tenantSchoolId = app()->bound(TenantContext::class)
+            ? app(TenantContext::class)->getCurrentSchoolId()
+            : null;
+
+        return $tenantSchoolId ?? ($user instanceof User ? $user->school_id : null);
+    }
+
+    private function findScopedCourseById(int $courseId, ?int $schoolId): ?Course
+    {
+        $course = Course::query()->withoutSchoolScope()->find($courseId);
+        if (! $course instanceof Course) {
+            return null;
+        }
+
+        if ($schoolId !== null && $course->school_id !== null && (int) $course->school_id !== (int) $schoolId) {
+            return null;
+        }
+
+        return $course;
+    }
+
+    private function findScopedCourseByCode(string $code, ?int $schoolId): ?Course
+    {
+        $query = Course::query()->withoutSchoolScope()->where('code', $code);
+
+        if ($schoolId !== null) {
+            return (clone $query)->where('school_id', $schoolId)->first()
+                ?? (clone $query)->whereNull('school_id')->first();
+        }
+
+        return $query->first();
+    }
+
+    private function findDefaultScopedCourse(?int $schoolId): ?Course
+    {
+        if ($schoolId !== null) {
+            return Course::query()->withoutSchoolScope()->where('school_id', $schoolId)->first()
+                ?? Course::query()->withoutSchoolScope()->whereNull('school_id')->first();
+        }
+
+        return Course::query()->first();
+    }
+
+    private function isPreviewRequested(Request $request): bool
+    {
+        return $this->parseBoolean($request['preview'] ?? false);
+    }
+
+    private function parseBoolean(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value) || is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return false;
+    }
+
+    private function mayAutoApproveNonDestructive(): bool
+    {
+        if (! (bool) config('ai.mcp.allow_non_destructive_auto_approve', false)) {
+            return false;
+        }
+
+        $user = Auth::user();
+        if (! $user instanceof User || ! $user->isMcpAdmin()) {
+            return false;
+        }
+
+        return (bool) session('ai_auto_approve_actions', false)
+            || request()->boolean('auto_approve', false);
     }
 }

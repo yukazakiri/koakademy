@@ -60,6 +60,10 @@ final class SystemManagementPermissions
                 'view' => 'View:SystemManagementFinanceDocuments',
                 'update' => 'Update:SystemManagementFinanceDocuments',
             ],
+            'document_templates' => [
+                'view' => 'View:SystemManagementDocumentTemplates',
+                'update' => 'Update:SystemManagementDocumentTemplates',
+            ],
             'tuition_payment_schedule' => [
                 'view' => 'View:SystemManagementTuitionPaymentSchedule',
                 'update' => 'Update:SystemManagementTuitionPaymentSchedule',

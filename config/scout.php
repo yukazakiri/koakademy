@@ -170,26 +170,34 @@ return [
         'key' => env('MEILISEARCH_KEY'),
         'index-settings' => [
             App\Models\User::class => [
-                'filterableAttributes' => ['id', 'name', 'email', '__soft_deleted'],
+                'filterableAttributes' => ['id', 'school_id', 'name', 'email', '__soft_deleted'],
             ],
             App\Models\Student::class => [
-                'filterableAttributes' => ['__soft_deleted'],
+                'filterableAttributes' => ['school_id', '__soft_deleted'],
                 'searchableAttributes' => ['id', 'student_id', 'full_name', 'first_name', 'last_name', 'middle_name', 'email', 'lrn', 'course_code', 'course_title'],
             ],
             App\Models\Faculty::class => [
-                'filterableAttributes' => ['__soft_deleted'],
+                'filterableAttributes' => ['school_id', '__soft_deleted'],
                 'searchableAttributes' => ['id', 'first_name', 'last_name', 'middle_name', 'email', 'department'],
             ],
             App\Models\Classes::class => [
-                'filterableAttributes' => ['school_year', 'semester', '__soft_deleted'],
+                'filterableAttributes' => ['school_id', 'school_year', 'semester', '__soft_deleted'],
                 'searchableAttributes' => ['id', 'record_title', 'subject_code', 'subject_title', 'section', 'school_year', 'faculty'],
             ],
             App\Models\ClassEnrollment::class => [
                 'filterableAttributes' => ['__soft_deleted'],
             ],
             App\Models\StudentEnrollment::class => [
-                'filterableAttributes' => ['school_year', 'semester', 'status', '__soft_deleted'],
+                'filterableAttributes' => ['school_id', 'school_year', 'semester', 'status', '__soft_deleted'],
                 'searchableAttributes' => ['id', 'student_id', 'student_number', 'student_name', 'course_code', 'school_year', 'status'],
+            ],
+            App\Models\Course::class => [
+                'filterableAttributes' => ['school_id', '__soft_deleted'],
+                'searchableAttributes' => ['id', 'code', 'title'],
+            ],
+            App\Models\Subject::class => [
+                'filterableAttributes' => ['__soft_deleted'],
+                'searchableAttributes' => ['id', 'code', 'title'],
             ],
         ],
     ],

@@ -70,10 +70,11 @@ final readonly class StudentEnrollmentPolicyObserver
         $enrollment->enrollment_policy_snapshot_id = $snapshot->id;
         $enrollment->current_step_key = $entry['key'] ?? null;
         $enrollment->status = $entry['status'] ?? $enrollment->status;
+        $normalizedSchoolYear = preg_replace('/\s+/', '', mb_trim((string) $enrollment->school_year)) ?? (string) $enrollment->school_year;
         $enrollment->deduplication_key ??= hash('sha256', implode('|', [
             (string) $enrollment->student_id,
             (string) $enrollment->school_id,
-            (string) $enrollment->school_year,
+            $normalizedSchoolYear,
             (string) $enrollment->semester,
         ]));
     }

@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
+use App\Models\Faculty;
+use App\Models\Student;
 use App\Services\StudentChecklistService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
+use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
@@ -27,15 +31,42 @@ final class GetStudentChecklistTool extends Tool
         $this->checklistService ??= app(StudentChecklistService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, faculty: true, student: true, adminAnyPermission: 'View:Student');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
-
         $studentId = $request->get('student_id') !== null ? (int) $request->get('student_id') : null;
-        $student = $this->resolveStudentForCaller($user, $studentId);
 
-        if (! $user->isStudentRole()) {
-            $this->requirePermission($user, 'View:Student', 'You are not permitted to view student curriculum checklists.');
+        $facultyCaller = null;
+        if ($user->isFaculty()) {
+            $facultyCaller = $this->resolveFacultyForCaller($user, $this->school());
+            if (! $facultyCaller instanceof Faculty) {
+                throw new AuthorizationException('No faculty profile is associated with your account in this school.');
+            }
+        } elseif (! $user->isStudentRole()) {
+            if (! $user->isMcpAdmin()) {
+                throw new AuthorizationException('You are not permitted to view student curriculum checklists.');
+            }
+
+            $this->authorizeBeforeStudentResolve($user, 'View:Student', 'You are not permitted to view student curriculum checklists.');
+        }
+
+        if ($facultyCaller instanceof Faculty) {
+            if ($studentId === null) {
+                throw new InvalidArgumentException('A student_id is required.');
+            }
+
+            $student = $this->resolveSchoolStudent($studentId, withTrashed: false, school: $this->school());
+
+            if (! $student instanceof Student || ! $this->facultyTeachesStudent($facultyCaller, $student, $this->school())) {
+                throw new AuthorizationException('Faculty members may only view curriculum progress for students enrolled in their assigned classes.');
+            }
+        } else {
+            $student = $this->resolveStudentForCaller($user, $studentId);
         }
 
         $options = [
@@ -44,7 +75,7 @@ final class GetStudentChecklistTool extends Tool
             'status' => $request->get('status') ? (string) $request->get('status') : null,
         ];
 
-        $analysis = $this->checklistService->analyze($student, $options, studentView: $user->isStudentRole());
+        $analysis = $this->checklistService->analyze($student, $options, studentView: $user->isStudentRole() || $user->isFaculty());
 
         return Response::structured($analysis);
     }

@@ -184,12 +184,18 @@ final class SendFinancialDocumentJob implements ShouldBeUnique, ShouldQueue
             return $pdfBytes;
         }
 
-        $view = $issuance->type === FinancialDocumentType::Receipt
-            ? 'pdf.financial-document-receipt'
-            : 'pdf.financial-document-invoice';
+        $view = (string) data_get(
+            $document,
+            'template.view',
+            $issuance->type === FinancialDocumentType::Receipt
+                ? 'pdf.financial-document-receipt'
+                : 'pdf.financial-document-invoice',
+        );
+        $formatName = (string) data_get($document, 'template.pdf_options.format', 'A4');
+        $format = Format::tryFrom($formatName) ?? Format::A4;
         $pdfBytes = base64_decode(
             Pdf::view($view, ['financialDocument' => $document])
-                ->format(Format::A4)
+                ->format($format)
                 ->base64(),
             true,
         );

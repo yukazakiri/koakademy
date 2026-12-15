@@ -10,8 +10,9 @@
     "scripts": {
         "dev": "astro dev",
         "start": "astro dev",
-        "build": "astro build",
-        "preview": "astro preview"
+        "build": "astro build && node scripts/check-built-links.mjs",
+        "preview": "astro preview",
+        "check:links": "node scripts/check-built-links.mjs"
     },
     "dependencies": {
         "@astrojs/mdx": "^8.0.2",

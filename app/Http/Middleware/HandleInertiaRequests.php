@@ -128,7 +128,8 @@ final class HandleInertiaRequests extends Middleware
         $isAdministratorPortal = $request->is('administrators') || $request->is('administrators/*');
         $featureValues = $onboardingService->getAllFeatureValues($user);
         $studentInformationUpdatesEnabled = $user && Feature::for($user)->active(StudentInformationUpdates::class);
-        $libraryEnabled = (bool) $generalSettingsService->getGlobalSetting('library_module_enabled', false);
+        $libraryModuleAvailable = app(ModuleAccessService::class)->isAvailable('LibrarySystem');
+        $libraryEnabled = $libraryModuleAvailable && (bool) $generalSettingsService->getGlobalSetting('library_module_enabled', false);
         $onlineResourcesModuleEnabled = app(ModuleAccessService::class)->isAvailable('OnlineResources');
         $sidebarFeatureFlags = $onboardingService->getSidebarFeatureFlags($featureValues);
         $sidebarFeatureFlags['online-resources'] = ($sidebarFeatureFlags['online-resources'] ?? false) && $onlineResourcesModuleEnabled;
@@ -189,6 +190,7 @@ final class HandleInertiaRequests extends Middleware
                         ['library' => $libraryEnabled]
                     ),
                     'library' => $libraryEnabled,
+                    'libraryModuleAvailable' => $libraryModuleAvailable,
                     'ai' => [
                         'any' => in_array(true, $aiAgentFlags, true),
                         'agents' => $aiAgentFlags,

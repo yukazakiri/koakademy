@@ -26,6 +26,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia;
+use Laravel\Sanctum\Sanctum;
 
 use function Pest\Laravel\actingAs;
 use function Pest\Laravel\withoutVite;
@@ -366,7 +367,47 @@ it('supports bulk restore and bulk promote actions', function (): void {
     expect((int) $trashed->fresh()->academic_year)->toBe(2);
 });
 
-it('validates and commits batch spreadsheet student intake', function (): void {
+it('manages desktop dossier files with the web document workflow', function (): void {
+    Storage::fake((string) config('filesystems.private_disk', 'local'));
+    $school = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $student = Student::factory()->create(['school_id' => $school->id]);
+    $base = "/api/v1/admin/students/{$student->id}/documents";
+
+    $this->getJson("{$base}/dossier")->assertUnauthorized();
+    Sanctum::actingAs($admin, ['mobile:read', 'mobile:write']);
+
+    $pdf = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n";
+    $dossier = $this->post("{$base}/fixed", [
+        'document_type' => 'birth_certificate',
+        'auto_verify' => '0',
+        'file' => UploadedFile::fake()->createWithContent('birth.pdf', $pdf),
+    ], ['Accept' => 'application/json'])->assertOk()->json('dossier');
+    $slot = collect($dossier['slots'])->firstWhere('key', 'birth_certificate');
+    expect($dossier['summary']['required_total'])->toBeGreaterThan(0)
+        ->and($slot['status'])->toBe(StudentDocumentRecord::StatusPendingReview)
+        ->and($slot['preview_url'])->toContain("{$base}/fixed/birth_certificate/file");
+    expect($this->get($slot['preview_url'])->assertOk()->streamedContent())->toBe($pdf);
+    $this->postJson("{$base}/fixed/birth_certificate/review", [
+        'action' => 'verify', 'expected_file_revision' => $slot['file_revision'],
+    ])->assertOk();
+    $this->assertDatabaseHas('student_document_records', [
+        'student_id' => $student->id, 'status' => StudentDocumentRecord::StatusVerified,
+    ]);
+    $this->deleteJson("{$base}/fixed/birth_certificate")->assertOk();
+
+    $dynamic = $this->post("{$base}/dynamic", [
+        'type' => 'Supporting document',
+        'file' => UploadedFile::fake()->createWithContent('support.pdf', $pdf),
+    ], ['Accept' => 'application/json'])->assertOk()->json('dossier.dynamic_documents.0');
+    $this->getJson("{$base}/dossier")->assertOk()->assertJsonPath('dossier.dynamic_documents.0.id', $dynamic['id']);
+    expect($dynamic['preview_url'])->toContain("{$base}/dynamic/{$dynamic['id']}");
+    expect($this->get($dynamic['preview_url'])->assertOk()->streamedContent())->toBe($pdf);
+    $this->get("{$base}/export-zip")->assertOk()->assertDownload();
+    $this->deleteJson("{$base}/dynamic/{$dynamic['id']}")->assertOk()->assertJsonCount(0, 'dossier.dynamic_documents');
+});
+
+it('validates and commits batch spreadsheet student intake', function (string $routePrefix): void {
     $school = School::factory()->create();
     app(TenantContext::class)->setCurrentSchool($school);
     $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
@@ -409,8 +450,17 @@ it('validates and commits batch spreadsheet student intake', function (): void {
         ],
     ];
 
-    $validateResponse = actingAs($admin)
-        ->postJson(route('administrators.students.batch-import.validate'), ['rows' => $rows])
+    if ($routePrefix === 'api.v1.admin') {
+        $this->postJson(route("{$routePrefix}.students.batch-import.validate"), ['rows' => $rows])->assertUnauthorized();
+        Sanctum::actingAs($admin, ['mobile:read']);
+        $this->postJson(route("{$routePrefix}.students.batch-import.commit"), ['rows' => $rows])->assertForbidden();
+        Sanctum::actingAs($admin, ['mobile:write']);
+    } else {
+        actingAs($admin);
+    }
+
+    $validateResponse = $this
+        ->postJson(route("{$routePrefix}.students.batch-import.validate"), ['rows' => $rows])
         ->assertOk()
         ->assertJsonPath('summary.total', 3)
         ->assertJsonPath('summary.valid', 2)
@@ -419,10 +469,11 @@ it('validates and commits batch spreadsheet student intake', function (): void {
 
     $normalizedFirstRow = $validateResponse->json('rows.0.normalized');
 
-    actingAs($admin)
-        ->postJson(route('administrators.students.batch-import.commit'), [
-            'rows' => [$normalizedFirstRow],
-        ])
+    $this->postJson(route("{$routePrefix}.students.batch-import.commit"), [
+        'rows' => [$normalizedFirstRow],
+        'allow_duplicates' => false,
+        'provision_portal_accounts' => false,
+    ])
         ->assertCreated()
         ->assertJsonPath('created_count', 1);
 
@@ -431,16 +482,15 @@ it('validates and commits batch spreadsheet student intake', function (): void {
         ->and($created->course_id)->toBe($course->id);
 
     // Replaying the same normalized row is rejected on the backend without creating a duplicate
-    actingAs($admin)
-        ->postJson(route('administrators.students.batch-import.commit'), [
-            'rows' => [$normalizedFirstRow],
-        ])
+    $this->postJson(route("{$routePrefix}.students.batch-import.commit"), [
+        'rows' => [$normalizedFirstRow],
+    ])
         ->assertStatus(422)
         ->assertJsonPath('created_count', 0)
         ->assertJsonPath('failed_count', 1);
 
     expect(Student::query()->where('email', 'maria.clara@example.com')->count())->toBe(1);
-});
+})->with(['web' => 'administrators', 'desktop API' => 'api.v1.admin']);
 
 it('preserves physical-copy compliance on digital upload and emails students without portal accounts on reminders', function (): void {
     Notification::fake();
@@ -533,4 +583,71 @@ it('supports quickStore for manual-ID and SHS schools and triage filters on inde
             ->has('students.data', 1)
             ->where('students.data.0.id', $shsStudent->id)
         );
+});
+
+it('serves the desktop documents compliance hub with filters, api file links, and campus scoping', function (): void {
+    $school = School::factory()->create();
+    $otherSchool = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+
+    $pendingStudent = Student::factory()->create([
+        'school_id' => $school->id,
+        'first_name' => 'Elena',
+        'last_name' => 'Reyes',
+        'student_type' => StudentType::College,
+    ]);
+    $missingStudent = Student::factory()->create([
+        'school_id' => $school->id,
+        'first_name' => 'Carlo',
+        'last_name' => 'Mendoza',
+        'student_type' => StudentType::College,
+    ]);
+    $otherCampusStudent = Student::factory()->create([
+        'school_id' => $otherSchool->id,
+        'first_name' => 'Hidden',
+        'last_name' => 'Campus',
+        'student_type' => StudentType::College,
+    ]);
+
+    StudentDocumentRecord::query()->create([
+        'school_id' => $school->id,
+        'student_id' => $pendingStudent->id,
+        'document_key' => 'birth_certificate',
+        'status' => StudentDocumentRecord::StatusPendingReview,
+        'file_path' => 'students/birth.pdf',
+        'file_name' => 'birth.pdf',
+    ]);
+    StudentDocumentRecord::query()->create([
+        'school_id' => $otherSchool->id,
+        'student_id' => $otherCampusStudent->id,
+        'document_key' => 'birth_certificate',
+        'status' => StudentDocumentRecord::StatusPendingReview,
+        'file_path' => 'students/other.pdf',
+        'file_name' => 'other.pdf',
+    ]);
+
+    $this->getJson(route('api.v1.admin.students.documents.hub'))->assertUnauthorized();
+
+    Sanctum::actingAs($admin, ['mobile:read']);
+
+    $response = $this->getJson(route('api.v1.admin.students.documents.hub', [
+        'compliance' => 'pending_review',
+        'per_page' => 25,
+    ]))
+        ->assertOk()
+        ->assertJsonPath('data.kpis.total_students', 2)
+        ->assertJsonPath('data.kpis.pending_review', 1)
+        ->assertJsonPath('data.meta.per_page', 25)
+        ->assertJsonCount(1, 'data.students')
+        ->assertJsonPath('data.students.0.id', (string) $pendingStudent->id);
+
+    $birthSlot = collect($response->json('data.students.0.slots'))
+        ->firstWhere('key', 'birth_certificate');
+
+    expect($birthSlot)->not->toBeNull()
+        ->and($birthSlot['status'])->toBe(StudentDocumentRecord::StatusPendingReview)
+        ->and($birthSlot['preview_url'])->toContain("/api/v1/admin/students/{$pendingStudent->id}/documents/fixed/birth_certificate/file")
+        ->and($birthSlot['download_url'])->toContain("/api/v1/admin/students/{$pendingStudent->id}/documents/fixed/birth_certificate/file")
+        ->and(collect($response->json('data.students'))->pluck('id')->all())->not->toContain((string) $otherCampusStudent->id)
+        ->and($missingStudent->id)->not->toBe($pendingStudent->id);
 });

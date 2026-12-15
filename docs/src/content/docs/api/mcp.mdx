@@ -1,17 +1,17 @@
 ---
 title: Model Context Protocol (MCP) Server
-description: Expose authorized KoAkademy student, academic, enrollment, and administrative tools to internal AI agents using the standard Model Context Protocol.
+description: Complete reference for KoAkademy's persona-scoped Model Context Protocol (MCP) server — 79 tools, 8 resources (including 4 interactive MCP UI Apps), 8 guided workflow prompts, OAuth/Sanctum scopes, and security architecture.
 ---
 
 # Model Context Protocol (MCP) Server
 
-KoAkademy provides an authenticated **Model Context Protocol (MCP)** HTTP server that enables AI agents (such as OpenCode, Claude Desktop, Cursor, or custom assistants) to query and modify school administration data safely.
+KoAkademy exposes a production-hardened **Model Context Protocol (MCP)** HTTP server (`KoAkademy` v2.0.0) that enables AI clients — such as OpenCode, Claude Desktop, Cursor, ChatGPT, VS Code, or custom enterprise agents — to inspect, analyze, and safely execute school operations across three isolated personas: **Administrators**, **Faculty**, and **Students**.
 
-Every tool invocation runs under the authenticated user's account, enforces tenant school scoping, and honors fine-grained application permissions.
+Every request executes under the authenticated caller's account, enforces strict school multi-tenancy, filters visible tools/resources/prompts dynamically by role and permission, logs calls to a redacted audit trail, and requires explicit preview-before-commit confirmation on high-impact mutations.
 
 ## Endpoint & Transport
 
-KoAkademy implements the MCP specification (`2025-11-25`) over HTTP transport using JSON-RPC 2.0.
+KoAkademy implements the MCP specification (`2025-11-25`) over Streamable HTTP transport using JSON-RPC 2.0 (`routes/ai.php` → `App\Mcp\Servers\KoAkademyServer`).
 
 ```text
 POST /mcp/koakademy
@@ -24,274 +24,291 @@ POST /mcp/koakademy
 | `Authorization` | `Bearer <oauth_access_token>` or `Bearer <sanctum_personal_access_token>` | **Yes** |
 | `Content-Type` | `application/json` | **Yes** |
 | `Accept` | `application/json` | **Yes** |
-| `X-KoAkademy-School` | ID of the school to scope operations to | Optional (defaults to caller's primary school) |
+| `X-KoAkademy-School` | School ID to scope operations to | Optional for reads (defaults to caller's primary school); **required** for mutations by multi-school super-admins without a primary school |
 
 ### Rate Limiting
 
-The MCP endpoint is rate-limited by default to **30 requests per minute** per user or IP address (`throttle:mcp`). This can be customized via the `MCP_RATE_LIMIT` environment variable in `config/api.php`.
+- **MCP RPC endpoint (`/mcp/koakademy`):** **30 requests/minute** per user or IP (`throttle:mcp`), configurable via `MCP_RATE_LIMIT`.
+- **Dynamic OAuth client registration (`/oauth/register`):** **10 requests/minute** per IP (`throttle:mcp-registration`).
+
+---
+
+## Persona Isolation & Dynamic Discovery
+
+KoAkademy dynamically tailors `tools/list`, `resources/list`, and `prompts/list` to the authenticated user's persona and permissions (`shouldRegister()`), and enforces a fail-closed `AuthorizedCallTool` handler on `tools/call` so hidden tools can never be invoked directly.
+
+| Persona | Typical Roles | Data Scope | Write Capability |
+| --- | --- | --- | --- |
+| **Administrator** | `super_admin`, `developer`, `admin`, `registrar`, `assistant_registrar`, `dean`, `department_head`, `program_chair`, `cashier`, `accounting_officer`, `bursar_officer`, `guidance_counselor`, `librarian` | Active school (or pinned department for `department_head` and `program_chair`); multi-school consolidated reporting requires explicit `enterprise.consolidated-reports` access | Permitted with `mcp:write` + global `mcp_write_enabled` + tool-level Spatie permissions |
+| **Faculty** | `instructor`, `professor`, and faculty roles | Strictly own assigned classes in the active school; academic roster fields only (no personal/equity/financial PII) | Permitted for own assigned classes (attendance, class posts, submission grading, draft/final class grade encoding) with `mcp:write` + `mcp_write_enabled` |
+| **Student** | `student` | Strictly self-scoped (`resolveStudentForCaller`); never exposes peer records, unpublished grades, or draft class posts | **Read-only by default.** Safe self-service actions require the dedicated opt-in `mcp_student_self_service_enabled` setting **and** the `mcp:student-action` scope. Students can never obtain `mcp:write`. |
 
 ---
 
 ## Authentication & Token Abilities
 
-MCP clients may authenticate in either of two ways:
+MCP clients authenticate using either **OAuth 2.0 (Laravel Passport)** or a **Sanctum Personal Access Token**.
 
-- **OAuth:** Add the MCP URL to your client and sign in through the browser. Read access is granted on approval. Staff and administrators may explicitly check **Allow write access** to permit mutations across available MCP tools, subject to the account's permissions, school access, and the global write switch. Leave it unchecked for read-only access. Existing read-only connections must be reauthorized to add write access.
-- **API key:** Create a Sanctum personal access token from **Profile / Accounts & Security** with the desired MCP abilities, then send it as an `Authorization: Bearer` header. Developer Mode must be enabled. An `mcp:write` key is required for permitted modifications.
+- **OAuth 2.0 (Recommended):** Add `https://your-school.edu/mcp/koakademy` to your MCP client and complete browser sign-in. Read access (`mcp:use`) is granted on approval. Eligible staff/faculty/administrators may opt into **Allow write access** (`mcp:write`). Eligible students (when student self-service is enabled) may opt into safe self-service actions (`mcp:student-action`). Existing read-only grants must be reauthorized to elevate scopes.
+- **Sanctum API Key:** Create a personal access token in **Profile → Accounts & Security** with explicit MCP abilities (Developer Mode required), and pass it in `Authorization: Bearer <token>`.
 
-The write checkbox applies to all write-capable tools currently exposed by the MCP server; it does not add tools for other models or bypass their authorization rules. OAuth access tokens expire after one hour. Refresh tokens expire after 30 days and are rotated when used. An administrator can invalidate a user's OAuth connections by revoking all sessions and tokens in user management. Existing API keys remain separate from OAuth connections.
+OAuth access tokens expire after **1 hour**; refresh tokens expire after **30 days** with automatic rotation. Tokens and authorization codes are automatically revoked on password reset, account suspension, role/permission changes, or full session revocation. Stale dynamic public OAuth clients older than 30 days with no active tokens are pruned daily.
 
-### OAuth deployment setup
+### Dedicated MCP Scopes & Abilities
 
-After installing this version, run the migrations and generate Passport signing keys **once**:
+| Sanctum Ability | OAuth Scope | Eligible Personas | Capabilities |
+| --- | --- | --- | --- |
+| `mcp:read` | `mcp:use` | Admin, Faculty, Student | Read-only queries, context snapshots, guided prompts, and interactive analytics UI apps permitted for the caller's role |
+| `mcp:write` | `mcp:write` | Admin, Faculty only | Administrative and faculty class mutations (requires `mcp:read` / `mcp:use`, global `mcp_write_enabled`, and tool-level permissions) |
+| `mcp:student-action` | `mcp:student-action` | Student only | Opt-in safe student self-service actions (continuing enrollment submission, credential requests, help tickets, campus event RSVPs). Requires `mcp:read` / `mcp:use` and `mcp_student_self_service_enabled=true` |
+
+A token carrying `mcp:write` or `mcp:student-action` without `mcp:read` / `mcp:use` is rejected. Wildcard (`*`) tokens are strictly prohibited on MCP endpoints.
+
+### OAuth & Environment Configuration
+
+Run migrations and generate Passport signing keys **once** per deployment:
 
 ```bash
 php artisan migrate --force
 php artisan passport:keys
 ```
 
-Keep `storage/oauth-private.key` and `storage/oauth-public.key` secure and persistent across releases. Do not regenerate them on every deploy: doing so invalidates existing OAuth access tokens. Multi-server installations must share the same key pair securely, or supply `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY` as environment secrets on every server. Set `APP_URL` to the public HTTPS URL and configure trusted proxies and session cookies for your deployment. If your login page and MCP endpoint use different hosts, ensure the session cookie is shared between those hosts.
+Keep `storage/oauth-private.key` and `storage/oauth-public.key` persistent across releases (or inject `PASSPORT_PRIVATE_KEY` and `PASSPORT_PUBLIC_KEY` across multi-replica deployments).
 
-Dynamic registration is limited to 10 requests per minute per IP. HTTPS, loopback HTTP, and the `cursor`, `vscode`, and `claude` native callback schemes are supported. Use a shared cache store for consistent rate limiting across replicas.
-
-### Dedicated MCP Abilities
-
-| Token Ability | Scope | Capabilities |
+| Environment Variable | Default | Purpose |
 | --- | --- | --- |
-| `mcp:read` | Read-only | Allows AI agents to execute read-only queries (`get_my_context`, `get_student_profile`, `search_students`, `get_student_schedule`, `get_enrollment_status`, `list_student_enrollments`, `get_student_subject_enrollments`, `get_course_curriculum`, `get_available_subjects`, etc.). Students can query their own data; staff can query school records. |
-| `mcp:write` | Mutating | Allows AI agents to execute write operations (`verify_enrollment_requirement`, `advance_enrollment_step`, `update_enrollment_remarks`, `enroll_student_subject`, `update_subject_enrollment_grade`, `drop_student_subject_enrollment`). Restricted to staff/admin accounts and requires `mcp:read`. |
-
-A token with `mcp:write` alone without `mcp:read` is automatically rejected. Wildcard `*` tokens are strictly prohibited for MCP endpoints.
-
-### Administrative & Role Gating
-
-1. **User Role Gating:** Staff, faculty, and administrative accounts with Developer Mode enabled can issue both `mcp:read` and `mcp:write` keys. Students in Developer Mode can issue `mcp:read` tokens to query their personal academic records; student accounts are prevented from issuing `mcp:write` keys or granting OAuth write access.
-2. **Global MCP Switch:** Administrators can disable the MCP server entirely via **Settings -> API & Integrations -> Model Context Protocol (MCP)** or via `MCP_ENABLED=false` in `.env`.
-3. **Global Mutation Switch:** Administrators can allow or disallow mutating tools globally (`mcp_write_enabled`). When disabled, write tools return an actionable error without executing changes, and `get_my_context` reports `mcp.can_write: false`.
-4. **Tool-Level RBAC:** Even with an `mcp:write` token, an agent cannot perform actions that the issuing staff account does not have permission to execute (e.g., verifying requirements or enrolling subjects requires `Update:StudentEnrollment`; viewing billing requires `View:Cashier` or `view_tuition_fees`).
+| `MCP_ENABLED` | `true` | Master switch for `/mcp/koakademy` (can also be toggled in **Settings → API & Integrations → Model Context Protocol**) |
+| `MCP_RATE_LIMIT` | `30` | Requests per minute per user/IP (`throttle:mcp`) |
+| `MCP_STUDENT_SELF_SERVICE_ENABLED` | `false` | Opt-in gate enabling the 4 student self-service mutation tools (`mcp:student-action`) |
+| `MCP_REDIRECT_DOMAINS` | Trusted clients + loopback | Comma-separated OAuth redirect origin allowlist. Defaults to loopback HTTP (`localhost`, `127.0.0.1`, `[::1]`) plus `https://claude.ai`, `https://chatgpt.com`, `https://chat.openai.com`, `https://vscode.dev`, `https://insiders.vscode.dev`, `https://cursor.sh`, and custom schemes `cursor`, `vscode`, `claude`. Non-loopback plain HTTP is always rejected. |
+| `AI_MCP_ALLOW_NON_DESTRUCTIVE_AUTO_APPROVE` | `false` | Controls whether the in-app Staff AI Assistant may auto-approve non-destructive actions when requested |
 
 ---
 
-## Tool Catalog
+## Security, Safety & Governance Controls
 
-KoAkademy registers 36 core tools across its school administration, enrollment lifecycle, curriculum, scheduling, and financial domains.
-
-### 1. Context & School Overview
-
-#### `get_my_context`
-* **Access:** Read-only (`mcp:read`)
-* **Description:** Returns the authenticated caller's identity, active school, current academic period, and available curriculum capabilities. Agents should invoke this tool first.
-* **Arguments:** None
-* **Sample Response:**
-  ```json
-  {
-    "user": { "id": 14, "name": "Maria Santos", "role": "registrar" },
-    "school": { "id": 1, "name": "School of Computer Studies", "code": "SCS" },
-    "academic_period": { "school_year": "2026 - 2027", "semester": 1 },
-    "mcp": { "token_name": "OpenCode Assistant", "can_write": true }
-  }
-  ```
-
-#### `get_school_details`
-* **Access:** Read-only (`mcp:read`)
-* **Description:** Retrieves organization metadata for the active school, including contact info, dean details, curriculum frameworks, and active departments.
-* **Arguments:** None
-
-#### `get_school_metrics`
-* **Access:** Read-only (`mcp:read`) · **Restricted to Administrators**
-* **Description:** Returns operational KPI statistics for the current academic period (total students, enrolled count, applicants, graduated students, active classes, and total faculty).
-* **Arguments:** None
-* **Sample Response:**
-  ```json
-  {
-    "metrics": {
-      "total_students": 1420,
-      "enrolled_students": 1180,
-      "applicants": 185,
-      "graduated_students": 55,
-      "enrolled_this_period": 1120,
-      "pending_enrollments": 48,
-      "active_classes": 164,
-      "total_faculty": 62
-    }
-  }
-  ```
+1. **Multi-Tenant School Isolation:** Every query and mutation is scoped to the active school (`X-KoAkademy-School` or user's `school_id`). Cross-school student, course, department, class, or prerequisite references are rejected rather than falling back to defaults.
+2. **Department Scoping:** `DepartmentHead` and `ProgramChair` callers are pinned to their assigned `department_id` across analytics, curriculum programs/subjects, and queues.
+3. **Preview-Before-Commit & Idempotency:** Destructive and high-impact mutations (tuition adjustment batches, grade publication, duplicate student merges, hold overrides, load-change approvals, schedule publication, subject/student deletions, bulk upserts, and continuing enrollment submission) support read-only `preview` / `inspect` / `suggest` steps and require explicit `confirm=true` and an `idempotency_key` (with optimistic `state_hash` concurrency locking on tuition batches).
+4. **Published Grade-Release Lock:** Once grades for a term are published, neither faculty (`encode-and-submit-class-grades-tool`) nor standard registrars (`update-subject-enrollment-grade-tool`, `manage-subject-enrollment-tool`) can alter grades unless the caller holds `Manage:GradeRelease` or unpublishes the term first.
+5. **Medical Records Exclusion:** Student medical records are intentionally excluded from MCP and cannot be queried or modified by any MCP persona.
+6. **Redacted MCP Audit Trail (`mcp_audit_logs`):** The `AuditMcpRequests` middleware records every MCP call (`school_id`, `user_id`, `user_role`, `auth_guard`, `token_or_client_id`, `rpc_method`, `tool_name`, `status`, `http_status`, `duration_ms`, `ip_address`) while recursively redacting secrets and PII keys (`password`, `token`, `secret`, `api_key`, `authorization`, `lrn`, `phone`, `email`, `address`, `birth_date`, `medical`, `ssn`, `tin`). Authorized administrators can inspect logs via `query-audit-logs-tool`.
 
 ---
 
-### 2. Student & Faculty Directory
+## Tool Catalog (79 Registered Tools)
 
-#### `get_student_profile`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:Student` for staff; students can query their own record**
-* **Description:** Retrieves the detailed academic profile of a student, including student number, LRN, degree program, academic year level, contact details, clearance status, and enrollment status.
-* **Arguments:**
-  * `student_id` (integer, optional): The database ID or school student number. Optional for student callers (defaults to their own profile).
-* **Sample Response:**
-  ```json
-  {
-    "id": 42,
-    "student_number": "202611",
-    "name": "Eduardo Reyes",
-    "email": "eduardo.reyes@student.koakademy.edu",
-    "status": "enrolled",
-    "clearance_status": "cleared",
-    "academic_year": 2,
-    "course": { "id": 3, "code": "BSCS", "title": "Computer Science" }
-  }
-  ```
+All tool names below are the exact JSON-RPC `tools/call` identifiers advertised by `tools/list`.
 
-#### `search_students`
-* **Access:** Read-only (`mcp:read`) · **Requires `ViewAny:Student`**
-* **Description:** Searches students in the active school by name, student number, or email. Results are bounded and omit sensitive personal data.
-* **Arguments:**
-  * `query` (string, required, 2-100 chars): Search term.
-  * `limit` (integer, optional, 1-25, default: 10): Maximum results.
+### 1. Core & Shared Context (11 Tools)
 
-#### `get_student_schedule`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:Student` for staff; students can query their own schedule**
-* **Description:** Retrieves a student's active class enrollments, meeting days, room assignments, instructor names, and any detected schedule time overlaps.
-* **Arguments:**
-  * `student_id` (integer, required): Internal ID returned by `search_students`.
+Available across personas according to the access column below. Always invoke `get-my-context-tool` first at the start of an agent session.
 
-#### `search_faculty`
-* **Access:** Read-only (`mcp:read`) · **Requires `ViewAny:Faculty`**
-* **Description:** Searches faculty members in the active school by name, department, or faculty ID number.
-* **Arguments:**
-  * `query` (string, required, 2-100 chars): Search term.
-  * `limit` (integer, optional, 1-25, default: 10): Maximum results.
+| Tool Name | Mode | Personas & Permissions | Description |
+| --- | --- | --- | --- |
+| `get-my-context-tool` | Read-only | All authenticated (`mcp:read`) | Returns authenticated user, persona (`admin` / `faculty` / `student`), active school, academic period, curriculum capabilities, and effective token capabilities (`can_write`, `can_student_action`). |
+| `get-school-details-tool` | Read-only | All authenticated (`mcp:read`) | Organization details for the active school, curriculum frameworks, active departments, and contact metadata. |
+| `get-course-curriculum-tool` | Read-only | Admin (`View:Course`), Faculty, Student | Full curriculum for a program by `course_id` or `course_code`, filterable by `year_level` (1–6) and `semester` (1, 2, or 3/summer), returning lecture/lab hours, canonical `prerequisites`, resolved `prerequisite_codes`, credit flags, and program metadata. |
+| `get-student-profile-tool` | Read-only | Admin (`View:Student`), Faculty (own taught students — advising fields only), Student (self) | Detailed academic profile, student number, program, year level, clearance status, and enrollment state. |
+| `get-student-schedule-tool` | Read-only | Admin (`View:Student`), Faculty (own taught students), Student (self) | Current class timetable, rooms, instructors, and detected time conflicts. |
+| `get-student-checklist-tool` | Read-only | Admin (`View:Student`), Faculty (own taught students), Student (self) | Complete curriculum checklist, grades (published-only for students), earned units, GWA, deficiencies, failed retakes, and prerequisite blockers. |
+| `get-available-subjects-tool` | Read-only | Admin (`View:Student`), Student (self) | Eligible curriculum subjects for a term distinguishing completed, currently enrolled, available, and prerequisite-blocked subjects. |
+| `get-student-subject-enrollments-tool` | Read-only | Admin (`View:StudentEnrollment`), Faculty (own taught students), Student (self) | Enrolled subjects for an enrollment or academic term with units, section, instructor, grades, and remarks. |
+| `list-student-enrollments-tool` | Read-only | Admin (`View:StudentEnrollment`), Student (self) | Historical list of semester enrollment records, workflow states, downpayments, and channels. |
+| `get-statement-of-account-tool` | Read-only | Admin (`View:Cashier` or `view_tuition_fees`), Student (self when student finance is enabled) | Verified Statement of Account: base tuition, lab/misc fees, discounts, verified payments, and balance due. |
+| `get-student-financial-summary-tool` | Read-only | Admin (`View:Cashier` or `view_tuition_fees`), Student (self when student finance is enabled) | Consolidated tuition assessment, outstanding balance, and payment history. |
 
 ---
 
-### 3. Academic Curriculum & Subjects
+### 2. Admin-Only Institutional Analytics (6 Tools)
 
-#### `get_course_curriculum`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:Course` for staff; open to enrolled students**
-* **Description:** Returns the complete curriculum of an academic program or course broken down by year level and semester with lecture/lab units, prerequisite codes, and credit types.
-* **Arguments:**
-  * `course_id` (integer, required): Course / program ID.
-  * `year_level` (integer, optional, 1-6): Filter by academic year.
-  * `semester` (integer, optional, 1 or 2): Filter by semester.
+Strictly restricted to administrators. Never visible or callable by faculty or student accounts. Tools marked **UI App** also render an interactive HTML dashboard in MCP App-capable hosts.
 
-#### `get_available_subjects`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:Student` for staff; students can query their own eligibility**
-* **Description:** Inspects curriculum requirements for a student's program and determines which subjects they are eligible to take, distinguishing between completed, currently enrolled, and available subjects.
-* **Arguments:**
-  * `student_id` (integer, optional): Student ID. Defaults to caller if student.
-  * `year_level` (integer, optional): Year level to evaluate. Defaults to student's current year.
-  * `semester` (integer, optional, 1 or 2): Defaults to current semester.
-
-#### `list_academic_offerings`
-* **Access:** Read-only (`mcp:read`) · **Requires `ViewAny:Course` and `ViewAny:Classes`**
-* **Description:** Lists active academic programs and scheduled classes with section codes, faculty assignments, rooms, and enrolled capacity for the specified academic period.
-* **Arguments:**
-  * `school_year` (string, optional): e.g. `"2026 - 2027"`. Defaults to current period.
-  * `semester` (integer, optional, `1` or `2`): Defaults to current period.
-  * `limit` (integer, optional, 1-50, default: 25): Result cap per collection.
+| Tool Name | Mode | Required Permissions | Capabilities |
+| --- | --- | --- | --- |
+| `get-school-metrics-tool` | Read-only | Admin | Headline KPI metrics for the active school and current term (student status counts, enrollments, active classes, faculty headcount). |
+| `get-campus-analytics-tool` | Read-only · **UI App** | Admin (domain-filtered by permission) | Live school-scoped analytics across `overview`, `enrollment`, `demographics`, `clearance`, `finance`, `faculty`, `retention_attrition`, and `data_quality_digest`. Reports unavailable metrics transparently without fabrication. Renders `executive-analytics-app`. |
+| `get-registrar-analytics-tool` | Read-only | Admin (`ViewAny:Student`, `ViewAny:StudentEnrollment`, or registrar analytics access) | Official CHED Form B/C analytics, enrollment breakdown by program/department/year/gender/status, annual graduates, and registrar data-quality flags. |
+| `get-finance-analytics-report-tool` | Read-only · **UI App** | Admin (`View:Cashier` or `view_tuition_fees`) | Runs school-scoped finance reports: `daily_collection`, `collection_range`, `outstanding_balances`, `scholarship_summary`, `revenue_breakdown`, `fully_paid`, `cashier_performance`, and `transaction_provenance`. Renders `finance-analytics-app`. |
+| `get-scheduling-analytics-tool` | Read-only · **UI App** | Admin (`ViewAny:Classes`) | Campus room/faculty/cohort-section conflict detection, day-by-hour room utilization heatmap, peak hour, overcrowded sessions, unassigned rooms, and unscheduled classes. Renders `scheduling-utilization-app`. |
+| `get-consolidated-multi-school-report-tool` | Read-only | Multi-school authorized Admin (`enterprise.consolidated-reports`) | Consolidated multi-campus enrollment summary strictly across organizations the caller is licensed and permitted to access. |
 
 ---
 
-### 4. Enrollments & Subject Enrollments
+### 3. Agent-Guided Admin Operations, Triage & Governance (13 Tools)
 
-#### `list_student_enrollments`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:StudentEnrollment` for staff; students can query their own records**
-* **Description:** Lists all semester enrollment records for a student across their academic history with term, status, runtime, downpayment, and submission channel.
-* **Arguments:**
-  * `student_id` (integer, optional): Student database ID or student number. Defaults to caller if student.
-  * `limit` (integer, optional, 1-50, default: 20): Maximum records.
+Designed for safe, preview-first administrative automation with confirmation gates and idempotency keys.
 
-#### `get_enrollment_status`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:StudentEnrollment`**
-* **Description:** Retrieves detailed workflow state, academic period, program, and all checklist requirements (pending, verified, or waived) for an enrollment record.
-* **Arguments:**
-  * `enrollment_id` (integer, required): Enrollment record ID.
-
-#### `get_student_subject_enrollments`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:StudentEnrollment` for staff; students can query their own subjects**
-* **Description:** Retrieves the subjects a student is enrolled in for a specific enrollment record or academic term, returning subject code, title, units, class section, instructor, grades, and remarks.
-* **Arguments:**
-  * `enrollment_id` (integer, optional): Target enrollment record ID.
-  * `student_id` (integer, optional): Target student ID.
-  * `school_year` (string, optional): e.g. `"2026 - 2027"`. Defaults to current term.
-  * `semester` (integer, optional, 1 or 2): Defaults to current semester.
-
-#### `enroll_student_subject`
-* **Access:** Mutation (`mcp:write`) · **Requires `Update:StudentEnrollment`**
-* **Description:** Enrolls a student in an academic subject under an enrollment record, optionally assigning a scheduled class section. Automatically synchronizes class enrollments.
-* **Arguments:**
-  * `enrollment_id` (integer, required): ID of the student enrollment.
-  * `subject_id` (integer, required): ID of the curriculum subject to add.
-  * `class_id` (integer, optional): Scheduled class ID to assign a specific schedule and section.
-  * `section` (string, optional): Section name override if class_id is omitted.
-  * `is_modular` (boolean, optional): Modular learning flag.
-  * `idempotency_key` (string, required, 1-96 chars): Unique key to guarantee safe replay.
-
-#### `update_subject_enrollment_grade`
-* **Access:** Mutation (`mcp:write`) · **Requires `Update:StudentEnrollment`**
-* **Description:** Records or updates official grades (prelim, midterm, finals, or overall grade) and evaluation remarks on an enrolled subject.
-* **Arguments:**
-  * `subject_enrollment_id` (integer, required): ID of the `subject_enrollment` record.
-  * `grade` (number, optional): Final/overall grade score.
-  * `prelim_grade` (number, optional): Prelim exam/term grade score.
-  * `midterm_grade` (number, optional): Midterm exam/term grade score.
-  * `finals_grade` (number, optional): Final exam/term grade score.
-  * `remarks` (string, optional): e.g. `"Passed"`, `"Failed"`, `"Incomplete"`.
-  * `idempotency_key` (string, required, 1-96 chars): Unique key to guarantee safe replay.
-
-#### `drop_student_subject_enrollment`
-* **Access:** Mutation (`mcp:write`) · **Requires `Update:StudentEnrollment`**
-* **Description:** Drops or removes an enrolled subject from a student's enrollment record and automatically releases any linked class seat.
-* **Arguments:**
-  * `subject_enrollment_id` (integer, required): ID of the `subject_enrollment` record to drop.
-  * `reason` (string, required, max 1000 chars): Documented reason for dropping the subject.
-  * `idempotency_key` (string, required, 1-96 chars): Unique key to guarantee safe replay.
-
-#### `list_pending_enrollments`
-* **Access:** Read-only (`mcp:read`) · **Restricted to Administrators · Requires `ViewAny:StudentEnrollment`**
-* **Description:** Lists enrollments currently awaiting administrative review, departmental verification, or cashier approval.
-* **Arguments:**
-  * `status` (string, optional): Filter by status (e.g. `"submitted"`, `"department_verification"`). Omit to list all incomplete enrollments.
-  * `course_id` (integer, optional): Filter by program.
-  * `limit` (integer, optional, 1-50, default: 20): Result cap.
-
-#### `get_enrollment_audit_trail`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:StudentEnrollment`**
-* **Description:** Returns the complete historical timeline of workflow events, state transitions, requirement verifications, and waivers with actor details and audit reasons.
-* **Arguments:**
-  * `enrollment_id` (integer, required): Enrollment record ID.
-  * `limit` (integer, optional, 1-50, default: 25): Event count.
-
-#### `advance_enrollment_step`
-* **Access:** Mutation (`mcp:write`) · **Restricted to Administrators · Requires `Update:StudentEnrollment`**
-* **Description:** Advances an enrollment to its next workflow step or executes an explicit policy transition with guaranteed idempotency.
-* **Arguments:**
-  * `enrollment_id` (integer, required): Enrollment record ID.
-  * `transition_key` (string, optional): Target transition identifier for policy-based workflows.
-  * `reason` (string, optional, max 1000 chars): Audit reason for the transition.
-  * `idempotency_key` (string, required, 1-96 chars): Client-supplied unique token to guarantee safe retries.
-
-#### `verify_enrollment_requirement`
-* **Access:** Mutation (`mcp:write`) · **Requires `Update:StudentEnrollment`**
-* **Description:** Marks a pending document or enrollment requirement as verified. Waived requirements cannot be verified.
-* **Arguments:**
-  * `requirement_id` (integer, required): Enrollment requirement ID from `get_enrollment_status`.
-  * `idempotency_key` (string, required, 1-96 chars): Client-supplied unique token to guarantee safe retries.
-
-#### `update_enrollment_remarks`
-* **Access:** Mutation (`mcp:write`) · **Requires `Update:StudentEnrollment`**
-* **Description:** Updates administrative notes or registrar remarks on an enrollment record.
-* **Arguments:**
-  * `enrollment_id` (integer, required): Enrollment record ID.
-  * `remarks` (string, required, max 2000 chars): Updated remarks text.
+| Tool Name | Mode | Required Permissions | Capabilities & Safety Gates |
+| --- | --- | --- | --- |
+| `list-admin-action-queues-tool` | Read-only · **UI App** | Admin (queues filtered per permission) | Unified triage inbox aggregating pending enrollments, tuition update requests, credential requests, load changes, document reviews, active holds, open help tickets, and schedule conflicts. Renders `admin-approval-queue-app`. |
+| `manage-student-holds-tool` | Destructive · Idempotent | Admin (`View:Student` / `Update:Student` / `View:Cashier` per hold type) | List, place, release, or override registrar, finance, library, and discipline holds. Overrides require `confirm=true`, `reason`, and `idempotency_key`. |
+| `manage-grade-release-tool` | Destructive · Idempotent | Admin (`ViewAny:StudentEnrollment` / `Manage:GradeRelease`) | Inspect class or student grade-release readiness, update grade-release clearances, or publish/unpublish official term grades (`Manage:GradeRelease`, `confirm=true`, `idempotency_key`). |
+| `manage-tuition-update-request-tool` | Destructive · Idempotent | Finance Admin (`View:Cashier` / `manage_tuition_fees`) | List, claim, preview, resolve, or reject student tuition update requests (`confirm=true`, `resolution_note`, `idempotency_key`). |
+| `preview-and-apply-tuition-adjustment-batch-tool` | Destructive · Idempotent | Finance Admin (`manage_tuition_fees`) | Atomic batch tuition adjustments with two-step `preview` → `commit`, optimistic `state_hash` concurrency locking, `confirm=true`, and idempotent `batch_key`. |
+| `manage-enrollment-load-change-tool` | Destructive · Idempotent | Admin (`Update:StudentEnrollment`) | List, preview, submit, approve, or reject Add/Drop/Swap load changes with live unit and tuition delta calculation (`confirm=true`, `idempotency_key`). |
+| `manage-student-document-review-tool` | Idempotent | Admin (`View:Student` / `Update:Student`) | List pending document uploads, inspect student document dossiers (with `file_revision` tokens), compute `cohort_stats`, review document slots (`verify`, `reject`, `physical`, `waive`, `reset`), and send `bulk_remind` missing-document reminders (`confirm=true`, `idempotency_key`). |
+| `manage-credential-request-tool` | Idempotent | Admin (`View:Student` / `Update:Student`) | List credential requests (TOR, Diploma, Good Moral, COE, Honorable Dismissal) with clearance status and advance workflow states with notes, pickup instructions, and OR numbers. |
+| `resolve-schedule-conflict-tool` | Idempotent | Admin (`ViewAny:Classes` / `Update:Classes`) | Rank conflict-free replacement rooms or time slots, execute single or atomic `batch_apply` schedule conflict resolutions, and preview/commit `publish_term` (`confirm=true`, `idempotency_key`). |
+| `preview-and-merge-duplicate-students-tool` | Destructive · Idempotent | Admin (`Update:Student`, `Delete:Student`) | Detect duplicate student clusters (exact email or name + birth date), preview full record impact, and atomically merge duplicates into a canonical profile (`confirm=true`, `reason`, `idempotency_key`). |
+| `audit-and-confirm-staged-import-tool` | Destructive · Idempotent | Admin (permission matched per import type) | Inspect and confirm staged bulk workbook imports (`registrar_student_profile`, `faculty_bulk`, `code_authority`, `tuition_adjustment`) uploaded by the caller (`confirm=true`, `idempotency_key`). |
+| `manage-help-ticket-tool` | Idempotent | Admin | List, inspect, reply to, and update status/priority on school-scoped campus help tickets. |
+| `query-audit-logs-tool` | Read-only | `super_admin`, `admin`, or `View:ActivityLog` / `view_audit_logs` | Query school-scoped Spatie activity logs and `mcp_audit_logs` for operational forensics and security governance. |
 
 ---
 
-### 5. Billing & Finance
+### 4. Core Admin Student, Curriculum, Enrollment, Scheduling & Forensics Tools (25 Tools)
 
-#### `get_statement_of_account`
-* **Access:** Read-only (`mcp:read`) · **Requires `View:Cashier` or `view_tuition_fees`**
-* **Description:** Calculates the verified statement of account for an enrollment, including base tuition, laboratory fees, miscellaneous fees, applied discounts, verified payments, and remaining balance due.
-* **Arguments:**
-  * `enrollment_id` (integer, required): Enrollment record ID.
+#### Student Directory, Bulk Upsert & Lifecycle
+
+| Tool Name | Mode | Required Permissions | Capabilities |
+| --- | --- | --- | --- |
+| `search-students-tool` | Read-only | Admin (`ViewAny:Student`) | Structured directory filtering by program, status, year level, student type, gender, and term; supports formatted names (`"LAST, FIRST M."`) and batches of up to 150 pasted names. |
+| `search-faculty-tool` | Read-only | Admin (`ViewAny:Faculty`) | Search active-school faculty by name, department, or faculty ID number. |
+| `manage-student-tool` | Destructive · Idempotent | Admin (`View:Student`, `Create:Student`, `Update:Student`, `Delete:Student`, `Restore:Student`) | Complete student lifecycle: `get`, `create`, `update`, `batch_upsert` (up to 100 rows), `archive`, `soft_delete` (`confirm=true`), `restore`, and `transfer_records` (`preview` + `confirm=true`), including CHED special equity fields (`EQUITY_FIELDS`). |
+
+:::tip[Bulk Insert & Partial Update Students (`manage-student-tool` `action="batch_upsert"`)]
+`manage-student-tool` supports bulk creating and updating up to **100 students per call** with per-row transaction isolation:
+- **Dry-run first:** Pass `"preview": true` to validate all rows and see `created_count`, `updated_count`, and per-row `errors` without writing to the database or consuming student ID sequences.
+- **Exact matching:** Existing students in the active school are matched strictly (never fuzzy `LIKE`) by `student_id`, case-insensitive `email`, or `lrn`.
+- **Partial bulk updates:** When matching an existing student, only fields included in that row are updated (`academic_year`, `status`, `course_code`/`course_id`, `middle_name`, `phone`, `address`, `birth_date`, `gender`, `student_type`, `lrn`, and equity fields) — `first_name`, `last_name`, and `email` are only required when creating a new student.
+- **Idempotency & RBAC:** Supply `"idempotency_key"` for safe retries. Granular permissions are enforced per row (`Create:Student` for inserts, `Update:Student` for updates), and unknown or cross-school `course_code`/`course_id` values fail the row cleanly without falling back.
+:::
+
+#### Curriculum Program, Subject & Workbook Import Management
+
+| Tool Name | Mode | Required Permissions | Capabilities |
+| --- | --- | --- | --- |
+| `manage-curriculum-program-tool` | Destructive · Idempotent | Admin (`ViewAny:Course`, `View:Course`, `Create:Course`, `Update:Course`) | Manage degree programs / curriculum definitions: `list` (with `include_inactive`, `department_id`, `curriculum_kind`, `search`), `get` (with year/semester subject summary), `create` (with `idempotency_key`), `update` (including `new_code` rename, `curriculum_year`, department, tuition rates, CHED/TESDA fields, optional `sync_units`), `toggle_status`, and `sync_units` (recalculates `units` and `year_level` from subjects). |
+| `manage-curriculum-subject-tool` | Destructive · Idempotent | Admin (`View:Subject`, `Create:Subject`, `Update:Subject`, `Delete:Subject`) | Manage curriculum subjects: `get`, `create`, `update` (including `new_code` rename, `units` 0–12, `lecture`/`laboratory` hours 0–40, `academic_year` 1–6, `semester` 1–3/summer, `classification`, `is_credited`, `group`, `target_course_id`/`target_course_code`, and `prerequisites`), 2-pass `batch_upsert` (up to 100 subjects with `preview=true`, partial updates, top-level `course_code`/`course_id`, and `idempotency_key`), and guarded `delete` (`confirm=true`). |
+| `inspect-curriculum-import-tool` | Read-only | Admin (`View:Course`) | Inspect an uploaded curriculum workbook draft (`import_id` UUID), returning parsed subjects, warnings, and matching program candidates. |
+| `apply-approved-curriculum-import-tool` | Idempotent | Admin (`Create:Course` or `Update:Course`) | Apply an explicitly approved staged curriculum workbook draft (`import_id`). Idempotent on replay. |
+
+:::note[Canonical Prerequisites & Cycle Safety (`manage-curriculum-subject-tool`)]
+Pass `"prerequisites"` as an array of subject codes (e.g. `["CS101", "MATH101"]`) or integer subject IDs belonging to the same program. KoAkademy resolves them to canonical integer `subject.id` values (matching the enrollment prerequisite rule engine), validates cross-row references in two passes during `batch_upsert`, rejects unknown/cross-school/self references and cyclic graphs (DAG check), and prevents deleting any subject referenced by active classes, student enrollments, or downstream prerequisites.
+:::
+
+#### Enrollment Lifecycle, Scheduling & Forensics
+
+| Tool Name | Mode | Required Permissions | Capabilities |
+| --- | --- | --- | --- |
+| `get-enrollment-status-tool` | Read-only | Admin (`View:StudentEnrollment`) | Detailed enrollment workflow state, academic period, program, and requirement checklist. |
+| `list-pending-enrollments-tool` | Read-only | Admin (`ViewAny:StudentEnrollment`) | Enrollments awaiting registrar, departmental, or cashier review. |
+| `get-enrollment-audit-trail-tool` | Read-only | Admin (`View:StudentEnrollment`) | Chronological workflow event log with actors, transitions, waivers, and reasons. |
+| `advance-enrollment-step-tool` | Idempotent | Admin (`Update:StudentEnrollment`) | Advance workflow state or execute a policy transition (`idempotency_key`). |
+| `verify-enrollment-requirement-tool` | Idempotent | Admin (`Update:StudentEnrollment`) | Mark a pending enrollment requirement verified (`idempotency_key`). |
+| `update-enrollment-remarks-tool` | Idempotent | Admin (`Update:StudentEnrollment`) | Update administrative/registrar remarks on an enrollment. |
+| `enroll-student-subject-tool` | Idempotent | Admin (`Update:StudentEnrollment`) | Enroll a student in one or a batch of up to 25 subjects with optional section assignment (`idempotency_key`). |
+| `update-subject-enrollment-grade-tool` | Idempotent | Admin (`Update:StudentEnrollment`; `Manage:GradeRelease` if locked) | Update prelim, midterm, finals, overall grade, and remarks while enforcing published grade-release locks (`idempotency_key`). |
+| `drop-student-subject-enrollment-tool` | Destructive · Idempotent | Admin (`Update:StudentEnrollment`) | Drop an enrolled subject and release any linked class seat (`reason`, `idempotency_key`). |
+| `transfer-student-section-tool` | Destructive · Idempotent | Admin (`Update:StudentEnrollment`) | Preview (`action="preview"`) schedule conflicts, seat availability, and tuition impact before moving a student between sections (`action="transfer"`). |
+| `manage-enrollment-tool` | Destructive · Idempotent | Admin (`View`/`Create`/`Update`/`Delete`/`Restore:StudentEnrollment`) | Full term enrollment CRUD, soft-delete (`confirm=true`), restore, and cross-student reassignment. |
+| `manage-subject-enrollment-tool` | Destructive · Idempotent | Admin (`View`/`Update`/`Delete:StudentEnrollment`) | Full subject enrollment lifecycle: enroll, drop, grade update (with grade-release lock), modular/credit/fee flags, transfer, and delete. |
+| `investigate-student-enrollment-tool` | Read-only | Admin (`View:Student`, `View:StudentEnrollment`) | Forensic audit detecting policy violations, prerequisite gaps, duplicate enrollments, timetable clashes, orphaned records, and unit overloads. |
+| `investigate-student-finances-tool` | Read-only | Finance Admin (`View:Cashier` or `view_tuition_fees`) | Forensic audit detecting tuition calculation mismatches, balance desynchronization, duplicate payments, and unallocated transactions. |
+| `list-academic-offerings-tool` | Read-only | Admin (`ViewAny:Course`, `ViewAny:Classes`) | Active programs and scheduled class offerings with capacity and assigned faculty/rooms for a term. |
+| `query-timetable-schedule-tool` | Read-only | Admin (`ViewAny:ClassSchedule`) | Inspect timetables and availability for rooms, students, faculty, or classes. |
+| `manage-class-schedule-tool` | Destructive | Admin (`View`/`Create`/`Update`/`Delete:Classes`) | Create class sections and meeting schedules, reschedule slots, reassign rooms/instructors, or preview/delete classes (`confirm=true`). |
+| `manage-room-tool` | Mutation | Admin (`View`/`Create`/`Update:Room`) | Create classroom facilities, update capacity/status, and inspect room schedule allocations. |
+
+---
+
+### 5. Faculty Class-Scoped Suite (11 Tools)
+
+Visible and callable **only** by authenticated faculty accounts with a verified faculty profile in the active school. Every operation enforces class ownership (`assertFacultyOwnsClass`) — faculty can never view or modify classes assigned to another instructor.
+
+#### Read Tools (7)
+
+| Tool Name | Description |
+| --- | --- |
+| `get-my-assigned-classes-tool` | Lists classes assigned to the authenticated faculty member with meeting schedules, rooms, enrolled counts, and grade-release readiness. |
+| `get-class-roster-tool` | Enrolled student roster for an owned class. Returns academic roster fields only (strictly omits personal, address, income, and equity PII). |
+| `get-class-attendance-summary-tool` | Attendance session history and per-student present/late/absent/excused tallies for an owned class. |
+| `get-class-grades-overview-tool` | Per-student grades, finalization/verification states, and grade-release readiness for an owned class. |
+| `get-faculty-at-risk-students-tool` | Flags at-risk students across the faculty member's own classes using official thresholds (`absences >= 3`, `lates >= 4`, or failing term grades). |
+| `get-class-posts-and-submissions-tool` | Lists announcements, assignments, activities, quizzes, and student submission/grading status for an owned class. |
+| `get-faculty-deadlines-tool` | Lists active institutional deadlines (grading cutoffs, syllabus submissions, tasks) applicable to the faculty member and their classes. |
+
+#### Write Tools (4 — Requires `mcp:write` + `mcp_write_enabled`)
+
+| Tool Name | Mode | Description & Safety Gates |
+| --- | --- | --- |
+| `record-class-attendance-session-tool` | Idempotent | Record or update an attendance session and per-student marks (`present`, `late`, `absent`, `excused`) for an owned class (`idempotency_key`). |
+| `manage-class-post-tool` | Destructive · Idempotent | Create, update, publish, or delete announcements, assignments, activities, or quizzes for an owned class (deletion requires `confirm=true`). |
+| `grade-assignment-submission-tool` | Idempotent | Record score points and feedback on a student submission for an owned class post (`confirm=true`, `idempotency_key`). |
+| `encode-and-submit-class-grades-tool` | Destructive · Idempotent | Encode draft term grades or submit final grades against institutional grading policies. Refuses modification once verified or published; final submission requires preview followed by `confirm=true` and `idempotency_key`. |
+
+---
+
+### 6. Student Self-Scoped Suite (13 Tools)
+
+Visible and callable **only** by authenticated student accounts, strictly scoped to the caller's own record. Students can never query peer records, draft class posts, or unpublished grades.
+
+#### Read Tools (9 — Available with `mcp:read` / `mcp:use`)
+
+| Tool Name | Description |
+| --- | --- |
+| `get-student-dashboard-summary-tool` | Authoritative current-term enrollment state, progress stepper, active blockers, holds count, clearance status, document compliance summary, upcoming classes, and unread notifications count. |
+| `get-student-attendance-tool` | Own attendance tallies (`present`, `late`, `absent`, `excused`) and recent entries per enrolled class. |
+| `get-student-class-posts-and-assignments-tool` | Published announcements, assignments, activities, and quizzes across enrolled classes with the student's own submission status. |
+| `get-student-holds-and-clearances-tool` | Active holds (registrar, finance, library, discipline) and term grade-release clearance status. |
+| `get-student-documents-status-tool` | Required admissions/registrar document checklist and verification status (`verified`, `pending`, `missing`, `rejected`, `waived`). |
+| `get-student-credential-requests-tool` | Available credential request catalog, clearance eligibility, and existing requests (TOR, Diploma, Good Moral, COE, etc.). |
+| `get-student-tuition-update-requests-tool` | Submitted tuition/billing update requests and review status (honors the `student-tuition` feature flag). |
+| `list-campus-events-tool` | Upcoming public and student-visible campus events alongside the student's RSVP status. |
+| `list-my-help-tickets-tool` | Own campus help tickets and staff replies. |
+
+#### Opt-In Safe Self-Service Tools (4 — Requires `mcp_student_self_service_enabled` + `mcp:student-action`)
+
+Hidden from `tools/list` and blocked on direct invocation unless both the school's `mcp_student_self_service_enabled` switch and the caller's `mcp:student-action` scope are active.
+
+| Tool Name | Mode | Description & Safety Gates |
+| --- | --- | --- |
+| `plan-and-submit-continuing-enrollment-tool` | Idempotent | Preview eligible continuing-enrollment subjects and fees, or submit a pending continuing-enrollment request for Registrar/Admin review (`confirm=true`, `idempotency_key`). |
+| `manage-my-credential-request-tool` | Idempotent | Submit a new credential request (TOR, Diploma, Good Moral, COE, etc.) or cancel one of the student's own pending requests. |
+| `manage-my-help-ticket-tool` | Idempotent | Create a new campus help ticket or add a follow-up reply to one of the student's own tickets. |
+| `toggle-campus-event-rsvp-tool` | Idempotent | Set or update the student's RSVP (`attending`, `maybe`, `not_attending`) for an upcoming student-visible campus event. |
+
+---
+
+## Resources & Interactive MCP UI Apps (8 Resources)
+
+### Context Snapshot Resources (`application/json`)
+
+| Resource Name | URI | Persona | Description |
+| --- | --- | --- | --- |
+| `school-analytics-snapshot` | `school://analytics/snapshot` | Admin | Compact read-only headline operational and enrollment analytics snapshot for the active school. |
+| `admin-policy-snapshot` | `school://policies/active` | Admin | Active academic period, enrollment pipeline & add/drop windows, grading scale, grade-release gates, scheduling policy, and MCP governance switches. |
+| `faculty-my-classes` | `faculty://my-classes` | Faculty | Current-term assigned classes, meeting schedules, and enrolled counts for the authenticated instructor. |
+| `student-my-summary` | `student://my-summary` | Student | Compact self-scoped summary of profile, current-term enrollment state, and active holds count. |
+
+### Interactive MCP UI Apps (`text/html;profile=mcp-app`)
+
+Admin-only visual dashboards rendered inside MCP UI App-compatible clients (such as Claude Desktop and hosts supporting MCP Apps):
+
+| App Resource Name | URI | Triggered By Tool | Purpose |
+| --- | --- | --- | --- |
+| `executive-analytics-app` | `ui://koakademy/analytics/executive` | `get-campus-analytics-tool` | Executive campus KPIs, enrollment trends, demographics, clearances, and data quality alerts. |
+| `finance-analytics-app` | `ui://koakademy/analytics/finance` | `get-finance-analytics-report-tool` | School-scoped collections, receivables, scholarships, fee breakdowns, and transaction provenance (finance-permitted admins only). |
+| `scheduling-utilization-app` | `ui://koakademy/analytics/scheduling` | `get-scheduling-analytics-tool` | Room utilization heatmap, conflict triage table, and unscheduled classes overview. |
+| `admin-approval-queue-app` | `ui://koakademy/admin/approval-queue` | `list-admin-action-queues-tool` | Unified administrative triage inbox across pending enrollments, tuition requests, credentials, load changes, documents, holds, and tickets. |
+
+---
+
+## Guided Workflow Prompts (8 Prompts)
+
+Prompts provide structured, preview-first multi-step instructions tailored to each persona.
+
+| Prompt Name | Persona | Arguments | Workflow |
+| --- | --- | --- | --- |
+| `triage-pending-operations` | Admin | `focus` (optional: `all`, `enrollments`, `finance`, `registrar`, `scheduling`, `support`) | Inspects pending operational queues, ranks blockers, and walks through preview-before-commit resolution. |
+| `grade-release-readiness-audit` | Admin | `school_year` (optional), `semester` (optional: `1`, `2`, `3`) | Audits class grade finalization, student clearances, and holds prior to publishing official term grades. |
+| `financial-reconciliation` | Admin (Finance) | `range` (optional: `today`, `7d`, `30d`, `term`) | Reviews collections, receivables, pending tuition requests, and previews ledger adjustment batches. |
+| `schedule-conflict-resolution` | Admin (Scheduling) | `school_year` (optional), `semester` (optional: `1`, `2`, `3`) | Detects room/faculty/cohort conflicts, ranks conflict-free replacements, and previews schedule updates. |
+| `ched-data-quality-audit` | Admin (Registrar) | `school_year` (optional), `semester` (optional: `1`, `2`, `3`) | Audits CHED Form B/C completeness, duplicate student clusters, and missing documents before submission. |
+| `faculty-at-risk-intervention` | Faculty | `class_id` (optional) | Identifies at-risk students across owned classes using attendance/grade evidence and drafts supportive outreach. |
+| `faculty-grading-workflow` | Faculty | `class_id` (**required**) | Reviews ungraded submissions, previews computed term grades against school grading policy, and guides final submission. |
+| `student-academic-advisor` | Student | None | Reviews current enrollment state, curriculum checklist, prerequisites, holds, timetable, and upcoming assignments. |
 
 ---
 
@@ -299,7 +316,7 @@ KoAkademy registers 36 core tools across its school administration, enrollment l
 
 ### 1. OpenCode
 
-Add the server to your OpenCode configuration (e.g. `opencode.json`). OpenCode uses OAuth by default; after adding it, open `/mcps` and sign in:
+Add the server to `opencode.json`. OpenCode uses OAuth by default; after saving, open `/mcps` and sign in:
 
 ```json
 {
@@ -314,7 +331,7 @@ Add the server to your OpenCode configuration (e.g. `opencode.json`). OpenCode u
 }
 ```
 
-To use a scoped API key instead (including a key with write access), disable OAuth and provide the token in a header. Store the key in an environment variable available to OpenCode:
+To use a Sanctum personal access token instead:
 
 ```json
 {
@@ -336,7 +353,7 @@ To use a scoped API key instead (including a key with write access), disable OAu
 
 ### 2. Claude Desktop
 
-Use your client's remote MCP configuration and complete OAuth sign-in when prompted. If your Claude Desktop version supports custom headers, the existing API-key configuration remains available in `claude_desktop_config.json`:
+Use Claude Desktop's remote MCP connector and complete browser OAuth sign-in when prompted, or configure a custom-header API key in `claude_desktop_config.json`:
 
 ```json
 {
@@ -362,20 +379,21 @@ In `.cursor/mcp.json`:
     "koakademy": {
       "url": "https://your-school.edu/mcp/koakademy",
       "headers": {
-        "Authorization": "Bearer YOUR_SANCTUM_TOKEN"
+        "Authorization": "Bearer YOUR_SANCTUM_TOKEN",
+        "X-KoAkademy-School": "1"
       }
     }
   }
 }
 ```
 
-### 4. Direct HTTP / cURL Example
+### 4. Direct HTTP / cURL Examples
 
-To list available tools:
+#### Discover persona-scoped tools
 
 ```bash
 curl -X POST https://your-school.edu/mcp/koakademy \
-  -H "Authorization: Bearer YOUR_SANCTUM_TOKEN" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json" \
   -H "X-KoAkademy-School: 1" \
@@ -387,21 +405,83 @@ curl -X POST https://your-school.edu/mcp/koakademy \
   }'
 ```
 
-To call a tool:
+#### Preview a bulk student insert / partial update
 
 ```bash
 curl -X POST https://your-school.edu/mcp/koakademy \
-  -H "Authorization: Bearer YOUR_SANCTUM_TOKEN" \
+  -H "Authorization: Bearer YOUR_WRITE_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json" \
+  -H "X-KoAkademy-School: 1" \
   -d '{
     "jsonrpc": "2.0",
     "id": 2,
     "method": "tools/call",
     "params": {
-      "name": "search_students",
+      "name": "manage-student-tool",
       "arguments": {
-        "query": "Maria"
+        "action": "batch_upsert",
+        "preview": true,
+        "students": [
+          {
+            "first_name": "Katherine",
+            "last_name": "Johnson",
+            "email": "katherine.johnson@school.edu",
+            "course_code": "BSCS",
+            "academic_year": 1,
+            "gender": "female",
+            "status": "enrolled"
+          },
+          {
+            "email": "grace.hopper@school.edu",
+            "academic_year": 2,
+            "status": "enrolled"
+          }
+        ]
+      }
+    }
+  }'
+```
+
+#### Batch-upsert curriculum subjects with prerequisites
+
+```bash
+curl -X POST https://your-school.edu/mcp/koakademy \
+  -H "Authorization: Bearer YOUR_WRITE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -H "X-KoAkademy-School: 1" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+      "name": "manage-curriculum-subject-tool",
+      "arguments": {
+        "action": "batch_upsert",
+        "course_code": "BSCS",
+        "idempotency_key": "bscs-curriculum-2026-v1",
+        "subjects": [
+          {
+            "code": "CS101",
+            "title": "Introduction to Computing",
+            "units": 3,
+            "lecture": 2,
+            "laboratory": 3,
+            "academic_year": 1,
+            "semester": 1
+          },
+          {
+            "code": "CS102",
+            "title": "Computer Programming 1",
+            "units": 3,
+            "lecture": 2,
+            "laboratory": 3,
+            "academic_year": 1,
+            "semester": 2,
+            "prerequisites": ["CS101"]
+          }
+        ]
       }
     }
   }'

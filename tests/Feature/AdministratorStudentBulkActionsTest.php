@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\GeneralSettingsService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Laravel\Sanctum\Sanctum;
 use Spatie\Activitylog\Models\Activity;
 use Spatie\Permission\Models\Permission;
 
@@ -136,7 +137,7 @@ it('bulk soft deletes students', function (): void {
         ->and($deletedStudents->every(fn (Student $student): bool => $student->trashed()))->toBeTrue();
 });
 
-it('bulk sends a formal email to students with addresses', function (): void {
+it('bulk sends a formal email to students with addresses', function (string $routePrefix): void {
     Mail::fake();
 
     $user = User::factory()->create(['role' => UserRole::Admin]);
@@ -146,16 +147,25 @@ it('bulk sends a formal email to students with addresses', function (): void {
 
     $students->first()->update(['email' => 'student@example.com']);
 
-    actingAs($user)
-        ->post(route('administrators.students.bulk-email'), [
-            'student_ids' => $students->pluck('id')->all(),
-            'subject' => 'Important Update',
-            'message' => 'Please review your records.',
-        ])
-        ->assertRedirect();
+    $route = route("{$routePrefix}.students.bulk-email");
+    $payload = [
+        'student_ids' => $students->pluck('id')->all(),
+        'subject' => 'Important Update',
+        'message' => 'Please review your records.',
+    ];
+    if ($routePrefix === 'api.v1.admin') {
+        Sanctum::actingAs($user, ['mobile:read']);
+        $this->postJson($route, $payload)->assertForbidden();
+        Sanctum::actingAs($user, ['mobile:write']);
+        $this->postJson($route, $payload)
+            ->assertOk()
+            ->assertJsonPath('message', 'Sent 1 email(s). Skipped 1 student(s) without an email address.');
+    } else {
+        actingAs($user)->post($route, $payload)->assertRedirect();
+    }
 
     Mail::assertSent(StudentBulkMessage::class, 1);
-});
+})->with(['web' => 'administrators', 'desktop API' => 'api.v1.admin']);
 
 it('writes the bulk status update with a single statement per table', function (): void {
     $user = User::factory()->create(['role' => UserRole::Admin]);

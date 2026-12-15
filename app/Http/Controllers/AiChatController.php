@@ -66,7 +66,7 @@ final class AiChatController extends Controller
             'decisions.*.action' => ['required_with:decisions', Rule::in(['approve', 'reject'])],
             'decisions.*.result' => ['nullable', 'string'],
             'attachments' => ['nullable'],
-            'attachments.*' => ['file', 'max:20480'],
+            'attachments.*' => ['file', 'max:20480', 'mimes:pdf,doc,docx,rtf,odt,ods,xlsx,xls,csv,tsv,txt,md,json,sql,log,png,jpg,jpeg,webp,gif,bmp,tif,tiff'],
         ]);
 
         $validated = $runService->continuationOptions($user, $validated);
@@ -80,7 +80,10 @@ final class AiChatController extends Controller
         $searchMode = (bool) ($validated['search'] ?? false);
 
         if (array_key_exists('auto_approve', $validated)) {
-            session(['ai_auto_approve_actions' => (bool) ($validated['auto_approve'] ?? false)]);
+            $allowAutoApprove = (bool) ($validated['auto_approve'] ?? false)
+                && $user->isMcpAdmin()
+                && (bool) config('ai.mcp.allow_non_destructive_auto_approve', false);
+            session(['ai_auto_approve_actions' => $allowAutoApprove]);
         }
 
         $agent = $this->resolveAgent($agentKey);

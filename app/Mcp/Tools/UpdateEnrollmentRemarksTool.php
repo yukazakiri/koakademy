@@ -21,17 +21,25 @@ final class UpdateEnrollmentRemarksTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('Update:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireWrite($request);
+        $user = $this->requireAdminWrite($request);
         $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to update enrollment remarks.');
+        $school = $this->school(forMutation: true);
 
         $validated = $request->validate([
             'enrollment_id' => ['required', 'integer', 'min:1'],
             'remarks' => ['required', 'string', 'max:2000'],
         ]);
 
-        $enrollment = StudentEnrollment::query()->findOrFail($validated['enrollment_id']);
+        $enrollment = StudentEnrollment::query()
+            ->where('school_id', $school->id)
+            ->findOrFail($validated['enrollment_id']);
 
         if (! $enrollment->belongsToCurrentSchool()) {
             throw new \Illuminate\Auth\Access\AuthorizationException('The enrollment record does not belong to the selected school.');

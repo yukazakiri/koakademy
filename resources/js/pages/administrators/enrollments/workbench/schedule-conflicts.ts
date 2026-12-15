@@ -101,6 +101,76 @@ export function parseTimeToMinutes(timeStr: string): number {
     return -1;
 }
 
+export function expandScheduleDays(day: string): string[] {
+    const raw = day.trim();
+    if (!raw) return [];
+
+    // Split comma/slash/dash/space-delimited multi-day strings first (e.g. "Mon/Wed/Fri", "M, W, F")
+    if (/[,/&+]/.test(raw)) {
+        const parts = raw
+            .split(/[,/&+]+/)
+            .map((part) => part.trim())
+            .filter(Boolean);
+        return Array.from(new Set(parts.flatMap((part) => expandScheduleDays(part))));
+    }
+
+    const lower = raw.toLowerCase();
+    const singleMap: Record<string, string> = {
+        m: "Monday",
+        mon: "Monday",
+        monday: "Monday",
+        t: "Tuesday",
+        tu: "Tuesday",
+        tue: "Tuesday",
+        tues: "Tuesday",
+        tuesday: "Tuesday",
+        w: "Wednesday",
+        wed: "Wednesday",
+        wednesday: "Wednesday",
+        th: "Thursday",
+        thu: "Thursday",
+        thur: "Thursday",
+        thurs: "Thursday",
+        thursday: "Thursday",
+        f: "Friday",
+        fri: "Friday",
+        friday: "Friday",
+        s: "Saturday",
+        sat: "Saturday",
+        saturday: "Saturday",
+        su: "Sunday",
+        sun: "Sunday",
+        sunday: "Sunday",
+    };
+
+    if (singleMap[lower]) {
+        return [singleMap[lower]];
+    }
+
+    // Parse compact compound patterns such as "MWF", "TTh", "MTWThF", "MW", "TF"
+    const compactMatch = lower.match(/^(?:th|su|tu|sa|m|t|w|f|s)+$/);
+    if (compactMatch) {
+        const tokens = lower.match(/th|su|tu|sa|m|t|w|f|s/g) ?? [];
+        const compactMap: Record<string, string> = {
+            m: "Monday",
+            t: "Tuesday",
+            tu: "Tuesday",
+            w: "Wednesday",
+            th: "Thursday",
+            f: "Friday",
+            sa: "Saturday",
+            s: "Saturday",
+            su: "Sunday",
+        };
+        const resolved = tokens.map((tok) => compactMap[tok]).filter(Boolean);
+        if (resolved.length > 0) {
+            return Array.from(new Set(resolved));
+        }
+    }
+
+    return [normalizeDay(raw)];
+}
+
 export function normalizeDay(day: string): string {
     const key = day.trim().toLowerCase().slice(0, 3);
     const map: Record<string, string> = {
@@ -137,7 +207,10 @@ export function schedulesOverlap(
         return null;
     }
 
-    if (normalizeDay(a.day) !== normalizeDay(b.day)) return null;
+    const daysA = expandScheduleDays(a.day);
+    const daysB = expandScheduleDays(b.day);
+    const sharedDay = daysA.find((d) => daysB.includes(d));
+    if (!sharedDay) return null;
     const startA = parseTimeToMinutes(a.start_time);
     const endA = parseTimeToMinutes(a.end_time);
     const startB = parseTimeToMinutes(b.start_time);
@@ -146,7 +219,7 @@ export function schedulesOverlap(
     const overlapStart = Math.max(startA, startB);
     const overlapEnd = Math.min(endA, endB);
     if (overlapStart < overlapEnd) {
-        return `${normalizeDay(a.day).slice(0, 3)} ${formatMinutes(overlapStart)}–${formatMinutes(overlapEnd)}`;
+        return `${sharedDay.slice(0, 3)} ${formatMinutes(overlapStart)}–${formatMinutes(overlapEnd)}`;
     }
     return null;
 }

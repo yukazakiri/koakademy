@@ -28,10 +28,16 @@ final class SearchFacultyTool extends Tool
         $this->settings ??= app(GeneralSettingsService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('ViewAny:Faculty');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
+        $user = $this->requireAdmin($request);
         $this->requirePermission($user, 'ViewAny:Faculty', 'You are not permitted to search faculty records.');
+        $school = $this->school();
 
         $validated = $request->validate([
             'query' => ['required', 'string', 'min:2', 'max:100'],
@@ -44,6 +50,7 @@ final class SearchFacultyTool extends Tool
         $semester = $this->settings->getCurrentSemester();
 
         $faculty = Faculty::query()
+            ->where('school_id', $school->id)
             ->withCount([
                 'classes' => fn ($q) => $q->forAcademicPeriod($schoolYear, $semester),
             ])

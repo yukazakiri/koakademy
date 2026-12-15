@@ -116,6 +116,7 @@ final class StudentEnrollment extends Model
 
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'student_id' => $this->student_id,
             'student_number' => $this->student?->student_id ?? $this->student_id,
             'student_name' => $this->student?->full_name ?? '',
@@ -510,6 +511,12 @@ final class StudentEnrollment extends Model
             }
         });
 
+        self::deleting(function (self $model): void {
+            if (! $model->isForceDeleting() && $model->deduplication_key !== null) {
+                $model->forceFill(['deduplication_key' => null])->saveQuietly();
+            }
+        });
+
         // delete also the subjects enrolled
         self::forceDeleting(function (self $model): void {
             if ($model->hasFinancialRecords()) {
@@ -577,9 +584,12 @@ final class StudentEnrollment extends Model
                 return '';
             }
 
-            // Use asset helper instead of Storage::url
             try {
-                return asset('storage/'.mb_ltrim($resource->file_path, '/'));
+                return route('administrators.registrar.documents.pdf', [
+                    'template' => 'certificate_of_enrollment',
+                    'student_id' => $this->student_id,
+                    'enrollment_id' => $this->id,
+                ]);
             } catch (Exception) {
                 return '';
             }
@@ -720,6 +730,7 @@ final class StudentEnrollment extends Model
             ? []
             : ClassEnrollment::query()
                 ->whereIn('class_id', $classes->modelKeys())
+                ->where('status', true)
                 ->groupBy('class_id')
                 ->selectRaw('class_id, COUNT(*) as aggregate')
                 ->pluck('aggregate', 'class_id')

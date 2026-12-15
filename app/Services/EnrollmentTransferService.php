@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Enrollment\EnrollmentCancellationService;
 use App\Enrollment\EnrollmentFeeCalculator;
+use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
@@ -229,22 +230,70 @@ final readonly class EnrollmentTransferService
                     }
                 }
 
-                if ($oldClassId && $oldClassId !== $newClassId) {
-                    ClassEnrollment::query()
+                $oldClassEnrollment = ($oldClassId && $oldClassId !== $newClassId)
+                    ? ClassEnrollment::query()
                         ->where('student_id', $enrollment->student_id)
                         ->where('class_id', $oldClassId)
-                        ->delete();
-                }
+                        ->first()
+                    : null;
 
-                $newClassEnrollment = ClassEnrollment::query()->withTrashed()->firstOrNew([
-                    'student_id' => $enrollment->student_id,
-                    'class_id' => $newClassId,
-                ]);
-                if ($newClassEnrollment->trashed()) {
-                    $newClassEnrollment->restore();
+                $existingTargetEnrollment = ClassEnrollment::query()
+                    ->withTrashed()
+                    ->where('student_id', $enrollment->student_id)
+                    ->where('class_id', $newClassId)
+                    ->first();
+
+                if ($oldClassEnrollment instanceof ClassEnrollment && ! $existingTargetEnrollment instanceof ClassEnrollment) {
+                    // Move the existing ClassEnrollment in-place so mid-term grades and metadata are preserved.
+                    $oldClassEnrollment->class_id = $newClassId;
+                    $oldClassEnrollment->status = true;
+                    $oldClassEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
+                    $oldClassEnrollment->save();
+
+                    ClassAttendanceRecord::query()
+                        ->where('class_enrollment_id', $oldClassEnrollment->id)
+                        ->update(['class_id' => $newClassId]);
+                } else {
+                    $newClassEnrollment = $existingTargetEnrollment ?? new ClassEnrollment([
+                        'student_id' => $enrollment->student_id,
+                        'class_id' => $newClassId,
+                    ]);
+                    if ($newClassEnrollment->trashed()) {
+                        $newClassEnrollment->restore();
+                    }
+                    if ($oldClassEnrollment instanceof ClassEnrollment) {
+                        foreach ([
+                            'prelim_grade',
+                            'midterm_grade',
+                            'finals_grade',
+                            'total_average',
+                            'grade_symbol',
+                            'grade_outcome',
+                            'grade_quality_points',
+                            'grading_policy_version_id',
+                            'is_grades_finalized',
+                            'is_grades_verified',
+                            'term_submitted',
+                        ] as $gradeField) {
+                            if ($oldClassEnrollment->{$gradeField} !== null && $newClassEnrollment->{$gradeField} === null) {
+                                $newClassEnrollment->{$gradeField} = $oldClassEnrollment->{$gradeField};
+                            }
+                        }
+                    }
+                    $newClassEnrollment->status = true;
+                    $newClassEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
+                    $newClassEnrollment->save();
+
+                    if ($oldClassEnrollment instanceof ClassEnrollment) {
+                        ClassAttendanceRecord::query()
+                            ->where('class_enrollment_id', $oldClassEnrollment->id)
+                            ->update([
+                                'class_id' => $newClassId,
+                                'class_enrollment_id' => $newClassEnrollment->id,
+                            ]);
+                        $oldClassEnrollment->delete();
+                    }
                 }
-                $newClassEnrollment->status = true;
-                $newClassEnrollment->save();
 
                 $se->forceFill([
                     'class_id' => $newClassId,

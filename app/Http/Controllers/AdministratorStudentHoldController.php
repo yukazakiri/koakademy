@@ -38,7 +38,9 @@ final class AdministratorStudentHoldController extends Controller
         $query = StudentHold::query()
             ->with(['student.Course', 'placedBy:id,name', 'releasedBy:id,name', 'overriddenBy:id,name']);
 
-        if ($statusFilter !== 'all') {
+        if ($statusFilter === StudentHold::StatusActive) {
+            $query->active();
+        } elseif ($statusFilter !== 'all') {
             $query->where('status', $statusFilter);
         }
 
@@ -111,11 +113,14 @@ final class AdministratorStudentHoldController extends Controller
 
         $holds = $this->holdService->allHoldsForStudent((int) $student->id);
 
+        $isActiveHold = static fn (StudentHold $h): bool => $h->status === StudentHold::StatusActive
+            && ($h->expires_at === null || $h->expires_at->isFuture());
+
         return response()->json([
             'holds' => $holds->map(fn (StudentHold $h): array => $this->holdService->serializeHold($h))->values(),
-            'active_count' => $holds->where('status', StudentHold::StatusActive)->count(),
+            'active_count' => $holds->filter($isActiveHold)->count(),
             'blocking_count' => $holds
-                ->filter(fn (StudentHold $h): bool => $h->status === StudentHold::StatusActive && $h->severity === StudentHold::SeverityBlocking && $h->blocks_enrollment)
+                ->filter(fn (StudentHold $h): bool => $isActiveHold($h) && $h->severity === StudentHold::SeverityBlocking && $h->blocks_enrollment)
                 ->count(),
         ]);
     }
@@ -201,7 +206,7 @@ final class AdministratorStudentHoldController extends Controller
 
     private function canManageHolds(User $user): bool
     {
-        if ($user->can('Update:StudentEnrollment') || $user->can('View:StudentEnrollment') || $user->hasRole('super_admin')) {
+        if ($user->can('Update:StudentEnrollment') || $user->hasRole('super_admin')) {
             return true;
         }
 

@@ -25,6 +25,7 @@ beforeEach(function (): void {
     Http::preventStrayRequests();
     Config::set('inertia.testing.ensure_pages_exist', false);
     Config::set('librarysystem.research_integrity.external_driver', 'none');
+    Config::set('librarysystem.research_integrity.external_citation_lookup', false);
     Config::set('librarysystem.research_integrity.auto_scan_on_submit', true);
     Storage::fake('library');
     Storage::fake('public');
@@ -86,9 +87,13 @@ it('detects overlapping passages against existing campus repository papers and s
         ->assertOk()
         ->assertJsonPath('report.campus_similarity_percent', 0)
         ->assertJsonPath('report.campus_matches', []);
+
+    Http::assertNothingSent();
 });
 
 it('verifies DOIs and bibliography lines via Crossref and OpenAlex, flags retracted citations, and discovers related literature', function (): void {
+    Config::set('librarysystem.research_integrity.external_citation_lookup', true);
+
     Http::fake([
         'https://api.crossref.org/works/10.1000%2Fvalid-study' => Http::response([
             'message' => [

@@ -612,8 +612,9 @@ export default function ShowEnrollment({
     );
     const pendingRequirementsCount = useMemo(
         () =>
-            enrollment.requirements.filter((r) => r.status === "pending")
-                .length,
+            enrollment.requirements.filter(
+                (r) => r.status === "pending" || r.status === "rejected",
+            ).length,
         [enrollment.requirements],
     );
     const loadAlertsCount =

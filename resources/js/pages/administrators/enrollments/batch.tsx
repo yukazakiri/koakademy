@@ -115,6 +115,8 @@ const YEAR_LEVELS = [
     { value: "3", label: "3rd Year" },
     { value: "4", label: "4th Year" },
     { value: "5", label: "5th Year" },
+    { value: "11", label: "Grade 11 (SHS)" },
+    { value: "12", label: "Grade 12 (SHS)" },
 ];
 
 export default function AdministratorBatchEnrollmentPage({ user, courses, settings, enrollment_period: initialPeriod }: BatchPageProps) {

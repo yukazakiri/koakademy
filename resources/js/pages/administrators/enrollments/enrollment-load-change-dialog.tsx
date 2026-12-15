@@ -537,15 +537,17 @@ export function EnrollmentLoadChangeDialog({
                                                                 </Button>
                                                             </>
                                                         )}
-                                                        <a
-                                                            href={item.slip_url}
-                                                            target="_blank"
-                                                            rel="noreferrer"
-                                                            className="text-muted-foreground hover:text-foreground inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium"
-                                                        >
-                                                            <Printer className="size-3" />
-                                                            COL Slip
-                                                        </a>
+                                                        {item.status !== "rejected" && (
+                                                            <a
+                                                                href={item.slip_url}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                className="text-muted-foreground hover:text-foreground inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium"
+                                                            >
+                                                                <Printer className="size-3" />
+                                                                COL Slip
+                                                            </a>
+                                                        )}
                                                     </div>
                                                 </div>
                                                 <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-[11px]">

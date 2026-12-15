@@ -28,9 +28,15 @@ export default function EnrollmentClosed({ message }: EnrollmentClosedProps) {
                         </p>
                     </div>
 
-                    <div className="flex flex-col gap-3 w-full pt-2">
-                        <Button variant="outline" asChild className="w-full">
-                            <a href="/">Back to Homepage</a>
+                    <div className="flex flex-col gap-2.5 w-full pt-2">
+                        <Button render={<a href="/enrollment/status" />} nativeButton={false} className="w-full">
+                            Check Application Status
+                        </Button>
+                        <Button render={<a href="/login" />} nativeButton={false} variant="secondary" className="w-full">
+                            Student Portal Sign In
+                        </Button>
+                        <Button render={<a href="/" />} nativeButton={false} variant="outline" className="w-full">
+                            Back to Homepage
                         </Button>
                     </div>
                 </CardContent>

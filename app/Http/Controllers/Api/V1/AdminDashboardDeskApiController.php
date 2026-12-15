@@ -1208,26 +1208,11 @@ final class AdminDashboardDeskApiController extends Controller
     }
 
     /**
-     * @return array{
-     *     online_total: int,
-     *     online_students: int,
-     *     online_faculty: int,
-     *     online_admins: int,
-     *     pending_jobs: int,
-     *     failed_jobs: int,
-     *     disk_used_percent: int,
-     *     platform_usage_7d: list<array{platform: string, count: int, percent: float}>,
-     *     activity_7d: list<array{date: string, label: string, value: int}>,
-     *     observability_tools: list<array{key: string, label: string, installed: bool, enabled: bool, dashboard_url: string|null}>,
-     *     recent_audit_events: list<array{id: string, event: string, actor: string, subject: string, created_at: string, severity: string}>,
-     *     feature_toggles: list<array{key: string, label: string, enabled: bool}>,
-     *     open_tickets_count: int,
-     *     overdue_borrowings_count: int
-     * }
+     * @return array<string, mixed>
      */
     private function buildEcosystemHealth(User $user): array
     {
-        $liveSnapshot = $this->safeCall(fn (): array => $this->presence->livePresenceSnapshot(), []);
+        $liveSnapshot = $this->safeCall(fn (): array => $this->presence->livePresenceSnapshot(30), []);
         $usage7d = $this->safeCall(fn (): array => $this->presence->popularitySummary(7), []);
 
         $pendingJobs = $this->safeCall(
@@ -1240,11 +1225,18 @@ final class AdminDashboardDeskApiController extends Controller
         );
 
         $diskUsedPercent = 0;
+        $diskTotalGb = 0.0;
+        $diskUsedGb = 0.0;
+        $diskFreeGb = 0.0;
         try {
             $totalDisk = @disk_total_space(base_path());
             $freeDisk = @disk_free_space(base_path());
             if (is_numeric($totalDisk) && $totalDisk > 0 && is_numeric($freeDisk)) {
-                $diskUsedPercent = (int) round((($totalDisk - $freeDisk) / $totalDisk) * 100);
+                $usedBytes = max(0.0, (float) $totalDisk - (float) $freeDisk);
+                $diskUsedPercent = (int) round(($usedBytes / (float) $totalDisk) * 100);
+                $diskTotalGb = round((float) $totalDisk / (1024 ** 3), 1);
+                $diskFreeGb = round((float) $freeDisk / (1024 ** 3), 1);
+                $diskUsedGb = round($usedBytes / (1024 ** 3), 1);
             }
         } catch (Throwable) {
             $diskUsedPercent = 0;
@@ -1261,15 +1253,38 @@ final class AdminDashboardDeskApiController extends Controller
                 'count' => (int) ($usage7d['mobile_users'] ?? 0),
                 'percent' => (float) ($usage7d['mobile_share_percent'] ?? 0),
             ],
+            [
+                'platform' => 'Desktop',
+                'count' => (int) ($usage7d['desktop_users'] ?? 0),
+                'percent' => (float) ($usage7d['desktop_share_percent'] ?? 0),
+            ],
         ];
+
+        $platformTrend7d = array_values(array_map(
+            static fn (array $pt): array => [
+                'date' => (string) ($pt['date'] ?? ''),
+                'label' => (string) ($pt['label'] ?? ''),
+                'web' => (int) ($pt['web'] ?? 0),
+                'mobile' => (int) ($pt['mobile'] ?? 0),
+                'desktop' => (int) ($pt['desktop'] ?? 0),
+            ],
+            is_array($usage7d['daily_trend'] ?? null) ? $usage7d['daily_trend'] : [],
+        ));
 
         $activity7d = $this->buildActivitySeries7d();
         $observabilityTools = $this->buildObservabilityTools($user);
         $recentAuditEvents = $this->buildRecentAuditEvents();
         $featureToggles = $this->buildFeatureToggles();
+        $recentFailedJobs = $this->buildRecentFailedJobs();
+        $securityPosture = $this->buildSecurityPosture();
 
         return [
             'online_total' => (int) ($liveSnapshot['online_total'] ?? 0),
+            'online_web' => (int) ($liveSnapshot['online_web'] ?? 0),
+            'online_mobile' => (int) ($liveSnapshot['online_mobile'] ?? 0),
+            'online_desktop' => (int) ($liveSnapshot['online_desktop'] ?? 0),
+            'online_both' => (int) ($liveSnapshot['online_both'] ?? 0),
+            'online_window_minutes' => (int) ($liveSnapshot['window_minutes'] ?? 15),
             'online_students' => (int) ($liveSnapshot['online_students'] ?? 0),
             'online_faculty' => (int) ($liveSnapshot['online_faculty'] ?? 0),
             'online_admins' => (int) ($liveSnapshot['online_admins'] ?? 0),
@@ -1277,13 +1292,129 @@ final class AdminDashboardDeskApiController extends Controller
             'failed_jobs' => $failedJobs,
             'disk_used_percent' => $diskUsedPercent,
             'platform_usage_7d' => $platformUsage7d,
+            'platform_trend_7d' => $platformTrend7d,
             'activity_7d' => $activity7d,
+            'web_current_version' => (string) ($liveSnapshot['web_current_version'] ?? ''),
+            'latest_mobile_version' => (string) ($liveSnapshot['latest_mobile_version'] ?? ''),
+            'latest_desktop_version' => (string) ($liveSnapshot['latest_desktop_version'] ?? ''),
+            'online_web_versions' => is_array($liveSnapshot['online_web_versions'] ?? null) ? $liveSnapshot['online_web_versions'] : [],
+            'online_app_versions' => is_array($liveSnapshot['online_app_versions'] ?? null) ? $liveSnapshot['online_app_versions'] : [],
+            'online_desktop_versions' => is_array($liveSnapshot['online_desktop_versions'] ?? null) ? $liveSnapshot['online_desktop_versions'] : [],
+            'online_users' => is_array($liveSnapshot['online_users'] ?? null) ? $liveSnapshot['online_users'] : [],
+            'runtime' => [
+                'php_version' => PHP_VERSION,
+                'laravel_version' => app()->version(),
+                'environment' => (string) config('app.env', 'production'),
+                'db_driver' => (string) config('database.default', 'mysql'),
+                'cache_driver' => (string) config('cache.default', 'file'),
+                'queue_driver' => (string) config('queue.default', 'sync'),
+                'session_driver' => (string) config('session.driver', 'database'),
+                'broadcast_driver' => (string) config('broadcasting.default', 'null'),
+                'memory_mb' => (int) round(memory_get_usage(true) / (1024 * 1024)),
+                'disk_total_gb' => $diskTotalGb,
+                'disk_used_gb' => $diskUsedGb,
+                'disk_free_gb' => $diskFreeGb,
+                'refreshed_at' => now()->toIso8601String(),
+            ],
+            'security_posture' => $securityPosture,
+            'recent_failed_jobs' => $recentFailedJobs,
             'observability_tools' => $observabilityTools,
             'recent_audit_events' => $recentAuditEvents,
             'feature_toggles' => $featureToggles,
             'open_tickets_count' => $this->countOpenTickets(),
             'overdue_borrowings_count' => $this->countOverdueBorrowings(),
         ];
+    }
+
+    /**
+     * @return array{total_users: int, active_tokens_count: int, mfa_enabled_users: int, mfa_adoption_percent: int, suspended_users: int}
+     */
+    private function buildSecurityPosture(): array
+    {
+        return $this->safeCall(static function (): array {
+            $totalUsers = User::query()->count();
+            $suspendedUsers = Schema::hasColumn('users', 'suspended_at')
+                ? User::query()->whereNotNull('suspended_at')->count()
+                : 0;
+            $activeTokens = Schema::hasTable('personal_access_tokens')
+                ? DB::table('personal_access_tokens')
+                    ->where(static function ($q): void {
+                        $q->whereNull('expires_at')->orWhere('expires_at', '>', now());
+                    })
+                    ->count()
+                : 0;
+
+            $mfaEnabled = 0;
+            if (Schema::hasColumn('users', 'app_authentication_secret')) {
+                $mfaQuery = User::query()->where(static function ($q): void {
+                    $q->whereNotNull('app_authentication_secret');
+                    if (Schema::hasColumn('users', 'has_email_authentication')) {
+                        $q->orWhere('has_email_authentication', true);
+                    }
+                });
+                $mfaEnabled = $mfaQuery->count();
+            }
+
+            $activeAccounts = max(0, $totalUsers - $suspendedUsers);
+            $mfaPercent = $activeAccounts > 0 ? (int) round(($mfaEnabled / $activeAccounts) * 100) : 0;
+
+            return [
+                'total_users' => $totalUsers,
+                'active_tokens_count' => $activeTokens,
+                'mfa_enabled_users' => $mfaEnabled,
+                'mfa_adoption_percent' => min(100, $mfaPercent),
+                'suspended_users' => $suspendedUsers,
+            ];
+        }, [
+            'total_users' => 0,
+            'active_tokens_count' => 0,
+            'mfa_enabled_users' => 0,
+            'mfa_adoption_percent' => 0,
+            'suspended_users' => 0,
+        ]);
+    }
+
+    /**
+     * @return list<array{id: string, queue: string, connection: string, job_name: string, exception_summary: string, failed_at: string}>
+     */
+    private function buildRecentFailedJobs(): array
+    {
+        return $this->safeCall(static function (): array {
+            if (! Schema::hasTable('failed_jobs')) {
+                return [];
+            }
+
+            return DB::table('failed_jobs')
+                ->orderByDesc('failed_at')
+                ->limit(5)
+                ->get(['id', 'connection', 'queue', 'payload', 'exception', 'failed_at'])
+                ->map(static function (object $row): array {
+                    $jobName = 'Background Job';
+                    if (is_string($row->payload ?? null)) {
+                        $decoded = json_decode($row->payload, true);
+                        if (is_array($decoded) && is_string($decoded['displayName'] ?? null) && $decoded['displayName'] !== '') {
+                            $jobName = class_basename($decoded['displayName']);
+                        }
+                    }
+
+                    $firstLine = '';
+                    if (is_string($row->exception ?? null)) {
+                        $lines = preg_split('/\r\n|\r|\n/', mb_trim($row->exception)) ?: [];
+                        $firstLine = Str::limit((string) ($lines[0] ?? ''), 140);
+                    }
+
+                    return [
+                        'id' => (string) ($row->id ?? ''),
+                        'queue' => (string) ($row->queue ?? 'default'),
+                        'connection' => (string) ($row->connection ?? 'database'),
+                        'job_name' => $jobName,
+                        'exception_summary' => $firstLine !== '' ? $firstLine : 'Job execution error',
+                        'failed_at' => (string) ($row->failed_at ?? ''),
+                    ];
+                })
+                ->values()
+                ->all();
+        }, []);
     }
 
     /**

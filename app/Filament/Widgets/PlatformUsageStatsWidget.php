@@ -15,7 +15,7 @@ final class PlatformUsageStatsWidget extends BaseWidget
     protected static ?int $sort = 2;
 
     #[Override]
-    protected ?string $heading = 'Live Presence & Platform Popularity (Mobile vs. Web)';
+    protected ?string $heading = 'Live Presence & Platform Popularity (Web, Mobile & Desktop)';
 
     #[Override]
     protected ?string $pollingInterval = '30s';
@@ -29,41 +29,54 @@ final class PlatformUsageStatsWidget extends BaseWidget
 
         $winnerLabel = match ($week['popular_platform']) {
             'mobile' => "Mobile App ({$week['mobile_share_percent']}%)",
+            'desktop' => "Desktop App ({$week['desktop_share_percent']}%)",
             'web' => "Web Portal ({$week['web_share_percent']}%)",
-            default => $week['total_active_users'] > 0 ? 'Even Split (50% / 50%)' : 'No activity yet',
+            default => $week['total_active_users'] > 0 ? 'Even Split' : 'No activity yet',
         };
 
         $winnerColor = match ($week['popular_platform']) {
             'mobile' => 'primary',
+            'desktop' => 'success',
             'web' => 'info',
             default => 'gray',
         };
 
-        $mobileSparkline = array_map(
-            static fn (array $pt): int => (int) $pt['mobile'],
+        $winnerIcon = match ($week['popular_platform']) {
+            'mobile' => 'heroicon-m-device-phone-mobile',
+            'desktop' => 'heroicon-m-computer-desktop',
+            default => 'heroicon-m-globe-alt',
+        };
+
+        $activeSparkline = array_map(
+            static fn (array $pt): int => (int) $pt['mobile'] + (int) $pt['desktop'],
             $week['daily_trend'],
         );
 
-        $topVersions = array_map(
-            static fn (array $v): string => "v{$v['version']} ({$v['users']})",
-            array_slice($month['app_versions'], 0, 3),
+        $topMobileVersions = array_map(
+            static fn (array $v): string => "M v{$v['version']} ({$v['users']})",
+            array_slice($month['app_versions'], 0, 2),
         );
+        $topDesktopVersions = array_map(
+            static fn (array $v): string => "D v{$v['version']} ({$v['users']})",
+            array_slice($month['desktop_versions'], 0, 2),
+        );
+        $topVersions = [...$topMobileVersions, ...$topDesktopVersions];
         $versionSuffix = $topVersions !== [] ? ' · '.implode(', ', $topVersions) : '';
 
         return [
             Stat::make('Online Right Now', (string) $live['total'])
-                ->description("Mobile: {$live['mobile']} · Web: {$live['web']} · Both: {$live['both']}")
+                ->description("Web: {$live['web']} · Mobile: {$live['mobile']} · Desktop: {$live['desktop']} · Multi: {$live['both']}")
                 ->descriptionIcon('heroicon-m-signal')
                 ->color($live['total'] > 0 ? 'success' : 'gray'),
 
             Stat::make('Most Popular (Last 7 Days)', $winnerLabel)
-                ->description("Mobile: {$week['mobile_users']} · Web: {$week['web_users']} · Both: {$week['both_users']}")
-                ->descriptionIcon($week['popular_platform'] === 'mobile' ? 'heroicon-m-device-phone-mobile' : 'heroicon-m-globe-alt')
-                ->chart($mobileSparkline)
+                ->description("Web: {$week['web_users']} · Mobile: {$week['mobile_users']} · Desktop: {$week['desktop_users']} · Multi: {$week['both_users']}")
+                ->descriptionIcon($winnerIcon)
+                ->chart($activeSparkline)
                 ->color($winnerColor),
 
             Stat::make('30-Day Active Users', (string) $month['total_active_users'])
-                ->description("Mobile {$month['mobile_share_percent']}% vs Web {$month['web_share_percent']}%{$versionSuffix}")
+                ->description("Web {$month['web_share_percent']}% · Mobile {$month['mobile_share_percent']}% · Desktop {$month['desktop_share_percent']}%{$versionSuffix}")
                 ->descriptionIcon('heroicon-m-chart-bar')
                 ->color('warning'),
         ];

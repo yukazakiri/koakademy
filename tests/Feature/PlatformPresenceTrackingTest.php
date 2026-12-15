@@ -217,3 +217,93 @@ it('records mobile token authentication as mobile presence rather than web', fun
         ->and($user->last_mobile_active_at)->not->toBeNull()
         ->and($user->last_web_active_at)->toBeNull();
 });
+
+it('detects Windows Desktop users via client header and User-Agent without misclassifying them as Web', function (): void {
+    Cache::flush();
+    $desktopAdmin = User::factory()->create(['role' => UserRole::Admin]);
+    $token = $desktopAdmin->createToken('KoAkademy Desktop', [config('api.abilities.read'), config('api.abilities.write')])->plainTextToken;
+
+    // Works even for existing Desktop builds that send X-KoAkademy-Client + User-Agent without X-KoAkademy-App-Version
+    $this->withToken($token)
+        ->withHeaders([
+            'X-KoAkademy-Client' => 'windows-desktop',
+            'User-Agent' => 'KoAkademyDesktop/0.30.0 (Windows)',
+        ])
+        ->postJson('/api/v1/auth/heartbeat')
+        ->assertOk()
+        ->assertJsonPath('ok', true);
+
+    $desktopAdmin->refresh();
+    expect($desktopAdmin->last_client_platform)->toBe(OnlineUserPresenceService::PLATFORM_DESKTOP_WINDOWS)
+        ->and($desktopAdmin->last_desktop_version)->toBe('0.30.0')
+        ->and($desktopAdmin->last_desktop_active_at)->not->toBeNull()
+        ->and($desktopAdmin->last_web_active_at)->toBeNull()
+        ->and($desktopAdmin->last_mobile_active_at)->toBeNull();
+
+    // Immediate upgrade to 0.31.0 via explicit headers updates version within 60s throttle window
+    $response = $this->withToken($token)
+        ->withHeaders([
+            'X-KoAkademy-Client' => 'windows-desktop',
+            'X-KoAkademy-App-Version' => '0.31.0',
+            'X-KoAkademy-App-Variant' => 'whitelabel',
+            'User-Agent' => 'KoAkademyDesktop/0.31.0 (Windows)',
+        ])
+        ->getJson('/api/v1/admin/presence')
+        ->assertOk();
+
+    $response->assertJsonPath('data.server_metrics_presence.online_desktop', 1)
+        ->assertJsonPath('data.server_metrics_presence.online_web', 0)
+        ->assertJsonPath('data.server_metrics_presence.online_mobile', 0)
+        ->assertJsonPath('data.live_presence.online_desktop', 1)
+        ->assertJsonPath('data.live_presence.online_desktop_only', 1)
+        ->assertJsonPath('data.live_presence.latest_desktop_version', '0.31.0')
+        ->assertJsonPath('data.live_presence.online_desktop_versions.0.version', '0.31.0')
+        ->assertJsonPath('data.live_presence.online_desktop_versions.0.users', 1)
+        ->assertJsonPath('data.live_presence.online_users.0.on_desktop', true)
+        ->assertJsonPath('data.live_presence.online_users.0.on_web', false)
+        ->assertJsonPath('data.live_presence.online_users.0.desktop_platform', 'windows')
+        ->assertJsonPath('data.live_presence.online_users.0.active_desktop_version', '0.31.0')
+        ->assertJsonPath('data.live_presence.online_users.0.desktop_variant', 'whitelabel')
+        ->assertJsonPath('data.platform_usage.desktop_users', 1)
+        ->assertJsonPath('data.platform_usage.desktop_share_percent', 100)
+        ->assertJsonPath('data.platform_usage.popular_platform', 'desktop')
+        ->assertJsonPath('data.platform_usage.desktop_versions.0.version', '0.31.0');
+});
+
+it('tracks concurrent Web, Mobile, and Desktop users independently and includes desktop in onlineUserIds', function (): void {
+    Cache::flush();
+    $webUser = User::factory()->create();
+    $mobileUser = User::factory()->create();
+    $desktopUser = User::factory()->create();
+    $multiUser = User::factory()->create();
+
+    $presence = app(OnlineUserPresenceService::class);
+    $presence->recordActivity($webUser->id, OnlineUserPresenceService::PLATFORM_WEB, '1.40.0', 'web');
+    $presence->recordActivity($mobileUser->id, OnlineUserPresenceService::PLATFORM_MOBILE_ANDROID, '0.6.0', 'official');
+    $presence->recordActivity($desktopUser->id, OnlineUserPresenceService::PLATFORM_DESKTOP_WINDOWS, '0.31.0', 'official');
+    $presence->recordActivity($multiUser->id, OnlineUserPresenceService::PLATFORM_MOBILE_IOS, '0.6.1', 'official');
+    $presence->recordActivity($multiUser->id, OnlineUserPresenceService::PLATFORM_DESKTOP_WINDOWS, '0.31.0', 'official');
+
+    $onlineIds = $presence->onlineUserIds();
+    expect($onlineIds)->toContain($desktopUser->id, $multiUser->id, $mobileUser->id, $webUser->id);
+
+    $live = $presence->liveBreakdown();
+    expect($live['total'])->toBe(4)
+        ->and($live['web'])->toBe(1)
+        ->and($live['mobile'])->toBe(2)
+        ->and($live['desktop'])->toBe(2)
+        ->and($live['web_only'])->toBe(1)
+        ->and($live['mobile_only'])->toBe(1)
+        ->and($live['desktop_only'])->toBe(1)
+        ->and($live['both'])->toBe(1)
+        ->and($live['multi_platform'])->toBe(1);
+
+    $summary = $presence->popularitySummary(7);
+    expect($summary['web_users'])->toBe(1)
+        ->and($summary['mobile_users'])->toBe(2)
+        ->and($summary['desktop_users'])->toBe(2)
+        ->and($summary['both_users'])->toBe(1)
+        ->and($summary['total_active_users'])->toBe(4)
+        ->and($summary['web_share_percent'] + $summary['mobile_share_percent'] + $summary['desktop_share_percent'])->toBe(100)
+        ->and($summary['desktop_versions'])->toBe([['version' => '0.31.0', 'users' => 2]]);
+});

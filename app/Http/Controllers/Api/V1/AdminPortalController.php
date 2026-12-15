@@ -843,6 +843,7 @@ final class AdminPortalController extends Controller
                     'online_total' => count($onlineIds),
                     'online_web' => (int) $livePresence['web'],
                     'online_mobile' => (int) $livePresence['mobile'],
+                    'online_desktop' => (int) $livePresence['desktop'],
                     'online_both' => (int) $livePresence['both'],
                     'online_students' => $onlineStudents,
                     'online_faculty' => $onlineFaculty,
@@ -927,6 +928,7 @@ final class AdminPortalController extends Controller
                     'online_total' => $liveSnapshot['online_total'],
                     'online_web' => $liveSnapshot['online_web'],
                     'online_mobile' => $liveSnapshot['online_mobile'],
+                    'online_desktop' => $liveSnapshot['online_desktop'],
                     'online_both' => $liveSnapshot['online_both'],
                     'online_students' => $liveSnapshot['online_students'],
                     'online_faculty' => $liveSnapshot['online_faculty'],
@@ -1829,7 +1831,7 @@ final class AdminPortalController extends Controller
 
         $q = mb_trim((string) $request->query('q', ''));
         $query = Classes::query()
-            ->with(['Faculty', 'Room', 'Subject', 'schedules'])
+            ->with(['Faculty', 'Room', 'Subject', 'ShsTrack', 'ShsStrand', 'schedules'])
             ->withCount('class_enrollments');
 
         $currentTerm = $request->query('term') === 'current';
@@ -1861,7 +1863,26 @@ final class AdminPortalController extends Controller
         $paginator = $query->latest('id')->paginate($perPage, ['*'], 'page', $page);
         $classes = $paginator->getCollection();
 
-        $results = $classes->map(static function (Classes $cls): array {
+        $allCourseIds = $classes
+            ->flatMap(static fn (Classes $c): array => is_array($c->course_codes) ? $c->course_codes : [])
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->filter(static fn (int $id): bool => $id > 0)
+            ->unique()
+            ->values()
+            ->all();
+        $courseLabelById = $allCourseIds === []
+            ? []
+            : Course::query()
+                ->whereIn('id', $allCourseIds)
+                ->get(['id', 'code', 'curriculum_year'])
+                ->mapWithKeys(static fn (Course $course): array => [
+                    (int) $course->id => $course->curriculum_year
+                        ? "{$course->code} ({$course->curriculum_year})"
+                        : (string) $course->code,
+                ])
+                ->all();
+
+        $results = $classes->map(static function (Classes $cls) use ($courseLabelById): array {
             $schedules = $cls->schedules;
             $scheduleSummary = 'Schedule TBA';
             if ($schedules->isNotEmpty()) {
@@ -1876,13 +1897,40 @@ final class AdminPortalController extends Controller
                 $scheduleSummary = mb_trim("{$days} {$start}".($end !== '' ? "–{$end}" : '')) ?: 'Schedule TBA';
             }
 
+            $courseCodes = array_values(array_unique(array_filter(
+                array_map(intval(...), is_array($cls->course_codes) ? $cls->course_codes : []),
+                static fn (int $id): bool => $id > 0,
+            )));
+            $subjectIds = array_values(array_unique(array_filter(
+                array_map(intval(...), is_array($cls->subject_ids) ? $cls->subject_ids : ($cls->subject_id ? [$cls->subject_id] : [])),
+                static fn (int $id): bool => $id > 0,
+            )));
+            $associatedCourses = $cls->isShs()
+                ? (string) ($cls->formatted_track_strand ?? '')
+                : implode(', ', array_values(array_filter(array_map(
+                    static fn (int $cid): ?string => $courseLabelById[$cid] ?? null,
+                    $courseCodes,
+                ))));
+
             return [
                 'id' => (string) $cls->id,
                 'subject_code' => (string) ($cls->subject_code ?? 'CLASS'),
                 'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_title ?? $cls->subject_code ?? 'Class'),
                 'section' => (string) ($cls->section ?? 'Section A'),
+                'faculty_id' => $cls->faculty_id !== null ? (string) $cls->faculty_id : null,
                 'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
+                'room_id' => $cls->room_id !== null ? (string) $cls->room_id : null,
                 'room_name' => (string) ($cls->Room?->name ?? 'TBA'),
+                'delivery_mode_raw' => \App\Support\ScheduleDelivery::canonicalize($cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
+                'classification' => $cls->classification === 'shs' ? 'shs' : 'college',
+                'academic_year' => $cls->academic_year !== null ? (string) $cls->academic_year : null,
+                'grade_level' => $cls->grade_level !== null ? (string) $cls->grade_level : null,
+                'course_codes' => $courseCodes,
+                'subject_id' => $cls->subject_id !== null ? (int) $cls->subject_id : null,
+                'subject_ids' => $subjectIds,
+                'shs_track_id' => $cls->shs_track_id !== null ? (int) $cls->shs_track_id : null,
+                'shs_strand_id' => $cls->shs_strand_id !== null ? (int) $cls->shs_strand_id : null,
+                'associated_courses' => $associatedCourses,
                 'schedule_summary' => $scheduleSummary,
                 'enrolled_count' => (int) ($cls->class_enrollments_count ?? 0),
                 'capacity' => (int) ($cls->maximum_slots ?? 40),
@@ -2331,6 +2379,7 @@ final class AdminPortalController extends Controller
             'is_online' => isset($onlineIdLookup[(int) $u->id]),
             'last_platform' => (string) ($u->last_client_platform ?? ''),
             'last_app_version' => (string) ($u->last_app_version ?? ''),
+            'last_desktop_version' => (string) ($u->last_desktop_version ?? ''),
             'is_suspended' => $u->suspended_at !== null,
             'is_deleted' => $u->trashed(),
             'email_verified' => $u->hasVerifiedEmail(),

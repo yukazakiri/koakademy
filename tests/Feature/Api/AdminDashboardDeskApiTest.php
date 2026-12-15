@@ -373,6 +373,9 @@ it('returns normalized contract payloads and enrichments for every registered de
                 'data' => [
                     'ecosystem_health' => [
                         'online_total',
+                        'online_web',
+                        'online_mobile',
+                        'online_desktop',
                         'online_students',
                         'online_faculty',
                         'online_admins',
@@ -382,6 +385,32 @@ it('returns normalized contract payloads and enrichments for every registered de
                         'platform_usage_7d' => [
                             '*' => ['platform', 'count', 'percent'],
                         ],
+                        'platform_trend_7d' => [
+                            '*' => ['date', 'label', 'web', 'mobile', 'desktop'],
+                        ],
+                        'runtime' => [
+                            'php_version',
+                            'laravel_version',
+                            'environment',
+                            'db_driver',
+                            'cache_driver',
+                            'queue_driver',
+                            'session_driver',
+                            'broadcast_driver',
+                            'memory_mb',
+                            'disk_total_gb',
+                            'disk_used_gb',
+                            'disk_free_gb',
+                        ],
+                        'security_posture' => [
+                            'total_users',
+                            'active_tokens_count',
+                            'mfa_enabled_users',
+                            'mfa_adoption_percent',
+                            'suspended_users',
+                        ],
+                        'online_users',
+                        'recent_failed_jobs',
                         'activity_7d' => [
                             '*' => ['date', 'label', 'value'],
                         ],

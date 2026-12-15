@@ -1761,188 +1761,6 @@ final class AdminRecordsApiController extends Controller
         ]);
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private function serializeClassDetail(Classes $cls): array
-    {
-        $capacity = max(1, (int) ($cls->maximum_slots ?? 40));
-        $enrolled = (int) ($cls->class_enrollments_count ?? 0);
-        $fillPercent = (int) min(100, round(($enrolled / $capacity) * 100));
-
-        $slots = $cls->schedules->map(static function (Schedule $s) use ($cls): array {
-            $start = $s->start_time ? date('g:i A', strtotime((string) $s->start_time)) : 'TBA';
-            $end = $s->end_time ? date('g:i A', strtotime((string) $s->end_time)) : '';
-
-            return [
-                'id' => (string) $s->id,
-                'day' => ucfirst((string) ($s->day_of_week ?: 'TBA')),
-                'time_range' => mb_trim($start.($end !== '' ? " – {$end}" : '')),
-                'room_id' => $s->room_id !== null ? (string) $s->room_id : null,
-                'start_time_24' => $s->start_time?->format('H:i'),
-                'end_time_24' => $s->end_time?->format('H:i'),
-                'status' => $s->status,
-                'delivery_mode_raw' => ScheduleDelivery::canonicalize($s->delivery_mode ?: $cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
-                'room_name' => (string) ($s->room?->name ?? $cls->Room?->name ?? 'TBA'),
-                'building' => (string) ($s->room?->building ?? $cls->Room?->building ?? ''),
-                'delivery_mode' => Str::headline((string) ($s->delivery_mode ?: $cls->delivery_mode ?: 'face_to_face')),
-            ];
-        })->values()->all();
-
-        $roster = $cls->class_enrollments
-            ->unique('student_id')
-            ->take(45)
-            ->map(static function ($ce): ?array {
-                $st = $ce->student;
-                if (! $st instanceof Student) {
-                    return null;
-                }
-                $rawStatus = $st->status instanceof BackedEnum ? (string) $st->status->value : (string) ($st->status ?? 'active');
-
-                return [
-                    'id' => (string) $st->id,
-                    'student_id' => (string) ($st->student_id ?? '—'),
-                    'full_name' => (string) ($st->full_name ?: mb_trim("{$st->first_name} {$st->last_name}")),
-                    'program' => (string) ($st->Course?->code ?? 'Student'),
-                    'status' => ucfirst($rawStatus),
-                ];
-            })
-            ->filter()
-            ->values()
-            ->all();
-
-        $courseCodes = array_values(array_unique(array_filter(
-            array_map(intval(...), Arr::wrap($cls->course_codes ?? [])),
-            static fn (int $id): bool => $id > 0,
-        )));
-        $subjectIds = array_values(array_unique(array_filter(
-            array_map(intval(...), Arr::wrap($cls->subject_ids ?: ($cls->subject_id ? [$cls->subject_id] : []))),
-            static fn (int $id): bool => $id > 0,
-        )));
-
-        $associatedCoursesLabel = '';
-        if ($cls->isShs()) {
-            $associatedCoursesLabel = (string) ($cls->formatted_track_strand ?? '');
-        } elseif ($courseCodes !== []) {
-            $associatedCoursesLabel = Course::query()
-                ->whereIn('id', $courseCodes)
-                ->orderBy('code')
-                ->get(['code', 'curriculum_year'])
-                ->map(static fn (Course $c): string => $c->curriculum_year ? "{$c->code} ({$c->curriculum_year})" : (string) $c->code)
-                ->implode(', ');
-        }
-
-        $scheduleAuditHistory = $this->buildClassScheduleAuditHistory($cls);
-
-        return [
-            'id' => (string) $cls->id,
-            'subject_code' => (string) ($cls->subject_code ?: 'CLASS'),
-            'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_title ?? $cls->subject_code ?? 'Class'),
-            'section' => (string) ($cls->section ?: 'Section A'),
-            'school_year' => (string) ($cls->school_year ?? ''),
-            'semester' => (int) ($cls->semester ?? 1),
-            'delivery_mode' => Str::headline((string) ($cls->delivery_mode ?: 'face_to_face')),
-            'delivery_mode_raw' => ScheduleDelivery::canonicalize($cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
-            'classification' => $cls->classification === 'shs' ? 'shs' : 'college',
-            'academic_year' => $cls->academic_year !== null ? (string) $cls->academic_year : null,
-            'grade_level' => $cls->grade_level !== null ? (string) $cls->grade_level : null,
-            'faculty_id' => $cls->faculty_id !== null ? (string) $cls->faculty_id : null,
-            'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
-            'faculty_email' => (string) ($cls->Faculty?->email ?? ''),
-            'room_id' => $cls->room_id !== null ? (string) $cls->room_id : null,
-            'room_name' => (string) ($cls->Room?->name ?? $cls->schedules->first()?->room?->name ?? 'TBA'),
-            'building' => (string) ($cls->Room?->building ?? $cls->schedules->first()?->room?->building ?? ''),
-            'course_codes' => $courseCodes,
-            'subject_id' => $cls->subject_id !== null ? (int) $cls->subject_id : null,
-            'subject_ids' => $subjectIds,
-            'shs_track_id' => $cls->shs_track_id !== null ? (int) $cls->shs_track_id : null,
-            'shs_strand_id' => $cls->shs_strand_id !== null ? (int) $cls->shs_strand_id : null,
-            'associated_courses' => $associatedCoursesLabel,
-            'enrolled_count' => $enrolled,
-            'capacity' => $capacity,
-            'fill_percent' => $fillPercent,
-            'schedule_summary' => $this->formatClassScheduleSummary($cls),
-            'schedules' => $slots,
-            'roster' => $roster,
-            'schedule_audit_history' => $scheduleAuditHistory,
-        ];
-    }
-
-    /**
-     * @return list<array<string, mixed>>
-     */
-    private function buildClassScheduleAuditHistory(Classes $cls): array
-    {
-        $entries = [];
-
-        try {
-            if (Schema::hasTable('activity_log')) {
-                $scheduleIds = Schedule::withTrashed()
-                    ->where('class_id', $cls->id)
-                    ->pluck('id')
-                    ->all();
-
-                $activities = Activity::query()
-                    ->with('causer:id,name,email')
-                    ->where(static function (Builder $q) use ($cls, $scheduleIds): void {
-                        $q->where(static function (Builder $sub) use ($cls): void {
-                            $sub->where('subject_type', Classes::class)
-                                ->where('subject_id', $cls->id);
-                        });
-                        if ($scheduleIds !== []) {
-                            $q->orWhere(static function (Builder $sub) use ($scheduleIds): void {
-                                $sub->where('subject_type', Schedule::class)
-                                    ->whereIn('subject_id', $scheduleIds);
-                            });
-                        }
-                    })
-                    ->latest('created_at')
-                    ->limit(15)
-                    ->get();
-
-                foreach ($activities as $activity) {
-                    $entries[] = [
-                        'id' => 'act-'.$activity->id,
-                        'source' => $activity->subject_type === Schedule::class ? 'schedule' : 'class',
-                        'event' => (string) ($activity->event ?? 'updated'),
-                        'description' => (string) ($activity->description ?? 'Record updated'),
-                        'actor' => (string) ($activity->causer?->name ?? 'System'),
-                        'created_at' => $activity->created_at?->toIso8601String() ?? '',
-                        'created_at_display' => $activity->created_at?->format('M j, Y · g:i A') ?? '',
-                    ];
-                }
-            }
-
-            if ($entries === [] && Schema::hasTable('class_schedule_changes')) {
-                $changes = ClassScheduleChange::query()
-                    ->with('changedBy:id,name')
-                    ->where('class_id', $cls->id)
-                    ->latest('created_at')
-                    ->limit(10)
-                    ->get();
-
-                foreach ($changes as $change) {
-                    $entries[] = [
-                        'id' => 'chg-'.$change->id,
-                        'source' => 'schedule',
-                        'event' => 'updated',
-                        'description' => sprintf(
-                            'Schedule changed (%d -> %d meeting slot(s))',
-                            count((array) ($change->old_schedule ?? [])),
-                            count((array) ($change->new_schedule ?? [])),
-                        ),
-                        'actor' => (string) ($change->changedBy?->name ?? 'System'),
-                        'created_at' => $change->created_at?->toIso8601String() ?? '',
-                        'created_at_display' => $change->created_at?->format('M j, Y · g:i A') ?? '',
-                    ];
-                }
-            }
-        } catch (Throwable) {
-        }
-
-        return $entries;
-    }
-
     public function schedules(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
@@ -2291,6 +2109,188 @@ final class AdminRecordsApiController extends Controller
                 'maintenance_mode' => (bool) $general->school_portal_maintenance,
             ],
         ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeClassDetail(Classes $cls): array
+    {
+        $capacity = max(1, (int) ($cls->maximum_slots ?? 40));
+        $enrolled = (int) ($cls->class_enrollments_count ?? 0);
+        $fillPercent = (int) min(100, round(($enrolled / $capacity) * 100));
+
+        $slots = $cls->schedules->map(static function (Schedule $s) use ($cls): array {
+            $start = $s->start_time ? date('g:i A', strtotime((string) $s->start_time)) : 'TBA';
+            $end = $s->end_time ? date('g:i A', strtotime((string) $s->end_time)) : '';
+
+            return [
+                'id' => (string) $s->id,
+                'day' => ucfirst((string) ($s->day_of_week ?: 'TBA')),
+                'time_range' => mb_trim($start.($end !== '' ? " – {$end}" : '')),
+                'room_id' => $s->room_id !== null ? (string) $s->room_id : null,
+                'start_time_24' => $s->start_time?->format('H:i'),
+                'end_time_24' => $s->end_time?->format('H:i'),
+                'status' => $s->status,
+                'delivery_mode_raw' => ScheduleDelivery::canonicalize($s->delivery_mode ?: $cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
+                'room_name' => (string) ($s->room?->name ?? $cls->Room?->name ?? 'TBA'),
+                'building' => (string) ($s->room?->building ?? $cls->Room?->building ?? ''),
+                'delivery_mode' => Str::headline((string) ($s->delivery_mode ?: $cls->delivery_mode ?: 'face_to_face')),
+            ];
+        })->values()->all();
+
+        $roster = $cls->class_enrollments
+            ->unique('student_id')
+            ->take(45)
+            ->map(static function ($ce): ?array {
+                $st = $ce->student;
+                if (! $st instanceof Student) {
+                    return null;
+                }
+                $rawStatus = $st->status instanceof BackedEnum ? (string) $st->status->value : (string) ($st->status ?? 'active');
+
+                return [
+                    'id' => (string) $st->id,
+                    'student_id' => (string) ($st->student_id ?? '—'),
+                    'full_name' => (string) ($st->full_name ?: mb_trim("{$st->first_name} {$st->last_name}")),
+                    'program' => (string) ($st->Course?->code ?? 'Student'),
+                    'status' => ucfirst($rawStatus),
+                ];
+            })
+            ->filter()
+            ->values()
+            ->all();
+
+        $courseCodes = array_values(array_unique(array_filter(
+            array_map(intval(...), Arr::wrap($cls->course_codes ?? [])),
+            static fn (int $id): bool => $id > 0,
+        )));
+        $subjectIds = array_values(array_unique(array_filter(
+            array_map(intval(...), Arr::wrap($cls->subject_ids ?: ($cls->subject_id ? [$cls->subject_id] : []))),
+            static fn (int $id): bool => $id > 0,
+        )));
+
+        $associatedCoursesLabel = '';
+        if ($cls->isShs()) {
+            $associatedCoursesLabel = (string) ($cls->formatted_track_strand ?? '');
+        } elseif ($courseCodes !== []) {
+            $associatedCoursesLabel = Course::query()
+                ->whereIn('id', $courseCodes)
+                ->orderBy('code')
+                ->get(['code', 'curriculum_year'])
+                ->map(static fn (Course $c): string => $c->curriculum_year ? "{$c->code} ({$c->curriculum_year})" : (string) $c->code)
+                ->implode(', ');
+        }
+
+        $scheduleAuditHistory = $this->buildClassScheduleAuditHistory($cls);
+
+        return [
+            'id' => (string) $cls->id,
+            'subject_code' => (string) ($cls->subject_code ?: 'CLASS'),
+            'subject_title' => (string) ($cls->Subject?->title ?? $cls->subject_title ?? $cls->subject_code ?? 'Class'),
+            'section' => (string) ($cls->section ?: 'Section A'),
+            'school_year' => (string) ($cls->school_year ?? ''),
+            'semester' => (int) ($cls->semester ?? 1),
+            'delivery_mode' => Str::headline((string) ($cls->delivery_mode ?: 'face_to_face')),
+            'delivery_mode_raw' => ScheduleDelivery::canonicalize($cls->delivery_mode ?: Classes::DELIVERY_FACE_TO_FACE),
+            'classification' => $cls->classification === 'shs' ? 'shs' : 'college',
+            'academic_year' => $cls->academic_year !== null ? (string) $cls->academic_year : null,
+            'grade_level' => $cls->grade_level !== null ? (string) $cls->grade_level : null,
+            'faculty_id' => $cls->faculty_id !== null ? (string) $cls->faculty_id : null,
+            'faculty_name' => (string) ($cls->Faculty?->full_name ?? 'TBA'),
+            'faculty_email' => (string) ($cls->Faculty?->email ?? ''),
+            'room_id' => $cls->room_id !== null ? (string) $cls->room_id : null,
+            'room_name' => (string) ($cls->Room?->name ?? $cls->schedules->first()?->room?->name ?? 'TBA'),
+            'building' => (string) ($cls->Room?->building ?? $cls->schedules->first()?->room?->building ?? ''),
+            'course_codes' => $courseCodes,
+            'subject_id' => $cls->subject_id !== null ? (int) $cls->subject_id : null,
+            'subject_ids' => $subjectIds,
+            'shs_track_id' => $cls->shs_track_id !== null ? (int) $cls->shs_track_id : null,
+            'shs_strand_id' => $cls->shs_strand_id !== null ? (int) $cls->shs_strand_id : null,
+            'associated_courses' => $associatedCoursesLabel,
+            'enrolled_count' => $enrolled,
+            'capacity' => $capacity,
+            'fill_percent' => $fillPercent,
+            'schedule_summary' => $this->formatClassScheduleSummary($cls),
+            'schedules' => $slots,
+            'roster' => $roster,
+            'schedule_audit_history' => $scheduleAuditHistory,
+        ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function buildClassScheduleAuditHistory(Classes $cls): array
+    {
+        $entries = [];
+
+        try {
+            if (Schema::hasTable('activity_log')) {
+                $scheduleIds = Schedule::withTrashed()
+                    ->where('class_id', $cls->id)
+                    ->pluck('id')
+                    ->all();
+
+                $activities = Activity::query()
+                    ->with('causer:id,name,email')
+                    ->where(static function (Builder $q) use ($cls, $scheduleIds): void {
+                        $q->where(static function (Builder $sub) use ($cls): void {
+                            $sub->where('subject_type', Classes::class)
+                                ->where('subject_id', $cls->id);
+                        });
+                        if ($scheduleIds !== []) {
+                            $q->orWhere(static function (Builder $sub) use ($scheduleIds): void {
+                                $sub->where('subject_type', Schedule::class)
+                                    ->whereIn('subject_id', $scheduleIds);
+                            });
+                        }
+                    })
+                    ->latest('created_at')
+                    ->limit(15)
+                    ->get();
+
+                foreach ($activities as $activity) {
+                    $entries[] = [
+                        'id' => 'act-'.$activity->id,
+                        'source' => $activity->subject_type === Schedule::class ? 'schedule' : 'class',
+                        'event' => (string) ($activity->event ?? 'updated'),
+                        'description' => (string) ($activity->description ?? 'Record updated'),
+                        'actor' => (string) ($activity->causer?->name ?? 'System'),
+                        'created_at' => $activity->created_at?->toIso8601String() ?? '',
+                        'created_at_display' => $activity->created_at?->format('M j, Y · g:i A') ?? '',
+                    ];
+                }
+            }
+
+            if ($entries === [] && Schema::hasTable('class_schedule_changes')) {
+                $changes = ClassScheduleChange::query()
+                    ->with('changedBy:id,name')
+                    ->where('class_id', $cls->id)
+                    ->latest('created_at')
+                    ->limit(10)
+                    ->get();
+
+                foreach ($changes as $change) {
+                    $entries[] = [
+                        'id' => 'chg-'.$change->id,
+                        'source' => 'schedule',
+                        'event' => 'updated',
+                        'description' => sprintf(
+                            'Schedule changed (%d -> %d meeting slot(s))',
+                            count((array) ($change->old_schedule ?? [])),
+                            count((array) ($change->new_schedule ?? [])),
+                        ),
+                        'actor' => (string) ($change->changedBy?->name ?? 'System'),
+                        'created_at' => $change->created_at?->toIso8601String() ?? '',
+                        'created_at_display' => $change->created_at?->format('M j, Y · g:i A') ?? '',
+                    ];
+                }
+            }
+        } catch (Throwable) {
+        }
+
+        return $entries;
     }
 
     /** @return Builder<StudentTuition> */

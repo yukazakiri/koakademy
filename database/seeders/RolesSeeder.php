@@ -55,14 +55,108 @@ final class RolesSeeder extends Seeder
         'ManageClearance' => ['manage_clearance'],
         'ManageEnrollments' => ['manage_enrollments'],
         'QuickEnroll' => ['quick_enroll'],
-        'ViewAuditLog' => ['view_audit_logs'],
+        'ViewAuditLog' => ['view_audit_logs', 'ViewAny:Activity', 'View:Activity'],
+        'ViewAny:AuditLog' => ['view_audit_logs', 'ViewAny:Activity'],
+        'AuditLog' => ['view_audit_logs', 'ViewAny:Activity', 'View:Activity'],
         'ViewSettings' => ['ViewAny:GeneralSetting'],
         'ManageSettings' => ['Update:GeneralSetting'],
-        'ViewInventory' => ['ViewAny:InventoryProduct', 'ViewAny:InventoryCategory'],
-        'ManageInventory' => ['Create:InventoryProduct', 'Update:InventoryProduct'],
+        'ViewAny:Inventory' => [
+            'ViewAny:InventoryProduct',
+            'ViewAny:InventoryCategory',
+            'ViewAny:InventoryBorrowing',
+            'ViewAny:InventorySupplier',
+        ],
+        'View:Inventory' => [
+            'View:InventoryProduct',
+            'View:InventoryCategory',
+            'View:InventoryBorrowing',
+            'View:InventorySupplier',
+        ],
+        'ViewInventory' => [
+            'ViewAny:InventoryProduct',
+            'View:InventoryProduct',
+            'ViewAny:InventoryCategory',
+            'View:InventoryCategory',
+            'ViewAny:InventoryBorrowing',
+            'View:InventoryBorrowing',
+        ],
+        'ManageInventory' => [
+            'manage_inventory',
+            'Create:InventoryProduct',
+            'Update:InventoryProduct',
+            'Create:InventoryCategory',
+            'Update:InventoryCategory',
+            'Create:InventoryBorrowing',
+            'Update:InventoryBorrowing',
+            'approve_borrowing',
+        ],
+        'Inventory' => [
+            'ViewAny:InventoryProduct',
+            'View:InventoryProduct',
+            'Create:InventoryProduct',
+            'Update:InventoryProduct',
+            'Delete:InventoryProduct',
+            'ViewAny:InventoryCategory',
+            'View:InventoryCategory',
+            'Create:InventoryCategory',
+            'Update:InventoryCategory',
+            'Delete:InventoryCategory',
+            'ViewAny:InventoryBorrowing',
+            'View:InventoryBorrowing',
+            'Create:InventoryBorrowing',
+            'Update:InventoryBorrowing',
+            'ViewAny:InventorySupplier',
+            'View:InventorySupplier',
+        ],
         'BorrowInventory' => ['borrow_inventory'],
         'ViewIdCard' => ['view_id_card'],
         'VerifyIdCard' => ['verify_id_card'],
+        'ViewAny:Enrollment' => ['ViewAny:StudentEnrollment'],
+        'View:Enrollment' => ['View:StudentEnrollment'],
+        'Enrollment' => [
+            'ViewAny:StudentEnrollment',
+            'View:StudentEnrollment',
+            'Create:StudentEnrollment',
+            'Update:StudentEnrollment',
+            'Delete:StudentEnrollment',
+            'Restore:StudentEnrollment',
+            'ForceDelete:StudentEnrollment',
+            'ForceDeleteAny:StudentEnrollment',
+            'RestoreAny:StudentEnrollment',
+            'Replicate:StudentEnrollment',
+            'Reorder:StudentEnrollment',
+            'Cancel:StudentEnrollment',
+            'Reopen:StudentEnrollment',
+        ],
+        'View:Class' => ['View:Classes'],
+        'ViewAny:Class' => ['ViewAny:Classes'],
+        'Class' => [
+            'ViewAny:Classes',
+            'View:Classes',
+            'Create:Classes',
+            'Update:Classes',
+            'Delete:Classes',
+            'Restore:Classes',
+            'ForceDelete:Classes',
+            'ForceDeleteAny:Classes',
+            'RestoreAny:Classes',
+            'Replicate:Classes',
+            'Reorder:Classes',
+        ],
+        'ViewAny:Announcement' => ['ViewAny:Announcement', 'view_announcements'],
+        'View:Announcement' => ['View:Announcement', 'view_announcements'],
+        'Manage:Announcement' => ['manage_announcements', 'Create:Announcement', 'Update:Announcement'],
+        'Announcement' => [
+            'ViewAny:Announcement',
+            'View:Announcement',
+            'Create:Announcement',
+            'Update:Announcement',
+            'Delete:Announcement',
+            'view_announcements',
+            'manage_announcements',
+        ],
+        'Manage:Event' => ['manage_events', 'Create:Event', 'Update:Event'],
+        'Manage:Mail' => ['manage_mail', 'send_mail'],
     ];
 
     /**
@@ -71,9 +165,7 @@ final class RolesSeeder extends Seeder
      *
      * @var array<int, string>
      */
-    private const array KNOWN_UNRESOLVED_TOKENS = [
-        'View:Inventory',
-    ];
+    private const array KNOWN_UNRESOLVED_TOKENS = [];
 
     /**
      * Report include tokens that match no permission at all, so a typo like "ViewDashbord"
@@ -90,18 +182,49 @@ final class RolesSeeder extends Seeder
             }
 
             foreach ($permissions as $permission) {
-                if (str_contains((string) $permission, $token)) {
-                    return false;
-                }
-
-                if (array_key_exists($token, self::PERMISSION_ALIASES)
-                    && in_array((string) $permission, self::PERMISSION_ALIASES[$token], true)) {
+                if (self::matchesToken((string) $permission, $token)) {
                     return false;
                 }
             }
 
             return true;
         }));
+    }
+
+    public static function matchesToken(string $permission, string $token): bool
+    {
+        if (array_key_exists($token, self::PERMISSION_ALIASES)) {
+            return in_array($permission, self::PERMISSION_ALIASES[$token], true);
+        }
+
+        if ($permission === $token) {
+            return true;
+        }
+
+        // Explicit Action:Resource tokens must match strictly.
+        if (str_contains($token, ':')) {
+            return false;
+        }
+
+        // Action tokens (typically used in excludes like 'Delete', 'ForceDelete', 'Restore').
+        if (in_array($token, self::PERMISSION_ACTIONS, true)) {
+            if (str_starts_with($permission, $token.':')) {
+                return true;
+            }
+
+            if ($token === 'ForceDelete' && str_starts_with($permission, 'ForceDeleteAny:')) {
+                return true;
+            }
+
+            if ($token === 'Restore' && str_starts_with($permission, 'RestoreAny:')) {
+                return true;
+            }
+
+            return false;
+        }
+
+        // Entity tokens match exact Action:Entity suffixes only.
+        return str_ends_with($permission, ':'.$token);
     }
 
     public function run(): void
@@ -231,6 +354,8 @@ final class RolesSeeder extends Seeder
             // policy generates them, so they are registered here for Registrar roles to hold.
             'Cancel:StudentEnrollment',
             'Reopen:StudentEnrollment',
+            'Manage:GradeRelease',
+            'View:ActivityLog',
             'Assign:Role',
             'Update:ClassEnrollment',
             ...SystemManagementPermissions::all(),
@@ -369,17 +494,14 @@ final class RolesSeeder extends Seeder
     }
 
     /**
-     * An aliased token matches by exact permission name, so one token cannot accidentally
-     * match several unrelated permissions. Non-aliased tokens keep the original substring
-     * behaviour (e.g. 'User' -> ViewAny:User, View:User, Create:User, ...).
+     * Exact permission / action-prefix / entity-suffix matcher.
+     *
+     * Replaces substring str_contains() so 'Student' never grants '*:StudentEnrollment'
+     * or '*:ShsStudent', and 'View:Student' never grants 'View:StudentEnrollment'.
      */
     private function tokenMatches(string $permission, string $token): bool
     {
-        if (array_key_exists($token, self::PERMISSION_ALIASES)) {
-            return in_array($permission, self::PERMISSION_ALIASES[$token], true);
-        }
-
-        return str_contains($permission, $token);
+        return self::matchesToken($permission, $token);
     }
 
     /**
@@ -561,51 +683,51 @@ final class RolesSeeder extends Seeder
     {
         return $this->filterPermissions($all, [
             'User', 'Student', 'Faculty', 'Course', 'Subject',
-            'Enrollment', 'Event', 'Announcement', 'AuditLog', 'Inventory',
+            'Enrollment', 'ClassEnrollment', 'Event', 'Announcement', 'Inventory',
             'Department', 'Room', 'Class', 'Mail',
-            'IndustryCourseCode', 'CodeAuthority',
+            'IndustryCourseCode', 'CodeAuthority', 'Manage:GradeRelease',
             'ViewDashboard', 'GenerateReports',
-        ], ['Delete', 'ForceDelete', 'Restore']);
+        ], ['Delete', 'ForceDelete', 'Restore', 'Cancel:StudentEnrollment']);
     }
 
     private function getAssociateDeanPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
             'User', 'Student', 'Faculty', 'Course', 'Subject',
-            'Enrollment', 'Event', 'Announcement', 'Inventory',
+            'Enrollment', 'ClassEnrollment', 'Event', 'Announcement', 'Inventory',
             'Department', 'Room', 'Class',
             'IndustryCourseCode', 'CodeAuthority',
             'ViewDashboard', 'GenerateReports',
-        ], ['Delete', 'ForceDelete']);
+        ], ['Delete', 'ForceDelete', 'Restore']);
     }
 
     private function getDepartmentHeadPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
             'User', 'Student', 'Faculty', 'Course', 'Subject',
-            'Enrollment', 'Event', 'Announcement',
+            'Enrollment', 'ClassEnrollment', 'Event', 'Announcement',
             'Room', 'Class',
             'IndustryCourseCode', 'CodeAuthority',
             'ViewDashboard',
-        ], ['Delete', 'ForceDelete']);
+        ], ['Delete', 'ForceDelete', 'Restore']);
     }
 
     private function getProgramChairPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
             'Student', 'Course', 'Subject',
-            'Enrollment', 'Event', 'Announcement',
+            'Enrollment', 'ClassEnrollment', 'Event', 'Announcement',
             'Faculty', 'Class',
             'IndustryCourseCode', 'CodeAuthority',
             'ViewDashboard',
-        ]);
+        ], ['Delete', 'ForceDelete', 'Restore']);
     }
 
     private function getFacultyPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
             'View:Student', 'View:Subject', 'View:Course',
-            'View:Enrollment', 'View:Event', 'View:Announcement',
+            'View:Event', 'View:Announcement',
             'View:Class', 'View:Room',
             'ViewDashboard',
         ]);
@@ -615,7 +737,7 @@ final class RolesSeeder extends Seeder
     {
         return $this->filterPermissions($all, [
             'View:Student', 'View:Subject', 'View:Course',
-            'View:Enrollment', 'View:Event', 'View:Announcement',
+            'View:Event', 'View:Announcement',
             'View:Class', 'View:Room',
             'ViewDashboard',
         ]);
@@ -624,11 +746,11 @@ final class RolesSeeder extends Seeder
     private function getRegistrarPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student', 'ShsStudent', 'Enrollment',
+            'Student', 'ShsStudent', 'Enrollment', 'ClassEnrollment',
             'Course', 'Subject', 'Class', 'Room',
             'Event', 'Announcement',
             'IndustryCourseCode', 'CodeAuthority',
-            'QuickEnroll', 'ManageEnrollments',
+            'QuickEnroll', 'ManageEnrollments', 'Manage:GradeRelease',
             'ViewIdCard', 'VerifyIdCard',
             'ViewClearance', 'ManageClearance',
             'ViewDashboard', 'GenerateReports', 'ExportData', 'ImportData',
@@ -638,14 +760,14 @@ final class RolesSeeder extends Seeder
     private function getAssistantRegistrarPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student', 'ShsStudent', 'Enrollment',
+            'Student', 'ShsStudent', 'Enrollment', 'ClassEnrollment',
             'Course', 'Subject', 'Class', 'Room',
             'Event', 'Announcement',
             'IndustryCourseCode', 'CodeAuthority',
             'ViewIdCard', 'VerifyIdCard',
             'ViewClearance',
             'ViewDashboard', 'ExportData', 'ImportData',
-        ]);
+        ], ['Delete', 'ForceDelete']);
     }
 
     private function getStudentAffairsPermissions(array $all): array
@@ -656,14 +778,15 @@ final class RolesSeeder extends Seeder
             'ViewClearance', 'ManageClearance',
             'ViewDashboard',
         ], [
-            'ClassEnrollment',
+            'ClassEnrollment', 'Delete', 'ForceDelete',
         ]);
     }
 
     private function getGuidanceCounselorPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student', 'View:Enrollment',
+            'ViewAny:Student', 'View:Student',
+            'ViewAny:Enrollment', 'View:Enrollment',
             'View:Announcement', 'ViewClearance', 'ManageClearance',
             'ViewDashboard',
         ]);
@@ -691,7 +814,8 @@ final class RolesSeeder extends Seeder
     private function getCashierPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student',
+            'ViewAny:Student', 'View:Student',
+            'ViewAny:Enrollment', 'View:Enrollment',
             'view_tuition_fees', 'manage_tuition_fees',
             'ProcessPayments', 'ViewPayments',
             'View:Cashier', 'page_Cashier',
@@ -709,7 +833,8 @@ final class RolesSeeder extends Seeder
     private function getAccountingOfficerPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student',
+            'ViewAny:Student', 'View:Student',
+            'ViewAny:Enrollment', 'View:Enrollment',
             'view_tuition_fees', 'manage_tuition_fees',
             'ViewPayments', 'ProcessPayments',
             'View:Cashier', 'page_Cashier',
@@ -727,7 +852,8 @@ final class RolesSeeder extends Seeder
     private function getBursarOfficerPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student',
+            'ViewAny:Student', 'View:Student',
+            'ViewAny:Enrollment', 'View:Enrollment',
             'view_tuition_fees', 'manage_tuition_fees',
             'ProcessPayments', 'ViewPayments',
             'View:Cashier', 'page_Cashier',
@@ -781,13 +907,14 @@ final class RolesSeeder extends Seeder
     private function getAdministrativeAssistantPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'User', 'Student',
+            'ViewAny:User', 'View:User',
+            'ViewAny:Student', 'View:Student', 'Create:Student', 'Update:Student',
             'View:Faculty', 'View:Department',
             'View:Course', 'View:Subject', 'View:Class', 'View:Room',
             'View:Event', 'Manage:Event',
             'View:Announcement', 'Manage:Announcement',
             'View:Mail', 'Manage:Mail',
             'ViewDashboard',
-        ]);
+        ], ['Delete', 'ForceDelete', 'Restore']);
     }
 }

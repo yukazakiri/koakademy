@@ -9,10 +9,13 @@ use App\Features\Toggles\FacultyDeveloperMode;
 use App\Features\Toggles\StudentDeveloperMode;
 use App\Http\Requests\ApiKeyRequest;
 use App\Models\User;
+use App\Services\UserSecurityActivityService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Laravel\Passport\Passport;
 use Laravel\Pennant\Feature;
+use Throwable;
 
 final class ApiKeyController extends Controller
 {
@@ -48,6 +51,10 @@ final class ApiKeyController extends Controller
      */
     public function store(ApiKeyRequest $request): JsonResponse
     {
+        if ($request->hasSession() && $request->session()->has('impersonator_id')) {
+            return response()->json(['error' => 'Impersonated sessions cannot create API keys.'], 403);
+        }
+
         $validated = $request->validated();
         $user = $request->user();
 
@@ -76,6 +83,18 @@ final class ApiKeyController extends Controller
             $expiresAt
         )->plainTextToken;
 
+        try {
+            app(UserSecurityActivityService::class)->record(
+                $user,
+                'api_key_created',
+                'success',
+                $user,
+                'sanctum',
+                'name:'.$validated['name'].' abilities:'.implode(',', $abilities),
+            );
+        } catch (Throwable) {
+        }
+
         return response()->json([
             'message' => 'API key created successfully.',
             'token' => $plainTextToken,
@@ -103,7 +122,108 @@ final class ApiKeyController extends Controller
 
         $token->delete();
 
+        try {
+            app(UserSecurityActivityService::class)->record($user, 'api_key_revoked', 'success', $user, 'sanctum');
+        } catch (Throwable) {
+        }
+
         return response()->json(['message' => 'API key deleted successfully.']);
+    }
+
+    /**
+     * List active Passport MCP OAuth connections for the authenticated user.
+     */
+    public function oauthConnections(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user instanceof User) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $connection = Passport::token()->getConnection();
+        $tokensTable = Passport::token()->getTable();
+        $clientsTable = Passport::client()->getTable();
+
+        $rows = $connection->table($tokensTable)
+            ->leftJoin($clientsTable, $clientsTable.'.id', '=', $tokensTable.'.client_id')
+            ->where($tokensTable.'.user_id', $user->id)
+            ->where($tokensTable.'.revoked', false)
+            ->select([
+                $tokensTable.'.id as token_id',
+                $tokensTable.'.client_id',
+                $clientsTable.'.name as client_name',
+                $tokensTable.'.scopes',
+                $tokensTable.'.created_at',
+                $tokensTable.'.expires_at',
+            ])
+            ->orderByDesc($tokensTable.'.created_at')
+            ->get()
+            ->map(static function (object $row): array {
+                $scopes = is_string($row->scopes) ? json_decode($row->scopes, true) : $row->scopes;
+
+                return [
+                    'token_id' => (string) $row->token_id,
+                    'client_id' => (string) $row->client_id,
+                    'client_name' => (string) ($row->client_name ?: 'MCP Client'),
+                    'scopes' => is_array($scopes) ? array_values($scopes) : [],
+                    'created_at' => $row->created_at ? (string) $row->created_at : null,
+                    'expires_at' => $row->expires_at ? (string) $row->expires_at : null,
+                ];
+            })
+            ->values();
+
+        return response()->json(['connections' => $rows]);
+    }
+
+    /**
+     * Revoke a single Passport MCP OAuth connection (access token + linked refresh tokens) owned by the authenticated user.
+     */
+    public function revokeOAuthConnection(Request $request, string $tokenId): JsonResponse
+    {
+        $user = $request->user();
+
+        if (! $user instanceof User) {
+            return response()->json(['error' => 'Unauthenticated.'], 401);
+        }
+
+        $connection = Passport::token()->getConnection();
+        $tokensTable = Passport::token()->getTable();
+        $refreshTable = Passport::refreshToken()->getTable();
+
+        $exists = $connection->table($tokensTable)
+            ->where('id', $tokenId)
+            ->where('user_id', $user->id)
+            ->exists();
+
+        if (! $exists) {
+            return response()->json(['error' => 'OAuth connection not found.'], 404);
+        }
+
+        $connection->transaction(static function () use ($connection, $tokensTable, $refreshTable, $tokenId, $user): void {
+            $connection->table($refreshTable)
+                ->where('access_token_id', $tokenId)
+                ->update(['revoked' => true]);
+
+            $connection->table($tokensTable)
+                ->where('id', $tokenId)
+                ->where('user_id', $user->id)
+                ->update(['revoked' => true]);
+        });
+
+        try {
+            app(UserSecurityActivityService::class)->record(
+                $user,
+                'mcp_oauth_connection_revoked',
+                'success',
+                $user,
+                'passport',
+                'token:'.$tokenId,
+            );
+        } catch (Throwable) {
+        }
+
+        return response()->json(['message' => 'OAuth connection revoked successfully.']);
     }
 
     public function checkDeveloperMode(Request $request): JsonResponse

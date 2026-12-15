@@ -300,10 +300,12 @@ final class AdminUserManagementApiController extends Controller
 
             if ($passwordChanged) {
                 $targetUser->tokens()->delete();
+                $targetUser->revokeMcpOAuthTokens();
             }
 
             if (! $isSelf && $requestedRole instanceof UserRole && $requestedRole !== $targetUser->role) {
                 $this->systemRoles->assign($targetUser, $requestedRole);
+                $targetUser->revokeMcpOAuthTokens();
             }
         });
 
@@ -344,6 +346,7 @@ final class AdminUserManagementApiController extends Controller
 
         $name = (string) $targetUser->name;
         $targetUser->tokens()->delete();
+        $targetUser->revokeMcpOAuthTokens();
         $targetUser->delete();
 
         try {

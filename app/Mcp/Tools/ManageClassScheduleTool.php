@@ -25,8 +25,10 @@ use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 
 #[Description('Manage class offerings and timetables: create class sections with meeting schedules, reschedule time slots, reassign rooms or instructors, or delete classes.')]
+#[IsDestructive]
 final class ManageClassScheduleTool extends Tool
 {
     use AuthorizesMcpRequests;
@@ -37,6 +39,11 @@ final class ManageClassScheduleTool extends Tool
     ) {
         $this->settings ??= app(GeneralSettingsService::class);
         $this->entities ??= app(InstitutionEntityResolver::class);
+    }
+
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin(['View:Classes', 'Create:Classes', 'Update:Classes', 'Delete:Classes']);
     }
 
     public function handle(Request $request): ResponseFactory
@@ -80,6 +87,8 @@ final class ManageClassScheduleTool extends Tool
             'faculty_id' => $schema->string()->description('Faculty reference: the internal UUID or the employee/faculty ID number (e.g. 800188). Do not assume it is a numeric database key.'),
             'faculty_name' => $schema->string()->description('Faculty name, used when faculty_id is unavailable.'),
             'faculty_email' => $schema->string()->description('Faculty email, used when faculty_id is unavailable.'),
+            'confirm' => $schema->boolean()->description('Required confirmation flag for destructive delete_class operations.'),
+            'force' => $schema->boolean()->description('Force deletion even when students are enrolled (requires confirm=true).'),
         ];
     }
 
@@ -88,11 +97,11 @@ final class ManageClassScheduleTool extends Tool
         $action = mb_strtolower((string) $request->get('action'));
 
         if ($action === 'get') {
-            $user = $this->requireRead($request);
+            $user = $this->requireAdmin($request);
             $this->requirePermission($user, 'View:Classes', 'You are not permitted to view classes.');
 
             $classId = (int) $request->get('class_id');
-            $class = Classes::query()->with(['faculty', 'room', 'schedules.room', 'class_enrollments'])->find($classId);
+            $class = Classes::query()->where('school_id', $this->school()->id)->with(['faculty', 'room', 'schedules.room', 'class_enrollments'])->find($classId);
 
             if (! $class instanceof Classes) {
                 return Response::structured(['found' => false, 'message' => "Class #{$classId} not found."]);
@@ -116,8 +125,15 @@ final class ManageClassScheduleTool extends Tool
             ]);
         }
 
-        $user = $this->requireWrite($request);
-        $this->requirePermission($user, 'Update:Classes', 'You are not permitted to modify classes or timetables.');
+        $user = $this->requireAdminWrite($request);
+
+        if (in_array($action, ['create_class', 'batch_create'], true)) {
+            $this->requirePermission($user, 'Create:Classes', 'You are not permitted to create classes or timetables.');
+        } elseif ($action === 'delete_class') {
+            $this->requirePermission($user, 'Delete:Classes', 'You are not permitted to delete classes.');
+        } else {
+            $this->requirePermission($user, 'Update:Classes', 'You are not permitted to modify classes or timetables.');
+        }
 
         return match ($action) {
             'create_class' => $this->handleCreateClass($request),
@@ -233,9 +249,13 @@ final class ManageClassScheduleTool extends Tool
         $subject = $this->resolveSubjectByCode((string) $validated['subject_code']);
         $deliveryMode = ScheduleDelivery::canonicalize($validated['delivery_mode'] ?? Classes::DELIVERY_FACE_TO_FACE);
 
-        $roomId = ScheduleDelivery::isOnline($deliveryMode) ? null : ($validated['room_id'] ?? null);
-        if (! ScheduleDelivery::isOnline($deliveryMode) && ! $roomId && filled($validated['room_name'] ?? null)) {
-            $roomId = $this->resolveRoom($validated['room_name'])->id;
+        $roomId = null;
+        if (! ScheduleDelivery::isOnline($deliveryMode)) {
+            if (filled($validated['room_id'] ?? null)) {
+                $roomId = $this->resolveRoom((int) $validated['room_id'])->id;
+            } elseif (filled($validated['room_name'] ?? null)) {
+                $roomId = $this->resolveRoom($validated['room_name'])->id;
+            }
         }
 
         $facultyId = $this->resolveOptionalFaculty($validated['faculty_id'] ?? null, $validated['faculty_name'] ?? null)?->id;
@@ -289,7 +309,7 @@ final class ManageClassScheduleTool extends Tool
     private function handleBatchCreate(Request $request): ResponseFactory
     {
         $validated = $request->validate([
-            'classes' => ['required', 'array', 'min:1'],
+            'classes' => ['required', 'array', 'min:1', 'max:50'],
             'classes.*.subject_code' => ['required', 'string', 'max:50'],
             'classes.*.section' => ['required', 'string', 'max:50'],
             'classes.*.day_of_week' => ['nullable', 'string'],
@@ -321,9 +341,13 @@ final class ManageClassScheduleTool extends Tool
                 $batchDeliveryMode = isset($cData['delivery_mode'])
                     ? ScheduleDelivery::canonicalize($cData['delivery_mode'])
                     : null;
-                $roomId = ScheduleDelivery::isOnline($batchDeliveryMode) ? null : ($cData['room_id'] ?? null);
-                if (! ScheduleDelivery::isOnline($batchDeliveryMode) && ! $roomId && filled($cData['room_name'] ?? null)) {
-                    $roomId = $this->resolveRoom($cData['room_name'])->id;
+                $roomId = null;
+                if (! ScheduleDelivery::isOnline($batchDeliveryMode)) {
+                    if (filled($cData['room_id'] ?? null)) {
+                        $roomId = $this->resolveRoom((int) $cData['room_id'])->id;
+                    } elseif (filled($cData['room_name'] ?? null)) {
+                        $roomId = $this->resolveRoom($cData['room_name'])->id;
+                    }
                 }
 
                 $facultyId = $this->resolveOptionalFaculty($cData['faculty_id'] ?? null, $cData['faculty_name'] ?? null)?->id;
@@ -375,16 +399,37 @@ final class ManageClassScheduleTool extends Tool
                     $startTime = Carbon::parse($cData['start_time'])->format('H:i:s');
                     $endTime = Carbon::parse($cData['end_time'])->format('H:i:s');
                     $meetingDeliveryMode = ScheduleDelivery::canonicalize($batchDeliveryMode ?? $class->delivery_mode);
+                    $meetingRoomId = ScheduleDelivery::isOnline($meetingDeliveryMode) ? null : $roomId;
 
-                    Schedule::query()->firstOrCreate([
-                        'class_id' => $class->id,
-                        'day_of_week' => $dayOfWeek,
-                        'start_time' => $startTime,
-                        'end_time' => $endTime,
-                    ], [
-                        'delivery_mode' => $meetingDeliveryMode,
-                        'room_id' => ScheduleDelivery::isOnline($meetingDeliveryMode) ? null : $roomId,
-                    ]);
+                    $existingSlot = Schedule::query()
+                        ->where('class_id', $class->id)
+                        ->where('day_of_week', $dayOfWeek)
+                        ->where('start_time', $startTime)
+                        ->where('end_time', $endTime)
+                        ->first();
+
+                    if (! $existingSlot instanceof Schedule) {
+                        $this->guardScheduleConflicts(
+                            $meetingRoomId,
+                            $class->faculty_id,
+                            $dayOfWeek,
+                            $startTime,
+                            $endTime,
+                            $schoolYear,
+                            $semester,
+                            excludeClassId: $class->id,
+                            deliveryMode: $meetingDeliveryMode,
+                        );
+
+                        Schedule::query()->create([
+                            'class_id' => $class->id,
+                            'day_of_week' => $dayOfWeek,
+                            'start_time' => $startTime,
+                            'end_time' => $endTime,
+                            'delivery_mode' => $meetingDeliveryMode,
+                            'room_id' => $meetingRoomId,
+                        ]);
+                    }
                 }
             }
         });
@@ -426,7 +471,13 @@ final class ManageClassScheduleTool extends Tool
             return Response::structured(['error' => true, 'message' => 'Meeting not found for this class.']);
         }
         $deliveryMode = ScheduleDelivery::canonicalize($validated['delivery_mode'] ?? $schedule?->delivery_mode ?? $class->delivery_mode);
-        $effectiveRoomId = ScheduleDelivery::isOnline($deliveryMode) ? null : (array_key_exists('room_id', $validated) ? ($validated['room_id'] ?? null) : ($schedule instanceof Schedule ? $schedule->room_id : $class->room_id));
+        if (ScheduleDelivery::isOnline($deliveryMode)) {
+            $effectiveRoomId = null;
+        } elseif (array_key_exists('room_id', $validated)) {
+            $effectiveRoomId = filled($validated['room_id']) ? $this->resolveRoom((int) $validated['room_id'])->id : null;
+        } else {
+            $effectiveRoomId = $schedule instanceof Schedule ? $schedule->room_id : $class->room_id;
+        }
 
         $this->guardScheduleConflicts($effectiveRoomId, $class->faculty_id, $dayOfWeek, $startTime, $endTime, $class->school_year, $class->semester, $schedule?->id, $class->id, $deliveryMode);
 
@@ -543,27 +594,54 @@ final class ManageClassScheduleTool extends Tool
 
     private function handleDeleteClass(Request $request): ResponseFactory
     {
-        $class = Classes::query()->find((int) $request->get('class_id'));
+        $class = Classes::query()->where('school_id', $this->school(forMutation: true)->id)->find((int) $request->get('class_id'));
         if (! $class instanceof Classes) {
             return Response::structured(['error' => true, 'message' => 'Class not found.']);
         }
 
         $enrolledCount = $class->class_enrollments()->count();
-        $force = (bool) $request->get('force', false);
+        $force = $this->parseBoolean($request->get('force', false));
+        $confirm = $this->parseBoolean($request->get('confirm', false));
+
         if ($enrolledCount > 0 && ! $force) {
             return Response::structured([
                 'error' => true,
-                'message' => "Cannot delete class {$class->subject_code} ({$class->section}) because {$enrolledCount} student(s) are currently enrolled. Pass force=true to override.",
+                'message' => "Cannot delete class {$class->subject_code} ({$class->section}) because {$enrolledCount} student(s) are currently enrolled. Pass force=true and confirm=true to override.",
             ]);
         }
 
-        Schedule::query()->where('class_id', $class->id)->delete();
-        $class->delete();
+        if (! $confirm) {
+            $requirement = $enrolledCount > 0 ? 'confirm=true alongside force=true' : 'confirm=true';
+
+            return Response::structured([
+                'success' => true,
+                'action' => 'delete_class_preview',
+                'confirmation_required' => true,
+                'enrolled_count' => $enrolledCount,
+                'message' => "Preview only: pass {$requirement} to delete class {$class->subject_code} ({$class->section}).",
+            ]);
+        }
+
+        $classSummary = "{$class->subject_code} ({$class->section})";
+        $classId = $class->id;
+
+        DB::transaction(function () use ($class): void {
+            Schedule::query()->where('class_id', $class->id)->delete();
+            $class->delete();
+        });
+
+        \Illuminate\Support\Facades\Log::info('mcp.class_deleted', [
+            'school_id' => $this->school()->id,
+            'class_id' => $classId,
+            'class' => $classSummary,
+            'enrolled_count' => $enrolledCount,
+            'actor_id' => $this->currentCaller?->id,
+        ]);
 
         return Response::structured([
             'success' => true,
             'action' => 'delete_class',
-            'message' => "Successfully deleted class {$class->subject_code} ({$class->section}).",
+            'message' => "Successfully deleted class {$classSummary}.",
         ]);
     }
 

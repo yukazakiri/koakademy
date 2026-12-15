@@ -8,22 +8,30 @@ use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\Course;
+use App\Models\School;
 use App\Models\Student;
+use App\Models\User;
 use App\Services\StudentDataTransferService;
 use App\Support\RegistrarStudentProfileWorkbook;
 use Carbon\Carbon;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\JsonSchema\Types\Type;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 use Laravel\Mcp\Server\Tools\Annotations\IsIdempotent;
 use Throwable;
 
 #[Description('Manage student lifecycle: create, update, batch upsert, archive, soft-delete, restore, transfer records between students, or retrieve detailed profile and special equity fields. Requires MCP write key and appropriate registrar permissions.')]
+#[IsDestructive]
 #[IsIdempotent]
 final class ManageStudentTool extends Tool
 {
@@ -75,23 +83,30 @@ final class ManageStudentTool extends Tool
         $this->transferService ??= app(StudentDataTransferService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin(['View:Student', 'Create:Student', 'Update:Student', 'Delete:Student', 'Restore:Student']);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $action = mb_strtolower((string) $request->get('action'));
 
         if ($action === 'get') {
-            $user = $this->requireRead($request);
+            $user = $this->requireAdmin($request);
             $this->requirePermission($user, 'View:Student', 'You are not permitted to view student records.');
 
             $studentId = $request->get('student_id');
-            $includeTrashed = (bool) $request->get('include_trashed', false);
-            $student = $this->resolveStudent((string) $studentId, withTrashed: $includeTrashed);
+            $includeTrashed = $this->parseBoolean($request->get('include_trashed', false));
+            $student = $this->resolveSchoolStudent((string) $studentId, withTrashed: $includeTrashed);
 
             if (! $student instanceof Student) {
                 return Response::structured(['found' => false, 'message' => "Student '{$studentId}' not found."]);
             }
 
-            return Response::structured([
+            $canViewEquity = $this->canViewEquity($user);
+
+            $payload = [
                 'found' => true,
                 'id' => $student->id,
                 'student_number' => (string) $student->student_id,
@@ -102,16 +117,22 @@ final class ManageStudentTool extends Tool
                 'deleted_at' => $student->deleted_at?->toIso8601String(),
                 'year_level' => $student->academic_year,
                 'program' => $student->Course?->code,
-                'equity' => $this->equityPayload($student),
-            ]);
+            ];
+
+            if ($canViewEquity) {
+                $payload['equity'] = $this->equityPayload($student);
+            } else {
+                $payload['equity_redacted'] = true;
+            }
+
+            return Response::structured($payload);
         }
 
-        $user = $this->requireWrite($request);
+        $user = $this->requireAdminWrite($request);
         if ($action === 'create') {
             $this->requirePermission($user, 'Create:Student', 'You are not permitted to create student records.');
         } elseif ($action === 'batch_upsert') {
-            $this->requirePermission($user, 'Create:Student', 'You are not permitted to create student records.');
-            $this->requirePermission($user, 'Update:Student', 'You are not permitted to modify student records.');
+            $this->requireAnyPermission($user, ['Create:Student', 'Update:Student'], 'You are not permitted to create or modify student records.');
         } elseif ($action === 'archive' || $action === 'delete') {
             $this->requirePermission($user, 'Update:Student', 'You are not permitted to archive student records.');
         } elseif ($action === 'soft_delete') {
@@ -125,9 +146,9 @@ final class ManageStudentTool extends Tool
         }
 
         return match ($action) {
-            'create' => $this->handleCreate($request),
-            'update' => $this->handleUpdate($request),
-            'batch_upsert' => $this->handleBatchUpsert($request),
+            'create' => $this->handleCreate($request, $user),
+            'update' => $this->handleUpdate($request, $user),
+            'batch_upsert' => $this->handleBatchUpsert($request, $user),
             'archive', 'delete' => $this->handleArchive($request),
             'soft_delete' => $this->handleSoftDelete($request),
             'restore' => $this->handleRestore($request),
@@ -141,36 +162,56 @@ final class ManageStudentTool extends Tool
     {
         return [
             'action' => $schema->string()->enum(['create', 'update', 'batch_upsert', 'archive', 'soft_delete', 'restore', 'transfer_records', 'get'])->required()->description('Operation: create, update, batch_upsert, archive, soft_delete, restore, transfer_records, get.'),
-            'students' => $schema->array()->description('List of students for batch_upsert.')->items(
+            'students' => $schema->array()->description('List of up to 100 student rows for batch_upsert. Supports creating new students (requires first_name, last_name, email) and partial updates on existing students matched by student_id, email, or lrn.')->items(
                 $schema->object(fn ($s) => [
-                    'student_id' => $s->string()->description('Student database ID or student number.'),
-                    'lrn' => $s->string()->description('12-digit Learner Reference Number.'),
-                    'first_name' => $s->string()->description('Student first name.'),
-                    'last_name' => $s->string()->description('Student last name.'),
-                    'email' => $s->string()->description('Student email address.'),
-                    'course_code' => $s->string()->description('Program code (e.g. BSCS, BSHM).'),
-                    'academic_year' => $s->integer()->description('Year level 1-5.'),
-                    'status' => $s->string()->description('Status: enrolled, applicant, etc.'),
-                    'gender' => $s->string()->description('Male, Female, Other.'),
+                    'student_id' => $s->string()->description('Existing student database ID or student number to match for update.'),
+                    'lrn' => $s->string()->description('External identifier / 12-digit Learner Reference Number.'),
+                    'first_name' => $s->string()->description('Student first name (required when creating a new student).'),
+                    'last_name' => $s->string()->description('Student last name (required when creating a new student).'),
+                    'middle_name' => $s->string()->description('Student middle name.'),
+                    'email' => $s->string()->description('Student email address (required when creating a new student; also used to match existing students).'),
+                    'phone' => $s->string()->description('Contact phone number.'),
+                    'address' => $s->string()->description('Mailing / residential address.'),
+                    'birth_date' => $s->string()->description('Date of birth (YYYY-MM-DD).'),
+                    'course_id' => $s->integer()->description('Degree program database ID in the active school.'),
+                    'course_code' => $s->string()->description('Program code in the active school (e.g. BSCS, BSHM).'),
+                    'academic_year' => $s->integer()->description('Configured year or grade level.'),
+                    'student_type' => $s->string()->enum(['college', 'shs', 'tesda', 'dhrt'])->description('Supported school student category.'),
+                    'status' => $s->string()->description('Status: enrolled, applicant, graduated, on_leave, dropped.'),
+                    'gender' => $s->string()->description('Male, Female, Other, or prefer_not_to_say (case-insensitive).'),
+                    ...$this->equitySchemaFields($s),
                 ])
             ),
             'student_id' => $schema->string()->description('Student database ID or student number.'),
             'target_student_id' => $schema->string()->description('Target student database ID or student number for transfer_records action.'),
             'enrollment_id' => $schema->integer()->description('Optional specific enrollment ID to move during transfer_records. If omitted, all records are transferred.'),
-            'preview' => $schema->boolean()->description('When true for transfer_records, previews affected records without modifying the database.'),
+            'preview' => $schema->boolean()->description('When true for transfer_records or batch_upsert, previews affected records without modifying the database.'),
             'confirm' => $schema->boolean()->description('Confirmation flag for destructive or high-impact actions like transfer_records or soft_delete.'),
             'include_trashed' => $schema->boolean()->description('When true for get, includes soft-deleted student records.'),
             'first_name' => $schema->string()->description('Student first name.'),
             'last_name' => $schema->string()->description('Student last name.'),
+            'middle_name' => $schema->string()->description('Student middle name.'),
             'email' => $schema->string()->description('Student email address.'),
-            'course_code' => $schema->string()->description('Degree program code (e.g. BSCS).'),
-            'course_id' => $schema->integer()->description('Degree program database ID.'),
+            'phone' => $schema->string()->description('Contact phone number.'),
+            'address' => $schema->string()->description('Mailing / residential address.'),
+            'birth_date' => $schema->string()->description('Date of birth (YYYY-MM-DD).'),
+            'gender' => $schema->string()->description('Male, Female, Other, or prefer_not_to_say (case-insensitive).'),
+            'course_code' => $schema->string()->description('Degree program code in the active school (e.g. BSCS).'),
+            'course_id' => $schema->integer()->description('Degree program database ID in the active school.'),
             'academic_year' => $schema->integer()->description('Configured year or grade level.'),
             'student_type' => $schema->string()->enum(['college', 'shs', 'tesda', 'dhrt'])->description('Supported school student category.'),
             'lrn' => $schema->string()->description('External identifier when enabled by the school.'),
             'status' => $schema->string()->description('Status: enrolled, applicant, graduated, on_leave, dropped.'),
             'reason' => $schema->string()->description('Reason for archiving, soft-deleting, or transferring records.'),
-            'idempotency_key' => $schema->string()->description('Unique idempotency key for safe retries on create.'),
+            'idempotency_key' => $schema->string()->description('Unique idempotency key for safe retries on create and batch_upsert.'),
+            ...$this->equitySchemaFields($schema),
+        ];
+    }
+
+    /** @return array<string, Type> */
+    private function equitySchemaFields(JsonSchema $schema): array
+    {
+        return [
             'ethnicity' => $schema->string()->description('Ethnicity / ethnolinguistic group, e.g. Ilocano, Kankanaey, Ibaloi.'),
             'region_of_origin' => $this->choiceField($schema, 'region_of_origin', 'Region of origin. Accepts "CAR - Cordillera Administrative Region" style values and normalizes them.'),
             'province_of_origin' => $schema->string()->description('Province of origin.'),
@@ -207,24 +248,32 @@ final class ManageStudentTool extends Tool
         return $type->description($description.($options !== [] ? ' One of: '.implode(', ', $options).'.' : ''));
     }
 
-    private function handleCreate(Request $request): ResponseFactory
+    private function handleCreate(Request $request, User $user): ResponseFactory
     {
         $validated = $request->validate([
             'first_name' => ['required', 'string', 'max:100'],
             'last_name' => ['required', 'string', 'max:100'],
             'middle_name' => ['nullable', 'string', 'max:100'],
             'email' => ['required', 'email', 'max:150'],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'address' => ['nullable', 'string', 'max:500'],
             'course_id' => ['nullable', 'integer'],
             'course_code' => ['nullable', 'string', 'max:50'],
             'academic_year' => ['nullable', 'integer', 'between:1,99'],
             'student_type' => ['nullable', 'string', 'in:college,shs,tesda,dhrt'],
             'lrn' => ['nullable', 'string', 'max:32'],
-            'gender' => ['nullable', 'string', 'in:Male,Female,Other'],
+            'gender' => ['nullable', 'string', 'max:32'],
             'birth_date' => ['nullable', 'date'],
             'status' => ['nullable', 'string'],
             'idempotency_key' => ['nullable', 'string', 'max:96'],
             ...$this->equityRules(),
         ]);
+
+        try {
+            $gender = $this->normalizeGender($validated['gender'] ?? null);
+        } catch (InvalidArgumentException $e) {
+            return Response::structured(['error' => true, 'message' => $e->getMessage()]);
+        }
 
         $equity = $this->normalizeEquity($validated);
         if (isset($equity['__error'])) {
@@ -235,10 +284,10 @@ final class ManageStudentTool extends Tool
         if ($idempotencyKey) {
             $school = $this->school();
             $cacheKey = "mcp:create-student:{$school->id}:{$idempotencyKey}";
-            $cachedStudentId = \Illuminate\Support\Facades\Cache::get($cacheKey);
+            $cachedStudentId = Cache::get($cacheKey);
 
             if ($cachedStudentId) {
-                $existingStudent = Student::query()->find($cachedStudentId);
+                $existingStudent = Student::query()->withoutSchoolScope()->where('school_id', $school->id)->find($cachedStudentId);
                 if ($existingStudent instanceof Student) {
                     return Response::structured([
                         'success' => true,
@@ -257,21 +306,21 @@ final class ManageStudentTool extends Tool
             }
         }
 
-        $courseId = $validated['course_id'] ?? null;
-        if (! $courseId && filled($validated['course_code'] ?? null)) {
-            $course = Course::query()->where('code', $validated['course_code'])->first();
-            $courseId = $course?->id;
+        $school = $this->school(forMutation: true);
+
+        try {
+            $courseId = $this->resolveSchoolCourseId(
+                $school,
+                $validated['course_id'] ?? null,
+                $validated['course_code'] ?? null,
+                allowDefault: true,
+            );
+        } catch (InvalidArgumentException $e) {
+            return Response::structured(['error' => true, 'message' => $e->getMessage()]);
         }
 
-        if (! $courseId) {
-            $defaultCourse = Course::query()->first();
-            $courseId = $defaultCourse?->id ?? 1;
-        }
-
-        $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get()['default_type']);
-
-        $school = $this->school();
-        $student = DB::transaction(function () use ($validated, $courseId, $studentType, $school, $idempotencyKey, $equity) {
+        $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($school->id)['default_type']);
+        $student = DB::transaction(function () use ($validated, $courseId, $studentType, $school, $idempotencyKey, $equity, $gender) {
             $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                 ...$validated, 'student_type' => $studentType->value,
                 'academic_year' => $validated['academic_year'] ?? 1,
@@ -290,9 +339,11 @@ final class ManageStudentTool extends Tool
                 'last_name' => $validated['last_name'],
                 'middle_name' => $validated['middle_name'] ?? null,
                 'email' => $validated['email'],
+                'phone' => $validated['phone'] ?? null,
+                'address' => $validated['address'] ?? null,
                 'course_id' => $courseId,
                 'academic_year' => $validated['academic_year'] ?? 1,
-                'gender' => $validated['gender'] ?? 'prefer_not_to_say',
+                'gender' => $gender ?? 'prefer_not_to_say',
                 'birth_date' => $birthDate->format('Y-m-d'),
                 'age' => $birthDate->age,
                 'status' => $validated['status'] ?? StudentStatus::Applicant->value,
@@ -300,13 +351,13 @@ final class ManageStudentTool extends Tool
             ]);
 
             if ($idempotencyKey) {
-                \Illuminate\Support\Facades\Cache::put("mcp:create-student:{$school->id}:{$idempotencyKey}", $newStudent->id, now()->addDays(7));
+                Cache::put("mcp:create-student:{$school->id}:{$idempotencyKey}", $newStudent->id, now()->addDays(7));
             }
 
             return $newStudent;
         });
 
-        return Response::structured([
+        $response = [
             'success' => true,
             'action' => 'create',
             'replayed' => false,
@@ -318,25 +369,56 @@ final class ManageStudentTool extends Tool
                 'email' => $student->email,
                 'status' => $student->status,
             ],
-            'equity' => $this->equityPayload($student),
-        ]);
+        ];
+
+        if ($this->canViewEquity($user)) {
+            $response['equity'] = $this->equityPayload($student);
+        } else {
+            $response['equity_redacted'] = true;
+        }
+
+        return Response::structured($response);
     }
 
-    private function handleUpdate(Request $request): ResponseFactory
+    private function handleUpdate(Request $request, User $user): ResponseFactory
     {
         $validated = $request->validate([
             'student_id' => ['required'],
             'first_name' => ['nullable', 'string', 'max:100'],
             'last_name' => ['nullable', 'string', 'max:100'],
+            'middle_name' => ['nullable', 'string', 'max:100'],
             'email' => ['nullable', 'email', 'max:150'],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'address' => ['nullable', 'string', 'max:500'],
+            'birth_date' => ['nullable', 'date'],
+            'gender' => ['nullable', 'string', 'max:32'],
+            'course_id' => ['nullable', 'integer'],
+            'course_code' => ['nullable', 'string', 'max:50'],
+            'student_type' => ['nullable', 'string', 'in:college,shs,tesda,dhrt'],
+            'lrn' => ['nullable', 'string', 'max:32'],
             'academic_year' => ['nullable', 'integer', 'between:1,99'],
             'status' => ['nullable', 'string'],
             ...$this->equityRules(),
         ]);
 
-        $student = $this->resolveStudent((string) $validated['student_id']);
+        $school = $this->school(forMutation: true);
+        $student = $this->resolveSchoolStudent((string) $validated['student_id'], school: $school);
         if (! $student instanceof Student) {
             return Response::structured(['error' => true, 'message' => "Student '{$validated['student_id']}' not found."]);
+        }
+
+        try {
+            $gender = array_key_exists('gender', $validated) && $validated['gender'] !== null
+                ? $this->normalizeGender($validated['gender'])
+                : null;
+            $courseId = $this->resolveSchoolCourseId(
+                $school,
+                $validated['course_id'] ?? null,
+                $validated['course_code'] ?? null,
+                allowDefault: false,
+            );
+        } catch (InvalidArgumentException $e) {
+            return Response::structured(['error' => true, 'message' => $e->getMessage()]);
         }
 
         $equity = $this->normalizeEquity($validated);
@@ -344,10 +426,30 @@ final class ManageStudentTool extends Tool
             return $this->equityErrorResponse('update', $equity['__error']);
         }
 
+        $birthDate = filled($validated['birth_date'] ?? null)
+            ? Carbon::parse($validated['birth_date'])
+            : null;
+
+        $studentConfig = app(\App\Services\StudentConfigurationService::class);
+        $effectiveType = $validated['student_type'] ?? ($student->student_type instanceof StudentType ? $student->student_type->value : (string) ($student->student_type ?? StudentType::College->value));
+        $lrnValue = null;
+        if (array_key_exists('lrn', $validated) && $validated['lrn'] !== null && ($studentConfig->externalFor($effectiveType, $school->id)['enabled'] ?? false)) {
+            $lrnValue = mb_trim((string) $validated['lrn']);
+        }
+
         $updates = array_filter([
             'first_name' => $validated['first_name'] ?? null,
             'last_name' => $validated['last_name'] ?? null,
+            'middle_name' => $validated['middle_name'] ?? null,
             'email' => $validated['email'] ?? null,
+            'phone' => $validated['phone'] ?? null,
+            'address' => $validated['address'] ?? null,
+            'birth_date' => $birthDate?->format('Y-m-d'),
+            'age' => $birthDate?->age,
+            'gender' => $gender,
+            'course_id' => $courseId,
+            'student_type' => $validated['student_type'] ?? null,
+            'lrn' => $lrnValue,
             'academic_year' => $validated['academic_year'] ?? null,
             'status' => $validated['status'] ?? null,
         ], fn ($val) => $val !== null);
@@ -356,10 +458,11 @@ final class ManageStudentTool extends Tool
         // literal false, and a nullable field sent as null is an intentional clear.
         $updates += $equity;
 
-        app(\App\Services\StudentConfigurationService::class)->validatePartialUpdate($updates, $student);
+        $studentConfig->validatePartialUpdate($updates, $student);
         $student->update($updates);
+        $student->refresh();
 
-        return Response::structured([
+        $response = [
             'success' => true,
             'action' => 'update',
             'updated_fields' => array_keys($updates),
@@ -367,74 +470,157 @@ final class ManageStudentTool extends Tool
                 'id' => $student->id,
                 'student_number' => (string) $student->student_id,
                 'name' => $student->full_name,
+                'email' => $student->email,
+                'course_id' => $student->course_id,
+                'program' => $student->Course?->code,
+                'year_level' => $student->academic_year,
                 'status' => $student->status,
             ],
-            'equity' => $this->equityPayload($student),
-        ]);
+        ];
+
+        if ($this->canViewEquity($user)) {
+            $response['equity'] = $this->equityPayload($student);
+        } else {
+            $response['equity_redacted'] = true;
+        }
+
+        return Response::structured($response);
     }
 
-    private function handleBatchUpsert(Request $request): ResponseFactory
+    private function handleBatchUpsert(Request $request, User $user): ResponseFactory
     {
+        $prefixedEquityRules = [];
+        foreach ($this->equityRules() as $field => $rules) {
+            $prefixedEquityRules["students.*.{$field}"] = $rules;
+        }
+
         $validated = $request->validate([
-            'students' => ['required', 'array', 'min:1'],
-            'students.*.first_name' => ['required', 'string', 'max:100'],
-            'students.*.last_name' => ['required', 'string', 'max:100'],
-            'students.*.email' => ['required', 'email', 'max:150'],
+            'students' => ['required', 'array', 'min:1', 'max:100'],
+            'students.*.first_name' => ['nullable', 'string', 'max:100'],
+            'students.*.last_name' => ['nullable', 'string', 'max:100'],
+            'students.*.middle_name' => ['nullable', 'string', 'max:100'],
+            'students.*.email' => ['nullable', 'email', 'max:150'],
+            'students.*.phone' => ['nullable', 'string', 'max:30'],
+            'students.*.address' => ['nullable', 'string', 'max:500'],
+            'students.*.birth_date' => ['nullable', 'date'],
             'students.*.student_id' => ['nullable'],
-            'students.*.lrn' => ['nullable', 'string', 'max:20'],
+            'students.*.lrn' => ['nullable', 'string', 'max:32'],
             'students.*.course_code' => ['nullable', 'string', 'max:50'],
             'students.*.course_id' => ['nullable', 'integer'],
             'students.*.academic_year' => ['nullable', 'integer', 'between:1,99'],
             'students.*.student_type' => ['nullable', 'string', 'in:college,shs,tesda,dhrt'],
-            'students.*.lrn' => ['nullable', 'string', 'max:32'],
-            'students.*.gender' => ['nullable', 'string', 'in:Male,Female,Other'],
-            'students.*.status' => ['nullable', 'string'],
+            'students.*.gender' => ['nullable', 'string', 'max:32'],
+            'students.*.status' => ['nullable', 'string', 'max:50'],
+            'idempotency_key' => ['nullable', 'string', 'max:96'],
+            ...$prefixedEquityRules,
         ]);
 
+        $school = $this->school(forMutation: true);
+        $previewOnly = $this->parseBoolean($request->get('preview', false));
+        $idempotencyKey = $validated['idempotency_key'] ?? null;
+
+        if (! $previewOnly && filled($idempotencyKey)) {
+            $cacheKey = "mcp:batch-upsert-students:{$school->id}:{$idempotencyKey}";
+            $cached = Cache::get($cacheKey);
+            if (is_array($cached)) {
+                return Response::structured([...$cached, 'replayed' => true]);
+            }
+        }
+
+        $studentConfig = app(\App\Services\StudentConfigurationService::class);
+        $defaultStudentType = (string) ($studentConfig->get($school->id)['default_type'] ?? StudentType::College->value);
         $created = [];
         $updated = [];
         $errors = [];
 
-        $defaultCourse = Course::query()->first();
+        foreach ($validated['students'] as $idx => $sData) {
+            $rowLabel = mb_trim((string) (
+                $sData['student_id']
+                ?? $sData['email']
+                ?? $sData['lrn']
+                ?? mb_trim(($sData['first_name'] ?? '').' '.($sData['last_name'] ?? ''))
+            ));
+            if ($rowLabel === '') {
+                $rowLabel = 'row '.($idx + 1);
+            }
 
-        DB::transaction(function () use ($validated, &$created, &$updated, &$errors, $defaultCourse) {
-            foreach ($validated['students'] as $idx => $sData) {
-                try {
-                    $existing = null;
-                    if (filled($sData['student_id'] ?? null)) {
-                        $existing = $this->resolveStudent((string) $sData['student_id']);
-                    }
-                    if (! $existing && filled($sData['email'] ?? null)) {
-                        $existing = $this->resolveStudent((string) $sData['email']);
-                    }
-                    if (! $existing && filled($sData['lrn'] ?? null)) {
-                        $existing = Student::query()->where('lrn', mb_trim((string) $sData['lrn']))->first();
+            try {
+                $existing = $this->findExactSchoolStudentForUpsert($sData, $school);
+
+                if ($existing instanceof Student) {
+                    $this->requirePermission($user, 'Update:Student', 'You are not permitted to modify existing student records.');
+                } else {
+                    $this->requirePermission($user, 'Create:Student', 'You are not permitted to create student records.');
+                }
+
+                $gender = array_key_exists('gender', $sData) && $sData['gender'] !== null
+                    ? $this->normalizeGender($sData['gender'])
+                    : null;
+
+                $equity = $this->normalizeEquity($sData);
+                if (isset($equity['__error'])) {
+                    $detail = implode('; ', array_map(
+                        static fn (array $err): string => "{$err['field']}: {$err['message']}",
+                        $equity['__error'],
+                    ));
+                    throw new InvalidArgumentException("Invalid equity values ({$detail}).");
+                }
+
+                $courseId = $this->resolveSchoolCourseId(
+                    $school,
+                    $sData['course_id'] ?? null,
+                    $sData['course_code'] ?? null,
+                    allowDefault: ! $existing instanceof Student,
+                );
+
+                $birthDate = filled($sData['birth_date'] ?? null)
+                    ? Carbon::parse($sData['birth_date'])
+                    : null;
+
+                if ($existing instanceof Student) {
+                    $effectiveType = $sData['student_type']
+                        ?? ($existing->student_type instanceof StudentType ? $existing->student_type->value : (string) ($existing->student_type ?? $defaultStudentType));
+                    $lrnEnabled = (bool) ($studentConfig->externalFor($effectiveType, $school->id)['enabled'] ?? false);
+
+                    $updates = array_filter([
+                        'first_name' => $sData['first_name'] ?? null,
+                        'last_name' => $sData['last_name'] ?? null,
+                        'middle_name' => $sData['middle_name'] ?? null,
+                        'email' => $sData['email'] ?? null,
+                        'phone' => $sData['phone'] ?? null,
+                        'address' => $sData['address'] ?? null,
+                        'birth_date' => $birthDate?->format('Y-m-d'),
+                        'age' => $birthDate?->age,
+                        'course_id' => $courseId,
+                        'academic_year' => $sData['academic_year'] ?? null,
+                        'student_type' => $sData['student_type'] ?? null,
+                        'lrn' => $lrnEnabled && filled($sData['lrn'] ?? null) ? mb_trim((string) $sData['lrn']) : null,
+                        'status' => $sData['status'] ?? null,
+                        'gender' => $gender,
+                    ], fn ($val) => $val !== null);
+
+                    $updates += $equity;
+
+                    if ($updates !== []) {
+                        $studentConfig->validatePartialUpdate($updates, $existing);
                     }
 
-                    $courseId = $sData['course_id'] ?? null;
-                    if (! $courseId && filled($sData['course_code'] ?? null)) {
-                        $c = Course::query()->where('code', $sData['course_code'])->first();
-                        $courseId = $c?->id;
-                    }
-                    if (! $courseId && ! $existing) {
-                        $courseId = $defaultCourse?->id ?? 1;
-                    }
-
-                    if ($existing instanceof Student) {
-                        $updates = array_filter([
-                            'first_name' => $sData['first_name'] ?? null,
-                            'last_name' => $sData['last_name'] ?? null,
-                            'email' => $sData['email'] ?? null,
-                            'course_id' => $courseId,
-                            'academic_year' => $sData['academic_year'] ?? null,
-                            'status' => $sData['status'] ?? null,
-                            'gender' => $sData['gender'] ?? null,
-                        ], fn ($val) => $val !== null);
-
-                        if (! empty($updates)) {
-                            app(\App\Services\StudentConfigurationService::class)->validatePartialUpdate($updates, $existing);
-                            $existing->update($updates);
-                        }
+                    if ($previewOnly) {
+                        $updated[] = [
+                            'id' => $existing->id,
+                            'student_number' => (string) $existing->student_id,
+                            'name' => $existing->full_name,
+                            'email' => $updates['email'] ?? $existing->email,
+                            'status' => $updates['status'] ?? $existing->status,
+                            'would_update_fields' => array_keys($updates),
+                        ];
+                    } else {
+                        DB::transaction(function () use ($existing, $updates): void {
+                            if ($updates !== []) {
+                                $existing->update($updates);
+                            }
+                        });
+                        $existing->refresh();
 
                         $updated[] = [
                             'id' => $existing->id,
@@ -442,27 +628,55 @@ final class ManageStudentTool extends Tool
                             'name' => $existing->full_name,
                             'email' => $existing->email,
                             'status' => $existing->status,
+                            'updated_fields' => array_keys($updates),
+                        ];
+                    }
+                } else {
+                    if (blank($sData['first_name'] ?? null) || blank($sData['last_name'] ?? null) || blank($sData['email'] ?? null)) {
+                        throw new InvalidArgumentException('first_name, last_name, and email are required when creating a new student (no existing student matched student_id/email/lrn in this school).');
+                    }
+
+                    $studentType = $sData['student_type'] ?? $defaultStudentType;
+                    $lrnEnabled = (bool) ($studentConfig->externalFor($studentType, $school->id)['enabled'] ?? false);
+                    $effectiveBirthDate = $birthDate ?? now()->subYears(18);
+
+                    if ($previewOnly) {
+                        $created[] = [
+                            'name' => mb_trim((string) $sData['first_name']).' '.mb_trim((string) $sData['last_name']),
+                            'email' => (string) $sData['email'],
+                            'course_id' => $courseId,
+                            'academic_year' => (int) ($sData['academic_year'] ?? 1),
+                            'status' => $sData['status'] ?? StudentStatus::Applicant->value,
                         ];
                     } else {
-                        $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
-                            ...$sData, 'student_type' => $sData['student_type'] ?? 'college', 'academic_year' => $sData['academic_year'] ?? 1,
-                        ], $school->id);
-                        $newStudent = Student::query()->create([
-                            'student_id' => $newStudentId,
-                            'institution_id' => 1,
-                            'student_type' => $sData['student_type'] ?? StudentType::College->value,
-                            'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($sData['student_type'] ?? 'college', $school->id)['enabled'] ? ($sData['lrn'] ?? null) : null,
-                            'first_name' => $sData['first_name'],
-                            'last_name' => $sData['last_name'],
-                            'email' => $sData['email'],
-                            'course_id' => $courseId,
-                            'academic_year' => $sData['academic_year'] ?? 1,
-                            'gender' => $sData['gender'] ?? 'prefer_not_to_say',
-                            'birth_date' => now()->subYears(18)->format('Y-m-d'),
-                            'age' => 18,
-                            'status' => $sData['status'] ?? StudentStatus::Applicant->value,
-                            'lrn' => $sData['lrn'] ?? null,
-                        ]);
+                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $lrnEnabled, $courseId, $gender, $effectiveBirthDate, $equity): Student {
+                            $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
+                                ...$sData,
+                                'student_type' => $studentType,
+                                'academic_year' => $sData['academic_year'] ?? 1,
+                            ], $school->id);
+
+                            return Student::query()->create([
+                                'student_id' => $newStudentId,
+                                'school_id' => $school->id,
+                                'institution_id' => $school->id,
+                                'student_type' => $studentType,
+                                'lrn' => $lrnEnabled ? ($sData['lrn'] ?? null) : null,
+                                'first_name' => $sData['first_name'],
+                                'last_name' => $sData['last_name'],
+                                'middle_name' => $sData['middle_name'] ?? null,
+                                'email' => $sData['email'],
+                                'phone' => $sData['phone'] ?? null,
+                                'address' => $sData['address'] ?? null,
+                                'course_id' => $courseId,
+                                'academic_year' => $sData['academic_year'] ?? 1,
+                                'gender' => $gender ?? 'prefer_not_to_say',
+                                'birth_date' => $effectiveBirthDate->format('Y-m-d'),
+                                'age' => $effectiveBirthDate->age,
+                                'status' => $sData['status'] ?? StudentStatus::Applicant->value,
+                                ...$equity,
+                            ]);
+                        });
 
                         $created[] = [
                             'id' => $newStudent->id,
@@ -472,27 +686,150 @@ final class ManageStudentTool extends Tool
                             'status' => $newStudent->status,
                         ];
                     }
-                } catch (Throwable $rowEx) {
-                    $errors[] = 'Row '.($idx + 1)." ({$sData['first_name']} {$sData['last_name']}): ".$rowEx->getMessage();
                 }
+            } catch (AuthorizationException $authEx) {
+                throw $authEx;
+            } catch (\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
+                $errors[] = 'Row '.($idx + 1)." ({$rowLabel}): ".$rowEx->getMessage();
+            } catch (Throwable) {
+                $errors[] = 'Row '.($idx + 1)." ({$rowLabel}): Unable to save student record due to a constraint or data error.";
             }
-        });
+        }
 
-        return Response::structured([
+        $payload = [
             'success' => true,
-            'action' => 'batch_upsert',
+            'action' => $previewOnly ? 'batch_upsert_preview' : 'batch_upsert',
+            'preview' => $previewOnly,
+            'replayed' => false,
+            'idempotency_key' => $idempotencyKey,
             'created_count' => count($created),
             'updated_count' => count($updated),
+            'error_count' => count($errors),
             'total_processed' => count($created) + count($updated),
             'created' => $created,
             'updated' => $updated,
             'errors' => $errors,
-        ]);
+        ];
+
+        if (! $previewOnly && filled($idempotencyKey) && ($created !== [] || $updated !== [])) {
+            Cache::put("mcp:batch-upsert-students:{$school->id}:{$idempotencyKey}", $payload, now()->addHours(24));
+        }
+
+        return Response::structured($payload);
+    }
+
+    /**
+     * Exact, school-scoped student match for bulk upsert rows (never fuzzy LIKE matching).
+     *
+     * @param  array<string, mixed>  $row
+     */
+    private function findExactSchoolStudentForUpsert(array $row, School $school): ?Student
+    {
+        $baseQuery = static fn (): Builder => Student::query()
+            ->withoutSchoolScope()
+            ->where(function (Builder $scope) use ($school): void {
+                $scope->where('school_id', $school->id)
+                    ->orWhere(function (Builder $legacy) use ($school): void {
+                        $legacy->whereNull('school_id')
+                            ->where('institution_id', $school->id);
+                    });
+            });
+
+        if (filled($row['student_id'] ?? null)) {
+            $cleanId = mb_trim((string) $row['student_id']);
+            $match = $baseQuery()->where(function (Builder $q) use ($cleanId): void {
+                if (ctype_digit($cleanId)) {
+                    $q->where('id', (int) $cleanId)->orWhere('student_id', $cleanId);
+                } else {
+                    $q->where('student_id', $cleanId);
+                }
+            })->first();
+
+            if ($match instanceof Student) {
+                return $match;
+            }
+        }
+
+        if (filled($row['email'] ?? null)) {
+            $cleanEmail = mb_strtolower(mb_trim((string) $row['email']));
+            $match = $baseQuery()->whereRaw('LOWER(email) = ?', [$cleanEmail])->first();
+            if ($match instanceof Student) {
+                return $match;
+            }
+        }
+
+        if (filled($row['lrn'] ?? null)) {
+            $cleanLrn = mb_trim((string) $row['lrn']);
+            $match = $baseQuery()->where('lrn', $cleanLrn)->first();
+            if ($match instanceof Student) {
+                return $match;
+            }
+        }
+
+        return null;
+    }
+
+    private function resolveSchoolCourseId(School $school, mixed $courseId, mixed $courseCode, bool $allowDefault): ?int
+    {
+        if ($courseId !== null) {
+            $course = Course::query()
+                ->withoutSchoolScope()
+                ->where('school_id', $school->id)
+                ->find((int) $courseId);
+
+            if (! $course instanceof Course) {
+                throw new InvalidArgumentException('The specified course_id does not belong to the selected school.');
+            }
+
+            return (int) $course->id;
+        }
+
+        if (filled($courseCode)) {
+            $normalizedCode = mb_strtoupper(mb_trim((string) $courseCode));
+            $course = Course::query()
+                ->withoutSchoolScope()
+                ->where('school_id', $school->id)
+                ->whereRaw('UPPER(TRIM(code)) = ?', [$normalizedCode])
+                ->first();
+
+            if (! $course instanceof Course) {
+                throw new InvalidArgumentException("Program code '{$courseCode}' was not found in the selected school.");
+            }
+
+            return (int) $course->id;
+        }
+
+        if ($allowDefault) {
+            $defaultCourse = Course::query()
+                ->withoutSchoolScope()
+                ->where('school_id', $school->id)
+                ->orderBy('id')
+                ->first();
+
+            return $defaultCourse instanceof Course ? (int) $defaultCourse->id : null;
+        }
+
+        return null;
+    }
+
+    private function normalizeGender(mixed $value): ?string
+    {
+        if ($value === null || mb_trim((string) $value) === '') {
+            return null;
+        }
+
+        return match (mb_strtolower(mb_trim((string) $value))) {
+            'male', 'm' => 'Male',
+            'female', 'f' => 'Female',
+            'other' => 'Other',
+            'prefer_not_to_say', 'prefer not to say' => 'prefer_not_to_say',
+            default => throw new InvalidArgumentException("Invalid gender '{$value}'. Accepted values: Male, Female, Other, prefer_not_to_say."),
+        };
     }
 
     private function handleArchive(Request $request): ResponseFactory
     {
-        $student = $this->resolveStudent((string) $request->get('student_id'));
+        $student = $this->resolveSchoolStudent((string) $request->get('student_id'));
         if (! $student instanceof Student) {
             return Response::structured(['error' => true, 'message' => 'Student not found.']);
         }
@@ -508,9 +845,23 @@ final class ManageStudentTool extends Tool
 
     private function handleSoftDelete(Request $request): ResponseFactory
     {
-        $student = $this->resolveStudent((string) $request->get('student_id'));
+        $student = $this->resolveSchoolStudent((string) $request->get('student_id'));
         if (! $student instanceof Student) {
             return Response::structured(['error' => true, 'message' => 'Student not found.']);
+        }
+
+        if (! $this->parseBoolean($request->get('confirm', false))) {
+            return Response::structured([
+                'success' => true,
+                'action' => 'soft_delete_preview',
+                'confirmation_required' => true,
+                'message' => "Preview only: set confirm=true to soft-delete student {$student->full_name} (ID: {$student->student_id}).",
+                'student' => [
+                    'id' => $student->id,
+                    'student_number' => (string) $student->student_id,
+                    'name' => $student->full_name,
+                ],
+            ]);
         }
 
         $studentName = $student->full_name;
@@ -534,7 +885,7 @@ final class ManageStudentTool extends Tool
 
     private function handleRestore(Request $request): ResponseFactory
     {
-        $student = $this->resolveStudent((string) $request->get('student_id'), withTrashed: true);
+        $student = $this->resolveSchoolStudent((string) $request->get('student_id'), withTrashed: true);
         if (! $student instanceof Student) {
             return Response::structured(['error' => true, 'message' => 'Student not found (including trashed records).']);
         }
@@ -563,7 +914,7 @@ final class ManageStudentTool extends Tool
         ]);
     }
 
-    private function handleTransferRecords(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleTransferRecords(Request $request, User $actor): ResponseFactory
     {
         $sourceId = (string) $request->get('student_id');
         $targetId = (string) $request->get('target_student_id');
@@ -572,12 +923,12 @@ final class ManageStudentTool extends Tool
             return Response::structured(['error' => true, 'message' => 'target_student_id is required to transfer records.']);
         }
 
-        $source = $this->resolveStudent($sourceId, withTrashed: true);
+        $source = $this->resolveSchoolStudent($sourceId, withTrashed: true);
         if (! $source instanceof Student) {
             return Response::structured(['error' => true, 'message' => "Source student '{$sourceId}' not found."]);
         }
 
-        $target = $this->resolveStudent($targetId, withTrashed: true);
+        $target = $this->resolveSchoolStudent($targetId, withTrashed: true);
         if (! $target instanceof Student) {
             return Response::structured(['error' => true, 'message' => "Target student '{$targetId}' not found."]);
         }
@@ -588,8 +939,8 @@ final class ManageStudentTool extends Tool
         ];
 
         try {
-            $previewOnly = (bool) $request->get('preview', false);
-            $confirmed = (bool) $request->get('confirm', false);
+            $previewOnly = $this->parseBoolean($request->get('preview', false));
+            $confirmed = $this->parseBoolean($request->get('confirm', false));
 
             if ($previewOnly || ! $confirmed) {
                 $preview = $this->transferService->preview($source, $target, $options);
@@ -609,25 +960,6 @@ final class ManageStudentTool extends Tool
         } catch (Throwable $e) {
             return Response::structured(['error' => true, 'message' => $e->getMessage()]);
         }
-    }
-
-    private function resolveStudent(string $identifier, bool $withTrashed = false): ?Student
-    {
-        $school = $this->school();
-        $query = ($withTrashed ? Student::withTrashed() : Student::query())
-            ->where('school_id', $school->id);
-
-        if (ctype_digit($identifier) && (string) (int) $identifier === $identifier) {
-            $found = (clone $query)->find((int) $identifier);
-            if ($found) {
-                return $found;
-            }
-        }
-
-        return $query->where(function ($q) use ($identifier): void {
-            $q->where('student_id', $identifier)
-                ->orWhere('email', $identifier);
-        })->first();
     }
 
     /** @return array<string, mixed>|null */
@@ -730,6 +1062,15 @@ final class ManageStudentTool extends Tool
             'message' => 'One or more special equity values are not valid.',
             'invalid_fields' => $errors,
         ]);
+    }
+
+    private function canViewEquity(User $user): bool
+    {
+        return $this->isPlatformSuperAdmin($user)
+            || $user->isStudentServices()
+            || $user->can('Update:Student')
+            || $user->can('manage_enrollments')
+            || $user->can('view_student_equity');
     }
 
     /** @return array<string, mixed> */

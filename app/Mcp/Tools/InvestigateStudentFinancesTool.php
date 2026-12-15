@@ -28,17 +28,22 @@ final class InvestigateStudentFinancesTool extends Tool
         $this->investigationService ??= app(StudentInvestigationService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin(['view_tuition_fees', 'View:Cashier']);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
-        $this->requirePermission($user, 'view_tuition_fees', 'You are not permitted to audit financial ledgers.');
+        $user = $this->requireAdmin($request);
+        $this->requireAnyPermission($user, ['view_tuition_fees', 'View:Cashier'], 'You are not permitted to audit financial ledgers.');
 
         $studentId = $request->get('student_id');
         if (blank($studentId)) {
             return Response::structured(['error' => true, 'message' => 'student_id is required for financial investigation.']);
         }
 
-        $student = $this->resolveStudent((string) $studentId, withTrashed: true);
+        $student = $this->resolveSchoolStudent((string) $studentId, withTrashed: true);
         if (! $student instanceof Student) {
             return Response::structured(['error' => true, 'message' => "Student '{$studentId}' not found."]);
         }
@@ -64,21 +69,5 @@ final class InvestigateStudentFinancesTool extends Tool
                 ->enum([1, 2])
                 ->description('Optional semester (1 or 2) to limit scope.'),
         ];
-    }
-
-    private function resolveStudent(string $identifier, bool $withTrashed = false): ?Student
-    {
-        $query = $withTrashed ? Student::withTrashed() : Student::query();
-
-        if (is_numeric($identifier)) {
-            $found = (clone $query)->find((int) $identifier);
-            if ($found) {
-                return $found;
-            }
-        }
-
-        return $query->where('student_id', $identifier)
-            ->orWhere('email', $identifier)
-            ->first();
     }
 }

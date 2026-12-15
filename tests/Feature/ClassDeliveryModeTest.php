@@ -650,6 +650,7 @@ it('prevents MCP room assignment from bypassing the online invariant', function 
     $school = School::factory()->create();
     app(TenantContext::class)->setCurrentSchool($school);
     $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $admin->givePermissionTo(Permission::findOrCreate('Update:Classes', 'web'));
     $room = Room::factory()->create();
     $class = deliveryModeClass(['delivery_mode' => 'online']);
     $schedule = deliveryModeBlock($class);
@@ -685,6 +686,7 @@ it('normalizes stale online rooms before MCP rescheduling conflict checks', func
     $school = School::factory()->create();
     app(TenantContext::class)->setCurrentSchool($school);
     $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $admin->givePermissionTo(Permission::findOrCreate('Update:Classes', 'web'));
     $room = Room::factory()->create();
     deliveryModeBlock(deliveryModeClass(['section' => 'B']), ['room_id' => $room->id]);
     $class = deliveryModeClass(['delivery_mode' => 'online']);

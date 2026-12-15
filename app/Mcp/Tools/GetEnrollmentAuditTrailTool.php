@@ -7,7 +7,7 @@ namespace App\Mcp\Tools;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\StudentEnrollment;
-use App\Models\User;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
@@ -23,9 +23,14 @@ final class GetEnrollmentAuditTrailTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('View:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireRead($request);
+        $user = $this->requireAdmin($request);
         $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view enrollment audit trails.');
 
         $validated = $request->validate([
@@ -36,18 +41,19 @@ final class GetEnrollmentAuditTrailTool extends Tool
         $enrollment = StudentEnrollment::query()->findOrFail($validated['enrollment_id']);
 
         if (! $enrollment->belongsToCurrentSchool()) {
-            throw new \Illuminate\Auth\Access\AuthorizationException('The enrollment record does not belong to the selected school.');
+            throw new AuthorizationException('The enrollment record does not belong to the selected school.');
         }
 
         $limit = (int) ($validated['limit'] ?? 25);
 
         $events = EnrollmentWorkflowEvent::query()
+            ->with('actor')
             ->where('student_enrollment_id', $enrollment->id)
             ->orderBy('id', 'desc')
             ->limit($limit)
             ->get()
             ->map(function (EnrollmentWorkflowEvent $event): array {
-                $actor = $event->actor_id ? User::query()->find($event->actor_id) : null;
+                $actor = $event->actor;
 
                 return [
                     'id' => $event->id,

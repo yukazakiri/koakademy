@@ -44,6 +44,7 @@ final class McpServer extends Model
         'auth_type',
         'credentials',
         'enabled_tools',
+        'read_only_tools',
         'allowed_agents',
         'is_active',
         'timeout_seconds',
@@ -95,6 +96,14 @@ final class McpServer extends Model
     }
 
     /**
+     * Whether an administrator explicitly marked this tool as read-only (safe to skip approval).
+     */
+    public function isToolMarkedReadOnly(string $tool): bool
+    {
+        return in_array($tool, $this->read_only_tools ?? [], true);
+    }
+
+    /**
      * Whether the given agent may see this server's tools.
      *
      * An empty agent list means the server is configured but has not been
@@ -128,6 +137,7 @@ final class McpServer extends Model
             'credentials' => 'encrypted:array',
             'command_arguments' => 'array',
             'enabled_tools' => 'array',
+            'read_only_tools' => 'array',
             'allowed_agents' => 'array',
             'is_active' => 'boolean',
             'timeout_seconds' => 'integer',

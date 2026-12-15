@@ -21,6 +21,11 @@ final class InspectCurriculumImportTool extends Tool
 {
     use AuthorizesMcpRequests;
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('View:Course');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $actor = $this->requireAdmin($request);

@@ -6,12 +6,17 @@ use App\Enums\UserRole;
 use App\Mcp\Servers\KoAkademyServer;
 use App\Mcp\Tools\InvestigateStudentEnrollmentTool;
 use App\Mcp\Tools\InvestigateStudentFinancesTool;
+use App\Mcp\Tools\ManageClassScheduleTool;
 use App\Mcp\Tools\ManageEnrollmentTool;
 use App\Mcp\Tools\ManageStudentTool;
 use App\Mcp\Tools\ManageSubjectEnrollmentTool;
+use App\Mcp\Tools\UpdateSubjectEnrollmentGradeTool;
+use App\Models\ClassEnrollment;
+use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Department;
 use App\Models\GeneralSetting;
+use App\Models\GradeRelease;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
@@ -20,6 +25,8 @@ use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use App\Services\TenantContext;
+use Illuminate\Validation\ValidationException;
+use Laravel\Mcp\Request as McpRequest;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
@@ -58,6 +65,7 @@ beforeEach(function (): void {
         'Restore:StudentEnrollment',
         'View:Cashier',
         'view_tuition_fees',
+        'manage_tuition_fees',
         'ViewAny:Classes',
         'View:Classes',
         'Update:Classes',
@@ -66,6 +74,8 @@ beforeEach(function (): void {
     foreach ($permissions as $permission) {
         Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
     }
+
+    $this->admin->givePermissionTo($permissions);
 
     Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']);
 
@@ -80,12 +90,22 @@ it('soft deletes and restores student record via ManageStudentTool', function ()
         'last_name' => 'Dent',
     ]);
 
-    // Soft delete
+    // Soft delete requires explicit confirm=true (returns preview without confirm)
+    $deletePreview = KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageStudentTool::class, [
+            'action' => 'soft_delete',
+            'student_id' => (string) $student->id,
+            'reason' => 'Duplicate record created accidentally',
+        ]);
+    $deletePreview->assertOk()->assertStructuredContent(fn ($json) => $json->where('confirmation_required', true)->etc());
+    expect($student->fresh()->trashed())->toBeFalse();
+
     $deleteResponse = KoAkademyServer::actingAs($this->admin)
         ->tool(ManageStudentTool::class, [
             'action' => 'soft_delete',
             'student_id' => (string) $student->id,
             'reason' => 'Duplicate record created accidentally',
+            'confirm' => true,
         ]);
 
     $deleteResponse->assertOk()
@@ -247,12 +267,13 @@ it('manages enrollment lifecycle including soft delete and restore via ManageEnr
                 ->etc();
         });
 
-    // Soft delete enrollment
+    // Soft delete enrollment requires confirm=true
     $deleteResponse = KoAkademyServer::actingAs($this->admin)
         ->tool(ManageEnrollmentTool::class, [
             'action' => 'soft_delete',
             'enrollment_id' => $enrollmentId,
             'reason' => 'Testing deletion',
+            'confirm' => true,
         ]);
 
     $deleteResponse->assertOk()
@@ -453,4 +474,497 @@ it('investigates finances detecting balance desynchronization and status mismatc
                 ->where('critical_discrepancies', 1)
                 ->etc();
         });
+});
+
+it('enforces published grade-release lock on UpdateSubjectEnrollmentGradeTool including soft-deleted student and parent enrollment fallback', function (): void {
+    Permission::firstOrCreate(['name' => 'Manage:GradeRelease', 'guard_name' => 'web']);
+
+    $dept = Department::factory()->create(['school_id' => $this->school->id]);
+    $course = Course::factory()->create(['department_id' => $dept->id, 'school_id' => $this->school->id]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'CS401']);
+
+    $student = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $course->id,
+    ]);
+
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => (string) $student->id,
+        'school_id' => $this->school->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+
+    $directSubjectEnrollment = SubjectEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'enrollment_id' => $enrollment->id,
+        'subject_id' => $subject->id,
+        'school_id' => $this->school->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'grade' => 88.0,
+        'remarks' => 'Passed',
+    ]);
+
+    // Blank school_year / zero semester on SubjectEnrollment must fall back to parent StudentEnrollment
+    $fallbackSubjectEnrollment = SubjectEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'enrollment_id' => $enrollment->id,
+        'subject_id' => $subject->id,
+        'school_id' => $this->school->id,
+        'school_year' => '',
+        'semester' => 0,
+        'grade' => 84.0,
+        'remarks' => 'Passed',
+    ]);
+
+    GradeRelease::query()->create([
+        'student_id' => $student->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'snapshot' => [
+            'subjects' => [
+                (string) $directSubjectEnrollment->id => ['grade' => 88.0, 'remarks' => 'Passed'],
+                (string) $fallbackSubjectEnrollment->id => ['grade' => 84.0, 'remarks' => 'Passed'],
+            ],
+            'classes' => [],
+        ],
+        'revision' => 1,
+        'published_by' => $this->admin->id,
+        'published_at' => now(),
+    ]);
+
+    $registrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $this->school->id,
+    ]);
+    $registrar->givePermissionTo(['Update:StudentEnrollment']);
+    $registrarToken = $registrar->createToken('Registrar Write', ['mcp:read', 'mcp:write']);
+    $registrar->withAccessToken($registrarToken->accessToken);
+
+    // Active student: blocked without Manage:GradeRelease
+    KoAkademyServer::actingAs($registrar)
+        ->tool(UpdateSubjectEnrollmentGradeTool::class, [
+            'subject_enrollment_id' => $directSubjectEnrollment->id,
+            'grade' => 95.0,
+            'idempotency_key' => 'grade-lock-active-1',
+        ])
+        ->assertHasErrors(['published and locked']);
+    expect((float) $directSubjectEnrollment->fresh()->grade)->toBe(88.0);
+
+    // Soft-deleted student + soft-deleted parent enrollment: lock MUST still enforce via withTrashed() fallback
+    $enrollment->delete();
+    $student->delete();
+    expect($student->fresh()->trashed())->toBeTrue()
+        ->and($enrollment->fresh()->trashed())->toBeTrue();
+
+    KoAkademyServer::actingAs($registrar)
+        ->tool(UpdateSubjectEnrollmentGradeTool::class, [
+            'subject_enrollment_id' => $fallbackSubjectEnrollment->id,
+            'grade' => 96.0,
+            'idempotency_key' => 'grade-lock-trashed-1',
+        ])
+        ->assertHasErrors(['published and locked']);
+    expect((float) $fallbackSubjectEnrollment->fresh()->grade)->toBe(84.0);
+
+    // Caller with Manage:GradeRelease is allowed to modify published grade
+    $registrar->givePermissionTo('Manage:GradeRelease');
+    KoAkademyServer::actingAs($registrar)
+        ->tool(UpdateSubjectEnrollmentGradeTool::class, [
+            'subject_enrollment_id' => $fallbackSubjectEnrollment->id,
+            'grade' => 96.0,
+            'idempotency_key' => 'grade-lock-allowed-1',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json->where('grade', 96)->etc());
+    expect((float) $fallbackSubjectEnrollment->fresh()->grade)->toBe(96.0);
+
+    // Platform SuperAdmin can bypass without explicit Manage:GradeRelease permission
+    $superAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => $this->school->id,
+    ]);
+    $superAdmin->assignRole('super_admin');
+    $superToken = $superAdmin->createToken('SuperAdmin Write', ['mcp:read', 'mcp:write']);
+    $superAdmin->withAccessToken($superToken->accessToken);
+
+    KoAkademyServer::actingAs($superAdmin)
+        ->tool(UpdateSubjectEnrollmentGradeTool::class, [
+            'subject_enrollment_id' => $directSubjectEnrollment->id,
+            'grade' => 94.5,
+            'idempotency_key' => 'grade-lock-superadmin-1',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json->where('grade', 94.5)->etc());
+    expect((float) $directSubjectEnrollment->fresh()->grade)->toBe(94.5);
+});
+
+it('validates finite non-negative downpayment and resolves soft-deleted source students in MCP ManageEnrollmentTool', function (): void {
+    $dept = Department::factory()->create(['school_id' => $this->school->id]);
+    $course = Course::factory()->create(['department_id' => $dept->id, 'school_id' => $this->school->id, 'code' => 'BSIT']);
+
+    $sourceStudent = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $course->id,
+        'student_id' => '2026-8801',
+    ]);
+    $targetStudent = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $course->id,
+        'student_id' => '2026-8802',
+    ]);
+
+    // 1. Reject non-numeric, negative, and non-finite downpayments on create
+    foreach (['abc', -250, '1e500'] as $invalidAmount) {
+        KoAkademyServer::actingAs($this->admin)
+            ->tool(ManageEnrollmentTool::class, [
+                'action' => 'create',
+                'student_id' => (string) $sourceStudent->id,
+                'course_code' => 'BSIT',
+                'downpayment' => $invalidAmount,
+            ])
+            ->assertOk()
+            ->assertStructuredContent(fn ($json) => $json->where('error', true)->etc());
+    }
+    expect(StudentEnrollment::query()->count())->toBe(0);
+
+    // Direct invocation rejects PHP INF and NAN on create as well
+    $this->actingAs($this->admin);
+    $this->admin->withAccessToken($this->token->accessToken);
+    $directTool = new ManageEnrollmentTool;
+    foreach ([INF, NAN] as $nonFinite) {
+        $resp = $directTool->handle(new McpRequest([
+            'action' => 'create',
+            'student_id' => (string) $sourceStudent->id,
+            'course_code' => 'BSIT',
+            'downpayment' => $nonFinite,
+        ]));
+        expect($resp->getStructuredContent()['error'] ?? false)->toBeTrue();
+    }
+    expect(StudentEnrollment::query()->count())->toBe(0);
+
+    // Create a valid enrollment, then test invalid downpayments on update
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => (string) $sourceStudent->id,
+        'school_id' => $this->school->id,
+        'course_id' => $course->id,
+        'downpayment' => 1200,
+    ]);
+
+    foreach (['abc', -50, '1e500', null] as $invalidAmount) {
+        KoAkademyServer::actingAs($this->admin)
+            ->tool(ManageEnrollmentTool::class, [
+                'action' => 'update',
+                'enrollment_id' => $enrollment->id,
+                'downpayment' => $invalidAmount,
+            ])
+            ->assertOk()
+            ->assertStructuredContent(fn ($json) => $json->where('error', true)->etc());
+        expect((float) $enrollment->fresh()->downpayment)->toBe(1200.0);
+    }
+
+    foreach ([INF, NAN] as $nonFinite) {
+        $resp = $directTool->handle(new McpRequest([
+            'action' => 'update',
+            'enrollment_id' => $enrollment->id,
+            'downpayment' => $nonFinite,
+        ]));
+        expect($resp->getStructuredContent()['error'] ?? false)->toBeTrue();
+        expect((float) $enrollment->fresh()->downpayment)->toBe(1200.0);
+    }
+
+    // 2. Transfer from soft-deleted source student (both active and soft-deleted enrollments) works via withTrashed()
+    $activeEnrollmentOnTrashedStudent = StudentEnrollment::factory()->create([
+        'student_id' => (string) $sourceStudent->id,
+        'school_id' => $this->school->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 2,
+    ]);
+
+    $enrollment->delete();
+    $sourceStudent->delete();
+    expect($sourceStudent->fresh()->trashed())->toBeTrue();
+
+    // Preview on active enrollment belonging to soft-deleted source student
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageEnrollmentTool::class, [
+            'action' => 'transfer_to_student',
+            'enrollment_id' => $activeEnrollmentOnTrashedStudent->id,
+            'target_student_id' => (string) $targetStudent->id,
+            'preview' => true,
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('success', true)
+            ->where('action', 'transfer_enrollment_preview')
+            ->where('records_to_transfer.enrollments_count', 1)
+            ->etc());
+
+    // Commit transfer on soft-deleted enrollment belonging to soft-deleted source student
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageEnrollmentTool::class, [
+            'action' => 'transfer_to_student',
+            'enrollment_id' => $enrollment->id,
+            'target_student_id' => (string) $targetStudent->id,
+            'confirm' => true,
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json->where('success', true)->where('transferred.enrollments', 1)->etc());
+
+    expect((int) $enrollment->fresh()->student_id)->toBe($targetStudent->id);
+});
+
+it('keeps destructive MCP tools in preview mode when confirm="false" or force="false" is passed as a string', function (): void {
+    Permission::firstOrCreate(['name' => 'Delete:Classes', 'guard_name' => 'web']);
+    $this->admin->givePermissionTo('Delete:Classes');
+
+    $dept = Department::factory()->create(['school_id' => $this->school->id]);
+    $course = Course::factory()->create(['department_id' => $dept->id, 'school_id' => $this->school->id]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'CS501']);
+
+    $sourceStudent = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $course->id,
+    ]);
+    $targetStudent = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $course->id,
+    ]);
+
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => (string) $sourceStudent->id,
+        'school_id' => $this->school->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+    $subjectEnrollment = SubjectEnrollment::factory()->create([
+        'student_id' => $sourceStudent->id,
+        'enrollment_id' => $enrollment->id,
+        'subject_id' => $subject->id,
+        'school_id' => $this->school->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+
+    $class = Classes::factory()->create([
+        'school_id' => $this->school->id,
+        'subject_id' => $subject->id,
+        'subject_code' => 'CS501',
+        'section' => 'A',
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+    ClassEnrollment::query()->create([
+        'student_id' => $sourceStudent->id,
+        'class_id' => $class->id,
+        'school_id' => $this->school->id,
+        'status' => true,
+    ]);
+
+    // 1. ManageStudentTool: soft_delete and transfer_records with confirm='false' stay in preview
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageStudentTool::class, [
+            'action' => 'soft_delete',
+            'student_id' => (string) $sourceStudent->id,
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'soft_delete_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect($sourceStudent->fresh()->trashed())->toBeFalse();
+
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageStudentTool::class, [
+            'action' => 'transfer_records',
+            'student_id' => (string) $sourceStudent->id,
+            'target_student_id' => (string) $targetStudent->id,
+            'preview' => 'false',
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'transfer_records_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect((int) $enrollment->fresh()->student_id)->toBe($sourceStudent->id);
+
+    // 2. ManageEnrollmentTool: soft_delete and transfer_to_student with confirm='false' stay in preview
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageEnrollmentTool::class, [
+            'action' => 'soft_delete',
+            'enrollment_id' => $enrollment->id,
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'soft_delete_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect($enrollment->fresh()->trashed())->toBeFalse();
+
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageEnrollmentTool::class, [
+            'action' => 'transfer_to_student',
+            'enrollment_id' => $enrollment->id,
+            'target_student_id' => (string) $targetStudent->id,
+            'preview' => 'false',
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'transfer_enrollment_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect((int) $enrollment->fresh()->student_id)->toBe($sourceStudent->id);
+
+    // 3. ManageSubjectEnrollmentTool: delete and transfer_to_student with confirm='false' stay in preview
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageSubjectEnrollmentTool::class, [
+            'action' => 'delete',
+            'subject_enrollment_id' => $subjectEnrollment->id,
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'delete_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect(SubjectEnrollment::query()->find($subjectEnrollment->id))->not->toBeNull();
+
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageSubjectEnrollmentTool::class, [
+            'action' => 'transfer_to_student',
+            'subject_enrollment_id' => $subjectEnrollment->id,
+            'target_student_id' => (string) $targetStudent->id,
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'transfer_subject_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect((int) $subjectEnrollment->fresh()->student_id)->toBe($sourceStudent->id);
+
+    // 4. ManageClassScheduleTool: delete_class with force='false', confirm='false' rejects; force=true, confirm='false' previews
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageClassScheduleTool::class, [
+            'action' => 'delete_class',
+            'class_id' => $class->id,
+            'force' => 'false',
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json->where('error', true)->etc());
+    expect(Classes::query()->find($class->id))->not->toBeNull();
+
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageClassScheduleTool::class, [
+            'action' => 'delete_class',
+            'class_id' => $class->id,
+            'force' => true,
+            'confirm' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('action', 'delete_class_preview')
+            ->where('confirmation_required', true)
+            ->etc());
+    expect(Classes::query()->find($class->id))->not->toBeNull();
+
+    // 5. include_trashed='false' does not expose soft-deleted students or enrollments
+    $enrollment->delete();
+    $sourceStudent->delete();
+
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageStudentTool::class, [
+            'action' => 'get',
+            'student_id' => (string) $sourceStudent->id,
+            'include_trashed' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json->where('found', false)->etc());
+
+    KoAkademyServer::actingAs($this->admin)
+        ->tool(ManageEnrollmentTool::class, [
+            'action' => 'get',
+            'enrollment_id' => $enrollment->id,
+            'include_trashed' => 'false',
+        ])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json->where('found', false)->etc());
+});
+
+it('rejects non-finite and invalid grade values cleanly in UpdateSubjectEnrollmentGradeTool and MCP ManageSubjectEnrollmentTool', function (): void {
+    $dept = Department::factory()->create(['school_id' => $this->school->id]);
+    $course = Course::factory()->create(['department_id' => $dept->id, 'school_id' => $this->school->id]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'CS502']);
+
+    $student = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $course->id,
+    ]);
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => (string) $student->id,
+        'school_id' => $this->school->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+    $subjectEnrollment = SubjectEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'enrollment_id' => $enrollment->id,
+        'subject_id' => $subject->id,
+        'school_id' => $this->school->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'grade' => 87.5,
+        'remarks' => 'Passed',
+    ]);
+
+    // 1. UpdateSubjectEnrollmentGradeTool rejects NAN / INF floats with ValidationException (not ErrorException)
+    $this->actingAs($this->admin);
+    $gradeTool = new UpdateSubjectEnrollmentGradeTool;
+    foreach ([NAN, INF, -INF] as $idx => $nonFinite) {
+        expect(fn () => $gradeTool->handle(new McpRequest([
+            'subject_enrollment_id' => $subjectEnrollment->id,
+            'grade' => $nonFinite,
+            'idempotency_key' => "non-finite-grade-{$idx}",
+        ])))->toThrow(ValidationException::class);
+    }
+    expect((float) $subjectEnrollment->fresh()->grade)->toBe(87.5);
+
+    // Also rejects out-of-range / non-numeric grades via server dispatch
+    foreach (['abc', -1, 101] as $idx => $invalid) {
+        KoAkademyServer::actingAs($this->admin)
+            ->tool(UpdateSubjectEnrollmentGradeTool::class, [
+                'subject_enrollment_id' => $subjectEnrollment->id,
+                'grade' => $invalid,
+                'idempotency_key' => "invalid-grade-{$idx}",
+            ])
+            ->assertHasErrors();
+    }
+    expect((float) $subjectEnrollment->fresh()->grade)->toBe(87.5);
+
+    // 2. MCP ManageSubjectEnrollmentTool rejects NAN, INF, negative, and non-numeric grade strings cleanly
+    $manageTool = new ManageSubjectEnrollmentTool;
+    foreach ([NAN, INF, -5, 'abc'] as $invalidGrade) {
+        $response = $manageTool->handle(new McpRequest([
+            'action' => 'update_grade',
+            'subject_enrollment_id' => $subjectEnrollment->id,
+            'grade' => $invalidGrade,
+        ]));
+        expect(json_decode((string) $response->responses()->first()->content(), true)['error'] ?? false)->toBeTrue();
+    }
+    expect((float) $subjectEnrollment->fresh()->grade)->toBe(87.5);
 });

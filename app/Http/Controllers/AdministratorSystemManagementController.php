@@ -622,6 +622,8 @@ final class AdministratorSystemManagementController extends Controller
         McpServer $mcpServer,
         McpServerService $mcpServers,
     ): RedirectResponse {
+        $this->authorize('updateAi', GeneralSetting::class);
+
         $mcpServers->delete($mcpServer);
 
         return Redirect::back()->with('success', 'MCP server removed.');
@@ -634,6 +636,8 @@ final class AdministratorSystemManagementController extends Controller
         McpServer $mcpServer,
         McpServerService $mcpServers,
     ): JsonResponse {
+        $this->authorize('updateAi', GeneralSetting::class);
+
         $result = $mcpServers->discover($mcpServer);
 
         if ($result['error'] !== null) {

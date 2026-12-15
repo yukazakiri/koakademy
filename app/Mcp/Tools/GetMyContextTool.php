@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
+use App\Mcp\McpOAuth;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\GeneralSettingsService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -18,7 +19,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 use Laravel\Passport\AccessToken;
 use Laravel\Sanctum\PersonalAccessToken;
 
-#[Description('Get the authenticated staff account, selected school, current academic period, and MCP capabilities. Call this before working with school records.')]
+#[Description('Get the authenticated account, persona, selected school, current academic period, and MCP capabilities. Call this before working with school records.')]
 #[IsReadOnly]
 final class GetMyContextTool extends Tool
 {
@@ -32,19 +33,31 @@ final class GetMyContextTool extends Tool
         $this->settings ??= app(GeneralSettingsService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, faculty: true, student: true);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
         $school = $this->school();
         $token = $user->currentAccessToken();
         $hasWriteAbility = $this->tokenHasExplicitAbility($user, (string) config('api.mcp.abilities.write', 'mcp:write'));
-        $canWrite = $this->settings->isMcpWriteEnabled() && $hasWriteAbility;
+        $hasStudentActionAbility = $this->tokenHasExplicitAbility($user, (string) config('api.mcp.abilities.student_action', McpOAuth::STUDENT_ACTION));
+        $canWrite = $this->settings->isMcpWriteEnabled() && McpOAuth::userMayWrite($user) && $hasWriteAbility;
+        $canStudentAction = $this->settings->isMcpStudentSelfServiceEnabled() && $user->isStudentRole() && $hasStudentActionAbility;
+
+        $persona = $user->isMcpAdmin()
+            ? 'admin'
+            : ($user->isFaculty() ? 'faculty' : ($user->isStudentRole() ? 'student' : 'other'));
 
         return Response::structured([
             'user' => [
                 'id' => $user->id,
                 'name' => $user->name,
                 'role' => $user->role->value,
+                'persona' => $persona,
             ],
             'school' => [
                 'id' => $school->id,
@@ -57,11 +70,13 @@ final class GetMyContextTool extends Tool
             ],
             'mcp' => [
                 'token_name' => $token instanceof AccessToken ? 'OAuth connection' : ($token instanceof PersonalAccessToken ? $token->name : null),
-                'abilities' => $token instanceof AccessToken ? array_filter([
+                'abilities' => $token instanceof AccessToken ? array_values(array_filter([
                     'mcp:read',
                     $hasWriteAbility ? 'mcp:write' : null,
-                ]) : ($token instanceof PersonalAccessToken ? $token->abilities : []),
+                    $hasStudentActionAbility ? McpOAuth::STUDENT_ACTION : null,
+                ])) : ($token instanceof PersonalAccessToken ? $token->abilities : []),
                 'can_write' => $canWrite,
+                'can_student_action' => $canStudentAction,
             ],
             'curriculum_capabilities' => $this->curriculumCapabilities->forSchool($school)->values()->all(),
         ]);

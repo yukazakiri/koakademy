@@ -51,6 +51,33 @@ Schedule::command('notifications:prune')
     ->onOneServer()
     ->withoutOverlapping();
 
+Schedule::command('passport:purge --revoked --expired')
+    ->daily()
+    ->onOneServer()
+    ->withoutOverlapping();
+
+Schedule::call(function (): void {
+    $passportConn = Laravel\Passport\Passport::client()->getConnection();
+    $clientsTable = Laravel\Passport\Passport::client()->getTable();
+    $tokensTable = Laravel\Passport\Passport::token()->getTable();
+    $cutoff = now()->subDays(30);
+
+    $passportConn->table($clientsTable)
+        ->whereNull('secret')
+        ->where('created_at', '<', $cutoff)
+        ->whereNotExists(function ($query) use ($clientsTable, $tokensTable): void {
+            $query->selectRaw('1')
+                ->from($tokensTable)
+                ->whereColumn($tokensTable.'.client_id', $clientsTable.'.id')
+                ->where($tokensTable.'.revoked', false);
+        })
+        ->delete();
+})
+    ->name('mcp-prune-stale-oauth-clients')
+    ->daily()
+    ->onOneServer()
+    ->withoutOverlapping();
+
 if (class_exists(Astro\Trail\Trail::class)) {
     Schedule::command('trail:prune')
         ->daily()

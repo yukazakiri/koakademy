@@ -166,6 +166,113 @@ it('builds unified assessment data with enrollment course, online labels, sunday
         ->and($options['margin_left'])->toBe('8mm');
 });
 
+it('includes sunday, non-hour, early, late, and multiple meetings in assessment data and pdf output', function (): void {
+    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BS Information Technology']);
+    $student = Student::factory()->create([
+        'course_id' => $course->id,
+        'academic_year' => 1,
+    ]);
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'academic_year' => 1,
+    ]);
+    $room = Room::factory()->create(['name' => 'Room 501']);
+    $subject = Subject::factory()->create([
+        'course_id' => $course->id,
+        'code' => 'CS301',
+        'title' => 'Algorithms and Complexity',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+    ]);
+    $class = Classes::factory()->create([
+        'subject_id' => $subject->id,
+        'subject_code' => $subject->code,
+        'section' => 'A',
+        'room_id' => $room->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'classification' => 'college',
+    ]);
+
+    $meetings = [
+        ['Sunday', '09:30:00', '10:45:00', 'published'],
+        ['Sunday', '14:00:00', '15:30:00', 'published'],
+        ['Monday', '06:00:00', '07:35:00', 'published'],
+        ['Monday', '20:30:00', '22:00:00', 'published'],
+        ['Monday', '11:00:00', '12:00:00', 'draft'],
+    ];
+
+    foreach ($meetings as [$day, $startTime, $endTime, $status]) {
+        Schedule::factory()->create([
+            'class_id' => $class->id,
+            'room_id' => $room->id,
+            'day_of_week' => $day,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'status' => $status,
+        ]);
+    }
+
+    SubjectEnrollment::query()->create([
+        'enrollment_id' => $enrollment->id,
+        'student_id' => $student->id,
+        'subject_id' => $subject->id,
+        'class_id' => $class->id,
+        'academic_year' => 1,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'enrolled_lecture_units' => 3,
+        'enrolled_laboratory_units' => 0,
+        'lecture_fee' => 1500,
+        'laboratory_fee' => 0,
+    ]);
+
+    StudentTuition::query()->create([
+        'student_id' => $student->id,
+        'enrollment_id' => $enrollment->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'total_lectures' => 1500,
+        'total_laboratory' => 0,
+        'total_miscelaneous_fees' => 1000,
+        'total_tuition' => 1500,
+        'overall_tuition' => 2500,
+        'downpayment' => 1000,
+        'total_balance' => 1500,
+        'discount' => 0,
+        'academic_year' => 1,
+    ]);
+
+    $service = app(AssessmentFormDataService::class);
+    $data = $service->build($enrollment);
+
+    $sundayTimes = collect($data['subjects'][0]['schedule']['sunday'])->pluck('time')->all();
+    $mondayTimes = collect($data['subjects'][0]['schedule']['monday'])->pluck('time')->all();
+
+    expect($data['has_sunday_schedule'])->toBeTrue()
+        ->and($data['subjects'][0]['schedule']['sunday'])->toHaveCount(2)
+        ->and($sundayTimes)->toContain('9:30 AM-10:45 AM', '2:00 PM-3:30 PM')
+        ->and($data['subjects'][0]['schedule']['monday'])->toHaveCount(2)
+        ->and($mondayTimes)->toContain('6:00 AM-7:35 AM', '8:30 PM-10:00 PM')
+        ->and($mondayTimes)->not->toContain('11:00 AM-12:00 PM');
+
+    $html = view('pdf.assesment-form', $service->buildViewData($enrollment))->render();
+
+    expect($html)
+        ->toContain('Sun')
+        ->toContain('CS301')
+        ->toContain('Algorithms and Complexity')
+        ->toContain('9:30 AM-10:45 AM')
+        ->toContain('2:00 PM-3:30 PM')
+        ->toContain('6:00 AM-7:35 AM')
+        ->toContain('8:30 PM-10:00 PM')
+        ->not->toContain('11:00 AM-12:00 PM');
+});
+
 it('renders MigrateToStudent email with pdfAttached banner, enrollment summary, enrollment term, and valid download link', function (): void {
     $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BS Information Technology']);
     $student = Student::factory()->create([

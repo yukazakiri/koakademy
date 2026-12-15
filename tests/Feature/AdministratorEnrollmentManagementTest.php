@@ -507,6 +507,105 @@ it('returns readable structured schedule entries for assessment previews', funct
         ->assertJsonPath('subjects.0.schedule.monday.1.room', $secondRoomName);
 });
 
+it('returns sunday and exact edge-time meetings in assessment preview data and page props', function (): void {
+    $user = User::factory()->create(['role' => UserRole::Admin]);
+    $course = Course::factory()->create([
+        'code' => 'BSIT',
+        'lec_per_unit' => 375,
+        'lab_per_unit' => 2000,
+    ]);
+    $student = Student::factory()->create([
+        'course_id' => $course->id,
+    ]);
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => $course->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+    $subject = Subject::factory()->create([
+        'course_id' => $course->id,
+        'code' => 'IT-401',
+        'title' => 'Capstone Project',
+        'units' => 3,
+        'lecture' => 3,
+        'laboratory' => 0,
+    ]);
+    $class = Classes::factory()->create([
+        'subject_id' => $subject->id,
+        'subject_code' => $subject->code,
+        'section' => 'A',
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'course_codes' => [(string) $course->id],
+    ]);
+    $room = Room::factory()->create(['name' => 'Room 601']);
+
+    foreach ([
+        ['Sunday', '09:30', '10:45'],
+        ['Sunday', '14:00', '15:30'],
+        ['Monday', '06:00', '07:35'],
+        ['Monday', '20:30', '22:00'],
+    ] as [$day, $startTime, $endTime]) {
+        Schedule::factory()->create([
+            'class_id' => $class->id,
+            'room_id' => $room->id,
+            'day_of_week' => $day,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+        ]);
+    }
+
+    $enrollment->subjectsEnrolled()->create([
+        'student_id' => $student->id,
+        'subject_id' => $subject->id,
+        'class_id' => $class->id,
+        'academic_year' => 1,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+    ]);
+    StudentTuition::query()->create([
+        'student_id' => $student->id,
+        'enrollment_id' => $enrollment->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'total_lectures' => 1125,
+        'total_laboratory' => 0,
+        'total_miscelaneous_fees' => 3700,
+        'total_tuition' => 1125,
+        'overall_tuition' => 4825,
+        'downpayment' => 1000,
+        'total_balance' => 3825,
+        'discount' => 0,
+        'academic_year' => 1,
+    ]);
+
+    $response = $this->actingAs($user)
+        ->getJson(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/assessment-preview-data"))
+        ->assertOk()
+        ->assertJsonPath('has_sunday_schedule', true)
+        ->assertJsonCount(2, 'subjects.0.schedule.sunday')
+        ->assertJsonCount(2, 'subjects.0.schedule.monday');
+
+    $sundayTimes = collect($response->json('subjects.0.schedule.sunday'))->pluck('time')->all();
+    $mondayTimes = collect($response->json('subjects.0.schedule.monday'))->pluck('time')->all();
+
+    expect($sundayTimes)->toContain('9:30 AM-10:45 AM', '2:00 PM-3:30 PM')
+        ->and($mondayTimes)->toContain('6:00 AM-7:35 AM', '8:30 PM-10:00 PM')
+        ->and(collect($response->json('subjects.0.schedule.sunday'))->pluck('room')->unique()->all())->toBe(['Room 601']);
+
+    $this->withoutVite();
+    $this->actingAs($user)
+        ->get(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/assessment-preview"))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
+            ->component('administrators/enrollments/assessment-preview', false)
+            ->where('data.has_sunday_schedule', true)
+            ->has('data.subjects.0.schedule.sunday', 2)
+            ->has('data.subjects.0.schedule.monday', 2)
+        );
+});
+
 it('renders full subject and room names in the assessment PDF view', function (): void {
     $course = Course::factory()->create([
         'lec_per_unit' => 375,

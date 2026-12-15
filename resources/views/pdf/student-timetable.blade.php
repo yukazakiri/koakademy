@@ -240,6 +240,45 @@
             font-size: 5px;
             font-weight: 500;
         }
+
+        .fallback-section {
+            margin-top: 8px;
+        }
+
+        .fallback-note {
+            margin: 0 0 4px 0;
+            font-size: 7px;
+            color: #444;
+            line-height: 1.25;
+        }
+
+        .fallback-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 7px;
+            border: 1px solid #1e40af;
+        }
+
+        .fallback-table th {
+            background: #1e40af;
+            color: #fff;
+            font-weight: bold;
+            text-align: left;
+            padding: 3px 4px;
+            border: 1px solid #1e40af;
+            text-transform: uppercase;
+        }
+
+        .fallback-table td {
+            padding: 2px 4px;
+            border: 1px solid #1e40af;
+            text-align: left;
+            vertical-align: top;
+        }
+
+        .fallback-table tr:nth-child(even) {
+            background: #f8f9fa;
+        }
         
         /* Official Footer */
         .official-footer {
@@ -397,12 +436,17 @@
         <!-- Timetable -->
         <div class="timetable-section">
             <h2 class="section-header">Weekly Class Schedule</h2>
+            @php
+                $timetableDays = $timetable['days'] ?? [];
+                $unplacedMeetings = $timetable['unplaced'] ?? [];
+                $dayColumnWidth = number_format(90 / max(1, count($timetableDays)), 3);
+            @endphp
             <table class="timetable-table">
                 <thead>
                     <tr>
                         <th width="10%">Time</th>
-                        @foreach($timetable['days'] as $day)
-                            <th width="15%">{{ substr($day, 0, 3) }}</th>
+                        @foreach($timetableDays as $day)
+                            <th width="{{ $dayColumnWidth }}%">{{ substr($day, 0, 3) }}</th>
                         @endforeach
                     </tr>
                 </thead>
@@ -414,17 +458,22 @@
                         <tr>
                             <td class="time-cell">
                                 @php
-                                    $timeParts = explode(':', $row['time']);
-                                    $hour = (int)$timeParts[0];
-                                    $minute = $timeParts[1] ?? '00';
-                                    $period = $hour >= 12 ? 'PM' : 'AM';
-                                    $displayHour = $hour > 12 ? $hour - 12 : ($hour == 0 ? 12 : $hour);
-                                    $formattedTime = "{$displayHour}:{$minute}";
+                                    if (isset($row['formatted_start'], $row['time_range'])) {
+                                        $formattedStart = $row['formatted_start'];
+                                        $timeRange = $row['time_range'];
+                                    } else {
+                                        $timeParts = explode(':', (string) ($row['time'] ?? '00:00'));
+                                        $hour = (int) $timeParts[0];
+                                        $minute = $timeParts[1] ?? '00';
+                                        $displayHour = $hour > 12 ? $hour - 12 : ($hour == 0 ? 12 : $hour);
+                                        $formattedStart = "{$displayHour}:{$minute}";
+                                        $timeRange = (string) ($row['time'] ?? '');
+                                    }
                                 @endphp
-                                <div>{{ $formattedTime }}</div>
-                                <div style="font-size: 5px; color: #666;">{{ $row['time'] }}</div>
+                                <div>{{ $formattedStart }}</div>
+                                <div style="font-size: 5px; color: #666;">{{ $timeRange }}</div>
                             </td>
-                            @foreach($timetable['days'] as $day)
+                            @foreach($timetableDays as $day)
                                 @php
                                     $cellKey = $rowIndex . '_' . $day;
                                     $shouldRender = true;
@@ -457,7 +506,8 @@
                                             <div class="schedule-block" style="background-color: {{ $schedule['color'] }}; height: {{ $span * 16 }}px; min-height: 16px;">
                                                 <div class="subject-code">{{ $schedule['subject_code'] }}</div>
                                                 <div class="subject-title">{{ $schedule['subject_title'] }}</div>
-                                                <div class="time-info">{{ $schedule['start_time'] }}</div>
+                                                <div class="time-info">{{ $schedule['formatted_range'] ?? $schedule['start_time'] }}</div>
+                                                <div class="time-info" style="opacity: 0.9;">{{ $schedule['time_range'] ?? '' }}</div>
                                                 <div class="room-info">{{ $schedule['room'] }}</div>
                                             </div>
                                         </td>
@@ -472,6 +522,43 @@
                     @endforeach
                 </tbody>
             </table>
+
+            @if($unplacedMeetings !== [])
+                <div class="fallback-section">
+                    <h2 class="section-header">Additional Meetings Not Fitted in Weekly Grid ({{ count($unplacedMeetings) }})</h2>
+                    <p class="fallback-note">
+                        The following scheduled meetings could not be placed in the weekly grid, for example because
+                        they overlap another meeting or have incomplete schedule details. They are listed here so no
+                        scheduled meeting is omitted from the student timetable.
+                    </p>
+                    <table class="fallback-table">
+                        <thead>
+                            <tr>
+                                <th>Day</th>
+                                <th>Time</th>
+                                <th>Subject</th>
+                                <th>Section</th>
+                                <th>Room</th>
+                                <th>Instructor</th>
+                                <th>Note</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($unplacedMeetings as $meeting)
+                                <tr>
+                                    <td>{{ $meeting['day'] }}</td>
+                                    <td>{{ $meeting['time_range'] ?? $meeting['start_time'] }}</td>
+                                    <td>{{ $meeting['subject_code'] }} - {{ $meeting['subject_title'] }}</td>
+                                    <td>{{ $meeting['section'] }}</td>
+                                    <td>{{ $meeting['room'] }}</td>
+                                    <td>{{ $meeting['instructor'] }}</td>
+                                    <td>{{ $meeting['note'] ?? 'Could not be placed in the weekly grid.' }}</td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            @endif
         </div>
 
         <!-- Official Footer -->

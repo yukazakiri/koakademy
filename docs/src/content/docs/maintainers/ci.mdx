@@ -93,7 +93,7 @@ php artisan test --compact --filter="shows the setup screen"
 ## Maintainer notes
 
 - **Branch protection:** require only `CI / required`; individual job names can evolve without changing repository settings.
-- **No secrets:** do not add registry credentials or deployment side effects to CI. Privileged publication stays in [Delivery](./releases/).
+- **No secrets:** do not add registry credentials or deployment side effects to CI. Privileged publication stays in [Delivery](/koakademy/maintainers/releases/).
 - **Forks:** pull-request validation remains secret-free and never publishes artifacts. Reusable CI receives no inherited secrets from Delivery.
 - **PR titles:** the metadata-only `pull_request_target` workflow may read the title, description, labels, and changed-file names to infer a Conventional Commit type and scope. It never checks out or executes contributor code. Maintainers should review the inferred title because it controls release notes and SemVer.
 - **Release ordering:** Delivery reruns the full suite on the exact source commit before maintaining Release Please or publishing edge/stable images. Builds, replication, and promotion all depend on this gate.

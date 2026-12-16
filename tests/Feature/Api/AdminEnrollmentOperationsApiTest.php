@@ -164,11 +164,21 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
             'data' => [
                 'stats' => ['unassigned_count', 'auto_assignable_count', 'all_sections_full_count', 'waiting_count', 'promoted_count'],
                 'unassigned' => [['subject_enrollment_id', 'student_name', 'student_number', 'subject_code', 'open_classes' => [['id', 'section', 'enrolled_count', 'max_slots']]]],
+                'unassigned_pagination' => ['current_page', 'last_page', 'per_page', 'total', 'from', 'to'],
+                'waitlists_pagination' => ['current_page', 'last_page', 'per_page', 'total', 'from', 'to'],
             ],
         ]);
 
     $this->actingAs($this->admin, 'sanctum')
         ->postJson('/api/v1/admin/enrollments/waitlists/auto-assign')
+        ->assertStatus(422)
+        ->assertJsonPath('error', true);
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson('/api/v1/admin/enrollments/waitlists/auto-assign', [
+            'scope' => 'term',
+            'confirm_entire_term' => true,
+        ])
         ->assertSuccessful()
         ->assertJsonPath('data.assigned_count', 1);
 

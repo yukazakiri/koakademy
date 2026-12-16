@@ -238,7 +238,7 @@ export function fetchParallelSectionsWorkspace(
 
 export function postPromoteWaitlist(
     classId: number,
-    payload: { waitlist_id?: number; waitlist_ids?: number[]; force_overload?: boolean },
+    payload: { waitlist_id?: number; waitlist_ids?: number[]; force_overload?: boolean; fifo_override_reason?: string | null },
 ): Promise<{ message: string; [key: string]: unknown }> {
     return requestJson(promoteWaitlist.url(classId), {
         method: "POST",

@@ -10,10 +10,12 @@ import AdminLayout from "@/components/administrators/admin-layout";
 import { Badge } from "@/components/reui/badge";
 import { Frame, FramePanel } from "@/components/reui/frame";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { User } from "@/types/user";
 import { Head, Link, router } from "@inertiajs/react";
@@ -78,6 +80,9 @@ interface WaitlistItem {
     position: number;
     status: "waiting" | "promoted" | "cancelled";
     notes: string | null;
+    fifo_override_reason: string | null;
+    fifo_overridden_by: string | null;
+    fifo_overridden_at: string | null;
     preferred_class_id: number | null;
     preferred_section: string | null;
     promoted_section: string | null;
@@ -104,6 +109,7 @@ interface WaitlistsPageProps {
         search: string;
         course_id: string;
     };
+    can_override_fifo: boolean;
     flash?: {
         success?: string;
         error?: string;
@@ -118,6 +124,7 @@ export default function AdministratorEnrollmentWaitlistsPage({
     stats,
     courses,
     filters,
+    can_override_fifo,
     flash,
 }: WaitlistsPageProps) {
     const [search, setSearch] = useState(filters.search || "");
@@ -126,6 +133,9 @@ export default function AdministratorEnrollmentWaitlistsPage({
     const [pickedClassByRow, setPickedClassByRow] = useState<Record<number, string>>({});
     const [pickedPromoteClass, setPickedPromoteClass] = useState<Record<number, string>>({});
     const [busyKey, setBusyKey] = useState<string | null>(null);
+    const [overrideEntry, setOverrideEntry] = useState<WaitlistItem | null>(null);
+    const [overrideReason, setOverrideReason] = useState("");
+    const [overrideBusy, setOverrideBusy] = useState(false);
 
     useEffect(() => {
         if (flash?.success) toast.success(flash.success);
@@ -211,6 +221,47 @@ export default function AdministratorEnrollmentWaitlistsPage({
             preserveScroll: true,
             onFinish: () => setBusyKey(null),
         });
+    };
+
+    const openFifoOverride = (entry: WaitlistItem) => {
+        setOverrideEntry(entry);
+        setOverrideReason("");
+    };
+
+    const handleFifoOverride = () => {
+        if (!overrideEntry) return;
+
+        const reason = overrideReason.trim();
+        if (reason.length < 5) {
+            toast.error("Enter an audit reason of at least 5 characters.");
+            return;
+        }
+
+        const targetClassId =
+            pickedPromoteClass[overrideEntry.id] ??
+            (overrideEntry.open_classes[0]
+                ? String(overrideEntry.open_classes[0].id)
+                : overrideEntry.preferred_class_id
+                  ? String(overrideEntry.preferred_class_id)
+                  : "");
+
+        setOverrideBusy(true);
+        router.post(
+            promoteWaitlistRoute.url(overrideEntry.id),
+            {
+                class_id: targetClassId ? Number(targetClassId) : null,
+                force_overload: overrideEntry.open_classes.length === 0,
+                fifo_override_reason: reason,
+            },
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    setOverrideEntry(null);
+                    setOverrideReason("");
+                },
+                onFinish: () => setOverrideBusy(false),
+            },
+        );
     };
 
     return (
@@ -472,6 +523,12 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                                     Queued {formatShortDate(entry.created_at)} by {entry.added_by}
                                                     {entry.notes ? ` · ${entry.notes}` : ""}
                                                 </p>
+                                                {entry.fifo_override_reason && (
+                                                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                                        FIFO override{entry.fifo_overridden_by ? ` by ${entry.fifo_overridden_by}` : ""}:{" "}
+                                                        {entry.fifo_override_reason}
+                                                    </p>
+                                                )}
                                             </div>
 
                                             {entry.status === "waiting" && (
@@ -509,6 +566,20 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                                         <ArrowUpCircle className="size-3" />
                                                         {entry.open_classes.length > 0 ? "Promote" : "Force promote"}
                                                     </Button>
+                                                    {can_override_fifo && (
+                                                        <Button
+                                                            type="button"
+                                                            size="xs"
+                                                            variant="outline"
+                                                            className="h-7 gap-1 text-xs"
+                                                            disabled={busyKey === `promote:${entry.id}`}
+                                                            onClick={() => openFifoOverride(entry)}
+                                                            title="Promote out of FIFO order with an audited reason"
+                                                        >
+                                                            <AlertTriangle className="size-3" />
+                                                            Override
+                                                        </Button>
+                                                    )}
                                                     <Button
                                                         type="button"
                                                         size="icon-xs"
@@ -530,6 +601,64 @@ export default function AdministratorEnrollmentWaitlistsPage({
                     </TabsContent>
                 </Tabs>
             </div>
+
+            <Dialog
+                open={overrideEntry !== null}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setOverrideEntry(null);
+                        setOverrideReason("");
+                    }
+                }}
+            >
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                            <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400" />
+                            Override FIFO order
+                        </DialogTitle>
+                        <DialogDescription>
+                            {overrideEntry
+                                ? `Promote ${overrideEntry.student_name} ahead of earlier eligible waitlist entries for ${overrideEntry.subject_code}.`
+                                : "Promote this student ahead of earlier eligible waitlist entries."}
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <label className="space-y-1.5 text-sm">
+                        <span className="font-medium">Audit reason</span>
+                        <Textarea
+                            value={overrideReason}
+                            onChange={(event) => setOverrideReason(event.target.value)}
+                            placeholder="Explain why this student is being promoted out of order (at least 5 characters)."
+                            rows={3}
+                            maxLength={500}
+                        />
+                    </label>
+
+                    <DialogFooter className="gap-2 sm:justify-end">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            onClick={() => {
+                                setOverrideEntry(null);
+                                setOverrideReason("");
+                            }}
+                            disabled={overrideBusy}
+                        >
+                            Cancel
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={handleFifoOverride}
+                            disabled={overrideBusy || overrideReason.trim().length < 5}
+                        >
+                            {overrideBusy ? <Loader2 className="size-3.5 animate-spin" /> : <AlertTriangle className="size-3.5" />}
+                            Record override and promote
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </AdminLayout>
     );
 }

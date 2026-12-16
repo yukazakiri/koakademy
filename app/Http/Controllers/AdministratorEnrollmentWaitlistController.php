@@ -58,6 +58,7 @@ final class AdministratorEnrollmentWaitlistController extends Controller
                 'course_id' => $courseId ? (string) $courseId : 'all',
             ],
             'flash' => session('flash'),
+            'can_override_fifo' => $this->waitlistService->canOverrideFifo($user),
         ]);
     }
 
@@ -73,12 +74,17 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         ]);
 
         $subjectEnrollment = SubjectEnrollment::query()->findOrFail((int) $validated['subject_enrollment_id']);
-        $entry = $this->waitlistService->addToWaitlist(
-            subjectEnrollment: $subjectEnrollment,
-            actor: $actor,
-            preferredClassId: isset($validated['preferred_class_id']) ? (int) $validated['preferred_class_id'] : null,
-            notes: isset($validated['notes']) ? (string) $validated['notes'] : null,
-        );
+
+        try {
+            $entry = $this->waitlistService->addToWaitlist(
+                subjectEnrollment: $subjectEnrollment,
+                actor: $actor,
+                preferredClassId: isset($validated['preferred_class_id']) ? (int) $validated['preferred_class_id'] : null,
+                notes: isset($validated['notes']) ? (string) $validated['notes'] : null,
+            );
+        } catch (RuntimeException $exception) {
+            return back()->with('flash', ['error' => $exception->getMessage()]);
+        }
 
         return back()->with('flash', [
             'success' => sprintf('Added student to waitlist at position #%d.', $entry->position),
@@ -121,7 +127,12 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         $validated = $request->validate([
             'class_id' => ['nullable', 'integer', 'exists:classes,id'],
             'force_overload' => ['boolean'],
+            'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);
+
+        if (! empty($validated['fifo_override_reason'])) {
+            abort_unless($this->waitlistService->canOverrideFifo($actor), 403);
+        }
 
         try {
             $updated = $this->waitlistService->promoteWaitlist(
@@ -129,6 +140,7 @@ final class AdministratorEnrollmentWaitlistController extends Controller
                 $actor,
                 isset($validated['class_id']) ? (int) $validated['class_id'] : null,
                 (bool) ($validated['force_overload'] ?? false),
+                isset($validated['fifo_override_reason']) ? (string) $validated['fifo_override_reason'] : null,
             );
 
             return back()->with('flash', [

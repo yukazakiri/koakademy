@@ -7,6 +7,8 @@ namespace App\Services;
 use App\Models\GeneralSetting;
 use App\Models\UserSetting;
 use App\Support\ScheduleDelivery;
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
 use Exception;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -263,6 +265,48 @@ final class GeneralSettingsService
     public function getGlobalSchoolEndingDate()
     {
         return $this->getGlobalSettingsModel()?->school_ending_date;
+    }
+
+    /**
+     * Resolve the current academic period's date range from the configured school calendar.
+     *
+     * The school year is split at the calendar year boundary: the first semester runs
+     * from the configured school starting date through December 31, and the second
+     * semester runs from January 1 through the configured school ending date.
+     *
+     * Returns null boundaries when the school calendar is incomplete instead of
+     * guessing dates the institution has not configured.
+     *
+     * @return array{starts_at: CarbonImmutable|null, ends_at: CarbonImmutable|null}
+     */
+    public function getCurrentAcademicPeriodDates(): array
+    {
+        $settings = $this->getGlobalSettingsModel();
+        $schoolStart = $settings?->school_starting_date;
+        $schoolEnd = $settings?->school_ending_date;
+
+        if (! $schoolStart instanceof DateTimeInterface || ! $schoolEnd instanceof DateTimeInterface) {
+            return ['starts_at' => null, 'ends_at' => null];
+        }
+
+        $start = CarbonImmutable::instance($schoolStart)->startOfDay();
+        $end = CarbonImmutable::instance($schoolEnd)->endOfDay();
+
+        if ($this->getCurrentSemester() === 1) {
+            $semesterEnd = $start->setDate($start->year, 12, 31)->endOfDay();
+
+            if ($semesterEnd->lessThan($end)) {
+                $end = $semesterEnd;
+            }
+        } else {
+            $semesterStart = $end->setDate($end->year, 1, 1)->startOfDay();
+
+            if ($semesterStart->greaterThan($start)) {
+                $start = $semesterStart;
+            }
+        }
+
+        return ['starts_at' => $start, 'ends_at' => $end];
     }
 
     /**

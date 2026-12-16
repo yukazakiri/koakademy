@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "4401611dfaa5dea2396a4e59e76cf02d",
+    "content-hash": "ab112c85699e78f4649098fcfaa4428b",
     "packages": [
         {
             "name": "achyutn/filament-log-viewer",
@@ -5390,16 +5390,16 @@
         },
         {
             "name": "koakademy/announcement",
-            "version": "v1.1.0",
+            "version": "v1.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-announcement.git",
-                "reference": "946922b8306bea6fa204f664441e4c5d46f178a7"
+                "reference": "48f6582b5efc36cca604bcdca1039d9c506c4fc9"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-announcement/zipball/946922b8306bea6fa204f664441e4c5d46f178a7",
-                "reference": "946922b8306bea6fa204f664441e4c5d46f178a7",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-announcement/zipball/48f6582b5efc36cca604bcdca1039d9c506c4fc9",
+                "reference": "48f6582b5efc36cca604bcdca1039d9c506c4fc9",
                 "shasum": ""
             },
             "require": {
@@ -5449,7 +5449,7 @@
                 "issues": "https://github.com/yukazakiri/koakademy-module-announcement/issues",
                 "source": "https://github.com/yukazakiri/koakademy-module-announcement"
             },
-            "time": "2026-10-27T05:12:55+00:00"
+            "time": "2026-12-16T07:22:11+00:00"
         },
         {
             "name": "koakademy/cashier",

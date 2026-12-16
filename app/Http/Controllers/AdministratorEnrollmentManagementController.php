@@ -63,6 +63,7 @@ use App\Services\EnrollmentLoadChangeService;
 use App\Services\EnrollmentPeriodService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
+use App\Services\EnrollmentWaitlistService;
 use App\Services\GeneralSettingsService;
 use App\Services\PdfGenerationService;
 use App\Services\QueueAssessmentExportService;
@@ -2090,6 +2091,11 @@ final class AdministratorEnrollmentManagementController extends Controller
                 $newSection = null;
 
                 if ($newClassId !== null) {
+                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                        $subjectEnrollment->subject_id,
+                        $enrollment->id,
+                    );
+
                     $this->ensureClassCapacityForSubjects(
                         [['class_id' => $newClassId]],
                         (int) $enrollment->student_id,
@@ -2468,12 +2474,33 @@ final class AdministratorEnrollmentManagementController extends Controller
         try {
             $forceOverload = (bool) ($data['force_enrollment'] ?? false);
             $result = DB::transaction(function () use ($enrollment, $data, $forceOverload, $user): array {
-                $class = Classes::query()->whereKey((int) $data['class_id'])->lockForUpdate()->firstOrFail();
+                $class = Classes::query()->findOrFail((int) $data['class_id']);
                 $student = $enrollment->student;
 
                 if (! $student instanceof Student) {
                     throw new RuntimeException('Enrollment has no associated student record.');
                 }
+
+                $classSubjectIds = collect(is_array($class->subject_ids) ? $class->subject_ids : [])
+                    ->map(fn ($id): int => (int) $id)
+                    ->filter()
+                    ->all();
+                $classSubjectCodes = collect(explode(',', (string) $class->subject_code))
+                    ->map(fn ($code): string => mb_strtolower(mb_trim($code)))
+                    ->filter()
+                    ->all();
+
+                $enrollment->loadMissing('subjectsEnrolled.subject');
+                $matchingSubjects = $enrollment->subjectsEnrolled->filter(function (SubjectEnrollment $se) use ($classSubjectIds, $classSubjectCodes): bool {
+                    return ($se->subject_id !== null && in_array((int) $se->subject_id, $classSubjectIds, true))
+                        || ($se->subject?->code !== null && in_array(mb_strtolower(mb_trim((string) $se->subject->code)), $classSubjectCodes, true));
+                });
+
+                foreach ($matchingSubjects->pluck('subject_id')->filter()->unique()->sort()->values() as $subjectId) {
+                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed((int) $subjectId, $enrollment->id);
+                }
+
+                $class = Classes::query()->whereKey($class->id)->lockForUpdate()->firstOrFail();
 
                 $alreadyActive = ClassEnrollment::query()
                     ->where('class_id', $class->id)
@@ -2517,41 +2544,25 @@ final class AdministratorEnrollmentManagementController extends Controller
                 );
 
                 // Sync matching SubjectEnrollment class_id & section and promote waiting waitlist entries.
-                $classSubjectIds = collect(is_array($class->subject_ids) ? $class->subject_ids : [])
-                    ->map(fn ($id): int => (int) $id)
-                    ->filter()
-                    ->all();
-                $classSubjectCodes = collect(explode(',', (string) $class->subject_code))
-                    ->map(fn ($code): string => mb_strtolower(mb_trim($code)))
-                    ->filter()
-                    ->all();
+                foreach ($matchingSubjects as $se) {
+                    $se->forceFill([
+                        'class_id' => $class->id,
+                        'section' => $class->section,
+                    ])->saveQuietly();
 
-                $enrollment->loadMissing('subjectsEnrolled.subject');
-                foreach ($enrollment->subjectsEnrolled as $se) {
-                    $matchesById = $se->subject_id !== null && in_array((int) $se->subject_id, $classSubjectIds, true);
-                    $matchesByCode = $se->subject?->code !== null
-                        && in_array(mb_strtolower(mb_trim((string) $se->subject->code)), $classSubjectCodes, true);
-
-                    if ($matchesById || $matchesByCode) {
-                        $se->forceFill([
-                            'class_id' => $class->id,
-                            'section' => $class->section,
-                        ])->saveQuietly();
-
-                        EnrollmentClassWaitlist::query()
-                            ->where('student_enrollment_id', $enrollment->id)
-                            ->where(function ($query) use ($se): void {
-                                $query->where('subject_enrollment_id', $se->id)
-                                    ->orWhere('subject_id', $se->subject_id);
-                            })
-                            ->where('status', EnrollmentClassWaitlist::StatusWaiting)
-                            ->update([
-                                'status' => EnrollmentClassWaitlist::StatusPromoted,
-                                'promoted_class_id' => $class->id,
-                                'promoted_by' => $user->id,
-                                'promoted_at' => now(),
-                            ]);
-                    }
+                    EnrollmentClassWaitlist::query()
+                        ->where('student_enrollment_id', $enrollment->id)
+                        ->where(function ($query) use ($se): void {
+                            $query->where('subject_enrollment_id', $se->id)
+                                ->orWhere('subject_id', $se->subject_id);
+                        })
+                        ->where('status', EnrollmentClassWaitlist::StatusWaiting)
+                        ->update([
+                            'status' => EnrollmentClassWaitlist::StatusPromoted,
+                            'promoted_class_id' => $class->id,
+                            'promoted_by' => $user->id,
+                            'promoted_at' => now(),
+                        ]);
                 }
 
                 return ['status' => 'success', 'message' => "Enrolled in {$class->subject_code} (Section {$class->section})."];
@@ -3190,6 +3201,13 @@ final class AdministratorEnrollmentManagementController extends Controller
                 &$removedSubjectCodes,
                 &$newTuitionTotal
             ): void {
+                $subjectIds = collect($validated['subjects'])
+                    ->filter(fn (array $subject): bool => ! empty($subject['class_id']))
+                    ->pluck('subject_id')->map(fn (mixed $id): int => (int) $id)->unique()->sort()->values();
+                foreach ($subjectIds as $subjectId) {
+                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed($subjectId, $enrollment->id);
+                }
+
                 $this->ensureClassCapacityForSubjects(
                     $validated['subjects'],
                     (int) $validated['student_id'],

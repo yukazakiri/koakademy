@@ -239,6 +239,7 @@ final readonly class EnrollmentWaitlistService
                 return $existing;
             }
 
+            $subjectEnrollment = SubjectEnrollment::query()->findOrFail($subjectEnrollment->id);
             $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
 
             // Positions are monotonic per subject/term across every status,
@@ -272,9 +273,19 @@ final readonly class EnrollmentWaitlistService
         User $actor,
         bool $forceOverload = false,
         bool $overrideScheduleConflicts = false,
+        ?string $fifoOverrideReason = null,
     ): void {
-        DB::transaction(function () use ($subjectEnrollment, $class, $actor, $forceOverload, $overrideScheduleConflicts): void {
-            $this->lockQueueScope((int) $subjectEnrollment->subject_id);
+        $this->runQueueTransaction(function () use ($subjectEnrollment, $class, $actor, $forceOverload, $overrideScheduleConflicts, $fifoOverrideReason): void {
+            if ($subjectEnrollment->subject_id !== null) {
+                $this->lockQueueScope((int) $subjectEnrollment->subject_id);
+            }
+            $subjectEnrollment = SubjectEnrollment::query()->findOrFail($subjectEnrollment->id);
+            $this->assertWaitlistAssignmentAllowed(
+                $subjectEnrollment->subject_id,
+                $subjectEnrollment->enrollment_id,
+                $actor,
+                $fifoOverrideReason,
+            );
 
             /** @var Classes $lockedClass */
             $lockedClass = Classes::query()
@@ -364,6 +375,10 @@ final readonly class EnrollmentWaitlistService
             throw new RuntimeException('You are not authorized to override the waitlist FIFO order.');
         }
 
+        if ($overrideReason !== null && (mb_strlen($overrideReason) < 5 || mb_strlen($overrideReason) > 500)) {
+            throw new RuntimeException('The FIFO override reason must be between 5 and 500 characters.');
+        }
+
         return $this->runQueueTransaction(function () use ($waitlist, $actor, $targetClassId, $forceOverload, $overrideReason): EnrollmentClassWaitlist {
             // Lock the subject row before the waitlist row so additions,
             // cancellations and promotions always take locks in the same
@@ -377,28 +392,6 @@ final readonly class EnrollmentWaitlistService
 
             $subjectEnrollment = SubjectEnrollment::query()->findOrFail($lockedWaitlist->subject_enrollment_id);
             $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
-
-            $earlierEligibleEntries = $this->earlierEligibleEntries($lockedWaitlist);
-
-            if ($earlierEligibleEntries->isNotEmpty() && $overrideReason === null) {
-                /** @var EnrollmentClassWaitlist $blockingEntry */
-                $blockingEntry = $earlierEligibleEntries->first();
-
-                throw new RuntimeException(sprintf(
-                    'Waitlist entry #%d for %s is ahead of this student for %s. Promote it first or provide an authorized FIFO override reason.',
-                    $blockingEntry->position,
-                    $blockingEntry->student?->full_name ?? 'another student',
-                    $blockingEntry->subject?->code ?? 'this subject',
-                ));
-            }
-
-            if ($earlierEligibleEntries->isNotEmpty()) {
-                $lockedWaitlist->forceFill([
-                    'fifo_override_reason' => $overrideReason,
-                    'fifo_overridden_by' => $actor->id,
-                    'fifo_overridden_at' => now(),
-                ])->save();
-            }
 
             $classId = $targetClassId ?? $lockedWaitlist->preferred_class_id;
 
@@ -422,7 +415,7 @@ final readonly class EnrollmentWaitlistService
                 }
             }
 
-            $this->assignClass($subjectEnrollment, $class, $actor, $forceOverload);
+            $this->assignClass($subjectEnrollment, $class, $actor, $forceOverload, fifoOverrideReason: $overrideReason);
 
             return $lockedWaitlist->fresh(['promotedClass', 'promotedBy', 'fifoOverriddenBy']);
         });
@@ -460,6 +453,72 @@ final readonly class EnrollmentWaitlistService
         return $actor->can('Update:StudentEnrollment')
             || $actor->hasRole('super_admin')
             || ($actor->role?->isAdministrative() ?? false);
+    }
+
+    /**
+     * Guard assignment paths that also promote a waiting entry. The caller must
+     * hold an open transaction until the assignment and promotion are saved.
+     * Returns whether a waiting entry exists for this enrollment and subject.
+     */
+    public function assertWaitlistAssignmentAllowed(
+        ?int $subjectId,
+        ?int $studentEnrollmentId,
+        ?User $actor = null,
+        ?string $fifoOverrideReason = null,
+    ): bool {
+        if ($subjectId === null || $subjectId <= 0 || $studentEnrollmentId === null || ! Schema::hasTable('enrollment_class_waitlists')) {
+            return false;
+        }
+
+        if (DB::transactionLevel() === 0) {
+            throw new RuntimeException('Waitlist assignment must be checked inside a transaction.');
+        }
+
+        $reason = $this->normalizeReason($fifoOverrideReason);
+        if ($reason !== null && (! $actor instanceof User || ! $this->canOverrideFifo($actor))) {
+            throw new RuntimeException('You are not authorized to override the waitlist FIFO order.');
+        }
+
+        if ($reason !== null && (mb_strlen($reason) < 5 || mb_strlen($reason) > 500)) {
+            throw new RuntimeException('The FIFO override reason must be between 5 and 500 characters.');
+        }
+
+        $this->lockQueueScope($subjectId);
+
+        $entries = EnrollmentClassWaitlist::query()
+            ->waiting()
+            ->where('student_enrollment_id', $studentEnrollmentId)
+            ->where('subject_id', $subjectId)
+            ->orderBy('school_year')
+            ->orderBy('semester')
+            ->orderBy('position')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($entries as $entry) {
+            $blockingEntry = $this->earlierEligibleEntries($entry)->first();
+
+            if (! $blockingEntry instanceof EnrollmentClassWaitlist) {
+                continue;
+            }
+
+            if ($reason === null) {
+                throw new RuntimeException(sprintf(
+                    'Waitlist entry #%d for %s is ahead of this student for %s. Promote it first or provide an authorized FIFO override reason.',
+                    $blockingEntry->position,
+                    $blockingEntry->student?->full_name ?? 'another student',
+                    $blockingEntry->subject?->code ?? 'this subject',
+                ));
+            }
+
+            $entry->forceFill([
+                'fifo_override_reason' => $reason,
+                'fifo_overridden_by' => $actor->id,
+                'fifo_overridden_at' => now(),
+            ])->save();
+        }
+
+        return $entries->isNotEmpty();
     }
 
     /**
@@ -551,6 +610,8 @@ final readonly class EnrollmentWaitlistService
                     $assignedCount++;
                     $assigned = true;
                     break;
+                } catch (QueryException $exception) {
+                    throw $exception;
                 } catch (RuntimeException) {
                     continue;
                 }
@@ -566,6 +627,8 @@ final readonly class EnrollmentWaitlistService
                 try {
                     $this->addToWaitlist($se, $actor, $preferred?->id, 'Auto-waitlisted: all open sections reached capacity or conflicted.');
                     $waitlistedCount++;
+                } catch (QueryException $exception) {
+                    throw $exception;
                 } catch (RuntimeException) {
                     // A concurrent assignment or status change made this
                     // subject enrollment ineligible between the batch read and

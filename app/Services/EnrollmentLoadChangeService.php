@@ -231,6 +231,13 @@ final readonly class EnrollmentLoadChangeService
                 ->with(['course', 'studentTuition', 'additionalFees', 'subjectsEnrolled.subject'])
                 ->findOrFail($change->student_enrollment_id);
 
+            if ($change->added_class_id && $change->added_subject_id) {
+                app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                    $change->added_subject_id,
+                    $enrollment->id,
+                );
+            }
+
             if (in_array($enrollment->terminal_outcome, [EnrollmentCancellationService::OUTCOME, 'rejected'], true) || $enrollment->trashed()) {
                 throw new RuntimeException('Cannot apply a Change-of-Load on a cancelled, rejected, or trashed enrollment.');
             }

@@ -41,6 +41,7 @@ use App\Services\EnrollmentBillingService;
 use App\Services\EnrollmentPeriodService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
+use App\Services\EnrollmentWaitlistService;
 use App\Services\GeneralSettingsService;
 use App\Services\Scheduling\ScheduleConflictService;
 use App\Services\StudentChecklistService;
@@ -1410,6 +1411,13 @@ final class AdminEnrollmentManagementApiController extends Controller
                 &$removedSubjectCodes,
                 &$gradedRemovalCodes
             ): void {
+                $subjectIds = collect($validated['subjects'])
+                    ->filter(fn (array $subject): bool => ! empty($subject['class_id']))
+                    ->pluck('subject_id')->map(fn (mixed $id): int => (int) $id)->unique()->sort()->values();
+                foreach ($subjectIds as $subjectId) {
+                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed($subjectId, $enrollment->id);
+                }
+
                 $existingSubjects = $enrollment->subjectsEnrolled()->with(['subject', 'class'])->get()->keyBy('subject_id');
                 $incomingSubjectIds = collect($validated['subjects'])->pluck('subject_id')->map(static fn (mixed $v): int => (int) $v)->all();
                 $existingSubjectIds = $existingSubjects->keys()->map(static fn (mixed $k): int => (int) $k)->all();
@@ -1839,6 +1847,11 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $newSection = null;
 
                 if ($newClassId !== null) {
+                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                        $subjectEnrollment->subject_id,
+                        $enrollment->id,
+                    );
+
                     $targetClass = Classes::query()->with('schedules')->lockForUpdate()->findOrFail($newClassId);
                     if (! $forceOverload && $targetClass->maximum_slots > 0) {
                         $enrolledCount = ClassEnrollment::query()

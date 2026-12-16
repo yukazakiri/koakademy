@@ -49,7 +49,7 @@ use Throwable;
 
 final class EnrollmentRegistrationController extends Controller
 {
-    public function create(CurriculumCapabilityResolver $capabilityResolver): Response
+    public function create(Request $request, CurriculumCapabilityResolver $capabilityResolver): Response
     {
         app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool();
         if (app(\App\Services\TenantContext::class)->getCurrentSchoolId() === null && School::query()->where('is_active', true)->count() > 1) {
@@ -165,6 +165,37 @@ final class EnrollmentRegistrationController extends Controller
             ->values()
             ->all();
 
+        $requestedType = mb_strtolower(mb_trim((string) $request->query('type', '')));
+        $requestedCourse = mb_trim((string) $request->query('course', ''));
+
+        $matchedCourse = $requestedCourse !== ''
+            ? $courses->first(function (Course $course) use ($requestedCourse): bool {
+                return strcasecmp($course->code, $requestedCourse) === 0
+                    || (string) $course->id === $requestedCourse;
+            })
+            : null;
+
+        $initialStudentType = null;
+        if ($matchedCourse instanceof Course) {
+            $kind = $capabilityResolver->kindForCourse($matchedCourse);
+            if ($kind === 'tesda_qualification' && $tesdaEnabled) {
+                $initialStudentType = 'tesda';
+            } elseif ($kind !== 'tesda_qualification' && $collegeEnabled) {
+                $initialStudentType = 'college';
+            }
+        } elseif ($requestedType === 'college' && $collegeEnabled) {
+            $initialStudentType = 'college';
+        } elseif ($requestedType === 'tesda' && $tesdaEnabled) {
+            $initialStudentType = 'tesda';
+        }
+
+        $initialSelection = [
+            'student_type' => $initialStudentType,
+            'course_id' => $matchedCourse instanceof Course ? (string) $matchedCourse->id : null,
+            'course_code' => $matchedCourse instanceof Course ? $matchedCourse->code : null,
+            'department' => $matchedCourse instanceof Course ? $matchedCourse->department?->code : null,
+        ];
+
         return Inertia::render('enrollment/index', [
             'departments' => $departments,
             'courses' => $courses->map(fn (Course $course): array => [
@@ -188,6 +219,7 @@ final class EnrollmentRegistrationController extends Controller
             'flash' => session('flash'),
             'college_enrollment_enabled' => $collegeEnabled,
             'tesda_enrollment_enabled' => $tesdaEnabled,
+            'initial_selection' => $initialSelection,
             'income_modes' => $incomeModes,
             'default_income_mode' => (string) config('income_brackets.default_mode', 'annual'),
             'student_configuration' => $studentConfiguration,

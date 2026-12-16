@@ -41,6 +41,7 @@ use App\Http\Controllers\Api\V1\HelpTicketApiController;
 use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
+use App\Http\Controllers\Api\V1\PublicWebsiteController;
 use App\Http\Controllers\Api\V1\StudentAlumniController;
 use App\Http\Controllers\Api\V1\StudentCredentialRequestApiController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
@@ -60,6 +61,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::prefix('public')->name('public.')->group(function (): void {
         Route::get('/mobile-config', PublicMobileConfigController::class)->middleware('throttle:60,1')->name('mobile-config');
         Route::get('/settings', [GeneralSettingController::class, 'publicWebsiteSettings'])->middleware('throttle:60,1')->name('settings');
+        Route::get('/enrollment-status', [PublicWebsiteController::class, 'enrollmentStatus'])->middleware('throttle:60,1')->name('enrollment-status');
+        Route::get('/announcements', [PublicWebsiteController::class, 'announcements'])->middleware('throttle:60,1')->name('announcements');
+        Route::get('/events', [PublicWebsiteController::class, 'events'])->middleware('throttle:60,1')->name('events');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('profile')->name('profile.')->group(function (): void {

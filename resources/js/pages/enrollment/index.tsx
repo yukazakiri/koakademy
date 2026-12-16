@@ -213,6 +213,13 @@ type IncomeModeOption = {
     brackets: IncomeBracketOption[];
 };
 
+interface EnrollmentInitialSelection {
+    student_type?: "college" | "tesda" | null;
+    course_id?: string | null;
+    course_code?: string | null;
+    department?: string | null;
+}
+
 interface EnrollmentCreateProps {
     student_configuration: StudentConfiguration;
     departments: Department[];
@@ -220,6 +227,7 @@ interface EnrollmentCreateProps {
     flash?: Flash;
     college_enrollment_enabled?: boolean;
     tesda_enrollment_enabled?: boolean;
+    initial_selection?: EnrollmentInitialSelection;
     income_modes?: IncomeModeOption[];
     default_income_mode?: string;
     currency_symbol?: string;
@@ -371,6 +379,7 @@ export default function EnrollmentCreate({
     flash,
     college_enrollment_enabled = false,
     tesda_enrollment_enabled = true,
+    initial_selection,
     income_modes = [],
     default_income_mode = "annual",
     currency_symbol = "₱",
@@ -472,10 +481,22 @@ export default function EnrollmentCreate({
         return Object.values(availableDocuments).some((v) => v);
     }, [availableDocuments]);
 
+    const defaultStudentType: "college" | "tesda" =
+        initial_selection?.student_type === "college" && college_enrollment_enabled
+            ? "college"
+            : initial_selection?.student_type === "tesda" && tesda_enrollment_enabled
+              ? "tesda"
+              : tesda_enrollment_enabled
+                ? "tesda"
+                : "college";
+
+    const defaultDepartment =
+        initial_selection?.department ?? (defaultStudentType === "tesda" ? "TESDA" : "");
+
     const { data, setData, processing, errors, reset } = useForm<EnrollmentFormData>({
-        student_type: tesda_enrollment_enabled ? "tesda" : "college",
-        department: "TESDA",
-        course_id: "",
+        student_type: defaultStudentType,
+        department: defaultDepartment,
+        course_id: initial_selection?.course_id ?? "",
         academic_year: "1",
 
         first_name: "",

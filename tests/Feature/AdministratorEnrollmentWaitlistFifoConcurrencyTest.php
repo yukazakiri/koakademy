@@ -156,7 +156,7 @@ it('serializes simultaneous waitlist additions and promotions on independent dat
     DB::setDefaultConnection('waitlist_concurrency');
 
     try {
-        $scenario = makeConcurrentWaitlistScenario(2);
+        $scenario = makeConcurrentWaitlistScenario(3);
         $worker = base_path('tests/Support/waitlist_worker.php');
 
         DB::purge('waitlist_concurrency');
@@ -166,7 +166,7 @@ it('serializes simultaneous waitlist additions and promotions on independent dat
         $addReadyFiles = [];
         $addResultFiles = [];
 
-        foreach ($scenario['subject_enrollments'] as $index => $subjectEnrollment) {
+        foreach (array_slice($scenario['subject_enrollments'], 0, 2) as $index => $subjectEnrollment) {
             $readyFile = $directory."/add-ready-{$index}";
             $resultFile = $directory."/add-result-{$index}";
             $addReadyFiles[] = $readyFile;
@@ -210,7 +210,47 @@ it('serializes simultaneous waitlist additions and promotions on independent dat
         expect($positions)->toBe([1, 2]);
         expect(EnrollmentClassWaitlist::query()->waiting()->count())->toBe(2);
 
-        $entries = EnrollmentClassWaitlist::query()->waiting()->orderBy('position')->get();
+        DB::purge('waitlist_concurrency');
+        $duplicateStart = $directory.'/duplicate-start';
+        $duplicateProcesses = [];
+        $duplicateReadyFiles = [];
+        $duplicateResultFiles = [];
+
+        foreach ([0, 1] as $index) {
+            $readyFile = $directory."/duplicate-ready-{$index}";
+            $resultFile = $directory."/duplicate-result-{$index}";
+            $duplicateReadyFiles[] = $readyFile;
+            $duplicateResultFiles[] = $resultFile;
+            $payload = [
+                'database' => $database,
+                'operation' => 'add',
+                'actor_id' => $scenario['admin']->id,
+                'subject_enrollment_id' => $scenario['subject_enrollments'][2]->id,
+                'start_file' => $duplicateStart,
+                'ready_file' => $readyFile,
+                'result_file' => $resultFile,
+            ];
+            $process = new Process(
+                [PHP_BINARY, $worker, json_encode($payload, JSON_THROW_ON_ERROR)],
+                env: ['APP_ENV' => 'testing'],
+            );
+            $process->setTimeout(60);
+            $process->start();
+            $duplicateProcesses[] = $process;
+        }
+
+        waitForConcurrentWorkers($duplicateProcesses, $duplicateStart, $duplicateReadyFiles);
+        $duplicateResults = array_map(
+            static fn (string $file): array => json_decode((string) file_get_contents($file), true, 512, JSON_THROW_ON_ERROR),
+            $duplicateResultFiles,
+        );
+        expect($duplicateResults[0]['ok'])->toBeTrue()
+            ->and($duplicateResults[1]['ok'])->toBeTrue()
+            ->and($duplicateResults[0]['id'])->toBe($duplicateResults[1]['id'])
+            ->and($duplicateResults[0]['position'])->toBe(3)
+            ->and(EnrollmentClassWaitlist::query()->waiting()->count())->toBe(3);
+
+        $entries = EnrollmentClassWaitlist::query()->waiting()->where('position', '<=', 2)->orderBy('position')->get();
         expect($entries->pluck('position')->all())->toBe([1, 2]);
 
         DB::purge('waitlist_concurrency');

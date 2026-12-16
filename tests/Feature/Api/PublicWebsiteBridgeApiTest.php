@@ -247,6 +247,7 @@ it('returns 404 for public website bridge endpoints when public api is disabled'
 });
 
 it('preselects student type and course on the enrollment page via query params', function (): void {
+    $this->withoutVite();
     config(['inertia.testing.ensure_pages_exist' => false]);
 
     $school = School::query()->firstOrCreate(
@@ -283,11 +284,24 @@ it('preselects student type and course on the enrollment page via query params',
             ->where('initial_selection.student_type', 'college')
             ->where('initial_selection.course_id', (string) $bsit->id)
             ->where('initial_selection.course_code', 'BSIT')
+            ->where('initial_selection.course_title', 'Bachelor of Science in Information Technology')
             ->where('initial_selection.department', 'CCS')
+        );
+
+    // Also verifies matching by normalized program title when course code isn't supplied
+    $titleResponse = $this->get("http://{$portalHost}/enrollment?program=".urlencode('Bachelor of Science in Information Technology (BSIT)'));
+
+    $titleResponse->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('enrollment/index')
+            ->where('initial_selection.student_type', 'college')
+            ->where('initial_selection.course_id', (string) $bsit->id)
+            ->where('initial_selection.course_code', 'BSIT')
         );
 });
 
 it('preselects a course when deep-linked by normalized program title', function (): void {
+    $this->withoutVite();
     config(['inertia.testing.ensure_pages_exist' => false]);
 
     $school = School::query()->firstOrCreate(

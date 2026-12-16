@@ -167,13 +167,41 @@ final class EnrollmentRegistrationController extends Controller
 
         $requestedType = mb_strtolower(mb_trim((string) $request->query('type', '')));
         $requestedCourse = mb_trim((string) $request->query('course', ''));
+        $requestedProgram = mb_trim((string) $request->query('program', ''));
 
-        $matchedCourse = $requestedCourse !== ''
-            ? $courses->first(function (Course $course) use ($requestedCourse): bool {
-                return strcasecmp($course->code, $requestedCourse) === 0
-                    || (string) $course->id === $requestedCourse;
-            })
-            : null;
+        $normalizeTitle = static function (string $value): string {
+            $stripped = preg_replace('/\([^)]*\)/', '', $value) ?? $value;
+
+            return mb_strtolower(mb_trim((string) preg_replace('/[^a-zA-Z0-9]+/', ' ', $stripped)));
+        };
+
+        $matchedCourse = null;
+        if ($requestedCourse !== '' || $requestedProgram !== '') {
+            $normalizedRequestedCourse = $requestedCourse !== '' ? $normalizeTitle($requestedCourse) : '';
+            $normalizedRequestedProgram = $requestedProgram !== '' ? $normalizeTitle($requestedProgram) : '';
+
+            $matchedCourse = $courses->first(function (Course $course) use (
+                $requestedCourse,
+                $normalizedRequestedCourse,
+                $normalizedRequestedProgram,
+                $normalizeTitle
+            ): bool {
+                if ($requestedCourse !== '') {
+                    if (strcasecmp($course->code, $requestedCourse) === 0 || (string) $course->id === $requestedCourse) {
+                        return true;
+                    }
+                    if ($normalizedRequestedCourse !== '' && $normalizeTitle($course->title) === $normalizedRequestedCourse) {
+                        return true;
+                    }
+                }
+
+                if ($normalizedRequestedProgram !== '' && $normalizeTitle($course->title) === $normalizedRequestedProgram) {
+                    return true;
+                }
+
+                return false;
+            });
+        }
 
         $initialStudentType = null;
         if ($matchedCourse instanceof Course) {
@@ -193,6 +221,7 @@ final class EnrollmentRegistrationController extends Controller
             'student_type' => $initialStudentType,
             'course_id' => $matchedCourse instanceof Course ? (string) $matchedCourse->id : null,
             'course_code' => $matchedCourse instanceof Course ? $matchedCourse->code : null,
+            'course_title' => $matchedCourse instanceof Course ? $matchedCourse->title : null,
             'department' => $matchedCourse instanceof Course ? $matchedCourse->department?->code : null,
         ];
 

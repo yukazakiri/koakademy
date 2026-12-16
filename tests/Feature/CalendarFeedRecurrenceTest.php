@@ -11,10 +11,12 @@ use App\Models\Schedule;
 use App\Models\Student;
 use App\Models\Subject;
 use App\Models\User;
+use App\Models\UserSetting;
 use App\Services\CalendarFeedService;
 use App\Services\CalendarScheduleService;
 use Carbon\Carbon;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Auth;
 
 beforeEach(function (): void {
     Carbon::setTestNow(Carbon::parse('2026-06-01 07:00:00', 'UTC'));
@@ -34,7 +36,7 @@ function calendarFeedSettings(string $start = '2026-06-01', string $end = '2027-
 }
 
 /**
- * @return array<string, string>
+ * @return array<string, array<string, string>>
  */
 function calendarFeedEventBlocks(string $ics): array
 {
@@ -292,6 +294,149 @@ it('produces the same subscriptions when the feed is requested repeatedly', func
     $second = calendarFeedRender($user);
 
     expect($second)->toBe($first);
+});
+
+it('resolves the faculty feed period from the feed owner instead of the signed-in session', function (): void {
+    calendarFeedSettings();
+    [$owner, $faculty] = calendarFeedFacultyUser();
+
+    $semesterTwo = calendarFeedClass($faculty, 'Owner Semester Two', '2026 - 2027', 2);
+    $semesterOne = calendarFeedClass($faculty, 'Owner Semester One', '2026 - 2027', 1);
+    calendarFeedSchedule($semesterTwo, 'Monday', '08:00', '09:00');
+    calendarFeedSchedule($semesterOne, 'Tuesday', '08:00', '09:00');
+
+    UserSetting::query()->create([
+        'user_id' => $owner->id,
+        'semester' => 2,
+        'school_year_start' => 2026,
+    ]);
+
+    $viewer = User::factory()->create(['role' => UserRole::Instructor]);
+    UserSetting::query()->create([
+        'user_id' => $viewer->id,
+        'semester' => 1,
+        'school_year_start' => 2026,
+    ]);
+
+    $this->actingAs($viewer);
+
+    $events = calendarFeedEventBlocks(calendarFeedRender($owner));
+
+    expect($events)->toHaveCount(1);
+
+    $event = Arr::first($events);
+    expect($event['SUMMARY'])->toBe('Teaching: Owner Semester Two')
+        ->and($event['DTSTART'])->toBe('20270104T080000Z')
+        ->and($event['RRULE'])->toBe('FREQ=WEEKLY;UNTIL=20270329T080000Z');
+
+    Auth::logout();
+
+    $token = app(CalendarFeedService::class)->generateToken($owner);
+    $response = $this->get("/calendar/feed/{$owner->id}/{$token}.ics")->assertOk();
+    $publicEvents = calendarFeedEventBlocks((string) $response->getContent());
+
+    expect($publicEvents)->toHaveCount(1);
+    expect((string) Arr::first($publicEvents)['SUMMARY'])->toBe('Teaching: Owner Semester Two');
+});
+
+it('resolves student enrollments from the feed owner instead of the signed-in session', function (): void {
+    calendarFeedSettings();
+
+    $studentUser = User::factory()->create([
+        'role' => UserRole::Student,
+        'email' => 'calendar.student.owner.'.uniqid().'@example.com',
+    ]);
+    $student = Student::factory()->create([
+        'email' => $studentUser->email,
+        'user_id' => $studentUser->id,
+    ]);
+
+    $semesterTwo = calendarFeedClass(Faculty::factory()->create(), 'Student Semester Two', '2026 - 2027', 2);
+    $semesterOne = calendarFeedClass(Faculty::factory()->create(), 'Student Semester One', '2026 - 2027', 1);
+    calendarFeedSchedule($semesterTwo, 'Monday', '08:00', '09:00');
+    calendarFeedSchedule($semesterOne, 'Tuesday', '08:00', '09:00');
+
+    ClassEnrollment::factory()->create([
+        'class_id' => $semesterTwo->id,
+        'student_id' => $student->id,
+        'status' => true,
+        'enrollment_status' => 'enrolled',
+    ]);
+    ClassEnrollment::factory()->create([
+        'class_id' => $semesterOne->id,
+        'student_id' => $student->id,
+        'status' => true,
+        'enrollment_status' => 'enrolled',
+    ]);
+
+    UserSetting::query()->create([
+        'user_id' => $studentUser->id,
+        'semester' => 2,
+        'school_year_start' => 2026,
+    ]);
+
+    $viewer = User::factory()->create(['role' => UserRole::Instructor]);
+    UserSetting::query()->create([
+        'user_id' => $viewer->id,
+        'semester' => 1,
+        'school_year_start' => 2026,
+    ]);
+
+    $this->actingAs($viewer);
+
+    $events = calendarFeedEventBlocks(calendarFeedRender($studentUser));
+
+    expect($events)->toHaveCount(1);
+
+    $event = Arr::first($events);
+    expect($event['SUMMARY'])->toBe('Class: Student Semester Two')
+        ->and($event['DTSTART'])->toBe('20270104T080000Z')
+        ->and($event['RRULE'])->toBe('FREQ=WEEKLY;UNTIL=20270329T080000Z');
+});
+
+it('bounds a past selected school year to its own calendar instead of the global year', function (): void {
+    calendarFeedSettings();
+    [$owner, $faculty] = calendarFeedFacultyUser();
+
+    $selectedYear = calendarFeedClass($faculty, 'Selected Year Subject', '2025 - 2026', 1);
+    $globalYear = calendarFeedClass($faculty, 'Global Year Subject', '2026 - 2027', 1);
+    calendarFeedSchedule($selectedYear, 'Monday', '08:00', '09:00');
+    calendarFeedSchedule($globalYear, 'Tuesday', '08:00', '09:00');
+
+    UserSetting::query()->create([
+        'user_id' => $owner->id,
+        'semester' => 1,
+        'school_year_start' => 2025,
+    ]);
+
+    $bounds = app(CalendarScheduleService::class)->getAcademicPeriodBounds($owner);
+    expect($bounds['starts_at']?->format('Y-m-d'))->toBe('2025-06-01')
+        ->and($bounds['ends_at']?->format('Y-m-d'))->toBe('2025-12-31');
+
+    expect(calendarFeedEventBlocks(calendarFeedRender($owner)))->toBeEmpty();
+});
+
+it('shifts the configured calendar to a future selected school year', function (): void {
+    calendarFeedSettings();
+    [$owner, $faculty] = calendarFeedFacultyUser();
+
+    $class = calendarFeedClass($faculty, 'Future Year Subject', '2027 - 2028', 1);
+    calendarFeedSchedule($class, 'Monday', '08:00', '09:00');
+
+    UserSetting::query()->create([
+        'user_id' => $owner->id,
+        'semester' => 1,
+        'school_year_start' => 2027,
+    ]);
+
+    $bounds = app(CalendarScheduleService::class)->getAcademicPeriodBounds($owner);
+    expect($bounds['starts_at']?->format('Y-m-d'))->toBe('2027-06-01')
+        ->and($bounds['ends_at']?->format('Y-m-d'))->toBe('2027-12-31');
+
+    $event = calendarFeedOnlyEvent(calendarFeedRender($owner));
+
+    expect($event['DTSTART'])->toBe('20270607T080000Z')
+        ->and($event['RRULE'])->toBe('FREQ=WEEKLY;UNTIL=20271227T080000Z');
 });
 
 it('falls back to the configured duration without inventing missing term dates', function (): void {

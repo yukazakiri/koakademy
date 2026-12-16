@@ -524,7 +524,7 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                                     {entry.notes ? ` · ${entry.notes}` : ""}
                                                 </p>
                                                 {entry.fifo_override_reason && (
-                                                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                                    <p className="text-muted-foreground text-xs">
                                                         FIFO override{entry.fifo_overridden_by ? ` by ${entry.fifo_overridden_by}` : ""}:{" "}
                                                         {entry.fifo_override_reason}
                                                     </p>
@@ -571,7 +571,6 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                                             type="button"
                                                             size="xs"
                                                             variant="outline"
-                                                            className="h-7 gap-1 text-xs"
                                                             disabled={busyKey === `promote:${entry.id}`}
                                                             onClick={() => openFifoOverride(entry)}
                                                             title="Promote out of FIFO order with an audited reason"
@@ -621,10 +620,12 @@ export default function AdministratorEnrollmentWaitlistsPage({
                             {overrideEntry
                                 ? `Promote ${overrideEntry.student_name} ahead of earlier eligible waitlist entries for ${overrideEntry.subject_code}.`
                                 : "Promote this student ahead of earlier eligible waitlist entries."}
+                            {overrideEntry && overrideEntry.open_classes.length === 0 &&
+                                " No open section is available; this will also force a capacity overload."}
                         </DialogDescription>
                     </DialogHeader>
 
-                    <label className="space-y-1.5 text-sm">
+                    <label className="flex flex-col gap-1.5 text-sm">
                         <span className="font-medium">Audit reason</span>
                         <Textarea
                             value={overrideReason}

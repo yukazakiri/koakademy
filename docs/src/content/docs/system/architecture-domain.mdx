@@ -42,7 +42,7 @@ The domain is school administration. The principal entities and their relationsh
 - **Faculty** — teaching staff; assigned to classes and departments.
 - **Course / Department / Program** — the curriculum structure students enroll into. Senior High is modeled as its own cluster (SHS strands and SHS students).
 - **Class** — a taught section of a subject: schedule, room, capacity, assigned faculty, roster. Timetable conflict detection guards scheduling.
-- **StudentEnrollment** — a student's enrollment for an academic period; moves through the verification pipeline (see [Enrollment engine](./enrollment-engine/)).
+- **StudentEnrollment** — a student's enrollment for an academic period; moves through the verification pipeline (see [Enrollment engine](/koakademy/system/enrollment-engine/)).
 - **ClassEnrollment / SubjectEnrollment** — the join between an enrollment and the classes/subjects it includes; **grades** live at this level and follow a submit → finalize → verify workflow.
 - **Transactions / Invoices** — assessments, payments, and statements of account issued to students.
 - **Events, Announcements, NotificationTemplates** — calendar, broadcast messaging, and templated notifications.
@@ -64,11 +64,11 @@ When you add a tenant-owned model, give it a `school_id` and the global scope �
 | Plane | Store | Notes |
 | ----- | ----- | ----- |
 | Relational data | PostgreSQL | Single source of truth; SQLite supported for dev/tests |
-| Cache / sessions / queues | Redis | Separate `redis` and `redis-pdf` queue connections (see [Queues & PDF](./queues-pdf/)) |
+| Cache / sessions / queues | Redis | Separate `redis` and `redis-pdf` queue connections (see [Queues & PDF](/koakademy/system/queues-pdf/)) |
 | Files | S3-compatible storage | spatie/laravel-medialibrary; **required** in production |
 | Search | Scout, `database` driver by default | Meilisearch optional |
 | Settings | Database via spatie/laravel-settings | `GeneralSetting` holds institution-wide configuration |
-| Feature flags | Database via Laravel Pennant | See [Modules & feature flags](./modules-flags/) |
+| Feature flags | Database via Laravel Pennant | See [Modules & feature flags](/koakademy/system/modules-flags/) |
 
 ## Where things live in the repo
 
@@ -84,9 +84,9 @@ When you add a tenant-owned model, give it a `school_id` and the global scope �
 
 ## Reading guide for the rest of this section
 
-1. [Auth, roles & permissions](./auth-authorization/) — who can do what, and how sign-in is hardened.
-2. [Modules & feature flags](./modules-flags/) — how optional functionality is composed and toggled.
-3. [The enrollment engine](./enrollment-engine/) — the deepest subsystem: pipeline, policies, blueprints.
-4. [Queues, jobs & PDF](./queues-pdf/) — background work and document generation.
-5. [Frontend architecture](./frontend/) — Inertia, React, Wayfinder, and the design system.
-6. [Extending the enrollment engine](../development/enrollment-policy-extensions/) — contracts for custom rules and actions.
+1. [Auth, roles & permissions](/koakademy/system/auth-authorization/) — who can do what, and how sign-in is hardened.
+2. [Modules & feature flags](/koakademy/system/modules-flags/) — how optional functionality is composed and toggled.
+3. [The enrollment engine](/koakademy/system/enrollment-engine/) — the deepest subsystem: pipeline, policies, blueprints.
+4. [Queues, jobs & PDF](/koakademy/system/queues-pdf/) — background work and document generation.
+5. [Frontend architecture](/koakademy/system/frontend/) — Inertia, React, Wayfinder, and the design system.
+6. [Extending the enrollment engine](/koakademy/development/enrollment-policy-extensions/) — contracts for custom rules and actions.

@@ -171,8 +171,17 @@ final class Course extends Model
      */
     public function toSearchableArray(): array
     {
+        if (config('scout.driver') === 'database') {
+            return [
+                'id' => (int) $this->id,
+                'code' => $this->code,
+                'title' => $this->title,
+            ];
+        }
+
         return [
             'id' => (int) $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'code' => $this->code,
             'title' => $this->title,
         ];

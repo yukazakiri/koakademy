@@ -9,24 +9,38 @@ use App\Models\Course;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\User;
 use App\Services\GeneralSettingsService;
 use App\Services\StudentDataTransferService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
+use Laravel\Mcp\Server\Tools\Annotations\IsDestructive;
 use Laravel\Mcp\Server\Tools\Annotations\IsIdempotent;
 use Throwable;
 
 #[Description('Manage the complete student enrollment lifecycle: create new term enrollment, update details or status, soft-delete, restore, transfer enrollment to another student, or retrieve enrollment records including trashed. Requires MCP write key and appropriate registrar permissions.')]
+#[IsDestructive]
 #[IsIdempotent]
 final class ManageEnrollmentTool extends Tool
 {
     use AuthorizesMcpRequests;
+
+    /** @var list<string> */
+    private const array ALLOWED_STATUSES = [
+        'enrolled',
+        'pending',
+        'cancelled',
+        'dropped',
+        'completed',
+        'transferred',
+    ];
 
     public function __construct(
         private ?StudentDataTransferService $transferService = null,
@@ -36,18 +50,29 @@ final class ManageEnrollmentTool extends Tool
         $this->settingsService ??= app(GeneralSettingsService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin([
+            'View:StudentEnrollment',
+            'Create:StudentEnrollment',
+            'Update:StudentEnrollment',
+            'Delete:StudentEnrollment',
+            'Restore:StudentEnrollment',
+        ]);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $action = mb_strtolower((string) $request->get('action'));
 
         if ($action === 'get') {
-            $user = $this->requireRead($request);
+            $user = $this->requireAdmin($request);
             $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view enrollment records.');
 
             return $this->handleGet($request);
         }
 
-        $user = $this->requireWrite($request);
+        $user = $this->requireAdminWrite($request);
 
         if ($action === 'create') {
             $this->requirePermission($user, 'Create:StudentEnrollment', 'You are not permitted to create student enrollments.');
@@ -101,10 +126,10 @@ final class ManageEnrollmentTool extends Tool
             'academic_year' => $schema->integer()
                 ->description('Student year level (1 to 5). Defaults to student current year level.'),
             'status' => $schema->string()
-                ->enum(['enrolled', 'pending', 'cancelled', 'dropped', 'completed', 'transferred'])
+                ->enum(self::ALLOWED_STATUSES)
                 ->description('Enrollment status for create or update_status.'),
             'downpayment' => $schema->number()
-                ->description('Assessed or received downpayment amount.'),
+                ->description('Assessed or received downpayment amount (requires finance permission).'),
             'remarks' => $schema->string()
                 ->description('Administrative remarks or explanatory notes.'),
             'reason' => $schema->string()
@@ -122,11 +147,13 @@ final class ManageEnrollmentTool extends Tool
 
     private function handleGet(Request $request): ResponseFactory
     {
+        $school = $this->school();
         $enrollmentId = $request->get('enrollment_id') ? (int) $request->get('enrollment_id') : null;
         $studentId = $request->get('student_id');
-        $includeTrashed = (bool) $request->get('include_trashed', false);
+        $includeTrashed = $this->parseBoolean($request->get('include_trashed', false));
 
-        $query = $includeTrashed ? StudentEnrollment::withTrashed() : StudentEnrollment::query();
+        $query = ($includeTrashed ? StudentEnrollment::withTrashed() : StudentEnrollment::query())
+            ->where('school_id', $school->id);
 
         if ($enrollmentId !== null) {
             $enrollment = (clone $query)->with(['student', 'course', 'subjectsEnrolled.subject'])->find($enrollmentId);
@@ -141,7 +168,7 @@ final class ManageEnrollmentTool extends Tool
         }
 
         if (filled($studentId)) {
-            $student = $this->resolveStudent((string) $studentId, withTrashed: $includeTrashed);
+            $student = $this->resolveSchoolStudent((string) $studentId, withTrashed: $includeTrashed, school: $school);
             if (! $student instanceof Student) {
                 return Response::structured(['found' => false, 'message' => "Student '{$studentId}' not found."]);
             }
@@ -151,7 +178,7 @@ final class ManageEnrollmentTool extends Tool
                 ->with(['course', 'subjectsEnrolled.subject'])
                 ->orderBy('id', 'desc')
                 ->get()
-                ->map(fn (StudentEnrollment $e) => $this->formatEnrollment($e))
+                ->map(fn (StudentEnrollment $e): array => $this->formatEnrollment($e))
                 ->all();
 
             return Response::structured([
@@ -169,12 +196,18 @@ final class ManageEnrollmentTool extends Tool
         return Response::structured(['error' => true, 'message' => 'Either enrollment_id or student_id is required.']);
     }
 
-    private function handleCreate(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleCreate(Request $request, User $actor): ResponseFactory
     {
-        $idempotencyKey = $request->get('idempotency_key');
-        if (filled($idempotencyKey)) {
+        $school = $this->school(forMutation: true);
+        $rawIdempotencyKey = $request->get('idempotency_key');
+        $scopedIdempotencyKey = filled($rawIdempotencyKey)
+            ? mb_substr(hash('sha256', "school:{$school->id}:create:".mb_trim((string) $rawIdempotencyKey)), 0, 64)
+            : null;
+
+        if ($scopedIdempotencyKey !== null) {
             $existing = StudentEnrollment::query()
-                ->where('submission_idempotency_key', (string) $idempotencyKey)
+                ->where('school_id', $school->id)
+                ->where('submission_idempotency_key', $scopedIdempotencyKey)
                 ->first();
 
             if ($existing instanceof StudentEnrollment) {
@@ -182,7 +215,7 @@ final class ManageEnrollmentTool extends Tool
                     'success' => true,
                     'action' => 'create',
                     'replayed' => true,
-                    'idempotency_key' => $idempotencyKey,
+                    'idempotency_key' => $rawIdempotencyKey,
                     'message' => "Enrollment #{$existing->id} was already created with this idempotency key.",
                     'enrollment' => $this->formatEnrollment($existing->fresh(['course', 'student'])),
                 ]);
@@ -194,32 +227,57 @@ final class ManageEnrollmentTool extends Tool
             return Response::structured(['error' => true, 'message' => 'student_id is required to create an enrollment.']);
         }
 
-        $student = $this->resolveStudent((string) $studentId);
+        $student = $this->resolveSchoolStudent((string) $studentId, school: $school);
         if (! $student instanceof Student) {
             return Response::structured(['error' => true, 'message' => "Student '{$studentId}' not found."]);
         }
 
-        $school = $this->school();
         $schoolYear = (string) ($request->get('school_year') ?: $this->settingsService->getCurrentSchoolYearString());
         $semester = (int) ($request->get('semester') ?: $this->settingsService->getCurrentSemester());
 
         $courseId = null;
         if ($request->get('course_id')) {
-            $courseId = (int) $request->get('course_id');
+            $requestedCourse = Course::query()->withoutSchoolScope()->whereKey((int) $request->get('course_id'))->first();
+            if (! $requestedCourse instanceof Course || ($requestedCourse->school_id !== null && (int) $requestedCourse->school_id !== (int) $school->id)) {
+                return Response::structured(['error' => true, 'message' => 'The specified course_id does not belong to the selected school.']);
+            }
+            $courseId = $requestedCourse->id;
         } elseif ($request->get('course_code')) {
             $code = mb_strtoupper(mb_trim((string) $request->get('course_code')));
             $course = Course::query()->where('code', $code)->first();
-            $courseId = $course?->id;
+            if (! $course instanceof Course) {
+                return Response::structured(['error' => true, 'message' => "Course '{$code}' not found in the selected school."]);
+            }
+            $courseId = $course->id;
         } else {
             $courseId = $student->course_id;
         }
 
-        $status = (string) ($request->get('status') ?: 'enrolled');
+        $status = mb_strtolower(mb_trim((string) ($request->get('status') ?: 'enrolled')));
+        if (! in_array($status, self::ALLOWED_STATUSES, true)) {
+            return Response::structured(['error' => true, 'message' => "Invalid enrollment status '{$status}'."]);
+        }
+
         $academicYear = (int) ($request->get('academic_year') ?: ($student->academic_year ?: 1));
-        $downpayment = (float) ($request->get('downpayment') ?: 0.0);
+        $downpayment = 0.0;
+        if ($request->has('downpayment') && $request->get('downpayment') !== null) {
+            $rawDownpayment = $request->get('downpayment');
+            if (! $this->isNonNegativeFiniteNumber($rawDownpayment)) {
+                return Response::structured(['error' => true, 'message' => 'downpayment must be a non-negative finite amount.']);
+            }
+            $downpayment = (float) $rawDownpayment;
+            if ($downpayment > 0) {
+                $this->requireAnyPermission(
+                    $actor,
+                    ['manage_tuition_fees', 'process_payments', 'View:Cashier'],
+                    'You are not permitted to set or modify enrollment downpayment amounts.'
+                );
+            }
+        }
+
         $remarks = (string) ($request->get('remarks') ?? 'Created via MCP ManageEnrollmentTool.');
 
-        $enrollment = DB::transaction(function () use ($student, $school, $courseId, $schoolYear, $semester, $academicYear, $status, $downpayment, $remarks, $actor, $idempotencyKey): StudentEnrollment {
+        $enrollment = DB::transaction(function () use ($student, $school, $courseId, $schoolYear, $semester, $academicYear, $status, $downpayment, $remarks, $actor, $scopedIdempotencyKey): StudentEnrollment {
             $created = StudentEnrollment::query()->create([
                 'student_id' => (string) $student->id,
                 'school_id' => $school->id,
@@ -232,7 +290,7 @@ final class ManageEnrollmentTool extends Tool
                 'remarks' => $remarks,
                 'current_step_key' => 'registration',
                 'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
-                'submission_idempotency_key' => $idempotencyKey ?: (string) \Illuminate\Support\Str::uuid(),
+                'submission_idempotency_key' => $scopedIdempotencyKey ?: (string) Str::uuid(),
             ]);
 
             EnrollmentWorkflowEvent::query()->create([
@@ -243,7 +301,7 @@ final class ManageEnrollmentTool extends Tool
                 'from_step_key' => null,
                 'to_step_key' => 'registration',
                 'status' => $status,
-                'idempotency_key' => $idempotencyKey ? "enrollment:create:{$idempotencyKey}" : null,
+                'idempotency_key' => $scopedIdempotencyKey ? "enroll:create:{$scopedIdempotencyKey}" : null,
             ]);
 
             return $created;
@@ -253,16 +311,17 @@ final class ManageEnrollmentTool extends Tool
             'success' => true,
             'action' => 'create',
             'replayed' => false,
-            'idempotency_key' => $idempotencyKey,
+            'idempotency_key' => $rawIdempotencyKey,
             'message' => "Successfully created enrollment #{$enrollment->id} for {$student->full_name} ({$schoolYear} Sem {$semester}).",
             'enrollment' => $this->formatEnrollment($enrollment->fresh(['course', 'student'])),
         ]);
     }
 
-    private function handleUpdate(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleUpdate(Request $request, User $actor): ResponseFactory
     {
+        $school = $this->school(forMutation: true);
         $enrollmentId = (int) $request->get('enrollment_id');
-        $enrollment = StudentEnrollment::query()->find($enrollmentId);
+        $enrollment = StudentEnrollment::query()->where('school_id', $school->id)->find($enrollmentId);
         if (! $enrollment instanceof StudentEnrollment) {
             return Response::structured(['error' => true, 'message' => "Enrollment #{$enrollmentId} not found."]);
         }
@@ -271,11 +330,16 @@ final class ManageEnrollmentTool extends Tool
         if ($request->has('course_code')) {
             $code = mb_strtoupper(mb_trim((string) $request->get('course_code')));
             $course = Course::query()->where('code', $code)->first();
-            if ($course) {
-                $fields['course_id'] = $course->id;
+            if (! $course instanceof Course) {
+                return Response::structured(['error' => true, 'message' => "Course '{$code}' not found in the selected school."]);
             }
+            $fields['course_id'] = $course->id;
         } elseif ($request->has('course_id')) {
-            $fields['course_id'] = (int) $request->get('course_id');
+            $course = Course::query()->withoutSchoolScope()->whereKey((int) $request->get('course_id'))->first();
+            if (! $course instanceof Course || ($course->school_id !== null && (int) $course->school_id !== (int) $school->id)) {
+                return Response::structured(['error' => true, 'message' => 'The specified course_id does not belong to the selected school.']);
+            }
+            $fields['course_id'] = $course->id;
         }
 
         if ($request->has('school_year')) {
@@ -288,7 +352,16 @@ final class ManageEnrollmentTool extends Tool
             $fields['academic_year'] = (int) $request->get('academic_year');
         }
         if ($request->has('downpayment')) {
-            $fields['downpayment'] = (float) $request->get('downpayment');
+            $this->requireAnyPermission(
+                $actor,
+                ['manage_tuition_fees', 'process_payments', 'View:Cashier'],
+                'You are not permitted to modify enrollment downpayment amounts.'
+            );
+            $rawDownpayment = $request->get('downpayment');
+            if (! $this->isNonNegativeFiniteNumber($rawDownpayment)) {
+                return Response::structured(['error' => true, 'message' => 'downpayment must be a non-negative finite amount.']);
+            }
+            $fields['downpayment'] = (float) $rawDownpayment;
         }
         if ($request->has('remarks')) {
             $fields['remarks'] = (string) $request->get('remarks');
@@ -318,13 +391,21 @@ final class ManageEnrollmentTool extends Tool
         ]);
     }
 
-    private function handleUpdateStatus(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleUpdateStatus(Request $request, User $actor): ResponseFactory
     {
+        $school = $this->school(forMutation: true);
         $enrollmentId = (int) $request->get('enrollment_id');
-        $newStatus = mb_strtolower((string) $request->get('status'));
+        $newStatus = mb_strtolower(mb_trim((string) $request->get('status')));
         $reason = (string) ($request->get('reason') ?? 'Status updated via administrative MCP.');
 
-        $enrollment = StudentEnrollment::query()->find($enrollmentId);
+        if (! in_array($newStatus, self::ALLOWED_STATUSES, true)) {
+            return Response::structured([
+                'error' => true,
+                'message' => "Invalid status '{$newStatus}'. Allowed: ".implode(', ', self::ALLOWED_STATUSES).'.',
+            ]);
+        }
+
+        $enrollment = StudentEnrollment::query()->where('school_id', $school->id)->find($enrollmentId);
         if (! $enrollment instanceof StudentEnrollment) {
             return Response::structured(['error' => true, 'message' => "Enrollment #{$enrollmentId} not found."]);
         }
@@ -352,14 +433,25 @@ final class ManageEnrollmentTool extends Tool
         ]);
     }
 
-    private function handleSoftDelete(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleSoftDelete(Request $request, User $actor): ResponseFactory
     {
+        $school = $this->school(forMutation: true);
         $enrollmentId = (int) $request->get('enrollment_id');
         $reason = (string) ($request->get('reason') ?? 'Soft-deleted via administrative MCP.');
 
-        $enrollment = StudentEnrollment::query()->find($enrollmentId);
+        $enrollment = StudentEnrollment::query()->where('school_id', $school->id)->with(['student', 'course'])->find($enrollmentId);
         if (! $enrollment instanceof StudentEnrollment) {
             return Response::structured(['error' => true, 'message' => "Enrollment #{$enrollmentId} not found."]);
+        }
+
+        if (! $this->parseBoolean($request->get('confirm', false))) {
+            return Response::structured([
+                'success' => true,
+                'action' => 'soft_delete_preview',
+                'confirmation_required' => true,
+                'message' => "Preview only: set confirm=true to soft-delete enrollment #{$enrollmentId}.",
+                'enrollment' => $this->formatEnrollment($enrollment),
+            ]);
         }
 
         EnrollmentWorkflowEvent::query()->create([
@@ -383,10 +475,11 @@ final class ManageEnrollmentTool extends Tool
         ]);
     }
 
-    private function handleRestore(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleRestore(Request $request, User $actor): ResponseFactory
     {
+        $school = $this->school(forMutation: true);
         $enrollmentId = (int) $request->get('enrollment_id');
-        $enrollment = StudentEnrollment::withTrashed()->find($enrollmentId);
+        $enrollment = StudentEnrollment::withTrashed()->where('school_id', $school->id)->find($enrollmentId);
         if (! $enrollment instanceof StudentEnrollment) {
             return Response::structured(['error' => true, 'message' => "Enrollment #{$enrollmentId} not found (including trashed)."]);
         }
@@ -420,8 +513,9 @@ final class ManageEnrollmentTool extends Tool
         ]);
     }
 
-    private function handleTransferToStudent(Request $request, \App\Models\User $actor): ResponseFactory
+    private function handleTransferToStudent(Request $request, User $actor): ResponseFactory
     {
+        $school = $this->school(forMutation: true);
         $enrollmentId = (int) $request->get('enrollment_id');
         $targetId = (string) $request->get('target_student_id');
 
@@ -429,17 +523,42 @@ final class ManageEnrollmentTool extends Tool
             return Response::structured(['error' => true, 'message' => 'target_student_id is required to reassign an enrollment.']);
         }
 
-        $enrollment = StudentEnrollment::withTrashed()->find($enrollmentId);
+        $enrollment = StudentEnrollment::withTrashed()->where('school_id', $school->id)->find($enrollmentId);
         if (! $enrollment instanceof StudentEnrollment) {
             return Response::structured(['error' => true, 'message' => "Enrollment #{$enrollmentId} not found."]);
         }
 
         $sourceStudent = $enrollment->student;
-        if (! $sourceStudent instanceof Student) {
+        $sourceBelongsToSchool = $sourceStudent instanceof Student
+            && $sourceStudent->exists
+            && ((int) $sourceStudent->school_id === (int) $school->id
+                || ($sourceStudent->school_id === null && (int) $sourceStudent->institution_id === (int) $school->id));
+
+        if (! $sourceBelongsToSchool) {
+            $sourceStudent = null;
+
+            if (is_numeric($enrollment->student_id)) {
+                $sourceStudent = Student::withTrashed()
+                    ->withoutSchoolScope()
+                    ->where(function ($scope) use ($school): void {
+                        $scope->where('school_id', $school->id)
+                            ->orWhere(function ($legacy) use ($school): void {
+                                $legacy->whereNull('school_id')
+                                    ->where('institution_id', $school->id);
+                            });
+                    })
+                    ->find((int) $enrollment->student_id);
+            }
+
+            if (! $sourceStudent instanceof Student && filled($enrollment->student_id)) {
+                $sourceStudent = $this->resolveSchoolStudent((string) $enrollment->student_id, withTrashed: true, school: $school);
+            }
+        }
+        if (! $sourceStudent instanceof Student || ! $sourceStudent->exists) {
             return Response::structured(['error' => true, 'message' => "Source student record for enrollment #{$enrollmentId} could not be resolved."]);
         }
 
-        $targetStudent = $this->resolveStudent($targetId, withTrashed: true);
+        $targetStudent = $this->resolveSchoolStudent($targetId, withTrashed: true, school: $school);
         if (! $targetStudent instanceof Student) {
             return Response::structured(['error' => true, 'message' => "Target student '{$targetId}' not found."]);
         }
@@ -450,8 +569,8 @@ final class ManageEnrollmentTool extends Tool
         ];
 
         try {
-            $preview = (bool) $request->get('preview', false);
-            $confirm = (bool) $request->get('confirm', false);
+            $preview = $this->parseBoolean($request->get('preview', false));
+            $confirm = $this->parseBoolean($request->get('confirm', false));
 
             if ($preview || ! $confirm) {
                 $previewData = $this->transferService->preview($sourceStudent, $targetStudent, $options);
@@ -492,21 +611,5 @@ final class ManageEnrollmentTool extends Tool
             'deleted_at' => $enrollment->deleted_at?->toIso8601String(),
             'enrolled_subjects_count' => $enrollment->subjectsEnrolled->count(),
         ];
-    }
-
-    private function resolveStudent(string $identifier, bool $withTrashed = false): ?Student
-    {
-        $query = $withTrashed ? Student::withTrashed() : Student::query();
-
-        if (is_numeric($identifier)) {
-            $found = (clone $query)->find((int) $identifier);
-            if ($found) {
-                return $found;
-            }
-        }
-
-        return $query->where('student_id', $identifier)
-            ->orWhere('email', $identifier)
-            ->first();
     }
 }

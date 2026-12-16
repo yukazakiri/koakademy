@@ -95,6 +95,13 @@ $app = Application::configure(basePath: dirname(__DIR__))
             SetApiTenantContext::class,
         );
 
+        // Record API presence after authentication & tenant context so admin portal
+        // and presence endpoints immediately reflect the caller's latest active version.
+        $middleware->appendToPriorityList(
+            SetApiTenantContext::class,
+            App\Http\Middleware\TrackApiPresenceMiddleware::class,
+        );
+
         $middleware->alias([
             'faculty.verified' => FacultyIdValidationMiddleware::class,
             'administrators.only' => EnsureAdministrativePortalAccess::class,
@@ -107,6 +114,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'api.ability' => EnsureMobileApiAbility::class,
             'api.tenant' => SetApiTenantContext::class,
             'api.enabled' => EnsureApiEnabled::class,
+            'api.etag' => App\Http\Middleware\SupportApiEtag::class,
             'mcp.enabled' => EnsureMcpEnabled::class,
             'auth.mcp' => App\Http\Middleware\AuthenticateMcp::class,
         ]);

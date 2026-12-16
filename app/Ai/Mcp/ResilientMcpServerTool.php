@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Ai\Mcp;
 
+use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\Auth;
 use Laravel\Ai\Approvals\Approval;
 use Laravel\Ai\Tools\McpServerTool;
 use Laravel\Ai\Tools\Request;
@@ -12,22 +14,83 @@ use Throwable;
 
 /**
  * The framework's MCP server tool wrapper, with permission failures reported
- * to the model instead of aborting the turn.
- *
- * `McpServerTool` is used as the parent rather than reimplemented, so the
- * request binding, the structured-content handling, and support for dependency
- * injection in a tool's `handle()` all come from the SDK.
- *
- * The override exists because the AI SDK re-throws any exception a tool throws
- * (`InvokesTools::executeTool`), so an `AuthorizationException` from a tool's
- * own permission check would fail the whole chat turn. The KoAkademy MCP tools
- * deliberately deny by throwing, since that is correct for the MCP protocol
- * surface, so the denial has to be translated back into tool output the model
- * can read and explain: the agent instructions promise it will say the account
- * lacks the required permission rather than fill the gap with a guess.
+ * to the model instead of aborting the turn and strict human-approval enforcement
+ * for destructive / high-impact operations.
  */
 final class ResilientMcpServerTool extends McpServerTool
 {
+    /**
+     * Tools that must NEVER be auto-approved regardless of session or request flags.
+     *
+     * @var list<string>
+     */
+    private const array NEVER_AUTO_APPROVE_TOOLS = [
+        'ApplyApprovedCurriculumImportTool',
+        'UpdateSubjectEnrollmentGradeTool',
+        'DropStudentSubjectEnrollmentTool',
+        'PreviewAndApplyTuitionAdjustmentBatchTool',
+        'PreviewAndMergeDuplicateStudentsTool',
+        'ManageGradeReleaseTool',
+        'AuditAndConfirmStagedImportTool',
+        'EncodeAndSubmitClassGradesTool',
+    ];
+
+    /**
+     * Actions on multi-action tools that must NEVER be auto-approved.
+     *
+     * @var list<string>
+     */
+    private const array NEVER_AUTO_APPROVE_ACTIONS = [
+        'archive',
+        'soft_delete',
+        'delete',
+        'delete_class',
+        'drop',
+        'update_grade',
+        'transfer_records',
+        'transfer_to_student',
+        'commit',
+        'publish',
+        'unpublish',
+        'merge',
+        'apply',
+        'batch_apply',
+        'publish_term',
+        'bulk_remind',
+    ];
+
+    /**
+     * Explicit read-only actions per multi-action MCP tool.
+     *
+     * Single-action mutating tools ignore any supplied `action` parameter and
+     * MUST NOT appear here; otherwise passing `action: "preview"` would bypass
+     * human approval on destructive mutations.
+     *
+     * @var array<string, list<string>>
+     */
+    private const array READ_ONLY_ACTIONS_BY_TOOL = [
+        'ManageStudentTool' => ['get'],
+        'ManageEnrollmentTool' => ['get'],
+        'ManageSubjectEnrollmentTool' => ['get'],
+        'ManageClassScheduleTool' => ['get'],
+        'ManageCurriculumSubjectTool' => ['get'],
+        'ManageRoomTool' => ['get'],
+        'ManageHelpTicketTool' => ['list', 'get'],
+        'ManageStudentHoldsTool' => ['list'],
+        'ManageGradeReleaseTool' => ['status', 'preview_publish'],
+        'ManageTuitionUpdateRequestTool' => ['list', 'preview'],
+        'PreviewAndApplyTuitionAdjustmentBatchTool' => ['preview'],
+        'ManageEnrollmentLoadChangeTool' => ['list', 'preview'],
+        'ManageStudentDocumentReviewTool' => ['list', 'dossier', 'cohort_stats'],
+        'ManageCredentialRequestTool' => ['list'],
+        'ResolveScheduleConflictTool' => ['suggest'],
+        'PreviewAndMergeDuplicateStudentsTool' => ['list_clusters', 'preview'],
+        'AuditAndConfirmStagedImportTool' => ['inspect'],
+        'TransferStudentSectionTool' => ['preview'],
+        'EncodeAndSubmitClassGradesTool' => ['preview'],
+        'PlanAndSubmitContinuingEnrollmentTool' => ['preview'],
+    ];
+
     public function handle(Request $request): string
     {
         try {
@@ -47,27 +110,22 @@ final class ResilientMcpServerTool extends McpServerTool
 
     protected function needsApproval(Request $request): Approval|bool
     {
-        // Check if auto-approve is active via session or request parameter
-        if (session('ai_auto_approve_actions', false) || request()->boolean('auto_approve', false)) {
-            return false;
-        }
-
         $toolClass = get_class($this->tool);
         $toolName = class_basename($toolClass);
-        $action = mb_strtolower((string) ($request['action'] ?? ''));
+        $rawAction = $request['action'] ?? '';
+        $action = is_scalar($rawAction) ? mb_strtolower((string) $rawAction) : '';
+        $trimmedAction = mb_trim($action);
 
-        if ($action === 'get' && in_array($toolName, [
-            'ManageStudentTool',
-            'ManageEnrollmentTool',
-            'ManageSubjectEnrollmentTool',
-            'ManageClassScheduleTool',
-            'ManageCurriculumSubjectTool',
-            'ManageRoomTool',
-        ], true)) {
+        $readOnlyActions = self::READ_ONLY_ACTIONS_BY_TOOL[$toolName] ?? [];
+        if ($action !== '' && in_array($action, $readOnlyActions, true)) {
             return false;
         }
 
-        if ($action === 'preview' && $toolName === 'ManageClassEnrollmentTool') {
+        $isHighImpact = in_array($toolName, self::NEVER_AUTO_APPROVE_TOOLS, true)
+            || in_array($trimmedAction, self::NEVER_AUTO_APPROVE_ACTIONS, true);
+
+        // Non-destructive auto-approve is strictly opt-in for verified admins when enabled in config.
+        if (! $isHighImpact && $this->mayAutoApproveNonDestructive()) {
             return false;
         }
 
@@ -114,7 +172,55 @@ final class ResilientMcpServerTool extends McpServerTool
             'ApplyApprovedCurriculumImportTool' => Approval::required(
                 'Apply approved curriculum import to institution records?'
             ),
+            'ManageStudentHoldsTool',
+            'ManageGradeReleaseTool',
+            'ManageTuitionUpdateRequestTool',
+            'PreviewAndApplyTuitionAdjustmentBatchTool',
+            'ManageEnrollmentLoadChangeTool',
+            'ManageStudentDocumentReviewTool',
+            'ManageCredentialRequestTool',
+            'ResolveScheduleConflictTool',
+            'PreviewAndMergeDuplicateStudentsTool',
+            'AuditAndConfirmStagedImportTool',
+            'ManageHelpTicketTool',
+            'RecordClassAttendanceSessionTool',
+            'ManageClassPostTool',
+            'GradeAssignmentSubmissionTool',
+            'EncodeAndSubmitClassGradesTool' => Approval::required(
+                "Confirm executing {$toolName} ({$action})? This action modifies institutional records."
+            ),
+            'PlanAndSubmitContinuingEnrollmentTool' => Approval::required(
+                'Submit your continuing enrollment plan for Registrar review?'
+            ),
+            'ManageMyCredentialRequestTool' => Approval::required(
+                $action !== ''
+                    ? "Confirm student credential request action ({$action})?"
+                    : 'Submit or cancel your student credential request?'
+            ),
+            'ManageMyHelpTicketTool' => Approval::required(
+                $action !== ''
+                    ? "Confirm student help ticket action ({$action})?"
+                    : 'Create or reply to your campus help ticket?'
+            ),
+            'ToggleCampusEventRsvpTool' => Approval::required(
+                'Update your campus event RSVP response?'
+            ),
             default => false,
         };
+    }
+
+    private function mayAutoApproveNonDestructive(): bool
+    {
+        if (! (bool) config('ai.mcp.allow_non_destructive_auto_approve', false)) {
+            return false;
+        }
+
+        $user = Auth::user();
+        if (! $user instanceof User || ! $user->isMcpAdmin()) {
+            return false;
+        }
+
+        return (bool) session('ai_auto_approve_actions', false)
+            || request()->boolean('auto_approve', false);
     }
 }

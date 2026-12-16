@@ -661,7 +661,8 @@ final class ManageClassScheduleTool implements Approvable, Tool
         }
 
         $enrolledCount = $class->class_enrollments()->count();
-        if ($enrolledCount > 0 && ! ($request['force'] ?? false)) {
+        $force = $this->parseBoolean($request['force'] ?? false);
+        if ($enrolledCount > 0 && ! $force) {
             return json_encode([
                 'error' => true,
                 'message' => "Cannot delete class {$class->subject_code} ({$class->section}) because {$enrolledCount} student(s) are currently enrolled. Pass force=true to override.",
@@ -777,5 +778,18 @@ final class ManageClassScheduleTool implements Approvable, Tool
                 throw new InvalidArgumentException("Faculty conflict detected: {$facultyName} is already assigned to {$conflictingClass} on {$dayOfWeek} {$facultyConflict->formatted_start_time}-{$facultyConflict->formatted_end_time}.");
             }
         }
+    }
+
+    private function parseBoolean(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value) || is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+        }
+
+        return false;
     }
 }

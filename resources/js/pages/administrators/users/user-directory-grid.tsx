@@ -40,6 +40,7 @@ export interface DirectoryUser {
     suspension_reason?: string | null;
     last_active_at?: string | null;
     last_login_at?: string | null;
+    last_client_platform?: string | null;
     created_at: string | null;
     capabilities: { view: boolean; edit: boolean; update: boolean; delete: boolean; manage_access: boolean };
 }
@@ -81,6 +82,14 @@ function selectedIncludes(row: Row<DataGridFeatures, DirectoryUser>, columnId: s
     return selected.includes(String(row.getValue(columnId) ?? ""));
 }
 
+function formatClientPlatform(platform: string | null | undefined): string | null {
+    if (!platform) return null;
+    if (platform.startsWith("desktop")) return "Desktop";
+    if (platform.startsWith("mobile")) return "Mobile";
+    if (platform === "web") return "Web";
+    return null;
+}
+
 function initials(name: string): string {
     return name
         .split(" ")
@@ -118,6 +127,11 @@ export function UserDirectoryGrid({ users, options, onlineUserIds, onAction }: D
                                 {online ? (
                                     <span
                                         aria-hidden="true"
+                                        title={
+                                            formatClientPlatform(user.last_client_platform)
+                                                ? `Online · ${formatClientPlatform(user.last_client_platform)}`
+                                                : "Online"
+                                        }
                                         className="border-background absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 bg-emerald-500"
                                     />
                                 ) : null}
@@ -229,9 +243,30 @@ export function UserDirectoryGrid({ users, options, onlineUserIds, onAction }: D
                 id: "last_active_at",
                 accessorFn: (user) => user.last_active_at,
                 header: "Last active",
-                cell: ({ row }) => <span className="text-muted-foreground text-xs">{formatDateTime(row.original.last_active_at)}</span>,
+                cell: ({ row }) => {
+                    const user = row.original;
+                    const online = onlineUserIds.includes(user.id) && !user.suspended_at;
+                    const platformLabel = formatClientPlatform(user.last_client_platform);
+                    if (online) {
+                        return (
+                            <span
+                                title={formatDateTime(user.last_active_at)}
+                                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400"
+                            >
+                                <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
+                                {platformLabel ? `Online · ${platformLabel}` : "Online"}
+                            </span>
+                        );
+                    }
+                    return (
+                        <span className="text-muted-foreground text-xs">
+                            {formatDateTime(user.last_active_at)}
+                            {platformLabel ? ` · ${platformLabel}` : ""}
+                        </span>
+                    );
+                },
                 sortFn: "datetime",
-                size: 130,
+                size: 140,
                 meta: { headerTitle: "Last active" },
             },
             {

@@ -1,4 +1,5 @@
 import { ClassData } from "@/components/data-table";
+import { GwaBreakdownButton } from "@/components/gwa-breakdown-dialog";
 import StudentLayout from "@/components/student/student-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,23 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useGradingConfig } from "@/hooks/use-grading-config";
-import { computeGwa, formatGwa, gradeScaleLabel, gwaToneClass, isPassingGrade, isPassingOutcome, type GradingConfig, type GwaItemLike, type GwaResult } from "@/lib/gwa";
+import {
+    computeChecklistSummary,
+    computeGwa,
+    formatGwa,
+    getGwaExclusionMatch,
+    gradeScaleLabel,
+    gwaToneClass,
+    isCollegeStudentType,
+    isPassingGrade,
+    isPassingOutcome,
+    isSubjectFailed,
+    resolveDisplayedSubjectUnits,
+    type ChecklistSummaryResult,
+    type GradingConfig,
+    type GwaItemLike,
+    type GwaResult,
+} from "@/lib/gwa";
 import { cn } from "@/lib/utils";
 import { User as UserType } from "@/types/user";
 import { Head, Link, usePage } from "@inertiajs/react";
@@ -83,6 +100,7 @@ interface StudentClassesProps {
     user: UserType;
     student_name: string;
     student_number: string;
+    student_type?: string | null;
     course_name: string;
     school: SchoolBranding;
     progress: ProgressSummary;
@@ -102,14 +120,28 @@ const dashboardPanelClass = "border-border/60 bg-card/75 rounded-lg shadow-sm";
 
 // --- Components ---
 
-const GwaChip = ({ label, result, size = "md", className }: { label: string; result: GwaResult; size?: "sm" | "md"; className?: string }) => {
+const GwaChip = ({
+    label,
+    result,
+    summary,
+    items,
+    size = "md",
+    className,
+}: {
+    label: string;
+    result: GwaResult;
+    summary: ChecklistSummaryResult;
+    items: GwaItemLike[];
+    size?: "sm" | "md";
+    className?: string;
+}) => {
     const gradingConfig = useGradingConfig();
     const scaleLabel = gradeScaleLabel(result.scale, gradingConfig);
     const valueSize = size === "sm" ? "text-sm" : "text-base";
     return (
         <div
             className={cn(
-                "border-border/60 bg-background/55 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border px-3 py-1.5 text-xs",
+                "border-border/60 bg-background/55 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border px-3 py-1 text-xs",
                 className,
             )}
         >
@@ -120,9 +152,10 @@ const GwaChip = ({ label, result, size = "md", className }: { label: string; res
                 {scaleLabel && <span className="text-muted-foreground">({scaleLabel})</span>}
             </span>
             <span className="text-muted-foreground">
-                {result.gradedCount}/{result.itemCount} • {result.gradedUnits}/{result.totalUnits}u
+                {summary.gradedSubjects}/{summary.totalSubjects} • {summary.earnedUnits}/{summary.totalUnits}u
                 {result.excludedCount > 0 && <span className="ml-1 text-amber-600">• {result.excludedCount} excl</span>}
             </span>
+            <GwaBreakdownButton title={label} items={items} config={gradingConfig} compact className="rounded-full" />
         </div>
     );
 };
@@ -189,7 +222,15 @@ const StatusBadge = ({ status, grade }: { status: CurriculumSubject["status"]; g
 };
 
 // New Component: InteractiveSubjectRow
-const InteractiveSubjectRow = ({ subject, activeClass }: { subject: CurriculumSubject & { class_id?: number | string | null }; activeClass?: ClassData }) => {
+const InteractiveSubjectRow = ({
+    subject,
+    activeClass,
+    isCollege,
+}: {
+    subject: CurriculumSubject & { class_id?: number | string | null };
+    activeClass?: ClassData;
+    isCollege: boolean;
+}) => {
     const gradingConfig = useGradingConfig();
     const targetClassId = activeClass?.id ?? subject.class_id ?? null;
     const rawGrade = subject.grade;
@@ -199,6 +240,9 @@ const InteractiveSubjectRow = ({ subject, activeClass }: { subject: CurriculumSu
             ? isPassingOutcome(subject.grade_outcome)
             : isPassingGrade(rawGrade, gradingConfig, subject.classification)
         : false;
+    const displayedUnits = resolveDisplayedSubjectUnits(subject, gradingConfig, isCollege);
+    const failedForUnits = isCollege && isSubjectFailed(subject, gradingConfig);
+    const gwaExclusion = getGwaExclusionMatch(subject, gradingConfig);
 
     return (
         <TableRow
@@ -217,16 +261,27 @@ const InteractiveSubjectRow = ({ subject, activeClass }: { subject: CurriculumSu
             <TableCell className="text-muted-foreground w-[100px] py-3 font-mono text-xs font-medium">{subject.code}</TableCell>
             <TableCell>
                 <div className="flex flex-col">
-                    {targetClassId ? (
-                        <Link
-                            href={`/student/classes/${targetClassId}`}
-                            className="text-foreground group-hover:text-primary text-sm font-medium underline-offset-4 transition-colors hover:underline"
-                        >
-                            {subject.title}
-                        </Link>
-                    ) : (
-                        <span className="text-foreground group-hover:text-primary text-sm font-medium transition-colors">{subject.title}</span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {targetClassId ? (
+                            <Link
+                                href={`/student/classes/${targetClassId}`}
+                                className="text-foreground group-hover:text-primary text-sm font-medium underline-offset-4 transition-colors hover:underline"
+                            >
+                                {subject.title}
+                            </Link>
+                        ) : (
+                            <span className="text-foreground group-hover:text-primary text-sm font-medium transition-colors">{subject.title}</span>
+                        )}
+                        {gwaExclusion && (
+                            <Badge
+                                variant="outline"
+                                title={gwaExclusion.reason}
+                                className="border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                            >
+                                {gwaExclusion.shortLabel}
+                            </Badge>
+                        )}
+                    </div>
                     {activeClass && (
                         <div className="text-muted-foreground mt-1 flex items-center gap-2 text-xs">
                             <span className="flex items-center gap-1 text-blue-600 dark:text-blue-400">
@@ -255,7 +310,12 @@ const InteractiveSubjectRow = ({ subject, activeClass }: { subject: CurriculumSu
                     )}
                 </div>
             </TableCell>
-            <TableCell className="w-[80px] py-3 text-center">{subject.units}.0</TableCell>
+            <TableCell
+                className={cn("w-[80px] py-3 text-center tabular-nums", failedForUnits && "text-destructive font-medium")}
+                title={failedForUnits ? `0 units earned (${subject.units} curriculum units) — failed` : undefined}
+            >
+                {displayedUnits}.0
+            </TableCell>
             <TableCell className="w-[100px] py-3 text-center">
                 {hasGrade ? (
                     <span className={cn("font-mono font-bold", gradeIsPassing ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")}>
@@ -330,6 +390,7 @@ const CurriculumPrintView = ({
     course_name,
     progress,
     school,
+    isCollege,
 }: {
     curriculum: Curriculum;
     student_name: string;
@@ -337,7 +398,9 @@ const CurriculumPrintView = ({
     course_name: string;
     progress: ProgressSummary;
     school: SchoolBranding;
+    isCollege: boolean;
 }) => {
+    const gradingConfig = useGradingConfig();
     const printFrameRef = useRef<HTMLDivElement>(null);
     const printRootRef = useRef<HTMLDivElement>(null);
     const [printScale, setPrintScale] = useState(1);
@@ -435,7 +498,9 @@ const CurriculumPrintView = ({
                                     {sub.code}
                                 </td>
                                 <td className="border border-[#a7afb8] px-1.5 py-[2px] align-top">{sub.title}</td>
-                                <td className="border border-[#a7afb8] px-1 py-[2px] text-center align-top tabular-nums">{sub.units}</td>
+                                <td className="border border-[#a7afb8] px-1 py-[2px] text-center align-top tabular-nums">
+                                    {resolveDisplayedSubjectUnits(sub, gradingConfig, isCollege)}
+                                </td>
                                 <td className="border border-[#a7afb8] px-1 py-[2px] text-center align-top font-semibold tabular-nums">
                                     {sub.grade ?? "—"}
                                 </td>
@@ -588,6 +653,7 @@ export default function StudentClasses({
     user,
     student_name,
     student_number,
+    student_type,
     course_name,
     school,
     progress,
@@ -596,6 +662,7 @@ export default function StudentClasses({
     grade_release_blocked_by_hold = false,
     faculty_data,
 }: StudentClassesProps) {
+    const isCollege = isCollegeStudentType(student_type);
     const { url } = usePage();
     const [selectedYear, setSelectedYear] = useState<number | "all">("all");
     const [searchQuery, setSearchQuery] = useState(() => {
@@ -624,9 +691,19 @@ export default function StudentClasses({
 
     const gradingConfig = useGradingConfig();
 
-    // GWA computations (overall, per year, per year+semester)
-    const { overallGwa, yearGwaMap, semesterGwaMap } = useMemo(() => {
-        const toGwaItem = (s: CurriculumSubject): GwaItemLike => ({
+    // GWA & checklist summary computations (overall, per year, per year+semester)
+    const {
+        overallGwa,
+        overallSummary,
+        overallItems,
+        yearGwaMap,
+        yearSummaryMap,
+        yearItemsMap,
+        semesterGwaMap,
+        semesterSummaryMap,
+        semesterItemsMap,
+    } = useMemo(() => {
+        const toGwaItem = (s: CurriculumSubject): GwaItemLike & { status: string } => ({
             id: s.id,
             subject_id: s.id,
             code: s.code,
@@ -637,6 +714,7 @@ export default function StudentClasses({
             enrollment_id: s.enrollment_id,
             is_enrolled: s.is_enrolled,
             classification: s.classification,
+            status: s.status,
         });
 
         const flattenForGwa = (subjects: CurriculumSubject[], config: GradingConfig): GwaItemLike[] => {
@@ -663,7 +741,11 @@ export default function StudentClasses({
         };
 
         const yearMap = new Map<number, GwaResult>();
+        const yearSummaries = new Map<number, ChecklistSummaryResult>();
+        const yearItems = new Map<number, GwaItemLike[]>();
         const semesterMap = new Map<string, GwaResult>();
+        const semesterSummaries = new Map<string, ChecklistSummaryResult>();
+        const semesterItems = new Map<string, GwaItemLike[]>();
         const all: CurriculumSubject[] = [];
 
         Object.entries(curriculum).forEach(([yearStr, sems]) => {
@@ -676,22 +758,37 @@ export default function StudentClasses({
                     ...s,
                     is_enrolled: s.is_enrolled ?? (s.status !== "pending" && s.enrollment_id != null),
                 }));
-                semesterMap.set(`${year}-${semester}`, computeGwa(flattenForGwa(subjects, gradingConfig), { config: gradingConfig }));
+                const semFlattened = flattenForGwa(subjects, gradingConfig);
+                semesterItems.set(`${year}-${semester}`, semFlattened);
+                semesterMap.set(`${year}-${semester}`, computeGwa(semFlattened, { config: gradingConfig }));
+                semesterSummaries.set(`${year}-${semester}`, computeChecklistSummary(subjects.map(toGwaItem), { config: gradingConfig }));
                 yearSubjects.push(...subjects);
             });
 
-            yearMap.set(year, computeGwa(flattenForGwa(yearSubjects, gradingConfig), { config: gradingConfig }));
+            const yrFlattened = flattenForGwa(yearSubjects, gradingConfig);
+            yearItems.set(year, yrFlattened);
+            yearMap.set(year, computeGwa(yrFlattened, { config: gradingConfig }));
+            yearSummaries.set(year, computeChecklistSummary(yearSubjects.map(toGwaItem), { config: gradingConfig }));
             all.push(...yearSubjects);
         });
 
+        const allFlattened = flattenForGwa(all, gradingConfig);
         return {
-            overallGwa: computeGwa(flattenForGwa(all, gradingConfig), { config: gradingConfig }),
+            overallGwa: computeGwa(allFlattened, { config: gradingConfig }),
+            overallSummary: computeChecklistSummary(all.map(toGwaItem), { config: gradingConfig }),
+            overallItems: allFlattened,
             yearGwaMap: yearMap,
+            yearSummaryMap: yearSummaries,
+            yearItemsMap: yearItems,
             semesterGwaMap: semesterMap,
+            semesterSummaryMap: semesterSummaries,
+            semesterItemsMap: semesterItems,
         };
     }, [curriculum, gradingConfig]);
 
     const activeYearGwa = selectedYear === "all" ? null : (yearGwaMap.get(selectedYear) ?? null);
+    const activeYearSummary = selectedYear === "all" ? null : (yearSummaryMap.get(selectedYear) ?? null);
+    const activeYearItems = selectedYear === "all" ? [] : (yearItemsMap.get(selectedYear) ?? []);
 
     useEffect(() => {
         const [, queryString = ""] = url.split("?");
@@ -879,12 +976,22 @@ export default function StudentClasses({
                                                 />
                                             </div>
                                         </div>
-                                        <p className="text-foreground/45 mt-4 line-clamp-1 text-[10px] font-medium sm:mt-6 sm:text-xs">
-                                            {overallGwa.gradedCount}/{overallGwa.itemCount} subjects • {overallGwa.gradedUnits}/
-                                            {overallGwa.totalUnits} units
-                                            {gradeScaleLabel(overallGwa.scale, gradingConfig) &&
-                                                ` • ${gradeScaleLabel(overallGwa.scale, gradingConfig)}`}
-                                        </p>
+                                        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 sm:mt-5">
+                                            <p className="text-foreground/45 text-[10px] font-medium sm:text-xs">
+                                                {overallSummary.gradedSubjects}/{overallSummary.totalSubjects} subjects • {overallSummary.earnedUnits}/
+                                                {overallSummary.totalUnits} units earned
+                                                {gradeScaleLabel(overallGwa.scale, gradingConfig) &&
+                                                    ` • ${gradeScaleLabel(overallGwa.scale, gradingConfig)}`}
+                                                {overallGwa.excludedCount > 0 && ` • ${overallGwa.excludedCount} excl. from GWA`}
+                                            </p>
+                                            <GwaBreakdownButton
+                                                title="Overall GWA"
+                                                items={overallItems}
+                                                config={gradingConfig}
+                                                compact
+                                                label="How it's calculated"
+                                            />
+                                        </div>
                                     </CardContent>
                                 </Card>
                             </motion.div>
@@ -1025,17 +1132,25 @@ export default function StudentClasses({
 
                                     <CardContent className="min-h-[460px] p-4 pt-1 md:p-5 md:pt-1">
                                         <motion.div layout className="space-y-6">
-                                            {activeYearGwa && (
+                                            {activeYearGwa && activeYearSummary && (
                                                 <div className="flex justify-end">
-                                                    <GwaChip label={`${yearLabel(selectedYear as number)} GWA`} result={activeYearGwa} />
+                                                    <GwaChip
+                                                        label={`${yearLabel(selectedYear as number)} GWA`}
+                                                        result={activeYearGwa}
+                                                        summary={activeYearSummary}
+                                                        items={activeYearItems}
+                                                    />
                                                 </div>
                                             )}
                                             {filteredContent.length > 0 ? (
                                                 filteredContent.map((section, idx) => {
-                                                    const semesterResult = semesterGwaMap.get(`${section.year}-${section.semester}`);
+                                                    const semesterKey = `${section.year}-${section.semester}`;
+                                                    const semesterResult = semesterGwaMap.get(semesterKey);
+                                                    const semesterSummary = semesterSummaryMap.get(semesterKey);
+                                                    const semesterItems = semesterItemsMap.get(semesterKey) ?? [];
                                                     return (
                                                         <motion.div
-                                                            key={`${section.year}-${section.semester}`}
+                                                            key={semesterKey}
                                                             initial={{ opacity: 0, y: 20 }}
                                                             animate={{ opacity: 1, y: 0 }}
                                                             transition={{ delay: idx * 0.05 }}
@@ -1054,7 +1169,15 @@ export default function StudentClasses({
                                                                           : "Summer"}
                                                                 </Badge>
                                                                 <div className="bg-border/50 h-px flex-1" />
-                                                                {semesterResult && <GwaChip label="Sem GWA" result={semesterResult} size="sm" />}
+                                                                {semesterResult && semesterSummary && (
+                                                                    <GwaChip
+                                                                        label={`${yearLabel(section.year)} · ${section.semester === 1 ? "1st Sem" : section.semester === 2 ? "2nd Sem" : "Summer"} GWA`}
+                                                                        result={semesterResult}
+                                                                        summary={semesterSummary}
+                                                                        items={semesterItems}
+                                                                        size="sm"
+                                                                    />
+                                                                )}
                                                             </div>
 
                                                             <div className="border-border/60 overflow-x-auto rounded-lg border">
@@ -1080,6 +1203,7 @@ export default function StudentClasses({
                                                                                     key={subject.id}
                                                                                     subject={subject}
                                                                                     activeClass={activeClass}
+                                                                                    isCollege={isCollege}
                                                                                 />
                                                                             );
                                                                         })}
@@ -1138,6 +1262,7 @@ export default function StudentClasses({
                                                 course_name={course_name}
                                                 progress={progress}
                                                 school={school}
+                                                isCollege={isCollege}
                                             />
                                         </div>
                                     </div>

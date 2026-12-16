@@ -4,7 +4,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "
 import { cn } from "@/lib/utils";
 import { usePage } from "@inertiajs/react";
 import { motion } from "framer-motion";
-import { CheckCircle2, RefreshCw, Scan, School, User, X, XCircle } from "lucide-react";
+import { CheckCircle2, GraduationCap, RefreshCw, Scan, School, User, X, XCircle } from "lucide-react";
 import * as React from "react";
 
 interface Branding {
@@ -13,6 +13,7 @@ interface Branding {
 
 export interface IdCardData {
     type: "student" | "faculty";
+    pass_type?: "student" | "alumni";
     id: string | number;
     name: string;
     email?: string;
@@ -21,6 +22,10 @@ export interface IdCardData {
     status: string;
     school_year?: string;
     year_level?: number;
+    year_graduated?: number | null;
+    term_enrollment_state?: string | null;
+    term_enrollment_badge?: string | null;
+    scanner_note?: string | null;
 }
 
 export interface DigitalIdCardProps {
@@ -81,6 +86,7 @@ export function DigitalIdCard({
 
 function CompactSmartCard({ cardData, photoUrl, qrCode, isValid, onRefresh, isRefreshing, className, setIsOpen, isOpen, isFullSize = false }: any) {
     const isStudent = cardData.type === "student";
+    const isAlumni = isStudent && (cardData.pass_type === "alumni" || cardData.term_enrollment_state === "graduated");
     const { props } = usePage<{ branding?: Branding }>();
     const orgShortName = props.branding?.organizationShortName || "UNI";
 
@@ -138,10 +144,20 @@ function CompactSmartCard({ cardData, photoUrl, qrCode, isValid, onRefresh, isRe
                                     <div
                                         className={cn(
                                             "border-card absolute -right-1 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full border-[2.5px] shadow-md sm:-right-1.5 sm:-bottom-1.5 sm:h-7 sm:w-7",
-                                            isValid ? "bg-primary text-primary-foreground" : "bg-destructive text-destructive-foreground",
+                                            isValid
+                                                ? "bg-primary text-primary-foreground"
+                                                : isAlumni
+                                                  ? "bg-slate-700 text-white dark:bg-slate-200 dark:text-slate-900"
+                                                  : "bg-destructive text-destructive-foreground",
                                         )}
                                     >
-                                        {isValid ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+                                        {isValid ? (
+                                            <CheckCircle2 className="h-3.5 w-3.5" />
+                                        ) : isAlumni ? (
+                                            <GraduationCap className="h-3.5 w-3.5" />
+                                        ) : (
+                                            <XCircle className="h-3.5 w-3.5" />
+                                        )}
                                     </div>
                                 </div>
                                 <div className="min-w-0 flex-1">
@@ -157,7 +173,13 @@ function CompactSmartCard({ cardData, photoUrl, qrCode, isValid, onRefresh, isRe
                                             {cardData.id}
                                         </Badge>
                                         <Badge variant="outline" className="border-primary/20 text-primary bg-primary/5 h-6 px-2 text-[10px]">
-                                            {isStudent ? "STUDENT" : "FACULTY"}
+                                            {isAlumni
+                                                ? cardData.year_graduated
+                                                    ? `ALUMNI · ${cardData.year_graduated}`
+                                                    : "ALUMNI"
+                                                : isStudent
+                                                  ? "STUDENT"
+                                                  : "FACULTY"}
                                         </Badge>
                                     </div>
                                 </div>
@@ -198,7 +220,13 @@ function CompactSmartCard({ cardData, photoUrl, qrCode, isValid, onRefresh, isRe
                             </div>
                             <h2 className="text-foreground text-lg sm:text-xl font-bold tracking-tight">{cardData.name}</h2>
                             <Badge variant="outline" className="border-primary/30 text-primary bg-primary/5 h-5.5 sm:h-6 px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-xs">
-                                {isStudent ? "Student Pass" : "Faculty Pass"}
+                                {isAlumni
+                                    ? cardData.year_graduated
+                                        ? `Alumni Pass · Class of ${cardData.year_graduated}`
+                                        : "Alumni Pass"
+                                    : isStudent
+                                      ? "Student Pass"
+                                      : "Faculty Pass"}
                             </Badge>
                         </div>
 

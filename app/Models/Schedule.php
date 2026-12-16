@@ -13,6 +13,8 @@ use Illuminate\Database\Eloquent\Model; // Import Cache
 // Import GeneralSetting
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 // Add this import
 /**
@@ -36,6 +38,7 @@ use Override;
 final class Schedule extends Model
 {
     use HasFactory;
+    use LogsActivity;
     use SoftDeletes;
 
     #[Override]
@@ -54,6 +57,40 @@ final class Schedule extends Model
         'pattern_group_id',
         'status',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_id',
+                'day_of_week',
+                'start_time',
+                'end_time',
+                'room_id',
+                'delivery_mode',
+                'status',
+                'component_type',
+                'subject_id',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->setDescriptionForEvent(function (string $eventName): string {
+                $classModel = $this->relationLoaded('class')
+                    ? $this->getRelation('class')
+                    : ($this->class_id ? Classes::withTrashed()->find($this->class_id) : null);
+                $classTitle = $classModel instanceof Classes
+                    ? $classModel->record_title
+                    : ($this->class_id ? "Class #{$this->class_id}" : 'Class');
+                $day = (string) ($this->day_of_week ?? 'TBA');
+                $start = $this->start_time ? $this->start_time->format('g:i A') : '';
+                $end = $this->end_time ? $this->end_time->format('g:i A') : '';
+                $timePart = $start !== '' && $end !== '' ? "{$start}-{$end}" : $start;
+                $slot = mb_trim("{$day} {$timePart}");
+
+                return "Class schedule for {$classTitle} ({$slot}) was {$eventName}";
+            })
+            ->useLogName('class_schedules');
+    }
 
     public function room()
     {

@@ -121,8 +121,20 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
      */
     public function toSearchableArray(): array
     {
+        if (config('scout.driver') === 'database') {
+            return [
+                'id' => $this->id,
+                'first_name' => $this->first_name,
+                'last_name' => $this->last_name,
+                'middle_name' => $this->middle_name,
+                'email' => $this->email,
+                'department' => $this->department,
+            ];
+        }
+
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'first_name' => $this->first_name,
             'last_name' => $this->last_name,
             'middle_name' => $this->middle_name,

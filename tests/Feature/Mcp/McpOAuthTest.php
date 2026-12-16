@@ -298,6 +298,9 @@ it('refuses access-token rotation when the prior access token is revoked', funct
 it('grants write access only when approved and keeps it through token refresh', function (): void {
     $school = School::factory()->create();
     $user = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    Permission::firstOrCreate(['name' => 'Update:StudentEnrollment', 'guard_name' => 'web']);
+    Permission::firstOrCreate(['name' => 'Create:Room', 'guard_name' => 'web']);
+    $user->givePermissionTo(['Update:StudentEnrollment', 'Create:Room']);
     $student = Student::factory()->create(['school_id' => $school->id]);
     $enrollment = StudentEnrollment::factory()->create([
         'school_id' => $school->id,
@@ -345,7 +348,7 @@ it('grants write access only when approved and keeps it through token refresh', 
     $this->withToken($rotated['access_token'])->postJson('/mcp/koakademy', [
         'jsonrpc' => '2.0', 'id' => 5, 'method' => 'tools/call',
         'params' => ['name' => 'get-my-context-tool', 'arguments' => []],
-    ])->assertOk()->assertJsonPath('result.structuredContent.mcp.can_write', false);
+    ])->assertUnauthorized();
 });
 
 it('does not grant writes merely because the client requested the write scope', function (): void {
@@ -464,19 +467,19 @@ it('rejects approval if another user replaces the account that saw consent', fun
 
 it('keeps the global write switch and per-tool permissions in force for oauth', function (): void {
     $school = School::factory()->create();
-    $user = User::factory()->create(['role' => UserRole::Instructor, 'school_id' => $school->id]);
+    $user = User::factory()->create(['role' => UserRole::AdministrativeAssistant, 'school_id' => $school->id]);
     $tokens = authorizeMcpClientForTest($this, $user, true);
 
     $this->withToken($tokens['access_token'])->postJson('/mcp/koakademy', [
         'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
         'params' => ['name' => 'manage-room-tool', 'arguments' => ['action' => 'create', 'name' => 'Not permitted']],
-    ])->assertOk()->assertJsonPath('result.isError', true)->assertSee('not permitted to modify rooms');
+    ])->assertOk()->assertJsonPath('result.isError', true)->assertSee('not permitted to create rooms');
     expect(Room::query()->where('name', 'Not permitted')->exists())->toBeFalse();
 
-    Permission::firstOrCreate(['name' => 'Update:Room', 'guard_name' => 'web']);
+    Permission::firstOrCreate(['name' => 'Create:Room', 'guard_name' => 'web']);
     Auth::forgetGuards();
     Auth::shouldUse('web');
-    $user->givePermissionTo('Update:Room');
+    $user->givePermissionTo('Create:Room');
     Auth::forgetGuards();
     Auth::shouldUse('web');
     $this->withToken($tokens['access_token'])->postJson('/mcp/koakademy', [

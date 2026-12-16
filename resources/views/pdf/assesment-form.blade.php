@@ -1,3 +1,19 @@
+@php
+    $assessment = $assessment ?? [];
+    $templateSpec = data_get($assessment, 'template', $template ?? []);
+    $templateKey = (string) data_get($templateSpec, 'template_key', 'koakademy_assessment');
+    $theme = is_array(data_get($templateSpec, 'theme')) ? data_get($templateSpec, 'theme') : [];
+    $docAccent = (string) ($theme['accent_color'] ?? '#1e40af');
+    $docAccentDark = (string) ($theme['accent_dark'] ?? '#1e3a8a');
+    $docSurface = (string) ($theme['surface'] ?? '#f3f4f6');
+    $docSummaryBg = (string) ($theme['summary_bg'] ?? '#eff6ff');
+    $docSummaryBorder = (string) ($theme['summary_border'] ?? '#93c5fd');
+    $docPaperSize = (string) ($theme['paper_size'] ?? 'A4');
+    $showLogo = (bool) ($theme['show_logo'] ?? true);
+    $showSignatories = (bool) ($theme['show_signatories'] ?? true);
+    $showControlNumber = (bool) ($theme['show_document_control_number'] ?? true);
+    $footerNote = (string) ($theme['footer_note'] ?? '');
+@endphp
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -6,8 +22,16 @@
     <title>Assessment Form</title>
     <style>
         @page {
-            size: A4 landscape;
+            size: {{ $docPaperSize }} landscape;
             margin: 8mm;
+        }
+
+        :root {
+            --doc-accent: {{ $docAccent }};
+            --doc-accent-dark: {{ $docAccentDark }};
+            --doc-surface: {{ $docSurface }};
+            --doc-summary-bg: {{ $docSummaryBg }};
+            --doc-summary-border: {{ $docSummaryBorder }};
         }
 
         * {
@@ -167,9 +191,9 @@
 
         th {
             padding: 3px 4px;
-            border: 1px solid #1e3a8a;
+            border: 1px solid var(--doc-accent-dark, #1e3a8a);
             color: #ffffff;
-            background: #1e40af;
+            background: var(--doc-accent, #1e40af);
             font-size: 6.1pt;
             font-weight: 700;
             text-align: left;
@@ -331,7 +355,7 @@
         .fees-title {
             margin: 0 0 6px;
             padding-bottom: 3px;
-            border-bottom: 2px solid #1e40af;
+            border-bottom: 2px solid var(--doc-accent, #1e40af);
             font-size: 8pt;
             font-weight: 700;
             color: #111827;
@@ -348,8 +372,8 @@
         }
 
         .summary-box {
-            border: 1.5px solid #93c5fd;
-            background: #eff6ff;
+            border: 1.5px solid var(--doc-summary-border, #93c5fd);
+            background: var(--doc-summary-bg, #eff6ff);
         }
 
         .box-title {
@@ -401,7 +425,7 @@
 
         .kv-table tr.balance-row td {
             padding-top: 2px;
-            color: #1e40af;
+            color: var(--doc-accent, #1e40af);
             font-size: 7.5pt;
             font-weight: 700;
         }
@@ -501,11 +525,98 @@
             font-size: 5.5pt;
             font-weight: 700;
         }
+
+        .custom-footer-note {
+            margin-top: 6px;
+            padding-top: 4px;
+            border-top: 1px solid #d1d5db;
+            color: #4b5563;
+            font-size: 5.6pt;
+            text-align: center;
+        }
+
+        /* Classic Academic Registrar Variant */
+        body.tpl-classic_registrar .header {
+            border-bottom: 3px double #17202a;
+        }
+        body.tpl-classic_registrar .school-name,
+        body.tpl-classic_registrar .document-title {
+            font-family: Georgia, "Times New Roman", serif;
+            letter-spacing: 0.8px;
+        }
+        body.tpl-classic_registrar .student-info,
+        body.tpl-classic_registrar .fees-panel,
+        body.tpl-classic_registrar .fee-box,
+        body.tpl-classic_registrar .summary-box {
+            border-radius: 0;
+            background: #ffffff;
+            border-color: #94a3b8;
+        }
+        body.tpl-classic_registrar th {
+            background: #edf0f2;
+            color: #17202a;
+            border-color: #94a3b8;
+        }
+        body.tpl-classic_registrar .schedule-cell-filled {
+            background: #f1f5f9;
+        }
+
+        /* Modern Enterprise Minimal Variant */
+        body.tpl-modern_minimal {
+            border-top: 4px solid var(--doc-accent, #0f766e);
+            padding-top: 5px;
+        }
+        body.tpl-modern_minimal .header {
+            border-bottom: 1px solid #e2e8f0;
+        }
+        body.tpl-modern_minimal .student-info,
+        body.tpl-modern_minimal .fees-panel,
+        body.tpl-modern_minimal .fee-box {
+            border-color: #e2e8f0;
+            border-radius: 5px;
+            background: #f8fafc;
+        }
+        body.tpl-modern_minimal .right-column {
+            border-left: 1px solid #e2e8f0;
+        }
+        body.tpl-modern_minimal .schedule-cell-filled {
+            background: #ecfeff;
+        }
+
+        /* Compact Official Print Variant */
+        body.tpl-compact_official {
+            font-size: 6.2pt;
+            line-height: 1.12;
+        }
+        body.tpl-compact_official .header {
+            margin-bottom: 4px;
+            padding-bottom: 3px;
+            border-bottom: 1px solid #1e293b;
+        }
+        body.tpl-compact_official th {
+            padding: 2px 3px;
+            background: #334155;
+            border-color: #1e293b;
+        }
+        body.tpl-compact_official td {
+            padding: 1.8px 3px;
+        }
+        body.tpl-compact_official .student-info,
+        body.tpl-compact_official .fees-panel,
+        body.tpl-compact_official .fee-box,
+        body.tpl-compact_official .summary-box {
+            border-radius: 0;
+            background: #ffffff;
+            border-color: #64748b;
+            padding: 3.5px 5px;
+        }
+        body.tpl-compact_official .schedule-cell-filled {
+            background: #f1f5f9;
+        }
     </style>
 </head>
-<body>
+<body class="tpl-{{ $templateKey }}">
     @php
-        $assessment = $assessment ?? [];
         $subjects = collect(data_get($assessment, 'subjects', []));
         $additionalFees = collect(data_get($assessment, 'additional_fees', []));
         $tuitionData = data_get($assessment, 'tuition');
@@ -583,7 +694,7 @@
 
     <div class="header">
         <div class="logo-cell">
-            @if (! empty($logoSrc))
+            @if ($showLogo && ! empty($logoSrc))
                 <img src="{{ $logoSrc }}" alt="School Logo" class="logo">
             @endif
         </div>
@@ -604,7 +715,7 @@
             <span class="status-badge {{ $isOfficial ? 'status-badge-official' : 'status-badge-preliminary' }}">
                 {{ $isOfficial ? 'Official Assessment' : 'Preliminary Assessment' }}
             </span>
-            @if($documentNumber !== '')
+            @if($showControlNumber && $documentNumber !== '')
                 <div class="ref-meta">{{ $documentNumber }}</div>
             @endif
         </div>
@@ -888,23 +999,28 @@
                     </div>
                 @endif
 
-                <table class="signatures">
-                    @foreach($sigRows as $pair)
-                        <tr>
-                            @foreach($pair as $sig)
-                                <td>
-                                    <div class="signature-line-bar"></div>
-                                    @if(! empty(data_get($sig, 'name')))
-                                        <p class="signature-person">{{ data_get($sig, 'name') }}</p>
-                                    @endif
-                                    <p class="signature-label">{{ data_get($sig, 'role', '') }}</p>
-                                </td>
-                            @endforeach
-                        </tr>
-                    @endforeach
-                </table>
+                @if($showSignatories)
+                    <table class="signatures">
+                        @foreach($sigRows as $pair)
+                            <tr>
+                                @foreach($pair as $sig)
+                                    <td>
+                                        <div class="signature-line-bar"></div>
+                                        @if(! empty(data_get($sig, 'name')))
+                                            <p class="signature-person">{{ data_get($sig, 'name') }}</p>
+                                        @endif
+                                        <p class="signature-label">{{ data_get($sig, 'role', '') }}</p>
+                                    </td>
+                                @endforeach
+                            </tr>
+                        @endforeach
+                    </table>
+                @endif
             </div>
         </div>
     </div>
+    @if($footerNote !== '')
+        <div class="custom-footer-note">{{ $footerNote }}</div>
+    @endif
 </body>
 </html>

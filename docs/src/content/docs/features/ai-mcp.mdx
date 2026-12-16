@@ -1,21 +1,21 @@
 ---
 title: AI Assistant & MCP Server
-description: Native AI capabilities, staff inquiry assistants, and Model Context Protocol (MCP) tool integration for intelligent agent workflows.
+description: Native AI assistants, persona-scoped Model Context Protocol (MCP) server capabilities, interactive MCP UI Apps, and security controls.
 ---
 
 # AI Assistant & MCP Server
 
-Koakademy integrates modern artificial intelligence natively through two distinct channels: an in-app **Staff AI Assistant** and an official **Model Context Protocol (MCP) Server** that connects the school database directly to external AI coding and workflow agents.
+KoAkademy integrates artificial intelligence through two tightly governed channels: an in-app **AI Assistant Workspace** for institutional queries and approval-gated operations, and an official **Model Context Protocol (MCP) Server** (`KoAkademy` v2.0.0) that connects external AI clients directly to persona-scoped school capabilities.
 
 ---
 
-## 1. Staff AI Assistant
+## 1. In-App AI Assistant & External MCP Connections
 
-Located within the Administrative Workspace (`AiAssistant.php` and `AdministratorAiController`), the assistant provides natural language query access to institutional records:
+Inside the administrative workspace (`AdministratorAiController` and domain AI agents), staff can query institutional records and execute approval-gated workflows in natural language:
 
-```
+```text
 ┌────────────────────────────────────────────────────────┐
-│  Koakademy Staff AI Assistant                          │
+│  KoAkademy Staff AI Assistant                          │
 ├────────────────────────────────────────────────────────┤
 │  User: How many students are officially enrolled in    │
 │        BSIT 3rd Year for the current semester?         │
@@ -32,37 +32,54 @@ Located within the Administrative Workspace (`AiAssistant.php` and `Administrato
 └────────────────────────────────────────────────────────┘
 ```
 
-### Capabilities
-- **Enrollment Analytics:** Query enrollment counts, capacity bottlenecks, and registration conversion rates in natural language.
-- **Financial Summaries:** Inquire about daily collection totals, delinquent balances, and fee breakdown statistics.
-- **Academic Scheduling:** Quickly locate available classrooms or check professor schedules without navigating multiple timetable menus.
-- **Privacy Protections:** The AI assistant strictly honors the asking user's RBAC permissions. A department chair cannot query financial ledgers outside their authorized scope.
+### Capabilities & Safeguards
+- **Enrollment & Registrar Intelligence:** Query enrollment counts, pending queues, curriculum checklists, prerequisite gaps, and CHED Form B/C data-quality flags.
+- **Financial & Scheduling Insights:** Inspect live collections, receivables, fee breakdowns, timetable clashes, and room availability strictly within the asking user's RBAC scope.
+- **Approval-Gated Mutations:** High-impact actions (student transfers, enrollment updates, grade modifications, curriculum changes) require explicit human confirmation in chat; non-destructive auto-approval is disabled by default (`AI_MCP_ALLOW_NON_DESTRUCTIVE_AUTO_APPROVE=false`).
+- **Hardened External MCP Connectors:** Administrators can register external HTTP MCP servers per school (`McpServerService`) with SSRF endpoint guards (`AiEndpointGuard`), encrypted write-only bearer tokens, and per-server tool allowlists.
 
 ---
 
-## 2. Model Context Protocol (MCP) Integration
+## 2. KoAkademy Model Context Protocol (MCP) Server
 
-Koakademy implements the open **Model Context Protocol (MCP)** specification (`McpServer.php` and `routes/ai.php`). This allows authorized AI agents (such as Claude Desktop, Delta, Cursor, and enterprise LLM orchestrators) to interact with school operations through safe, typed tools.
+KoAkademy implements the open **Model Context Protocol (MCP `2025-11-25`)** over JSON-RPC 2.0 HTTP transport at `POST /mcp/koakademy` (`App\Mcp\Servers\KoAkademyServer`). AI clients such as **OpenCode**, **Claude Desktop**, **Cursor**, **VS Code**, and **ChatGPT** connect via **OAuth 2.0 (Passport)** or scoped **Sanctum API keys**.
 
+```text
+┌──────────────────────┐        MCP JSON-RPC 2.0        ┌──────────────────────────┐
+│  AI Client / Agent   │ ─────────────────────────────▶ │ KoAkademy MCP Server     │
+│  (OpenCode, Claude,  │ ◀───────────────────────────── │ POST /mcp/koakademy      │
+│   Cursor, VS Code)   │    OAuth 2.0 / Sanctum Token   │ (79 Tools · 8 Resources  │
+└──────────────────────┘                                │  · 8 Guided Prompts)     │
+                                                        └────────────┬─────────────┘
+                                                                     │
+                                        ┌────────────────────────────┼────────────────────────────┐
+                                        ▼                            ▼                            ▼
+                              ┌───────────────────┐        ┌───────────────────┐        ┌───────────────────┐
+                              │   Administrator   │        │      Faculty      │        │      Student      │
+                              │ Analytics, UI Apps│        │ Own Assigned      │        │ Strictly Self-    │
+                              │ Triage, Bulk SIS, │        │ Classes, Rosters, │        │ Scoped Academic & │
+                              │ Curriculum, Audit │        │ Attendance, Grades│        │ Opt-In Self-Serve │
+                              └───────────────────┘        └───────────────────┘        └───────────────────┘
 ```
-┌──────────────────┐          MCP Protocol          ┌──────────────────┐
-│  AI Client /     │ ─────────────────────────────▶ │ Koakademy        │
-│  LLM Agent       │ ◀───────────────────────────── │ MCP Server       │
-│  (Claude, Cursor)│          JSON-RPC 2.0          │ (/api/ai/mcp)    │
-└──────────────────┘                                └────────┬─────────┘
-                                                             │
-                                                             ▼
-                                                    ┌──────────────────┐
-                                                    │ Authorized Tools │
-                                                    │ & Entity Models  │
-                                                    └──────────────────┘
-```
 
-### Supported MCP Tools
-- **Student Lookup (`get_student_profile`):** Retrieve verified student details, contact info, and current enrollment status by student number or email.
-- **Enrollment Verification (`verify_enrollment`):** Check whether a student has met all prerequisites, cleared holds, and achieved official enrolled status.
-- **Class Timetable Lookup (`get_class_schedule`):** Fetch weekly class schedules, meeting times, room locations, and instructor details.
-- **Academic Program Inquiries (`get_curriculum`):** Inspect program courses, prerequisite requirements, and credit unit distributions.
-- **Clearance Status Check (`get_student_clearance`):** Inspect active departmental clearance holds and resolution steps.
+### Persona-Scoped Capabilities
 
-For complete tool schemas, configuration steps, and security guidelines, see the [MCP API Reference](/api/mcp).
+- **Administrators (Analytics, Guided Ops, Bulk SIS & Curriculum):**
+  - **Institutional Analytics (Admin-Only):** Live campus KPIs, Registrar Form B/C analytics, finance collection & receivable reports, scheduling utilization heatmaps, and licensed multi-school consolidated reports — never exposed to faculty or students.
+  - **Interactive MCP UI Apps:** 4 built-in visual apps (`executive-analytics-app`, `finance-analytics-app`, `scheduling-utilization-app`, `admin-approval-queue-app`) rendered directly in MCP App-capable clients.
+  - **Agent-Guided Operations & Governance:** Unified pending-queue triage, student holds, grade-release publication, tuition update requests, optimistic-locked tuition adjustment batches, load changes, document reviews, credential processing, conflict resolution, duplicate student merges, staged workbook confirmation, help tickets, and redacted audit-log forensics.
+  - **Bulk Student & Full Curriculum Management:** Up to 100-row dry-run/idempotent student bulk inserts and partial updates (`manage-student-tool`), complete degree program CRUD & unit synchronization (`manage-curriculum-program-tool`), 2-pass curriculum subject batch upserts with canonical prerequisite resolution and DAG cycle detection (`manage-curriculum-subject-tool`), and staged curriculum workbook import review/apply.
+- **Faculty (Strictly Class-Scoped):**
+  - **7 Read Tools + 1 Resource:** Assigned classes (`faculty://my-classes`), academic-only rosters (no sensitive personal/financial/equity PII), attendance summaries, grade sheets, at-risk student alerts, class posts/submissions, and institutional deadlines.
+  - **4 Write Tools + 2 Guided Prompts:** Record attendance sessions, manage class posts/assignments, grade submissions, and encode/submit class grades (blocked automatically once grades are verified or published).
+- **Students (Strictly Self-Scoped):**
+  - **9 Read Tools + 1 Resource + 1 Guided Prompt:** Personal dashboard (`student://my-summary`), timetable, curriculum checklist (published grades only), eligible subjects, attendance, published class posts/assignments, holds/clearances, document status, credential catalog, tuition requests, campus events, and help tickets.
+  - **4 Opt-In Safe Self-Service Tools:** Continuing enrollment planning/submission, credential request creation/cancellation, help ticket creation/replies, and campus event RSVPs — disabled by default and gated by both `MCP_STUDENT_SELF_SERVICE_ENABLED` and the dedicated `mcp:student-action` scope.
+
+### Security & Privacy Architecture
+
+- **Dynamic Visibility + Fail-Closed Calls:** `tools/list`, `resources/list`, and `prompts/list` expose only items permitted for the caller's persona and permissions, and `AuthorizedCallTool` blocks direct invocation of hidden tools.
+- **Strict Tenant & Department Isolation:** Every call is pinned to the authorized school (`X-KoAkademy-School`); `DepartmentHead` and `ProgramChair` roles are further pinned to their assigned department.
+- **Preview-Before-Commit & Redacted Auditing:** High-impact mutations require explicit preview followed by `confirm=true` and `idempotency_key`. Every MCP call is logged to `mcp_audit_logs` with PII and secrets recursively redacted, and student medical records are strictly excluded from MCP.
+
+For the complete 79-tool catalog, resource URIs, guided prompts, OAuth/Sanctum scopes, and client configuration snippets, see the [MCP API Reference](/koakademy/api/mcp/).

@@ -8,6 +8,7 @@ use App\Http\Controllers\AdministratorBatchEnrollmentController;
 use App\Http\Controllers\AdministratorClassManagementController;
 use App\Http\Controllers\AdministratorClassWorkspaceController;
 use App\Http\Controllers\AdministratorCourseSchedulePdfController;
+use App\Http\Controllers\AdministratorCredentialRequestController;
 use App\Http\Controllers\AdministratorCurriculumImportController;
 use App\Http\Controllers\AdministratorCurriculumManagementController;
 use App\Http\Controllers\AdministratorDashboardController;
@@ -18,6 +19,7 @@ use App\Http\Controllers\AdministratorEnrollmentPeriodController;
 use App\Http\Controllers\AdministratorEnrollmentPolicyController;
 use App\Http\Controllers\AdministratorEnrollmentTransferController;
 use App\Http\Controllers\AdministratorEnrollmentWaitlistController;
+use App\Http\Controllers\AdministratorEventController;
 use App\Http\Controllers\AdministratorFacultyCustomFieldController;
 use App\Http\Controllers\AdministratorFacultyImportController;
 use App\Http\Controllers\AdministratorFacultyManagementController;
@@ -94,6 +96,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/settings/api-keys', [ApiKeyController::class, 'store'])->name('settings.api-keys.store');
         Route::delete('/settings/api-keys/{id}', [ApiKeyController::class, 'destroy'])->name('settings.api-keys.destroy');
         Route::get('/settings/api-keys/developer-mode', [ApiKeyController::class, 'checkDeveloperMode'])->name('settings.api-keys.developer-mode');
+        Route::get('/settings/oauth-connections', [ApiKeyController::class, 'oauthConnections'])->name('settings.oauth-connections.index');
+        Route::delete('/settings/oauth-connections/{tokenId}', [ApiKeyController::class, 'revokeOAuthConnection'])->name('settings.oauth-connections.destroy');
 
         Route::post('/settings/experimental-features', [App\Http\Controllers\ProfileController::class, 'toggleExperimentalFeatures'])->name('settings.experimental-features');
 
@@ -122,6 +126,22 @@ Route::middleware(['auth', 'administrators.only'])
         Route::get('/registrar/reports/ched/export', [AdministratorRegistrarInsightsController::class, 'chedExport'])->name('registrar.reports.ched.export');
         Route::get('/registrar/documents/preview', [AdministratorRegistrarDocumentController::class, 'preview'])->name('registrar.documents.preview');
         Route::get('/registrar/documents/pdf', [AdministratorRegistrarDocumentController::class, 'pdf'])->name('registrar.documents.pdf');
+
+        // Official Registrar Credential & Document Requests
+        Route::get('/document-requests', [AdministratorCredentialRequestController::class, 'index'])->name('document-requests.index');
+        Route::patch('/document-requests/{credentialRequest}', [AdministratorCredentialRequestController::class, 'update'])
+            ->whereNumber('credentialRequest')
+            ->name('document-requests.update');
+
+        // Campus & Alumni Events Management
+        Route::get('/events', [AdministratorEventController::class, 'index'])->name('events.index');
+        Route::post('/events', [AdministratorEventController::class, 'store'])->name('events.store');
+        Route::put('/events/{event}', [AdministratorEventController::class, 'update'])
+            ->whereNumber('event')
+            ->name('events.update');
+        Route::delete('/events/{event}', [AdministratorEventController::class, 'destroy'])
+            ->whereNumber('event')
+            ->name('events.destroy');
         Route::get('/enrollments/create', [AdministratorEnrollmentManagementController::class, 'create'])->name('enrollments.create');
         Route::get('/enrollments/batch', [AdministratorBatchEnrollmentController::class, 'index'])->name('enrollments.batch.index');
         Route::get('/enrollments/batch/preview', [AdministratorBatchEnrollmentController::class, 'preview'])->name('enrollments.batch.preview');
@@ -215,6 +235,7 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/enrollments/{enrollment}/class-schedule-changes/notify', [AdministratorEnrollmentManagementController::class, 'notifyClassScheduleChanges'])->whereNumber('enrollment')->middleware('throttle:6,1')->name('enrollments.class-schedule-changes.notify');
         Route::get('/enrollments/{enrollment}/assessment-preview-data', [AdministratorEnrollmentManagementController::class, 'assessmentPreviewData'])->whereNumber('enrollment')->name('enrollments.assessment-preview-data');
         Route::get('/enrollments/{enrollment}/assessment-preview', [AdministratorEnrollmentManagementController::class, 'assessmentPreview'])->whereNumber('enrollment')->name('enrollments.assessment-preview');
+        Route::get('/enrollments/{enrollment}/assessment-download', [AdministratorEnrollmentManagementController::class, 'downloadAssessment'])->whereNumber('enrollment')->name('enrollments.assessment-download');
         Route::get('/enrollments/{enrollment}/edit', [AdministratorEnrollmentManagementController::class, 'edit'])->whereNumber('enrollment')->name('enrollments.edit');
         Route::put('/enrollments/{enrollment}', [AdministratorEnrollmentManagementController::class, 'updateEnrollment'])->whereNumber('enrollment')->name('enrollments.update');
         Route::post('/enrollments/{enrollment}/quick-enroll', [AdministratorEnrollmentManagementController::class, 'quickEnroll'])->whereNumber('enrollment')->name('enrollments.quick-enroll');
@@ -554,6 +575,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::put('/users/{user}/access', [App\Http\Controllers\AdministratorUserAccessController::class, 'update'])->name('users.access.update');
         Route::delete('/users/{user}/sessions', [App\Http\Controllers\AdministratorUserAccessController::class, 'destroySessions'])->name('users.sessions.destroy');
         Route::delete('/users/{user}/tokens/{token}', [App\Http\Controllers\AdministratorUserAccessController::class, 'destroyToken'])->whereNumber('token')->name('users.tokens.destroy');
+        Route::get('/users/{user}/oauth-connections', [App\Http\Controllers\AdministratorUserAccessController::class, 'oauthConnections'])->name('users.oauth-connections.index');
+        Route::delete('/users/{user}/oauth-connections/{tokenId}', [App\Http\Controllers\AdministratorUserAccessController::class, 'revokeOAuthConnection'])->name('users.oauth-connections.destroy');
         Route::get('/users/{user}/edit', [AdministratorUserManagementController::class, 'edit'])->name('users.edit');
         Route::put('/users/{user}', [AdministratorUserManagementController::class, 'update'])->name('users.update');
         Route::delete('/users/{user}', [AdministratorUserManagementController::class, 'destroy'])->name('users.destroy');
@@ -657,7 +680,7 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/system-management/ai/mcp-servers', [App\Http\Controllers\AdministratorSystemManagementController::class, 'storeMcpServer'])->name('system-management.ai.mcp-servers.store');
         Route::put('/system-management/ai/mcp-servers/{mcpServer}', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateMcpServer'])->name('system-management.ai.mcp-servers.update');
         Route::delete('/system-management/ai/mcp-servers/{mcpServer}', [App\Http\Controllers\AdministratorSystemManagementController::class, 'destroyMcpServer'])->name('system-management.ai.mcp-servers.destroy');
-        Route::post('/system-management/ai/mcp-servers/{mcpServer}/discover', [App\Http\Controllers\AdministratorSystemManagementController::class, 'discoverMcpServerTools'])->name('system-management.ai.mcp-servers.discover');
+        Route::post('/system-management/ai/mcp-servers/{mcpServer}/discover', [App\Http\Controllers\AdministratorSystemManagementController::class, 'discoverMcpServerTools'])->middleware('throttle:10,1')->name('system-management.ai.mcp-servers.discover');
         Route::put('/system-management/enrollment-pipeline', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateEnrollmentPipeline'])->name('system-management.enrollment-pipeline.update');
         Route::put('/system-management/email-templates/{policy}', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateEmailTemplate'])->whereNumber('policy')->name('system-management.email-templates.update');
         Route::post('/system-management/enrollment-policies', [AdministratorEnrollmentPolicyController::class, 'store'])->name('system-management.enrollment-policies.store');
@@ -688,6 +711,10 @@ Route::middleware(['auth', 'administrators.only'])
             ->name('system-management.notifications.push.templates.destroy');
         Route::get('/system-management/finance-documents', [App\Http\Controllers\AdministratorSystemManagementController::class, 'financeDocuments'])->name('system-management.finance_documents.index');
         Route::put('/system-management/finance-documents', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateFinanceDocuments'])->name('system-management.finance_documents.update');
+        Route::get('/system-management/document-templates', [App\Http\Controllers\AdministratorSystemManagementController::class, 'documentTemplates'])->name('system-management.document_templates.index');
+        Route::put('/system-management/document-templates', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateDocumentTemplates'])->name('system-management.document_templates.update');
+        Route::post('/system-management/document-templates/reset', [App\Http\Controllers\AdministratorSystemManagementController::class, 'resetDocumentTemplates'])->name('system-management.document_templates.reset');
+        Route::get('/system-management/document-templates/preview', [App\Http\Controllers\AdministratorSystemManagementController::class, 'previewDocumentTemplate'])->name('system-management.document_templates.preview');
         Route::get('/system-management/tuition-payment-schedule', [App\Http\Controllers\AdministratorSystemManagementController::class, 'tuitionPaymentSchedule'])->name('system-management.tuition_payment_schedule.index');
         Route::put('/system-management/tuition-payment-schedule', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateTuitionPaymentSchedule'])->name('system-management.tuition_payment_schedule.update');
         Route::get('/system-management/grading', [App\Http\Controllers\AdministratorSystemManagementController::class, 'grading'])->name('system-management.grading.index');

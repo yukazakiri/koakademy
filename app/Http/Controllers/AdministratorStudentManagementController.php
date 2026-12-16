@@ -51,6 +51,7 @@ use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
 use App\Services\IdentifierGenerator;
+use App\Services\StudentChecklistService;
 use App\Services\StudentConfigurationService;
 use App\Services\StudentDocumentService;
 use App\Services\StudentIdUpdateService;
@@ -699,173 +700,13 @@ final class AdministratorStudentManagementController extends Controller
             ->where('academic_year', $currentSchoolYear)
             ->where('semester', $currentSemester)
             ->first();
-        $studentStatus = $currentStatusRecord?->status;
+        $studentStatus = $currentStatusRecord?->status ?? $student->status;
 
         // Construct checklist data (supports both College Course subjects and SHS StrandSubject curricula)
-        $checklist = [];
-        $gradingSystem = app(GradingSystemService::class);
-        $gradingConfig = $gradingSystem->getConfig($student->school);
         $gradeReleases = app(GradeReleaseService::class);
-        $studentReleases = $gradeReleases->releases($student);
-        $isShsChecklist = $student->student_type === StudentType::SeniorHighSchool
-            && $student->shs_strand_id !== null
-            && Schema::hasTable('strand_subjects');
-
-        $groupedSubjects = $isShsChecklist
-            ? StrandSubject::query()
-                ->where('strand_id', $student->shs_strand_id)
-                ->orderBy('grade_year')
-                ->orderBy('semester')
-                ->orderBy('code')
-                ->get()
-                ->map(fn (StrandSubject $strandSubject): object => (object) [
-                    'id' => (int) $strandSubject->id,
-                    'academic_year' => (int) ($strandSubject->grade_year ?? 11),
-                    'semester' => (int) ($strandSubject->semester ?? 1),
-                    'code' => (string) $strandSubject->code,
-                    'title' => (string) $strandSubject->title,
-                    'units' => 1,
-                ])
-                ->groupBy('academic_year')
-            : $student->subjects()->orderBy('academic_year')->orderBy('semester')->get()->groupBy('academic_year');
-
-        $creditedOrInternalEnrollments = $student->subjectEnrolled
-            ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification !== SubjectEnrolledEnum::NON_CREDITED->value);
-
-        $subjectEnrolled = $creditedOrInternalEnrollments
-            ->groupBy(fn (SubjectEnrollment $enrollment): ?int => $enrollment->subject_id ?? $enrollment->credited_subject_id);
-
-        $subjectEnrolledByCode = $creditedOrInternalEnrollments
-            ->groupBy(fn (SubjectEnrollment $enrollment): string => mb_strtoupper(mb_trim((string) ($enrollment->subject?->code ?? $enrollment->external_subject_code ?? ''))));
-
-        $nonCreditedSubjects = $student->subjectEnrolled
-            ->filter(fn (SubjectEnrollment $enrollment): bool => $enrollment->classification === SubjectEnrolledEnum::NON_CREDITED->value)
-            ->sortByDesc('created_at')
-            ->values()
-            ->map(fn (SubjectEnrollment $enrollment): array => [
-                'id' => $enrollment->id,
-                'grade' => $enrollment->grade,
-                'remarks' => $enrollment->remarks,
-                'school_name' => $enrollment->school_name,
-                'external_subject_code' => $enrollment->external_subject_code,
-                'external_subject_title' => $enrollment->external_subject_title,
-                'external_subject_units' => $enrollment->external_subject_units,
-                'academic_year' => $enrollment->academic_year,
-                'school_year' => $enrollment->school_year,
-                'semester' => $enrollment->semester,
-                'linked_subject' => $enrollment->subject ? [
-                    'id' => $enrollment->subject->id,
-                    'code' => $enrollment->subject->code,
-                    'title' => $enrollment->subject->title,
-                ] : null,
-            ])
-            ->all();
-
-        foreach ($groupedSubjects as $year => $subjectsForYear) {
-            $semesters = $subjectsForYear->groupBy('semester');
-            $semesterData = [];
-
-            foreach ($semesters as $semester => $subjects) {
-                $subjectList = [];
-                foreach ($subjects as $subject) {
-                    $enrollments = $isShsChecklist
-                        ? $subjectEnrolledByCode->get(mb_strtoupper(mb_trim((string) $subject->code)), collect())
-                        : $subjectEnrolled->get($subject->id, collect());
-
-                    $retakeStrategy = $gradingConfig['retake_strategy'] ?? 'latest';
-                    $gradedEnrollments = $enrollments->filter(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null);
-
-                    $enrolledSubject = match ($retakeStrategy) {
-                        'highest' => $gradedEnrollments->isNotEmpty()
-                            ? (($gradingConfig['direction'] ?? 'higher_is_better') === 'lower_is_better'
-                                ? $gradedEnrollments->sortBy(fn ($e): float => is_numeric($e->grade) ? (float) $e->grade : INF)->first()
-                                : $gradedEnrollments->sortByDesc(fn ($e): float => is_numeric($e->grade) ? (float) $e->grade : -INF)->first())
-                            : $enrollments->sortByDesc('id')->first(),
-                        'first' => $enrollments->firstWhere(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null) ?? $enrollments->first(),
-                        default => $enrollments->sortByDesc('id')->firstWhere(fn ($e): bool => $e->grade !== null || $e->grade_symbol !== null) ?? $enrollments->sortByDesc('id')->first(),
-                    };
-
-                    $status = 'Not Completed';
-                    $grade = '-';
-
-                    if ($enrolledSubject) {
-                        if ($enrolledSubject->grade !== null || $enrolledSubject->grade_symbol !== null) {
-                            $outcome = $enrolledSubject->grade_outcome ?? null;
-                            $zeroIsDropped = (bool) ($gradingConfig['zero_is_dropped'] ?? false);
-                            $isDropped = in_array($outcome, ['withdrawn', 'dropped'], true)
-                                || ($zeroIsDropped && (float) $enrolledSubject->grade === 0.0);
-
-                            if ($isDropped) {
-                                $status = 'Dropped';
-                            } elseif ($outcome === 'pass' || $gradingSystem->isPassingGrade($enrolledSubject->grade, $gradingConfig)) {
-                                $status = 'Completed';
-                            } else {
-                                $status = 'Failed';
-                            }
-                            $grade = $enrolledSubject->grade_symbol ?? number_format((float) $enrolledSubject->grade, (int) $gradingConfig['decimal_places']);
-                        } else {
-                            $status = 'In Progress';
-                        }
-                    }
-
-                    $enrollmentsHistory = $enrollments->map(fn ($e): array => [
-                        'id' => $e->id,
-                        'enrollment_id' => $e->enrollment_id,
-                        'grade' => $e->grade,
-                        'grade_symbol' => $e->grade_symbol,
-                        'grade_outcome' => $e->grade_outcome,
-                        'grade_quality_points' => $e->grade_quality_points,
-                        'remarks' => $e->remarks,
-                        'classification' => $e->classification,
-                        'school_name' => $e->school_name,
-                        'external_subject_code' => $e->external_subject_code,
-                        'external_subject_title' => $e->external_subject_title,
-                        'external_subject_units' => $e->external_subject_units,
-                        'credited_subject_id' => $e->credited_subject_id,
-                        'academic_year' => $e->academic_year,
-                        'school_year' => $e->school_year,
-                        'semester' => $e->semester,
-                        'created_at' => $e->created_at,
-                        'visibility' => $gradeReleases->subjectVisibility($e, $studentReleases, $student),
-                    ])->sortByDesc('created_at')->values()->all();
-
-                    $subjectList[] = [
-                        'id' => $subject->id,
-                        'enrollment_id' => $enrolledSubject ? $enrolledSubject->id : null,
-                        'is_enrolled' => $enrolledSubject !== null,
-                        'code' => $subject->code,
-                        'title' => $subject->title,
-                        'units' => $subject->units,
-                        'status' => $status,
-                        'grade' => $enrolledSubject ? ($enrolledSubject->grade_symbol ?? (is_numeric($enrolledSubject->grade) ? (float) $enrolledSubject->grade : $enrolledSubject->grade)) : null,
-                        'grade_symbol' => $enrolledSubject?->grade_symbol,
-                        'grade_outcome' => $enrolledSubject?->grade_outcome,
-                        'grade_quality_points' => $enrolledSubject?->grade_quality_points,
-                        'remarks' => $enrolledSubject ? $enrolledSubject->remarks : null,
-                        'classification' => $enrolledSubject ? $enrolledSubject->classification : 'internal',
-                        'school_name' => $enrolledSubject ? $enrolledSubject->school_name : null,
-                        'external_subject_code' => $enrolledSubject ? $enrolledSubject->external_subject_code : null,
-                        'external_subject_title' => $enrolledSubject ? $enrolledSubject->external_subject_title : null,
-                        'external_subject_units' => $enrolledSubject ? $enrolledSubject->external_subject_units : null,
-                        'credited_subject_id' => $enrolledSubject ? $enrolledSubject->credited_subject_id : null,
-                        'academic_year' => $enrolledSubject ? $enrolledSubject->academic_year : $year,
-                        'school_year' => $enrolledSubject ? $enrolledSubject->school_year : $currentSchoolYear,
-                        'semester' => $enrolledSubject ? $enrolledSubject->semester : $semester,
-                        'visibility' => $enrolledSubject ? $gradeReleases->subjectVisibility($enrolledSubject, $studentReleases, $student) : null,
-                        'history' => $enrollmentsHistory,
-                    ];
-                }
-                $semesterData[] = [
-                    'semester' => $semester,
-                    'subjects' => $subjectList,
-                ];
-            }
-
-            $checklist[] = [
-                'year' => $year,
-                'semesters' => $semesterData,
-            ];
-        }
+        $checklistPayload = app(StudentChecklistService::class)->buildAdminChecklistData($student, $currentSchoolYear);
+        $checklist = $checklistPayload['checklist'];
+        $nonCreditedSubjects = $checklistPayload['non_credited_subjects'];
 
         // Generate School Years (2000 to Current + 1)
         $schoolYears = [];
@@ -1075,6 +916,18 @@ final class AdministratorStudentManagementController extends Controller
                 'status' => $studentStatus instanceof StudentStatus ? $studentStatus->value : (is_string($studentStatus) ? $studentStatus : null),
                 'graduation_school_year' => $student->graduation_school_year,
                 'graduation_semester' => $student->graduation_semester,
+                'year_graduated' => $student->year_graduated,
+                'graduation_date' => $student->graduation_date?->format('F j, Y'),
+                'honors_received' => $student->honors_received,
+                'employment_status' => $student->employment_status instanceof EmploymentStatus
+                    ? $student->employment_status->value
+                    : (is_string($student->employment_status) ? $student->employment_status : null),
+                'employment_status_label' => $student->employment_status instanceof EmploymentStatus
+                    ? $student->employment_status->getLabel()
+                    : (is_string($student->employment_status) ? EmploymentStatus::tryFrom($student->employment_status)?->getLabel() : null),
+                'employer_name' => $student->employer_name,
+                'employment_date' => $student->employment_date?->format('F j, Y'),
+                'employed_by_institution' => (bool) $student->employed_by_institution,
                 'academic_year' => $student->formatted_academic_year,
                 // Raw year level, needed by the inline editor to reconcile optimistic updates.
                 'academic_year_value' => $student->academic_year,
@@ -1130,8 +983,20 @@ final class AdministratorStudentManagementController extends Controller
         ]);
     }
 
-    public function printSoa(Request $request, Student $student): JsonResponse
+    public function printSoa(Request $request, Student $student): JsonResponse|\Spatie\LaravelPdf\PdfBuilder
     {
+        if ($request->is('api/*')) {
+            $this->authorizeStudentAccess(['ViewAny:Student', 'View:Student'], [
+                UserRole::Admin, UserRole::Registrar, UserRole::AssistantRegistrar,
+                UserRole::Cashier, UserRole::AccountingOfficer, UserRole::BursarOfficer,
+            ]);
+            $this->assertStudentRecordAccessible($student);
+            $request->validate([
+                'school_year' => ['sometimes', 'string', 'regex:/^\d{4}\s*-\s*\d{4}$/'],
+                'semester' => ['sometimes', 'integer', 'between:1,3'],
+            ]);
+        }
+
         $settings = app(GeneralSettingsService::class);
         $semester = (int) $request->input('semester', $settings->getCurrentSemester());
         $schoolYearInput = $request->input('school_year', $settings->getCurrentSchoolYearString());
@@ -1258,11 +1123,61 @@ final class AdministratorStudentManagementController extends Controller
             $semester
         );
 
+        if ($request->is('api/*')) {
+            return \Spatie\LaravelPdf\Facades\Pdf::view('pdf.student-soa', $viewData)
+                ->format('a4')
+                ->headers(['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'])
+                ->download($downloadName);
+        }
+
         GenerateStudentSoaPdfJob::dispatch($viewData, $downloadName, (int) Auth::id());
 
         return response()->json([
             'message' => 'SOA PDF generation queued. You will be notified when the file is ready.',
         ], 202);
+    }
+
+    public function printTranscript(Student $student): \Spatie\LaravelPdf\PdfBuilder
+    {
+        $this->authorizeStudentAccess(['ViewAny:Student', 'View:Student']);
+        $this->assertStudentRecordAccessible($student);
+        $student->loadMissing(['Course', 'school']);
+        $attempts = $student->subjectEnrolled()
+            ->with('subject:id,code,title,units,academic_year,semester')
+            ->orderBy('school_year')
+            ->orderBy('semester')
+            ->orderBy('id')
+            ->get();
+
+        $rows = $attempts->map(function (SubjectEnrollment $attempt): array {
+            $external = in_array($attempt->classification, ['credited', 'non_credited'], true);
+
+            return [
+                'external' => $external,
+                'school' => $external ? ($attempt->school_name ?: 'External School') : '',
+                'year' => (int) ($attempt->academic_year ?: $attempt->subject?->academic_year),
+                'school_year' => $attempt->school_year ?: 'Unspecified school year',
+                'semester' => (int) ($attempt->semester ?: $attempt->subject?->semester),
+                'code' => ($external ? $attempt->external_subject_code : null) ?: ($attempt->subject?->code ?? '—'),
+                'title' => ($external ? $attempt->external_subject_title : null) ?: ($attempt->subject?->title ?? '—'),
+                'units' => ($external ? $attempt->external_subject_units : null) ?? $attempt->subject?->units,
+                'grade' => $attempt->grade_symbol ?: $attempt->grade,
+                'credited_as' => $attempt->classification === 'credited' ? $attempt->subject?->code : null,
+                'remarks' => $attempt->remarks,
+            ];
+        });
+
+        $studentNumber = preg_replace('/[^A-Za-z0-9_-]/', '-', (string) ($student->student_id ?: $student->id)) ?: 'student';
+
+        return \Spatie\LaravelPdf\Facades\Pdf::view('pdf.student-transcript', [
+            'student' => $student,
+            'schoolName' => $student->school?->name ?: app(SiteSettings::class)->getOrganizationName(),
+            'institutionalTerms' => $rows->where('external', false)->groupBy(['year', 'school_year', 'semester']),
+            'externalTerms' => $rows->where('external', true)->sortBy('school')->groupBy(['school', 'school_year', 'semester']),
+        ])->format('a4')
+            ->margins(15, 14, 15, 14)
+            ->headers(['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'])
+            ->download("tor-{$studentNumber}.pdf");
     }
 
     public function currentEnrollment(Request $request, Student $student): RedirectResponse
@@ -2237,203 +2152,50 @@ final class AdministratorStudentManagementController extends Controller
 
     public function updateSubjectGrade(Request $request, Student $student, int $subject, GradingSystemService $gradingSystem): RedirectResponse
     {
-        $this->authorizeStudentAccess(['Update:Student']);
-        $studentSchoolId = $student->school_id ?: $student->institution_id;
-        abort_if($studentSchoolId && ! app(TenantContext::class)->canAccessOrganization((int) $studentSchoolId), 404);
-        abort_if($student->trashed(), 403);
-
-        $subjectModel = Subject::query()->find($subject);
-        $strandSubject = null;
-        if (! $subjectModel instanceof Subject && $student->student_type === StudentType::SeniorHighSchool && $student->shs_strand_id !== null && Schema::hasTable('strand_subjects')) {
-            $strandSubject = StrandSubject::query()
-                ->where('strand_id', $student->shs_strand_id)
-                ->find($subject);
-        }
-        abort_if(! $subjectModel instanceof Subject && ! $strandSubject instanceof StrandSubject, 404, 'Subject not found.');
-
-        $validated = $request->validate([
-            'enrollment_record_id' => ['nullable', 'integer'],
-            'is_new_record' => ['nullable', 'boolean'],
-            'grade' => [
-                'nullable',
-                function (string $attribute, mixed $value, Closure $fail): void {
-                    if (! is_scalar($value)) {
-                        $fail('The grade must be a valid number or symbol.');
-                    } elseif (mb_strlen((string) $value) > 32) {
-                        $fail('The grade must not exceed 32 characters.');
-                    }
-                },
-            ],
-            'remarks' => ['nullable', 'string'],
-            'classification' => ['required', 'string', 'in:'.implode(',', array_column(SubjectEnrolledEnum::cases(), 'value'))],
-            'school_name' => ['nullable', 'string', 'required_if:classification,credited,non_credited'],
-            'external_subject_code' => ['nullable', 'string', 'required_if:classification,credited,non_credited'],
-            'external_subject_title' => ['nullable', 'string', 'required_if:classification,credited,non_credited'],
-            'external_subject_units' => ['nullable', 'numeric', 'required_if:classification,credited,non_credited'],
-            'credited_subject_id' => ['nullable', 'exists:subject,id', 'required_if:classification,credited'],
-            'academic_year' => ['required', 'integer'],
-            'school_year' => ['required', 'string'],
-            'semester' => ['required', 'integer'],
-        ]);
-
-        app(GeneralSettingsService::class);
-
-        $enrollmentRecordId = $validated['enrollment_record_id'] ?? null;
-        $isNewRecord = $validated['is_new_record'] ?? false;
-
-        if ($enrollmentRecordId && ! $isNewRecord) {
-            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                ->where('id', $enrollmentRecordId)
-                ->where(function ($query) use ($subjectModel, $strandSubject): void {
-                    if ($subjectModel instanceof Subject) {
-                        $query->where('subject_id', $subjectModel->id)
-                            ->orWhere('credited_subject_id', $subjectModel->id)
-                            ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
-                    } elseif ($strandSubject instanceof StrandSubject) {
-                        $query->where('external_subject_code', $strandSubject->code)
-                            ->orWhereHas('subject', fn ($sq) => $sq->where('code', $strandSubject->code))
-                            ->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value);
-                    }
-                })
-                ->first();
-
-            abort_if(! $subjectEnrollment, 404, 'Subject enrollment not found or does not belong to this subject.');
-        } elseif (! $isNewRecord) {
-            // Find latest existing enrollment
-            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                ->when(
-                    $subjectModel instanceof Subject,
-                    fn ($q) => $q->where('subject_id', $subjectModel->id),
-                    fn ($q) => $q->where('external_subject_code', $strandSubject?->code),
-                )
-                ->latest()
-                ->first();
-        } else {
-            $subjectEnrollment = null;
-        }
-
-        $gradingConfig = $gradingSystem->getConfig($student->school);
-
-        if (array_key_exists('grade', $validated) && $validated['grade'] !== null && $validated['grade'] !== '' && $validated['grade'] !== '-') {
-            $gradeInput = (string) $validated['grade'];
-            $normalizedSymbol = mb_strtoupper(mb_trim($gradeInput));
-            $recognizedSpecial = in_array($normalizedSymbol, ['DROP', 'DROPPED', 'DRP', 'W', 'WITHDRAWN', 'INC', 'INCOMPLETE'], true);
-
-            if (! $recognizedSpecial) {
-                if (($gradingConfig['input_type'] ?? 'numeric') === 'numeric') {
-                    if (! is_numeric($gradeInput)) {
-                        throw ValidationException::withMessages([
-                            'grade' => "Grade must be a number between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']} or a recognized status.",
-                        ]);
-                    }
-                    $numericVal = (float) $gradeInput;
-                    $isTransfereeClassification = in_array($validated['classification'] ?? '', [
-                        SubjectEnrolledEnum::CREDITED->value,
-                        SubjectEnrolledEnum::NON_CREDITED->value,
-                    ], true);
-
-                    $isTransfereeScale = $isTransfereeClassification
-                        && (bool) ($gradingConfig['transferee_scale_enabled'] ?? true)
-                        && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
-                        && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0);
-
-                    $isWithinPolicyBounds = $numericVal >= (float) $gradingConfig['numeric_min']
-                        && $numericVal <= (float) $gradingConfig['numeric_max'];
-
-                    if (! $isWithinPolicyBounds && ! $isTransfereeScale) {
-                        throw ValidationException::withMessages([
-                            'grade' => "Grade must be between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']}.",
-                        ]);
-                    }
-                } else {
-                    $validSymbols = collect($gradingConfig['bands'] ?? [])
-                        ->pluck('symbol')
-                        ->filter()
-                        ->map(fn ($s): string => mb_strtoupper(mb_trim((string) $s)))
-                        ->all();
-
-                    if (! in_array($normalizedSymbol, $validSymbols, true)) {
-                        throw ValidationException::withMessages([
-                            'grade' => 'Grade must be one of the configured symbols: '.implode(', ', $validSymbols).'.',
-                        ]);
-                    }
-                }
-            }
-        }
-
-        $rawGrade = $validated['grade'] ?? null;
-        if ($rawGrade === '' || $rawGrade === '-') {
-            $rawGrade = null;
-        }
-
-        $evaluation = app(GradeEvaluationService::class)->evaluate($rawGrade, $gradingConfig, [
-            'classification' => $validated['classification'],
-        ]);
-
-        $data = [
-            'grade' => $evaluation['numeric_grade'],
-            'grade_symbol' => $evaluation['symbol'],
-            'grade_outcome' => $evaluation['outcome'],
-            'grade_quality_points' => $evaluation['quality_points'],
-            'grading_policy_version_id' => $gradingConfig['policy_version_id'] ?? null,
-            'remarks' => $validated['remarks'] ?? null,
-            'classification' => $validated['classification'],
-            'academic_year' => $validated['academic_year'],
-            'school_year' => $validated['school_year'],
-            'semester' => $validated['semester'],
-        ];
-
-        if ($validated['classification'] === SubjectEnrolledEnum::INTERNAL->value) {
-            $data['school_name'] = null;
-            $data['external_subject_code'] = $strandSubject instanceof StrandSubject ? $strandSubject->code : null;
-            $data['external_subject_title'] = $strandSubject instanceof StrandSubject ? $strandSubject->title : null;
-            $data['external_subject_units'] = $strandSubject instanceof StrandSubject ? 1 : null;
-            $data['credited_subject_id'] = null;
-        } else {
-            $data['school_name'] = $validated['school_name'];
-            $data['external_subject_code'] = $validated['external_subject_code'];
-            $data['external_subject_title'] = $validated['external_subject_title'];
-            $data['external_subject_units'] = $validated['external_subject_units'];
-
-            if ($validated['classification'] === SubjectEnrolledEnum::CREDITED->value) {
-                $data['credited_subject_id'] = $validated['credited_subject_id'];
-            } else {
-                $data['credited_subject_id'] = null;
-            }
-        }
-
-        if ($subjectEnrollment) {
-            if ($validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value) {
-                $data['subject_id'] = null;
-            }
-
-            $subjectEnrollment->update($data);
-        } else {
-            // Create new enrollment if it doesn't exist
-            // We need a parent StudentEnrollment
-            // Note: We use the *selected* school year and semester for the StudentEnrollment if we are creating a new one?
-            // Or do we adhere to "Current" settings?
-            // Usually, StudentEnrollment is per term. If we are backlogging a grade from 2020, we should probably find/create the enrollment for 2020.
-            // But previous code used current. Let's try to match the SubjectEnrollment's school_year/semester.
-
-            $enrollment = StudentEnrollment::firstOrCreate([
-                'student_id' => $student->id,
-                'school_year' => $validated['school_year'],
-                'semester' => $validated['semester'],
-            ], [
-                'status' => 'enrolled', // or 'completed' if grade exists? Keep 'enrolled' as generic status
-                'academic_year' => $validated['academic_year'],
-                'course_id' => $student->course_id,
-            ]);
-
-            $data['student_id'] = $student->id;
-            $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subjectModel?->id;
-            $data['enrollment_id'] = $enrollment->id;
-
-            SubjectEnrollment::create($data);
-        }
+        $this->saveChecklistSubject($request, $student, $subject, $gradingSystem);
 
         return back()->with('success', 'Subject updated successfully.');
+    }
+
+    public function updateSubjectGradeApi(Request $request, Student $student, string $subject, GradingSystemService $gradingSystem): JsonResponse
+    {
+        $this->authorizeStudentAccess('Update:Student');
+        $tenant = app(TenantContext::class);
+        $schoolId = (int) ($student->school_id ?: $student->institution_id);
+        abort_unless($schoolId > 0 && $tenant->canAccessOrganization($schoolId), 404);
+
+        $record = DB::transaction(function () use ($request, $student, $subject, $gradingSystem): SubjectEnrollment {
+            $lockedStudent = Student::query()->lockForUpdate()->findOrFail($student->id);
+
+            return $this->saveChecklistSubject(
+                $request,
+                $lockedStudent,
+                $subject === 'non_credited' ? null : (int) $subject,
+                $gradingSystem,
+                api: true,
+            );
+        }, 3);
+
+        $gradeReleases = app(GradeReleaseService::class);
+        $visibility = $gradeReleases->subjectVisibility($record, $gradeReleases->releases($student), $student);
+        $hasGrade = $record->grade !== null || $record->grade_symbol !== null || (bool) $record->is_credited;
+        $message = match (true) {
+            ! $hasGrade => 'Subject enrollment saved.',
+            $visibility['state'] === 'draft' => 'Grade saved as draft (hidden from student). Publish or force-publish the semester in Grade Visibility to make it visible.',
+            $visibility['state'] === 'modified' => 'Grade updated (student still sees previous published grade). Republish the semester in Grade Visibility to show the update.',
+            $visibility['state'] === 'awaiting_clearance' => 'Grade saved, but hidden from the student until clearance is approved for this semester.',
+            $visibility['state'] === 'blocked_by_hold' => 'Grade saved, but hidden because the student has an active hold blocking grade release.',
+            $visibility['state'] === 'visible' => 'Grade saved and visible to the student immediately.',
+            default => 'Subject record saved.',
+        };
+
+        return response()->json([
+            'message' => $message,
+            'data' => [
+                'id' => (string) $record->id,
+                'visibility' => $visibility,
+            ],
+        ], $record->wasRecentlyCreated ? 201 : 200);
     }
 
     public function linkAccount(Student $student): RedirectResponse
@@ -2951,8 +2713,10 @@ final class AdministratorStudentManagementController extends Controller
         return back()->with($provisioned > 0 ? 'success' : 'error', $message);
     }
 
-    public function updateStudentId(Request $request, Student $student): RedirectResponse
+    public function updateStudentId(Request $request, Student $student): RedirectResponse|JsonResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        $this->assertStudentRecordAccessible($student);
         $validated = $request->validate([
             'new_student_id' => app(IdentifierGenerator::class)->getStudentIdValidationRules($student->student_type, $student->id, schoolId: $student->school_id),
             'confirm_operation' => ['required', 'accepted'],
@@ -2961,38 +2725,43 @@ final class AdministratorStudentManagementController extends Controller
         $newId = (string) $validated['new_student_id'];
 
         if ($newId === $student->student_id) {
-            return back()->with('error', 'New ID cannot be the same as current ID.');
+            return $this->studentActionResponse($request, 'New ID cannot be the same as current ID.', 422);
         }
 
         $service = app(StudentIdUpdateService::class);
         $result = $service->updateStudentId($student, $newId, true);
 
         if ($result['success']) {
-            return back()->with('success', 'Student ID updated successfully.');
+            return $this->studentActionResponse($request, 'Student ID updated successfully.');
         }
 
-        return back()->with('error', 'Failed to update ID: '.$result['message']);
+        return $this->studentActionResponse($request, 'Failed to update ID: '.$result['message'], 422);
     }
 
-    public function undoStudentIdChange(Request $request, Student $student): RedirectResponse
+    public function undoStudentIdChange(Request $request, Student $student): RedirectResponse|JsonResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        $this->assertStudentRecordAccessible($student);
         $validated = $request->validate([
             'change_log_id' => ['required', 'integer'],
             'confirm_undo' => ['required', 'accepted'],
         ]);
 
         $service = app(StudentIdUpdateService::class);
-        $result = $service->undoStudentIdChange($validated['change_log_id'], $student);
+        $result = $service->undoStudentIdChange((int) $validated['change_log_id'], $student);
 
         if ($result['success']) {
-            return back()->with('success', "Student ID reverted from {$result['old_id']} to {$result['new_id']}.");
+            return $this->studentActionResponse($request, "Student ID reverted from {$result['old_id']} to {$result['new_id']}.");
         }
 
-        return back()->with('error', 'Failed to undo ID change: '.$result['message']);
+        return $this->studentActionResponse($request, 'Failed to undo ID change: '.$result['message'], 422);
     }
 
-    public function getCourseSubjects(Course $course): JsonResponse
+    public function getCourseSubjects(Request $request, Course $course): JsonResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        abort_if($course->school_id && ! app(TenantContext::class)->canAccessOrganization((int) $course->school_id), 404);
+
         $subjects = $course->subjects()
             ->orderBy('academic_year')
             ->orderBy('semester')
@@ -3015,25 +2784,34 @@ final class AdministratorStudentManagementController extends Controller
             ])->values(),
         ])->values();
 
-        return response()->json($grouped);
+        return response()->json($request->is('api/*') ? ['data' => $grouped] : $grouped);
     }
 
-    public function changeCourse(Request $request, Student $student): RedirectResponse
+    public function changeCourse(Request $request, Student $student): RedirectResponse|JsonResponse
     {
         $this->authorizeStudentAccess('Update:Student');
+        $this->assertStudentRecordAccessible($student);
 
         $validated = $request->validate([
-            'course_id' => ['required', 'exists:courses,id'],
-            'credits' => ['nullable', 'array'],
-            'credits.*.source_subject_id' => ['required', 'exists:subject,id'],
-            'credits.*.target_subject_id' => ['required', 'exists:subject,id'],
+            'course_id' => ['required', 'integer'],
+            'credits' => ['nullable', 'list', 'max:250'],
+            'credits.*.source_subject_id' => ['required', 'integer'],
+            'credits.*.target_subject_id' => ['required', 'integer', 'distinct'],
         ]);
 
-        DB::transaction(function () use ($student, $validated): void {
-            // 1. Update Student Course
-            $student->update(['course_id' => $validated['course_id']]);
+        $course = Course::query()->find($validated['course_id']);
+        $studentSchoolId = $student->school_id ?: $student->institution_id;
+        if (! $course instanceof Course || ($course->school_id !== null && (int) $course->school_id !== (int) $studentSchoolId)) {
+            throw ValidationException::withMessages(['course_id' => 'The target program is unavailable at this student’s school.']);
+        }
 
-            // 2. Create StudentEnrollment for the new course
+        $credits = $validated['credits'] ?? [];
+        DB::transaction(function () use ($student, $course, $credits, $studentSchoolId): void {
+            $student = Student::query()->lockForUpdate()->findOrFail($student->id);
+            $this->assertStudentRecordAccessible($student);
+            $targetSubjects = $course->subjects()->whereIn('id', array_column($credits, 'target_subject_id'))->pluck('id')->flip();
+
+            $student->update(['course_id' => $course->id]);
             $settings = app(GeneralSettingsService::class);
             $currentSY = $settings->getCurrentSchoolYearString();
             $currentSem = $settings->getCurrentSemester();
@@ -3042,53 +2820,48 @@ final class AdministratorStudentManagementController extends Controller
                 'student_id' => $student->id,
                 'school_year' => $currentSY,
                 'semester' => $currentSem,
-                'course_id' => $validated['course_id'],
+                'course_id' => $course->id,
             ], [
                 'status' => 'enrolled',
                 'academic_year' => $student->academic_year,
+                'school_id' => $studentSchoolId,
             ]);
 
-            // 3. Process Credits
-            if (! empty($validated['credits'])) {
-                foreach ($validated['credits'] as $credit) {
-                    $sourceSubjectId = $credit['source_subject_id'];
-                    $targetSubjectId = $credit['target_subject_id'];
-
-                    // Get source enrollment to copy grade
-                    $sourceEnrollment = SubjectEnrollment::where('student_id', $student->id)
-                        ->where('subject_id', $sourceSubjectId)
-                        ->whereNotNull('grade')
-                        ->latest()
-                        ->first();
-
-                    if ($sourceEnrollment) {
-                        // Check if already enrolled in target
-                        $exists = SubjectEnrollment::where('student_id', $student->id)
-                            ->where('subject_id', $targetSubjectId)
-                            ->exists();
-
-                        if (! $exists) {
-                            SubjectEnrollment::create([
-                                'student_id' => $student->id,
-                                'subject_id' => $targetSubjectId,
-                                'enrollment_id' => $enrollment->id,
-                                'school_year' => $currentSY,
-                                'semester' => $currentSem,
-                                'academic_year' => $student->academic_year,
-                                'grade' => $sourceEnrollment->grade,
-                                'classification' => 'credited',
-                                'remarks' => 'Credited from '.($sourceEnrollment->subject->code ?? 'Previous Course'),
-                                'is_credited' => true,
-                                'credited_subject_id' => $sourceSubjectId,
-                                'school_name' => 'Internal Shift',
-                            ]);
-                        }
-                    }
+            foreach ($credits as $index => $credit) {
+                $sourceSubjectId = (int) $credit['source_subject_id'];
+                $targetSubjectId = (int) $credit['target_subject_id'];
+                if (! $targetSubjects->has($targetSubjectId)) {
+                    throw ValidationException::withMessages(["credits.{$index}.target_subject_id" => 'Choose a subject in the target program.']);
                 }
+
+                $sourceEnrollment = $student->subjectEnrolled()
+                    ->where('subject_id', $sourceSubjectId)
+                    ->where(fn ($query) => $query->whereNotNull('grade')->orWhereNotNull('grade_symbol'))
+                    ->latest()
+                    ->first();
+                if (! $sourceEnrollment instanceof SubjectEnrollment) {
+                    throw ValidationException::withMessages(["credits.{$index}.source_subject_id" => 'The student does not have a recorded grade for this subject.']);
+                }
+
+                $student->subjectEnrolled()->firstOrCreate(['subject_id' => $targetSubjectId], [
+                    'school_id' => $studentSchoolId,
+                    'enrollment_id' => $enrollment->id,
+                    'school_year' => $currentSY,
+                    'semester' => $currentSem,
+                    'academic_year' => $student->academic_year,
+                    'grade' => $sourceEnrollment->grade,
+                    'grade_symbol' => $sourceEnrollment->grade_symbol,
+                    'grade_outcome' => $sourceEnrollment->grade_outcome,
+                    'classification' => 'credited',
+                    'remarks' => 'Credited from '.($sourceEnrollment->subject?->code ?? 'Previous Course'),
+                    'is_credited' => true,
+                    'credited_subject_id' => $sourceSubjectId,
+                    'school_name' => 'Internal Shift',
+                ]);
             }
         });
 
-        return back()->with('success', 'Course updated and subjects credited successfully.');
+        return $this->studentActionResponse($request, 'Course updated and subjects credited successfully.');
     }
 
     public function retryClassEnrollment(Request $request, Student $student): RedirectResponse
@@ -3451,7 +3224,7 @@ final class AdministratorStudentManagementController extends Controller
         return back()->with('success', "{$actionLabel} grades for {$publishedCount} student(s) ({$unchangedCount} already up to date, {$skippedCount} skipped).");
     }
 
-    public function bulkSendEmail(BulkEmailStudentsRequest $request): RedirectResponse
+    public function bulkSendEmail(BulkEmailStudentsRequest $request): RedirectResponse|JsonResponse
     {
         $validated = $request->validated();
         $studentIds = $validated['student_ids'];
@@ -3492,6 +3265,10 @@ final class AdministratorStudentManagementController extends Controller
         $message = "Sent {$sentCount} email(s).";
         if ($skippedCount > 0) {
             $message .= " Skipped {$skippedCount} student(s) without an email address.";
+        }
+
+        if ($request->is('api/*')) {
+            return response()->json(['message' => $message]);
         }
 
         return back()->with('success', $message);
@@ -4278,7 +4055,7 @@ final class AdministratorStudentManagementController extends Controller
         ], $created !== [] ? 201 : 422);
     }
 
-    public function removeSubject(Student $student, SubjectEnrollment $subjectEnrollment): RedirectResponse
+    public function removeSubject(Request $request, Student $student, SubjectEnrollment $subjectEnrollment): RedirectResponse|JsonResponse
     {
         $this->authorizeStudentAccess(['Update:Student']);
         $studentSchoolId = $student->school_id ?: $student->institution_id;
@@ -4289,7 +4066,40 @@ final class AdministratorStudentManagementController extends Controller
             abort(403);
         }
 
+        $subjectCode = $subjectEnrollment->subject?->code ?: ($subjectEnrollment->external_subject_code ?: 'Subject #'.$subjectEnrollment->subject_id);
+        $subjectTitle = $subjectEnrollment->subject?->title ?: ($subjectEnrollment->external_subject_title ?: $subjectCode);
+        $previousGrade = $subjectEnrollment->grade_symbol ?? ($subjectEnrollment->grade !== null ? (string) $subjectEnrollment->grade : null);
+        $schoolYear = (string) ($subjectEnrollment->school_year ?? '');
+        $semester = $subjectEnrollment->semester;
+        $classification = (string) ($subjectEnrollment->classification?->value ?? $subjectEnrollment->classification ?? 'internal');
+        $removedId = $subjectEnrollment->id;
+
         $subjectEnrollment->delete();
+
+        activity('students')
+            ->performedOn($student)
+            ->causedBy($request->user())
+            ->event('checklist_subject_removed')
+            ->withProperties([
+                'source' => $request->is('api/*') ? 'desktop_api' : 'web_admin',
+                'subject_enrollment_id' => $removedId,
+                'subject_code' => $subjectCode,
+                'subject_title' => $subjectTitle,
+                'previous_grade' => $previousGrade,
+                'school_year' => $schoolYear,
+                'semester' => $semester,
+                'classification' => $classification,
+            ])
+            ->log(
+                "Removed checklist record for {$subjectCode}"
+                .($schoolYear !== '' ? " (SY {$schoolYear}, Sem {$semester})" : '')
+                .($previousGrade !== null ? " [previous grade: {$previousGrade}]" : '')
+                .'.'
+            );
+
+        if ($request->is('api/*')) {
+            return response()->json(['message' => 'Subject removed successfully.']);
+        }
 
         return back()->with('success', 'Subject removed successfully.');
     }
@@ -4331,7 +4141,7 @@ final class AdministratorStudentManagementController extends Controller
     /**
      * Permanently delete a student and all related records.
      */
-    public function forceDestroy(Request $request, int $student): RedirectResponse
+    public function forceDestroy(Request $request, int $student): RedirectResponse|JsonResponse
     {
         // Intentionally permits the portal Admin role alongside explicit ForceDelete grants
         // (matching BulkForceDeleteStudentRequest::authorize), while restricting Registrar
@@ -4339,16 +4149,22 @@ final class AdministratorStudentManagementController extends Controller
         $this->authorizeStudentAccess(['ForceDelete:Student', 'ForceDeleteAny:Student'], [UserRole::Admin]);
 
         $studentModel = Student::withTrashed()->findOrFail($student);
+        $this->assertStudentRecordAccessible($studentModel, allowArchived: true);
 
         $studentName = $studentModel->full_name;
 
         if ($studentModel->hasFinancialRecords()) {
-            return back()->with('error', "Student \"{$studentName}\" cannot be permanently deleted because financial ledgers, transactions, or signed documents exist. Retain financial records for audit compliance.");
+            return $this->studentActionResponse($request, "Student \"{$studentName}\" cannot be permanently deleted because financial ledgers, transactions, or signed documents exist. Retain financial records for audit compliance.", 409);
         }
 
         try {
             DB::transaction(function () use ($studentModel): void {
+                $studentModel->refreshForUpdate();
+                $this->assertStudentRecordAccessible($studentModel, allowArchived: true);
                 $studentId = $studentModel->id;
+                if ($studentModel->hasFinancialRecords()) {
+                    throw \App\Exceptions\FinancialAuditLockException::studentHasFinancialRecords($studentId);
+                }
 
                 $studentModel->subjectEnrolled()->forceDelete();
                 $studentModel->clearances()->forceDelete();
@@ -4370,12 +4186,360 @@ final class AdministratorStudentManagementController extends Controller
                 $studentModel->forceDelete();
             });
 
+            if ($request->is('api/*')) {
+                return response()->json(['message' => "Student \"{$studentName}\" has been permanently deleted."]);
+            }
+
             return redirect()
                 ->route('administrators.students.index')
                 ->with('success', "Student \"{$studentName}\" has been permanently deleted.");
         } catch (Exception $e) {
+            if ($request->is('api/*')) {
+                if ($e instanceof \App\Exceptions\FinancialAuditLockException) {
+                    return response()->json(['message' => $e->getMessage()], 409);
+                }
+
+                throw $e;
+            }
+
             return back()->with('error', 'Failed to delete student: '.$e->getMessage());
         }
+    }
+
+    private function assertStudentRecordAccessible(Student $student, bool $allowArchived = false): void
+    {
+        $schoolId = $student->school_id ?: $student->institution_id;
+        abort_if($schoolId && ! app(TenantContext::class)->canAccessOrganization((int) $schoolId), 404);
+        abort_if(! $allowArchived && $student->trashed(), 403);
+    }
+
+    private function studentActionResponse(Request $request, string $message, int $status = 200): RedirectResponse|JsonResponse
+    {
+        return $request->is('api/*')
+            ? response()->json(['message' => $message], $status)
+            : back()->with($status < 400 ? 'success' : 'error', $message);
+    }
+
+    private function saveChecklistSubject(Request $request, Student $student, ?int $subject, GradingSystemService $gradingSystem, bool $api = false): SubjectEnrollment
+    {
+        $this->authorizeStudentAccess(['Update:Student']);
+        $studentSchoolId = $student->school_id ?: $student->institution_id;
+        abort_if($studentSchoolId && ! app(TenantContext::class)->canAccessOrganization((int) $studentSchoolId), 404);
+        abort_if($student->trashed(), 403);
+
+        $standalone = $api && $subject === null;
+        $isShs = $student->student_type === StudentType::SeniorHighSchool && $student->shs_strand_id !== null && Schema::hasTable('strand_subjects');
+        $subjectModel = $standalone || ($api && $isShs)
+            ? null
+            : ($api
+                ? Subject::query()->forSchool((int) $studentSchoolId)->where('course_id', $student->course_id)->find($subject)
+                : Subject::query()->find($subject));
+        $strandSubject = null;
+        if (! $standalone && ! $subjectModel instanceof Subject && $isShs) {
+            $strandSubject = StrandSubject::query()
+                ->where('strand_id', $student->shs_strand_id)
+                ->find($subject);
+        }
+        abort_if(! $standalone && ! $subjectModel instanceof Subject && ! $strandSubject instanceof StrandSubject, 404, 'Subject not found.');
+
+        $validated = $request->validate([
+            'enrollment_record_id' => ['nullable', 'integer'],
+            'is_new_record' => [$api ? 'required' : 'nullable', 'boolean'],
+            'grade' => [
+                'nullable',
+                function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_scalar($value)) {
+                        $fail('The grade must be a valid number or symbol.');
+                    } elseif (mb_strlen((string) $value) > 32) {
+                        $fail('The grade must not exceed 32 characters.');
+                    }
+                },
+            ],
+            'remarks' => $api ? ['nullable', 'string', 'max:5000'] : ['nullable', 'string'],
+            'classification' => ['required', 'string', 'in:'.implode(',', array_column(SubjectEnrolledEnum::cases(), 'value'))],
+            'school_name' => ['nullable', 'string', ...($api ? ['max:255'] : []), 'required_if:classification,credited,non_credited'],
+            'external_subject_code' => ['nullable', 'string', ...($api ? ['max:255'] : []), 'required_if:classification,credited,non_credited'],
+            'external_subject_title' => ['nullable', 'string', ...($api ? ['max:255'] : []), 'required_if:classification,credited,non_credited'],
+            'external_subject_units' => ['nullable', $api ? 'integer' : 'numeric', ...($api ? ['between:0,255'] : []), 'required_if:classification,credited,non_credited'],
+            'credited_subject_id' => $api ? ['prohibited'] : ['nullable', 'exists:subject,id', 'required_if:classification,credited'],
+            'academic_year' => $api ? ['required', 'integer', 'between:1,12'] : ['required', 'integer'],
+            'school_year' => $api ? ['required', 'string', 'regex:/^[0-9]{4} *- *[0-9]{4}$/'] : ['required', 'string'],
+            'semester' => $api ? ['required', 'integer', 'between:1,3'] : ['required', 'integer'],
+        ]);
+
+        $enrollmentRecordId = $validated['enrollment_record_id'] ?? null;
+        $isNewRecord = $validated['is_new_record'] ?? false;
+
+        if ($api) {
+            if ($isNewRecord ? $enrollmentRecordId !== null : $enrollmentRecordId === null) {
+                throw ValidationException::withMessages([
+                    'enrollment_record_id' => 'Choose an existing attempt or start a new record.',
+                ]);
+            }
+            $isNonCredited = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value;
+            if ($standalone !== $isNonCredited || ($standalone && ! $isNewRecord)) {
+                throw ValidationException::withMessages([
+                    'classification' => 'Use Add Non-Credited External Subject for a standalone record.',
+                ]);
+            }
+            if ($validated['classification'] === SubjectEnrolledEnum::CREDITED->value) {
+                if (! $subjectModel instanceof Subject) {
+                    throw ValidationException::withMessages([
+                        'classification' => 'Credited records require a linked college curriculum subject.',
+                    ]);
+                }
+                $validated['credited_subject_id'] = $subjectModel->id;
+            }
+            $validated['school_year'] = GeneralSettingsService::normalizeSchoolYear($validated['school_year']);
+            [$start, $end] = explode(' - ', $validated['school_year']);
+            if ((int) $end !== (int) $start + 1) {
+                throw ValidationException::withMessages(['school_year' => 'Use consecutive years, for example 2023 - 2024.']);
+            }
+        }
+
+        if ($enrollmentRecordId && ! $isNewRecord) {
+            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
+                ->where('id', $enrollmentRecordId)
+                ->when($api, fn ($query) => $query->forSchool((int) $studentSchoolId)
+                    ->where(function ($records): void {
+                        $records->whereNull('classification')->orWhere('classification', '!=', SubjectEnrolledEnum::NON_CREDITED->value);
+                    })
+                    ->lockForUpdate())
+                ->where(function ($query) use ($subjectModel, $strandSubject, $api): void {
+                    if ($subjectModel instanceof Subject) {
+                        $query->where('subject_id', $subjectModel->id)
+                            ->orWhere('credited_subject_id', $subjectModel->id)
+                            ->when(! $api, fn ($q) => $q->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value));
+                    } elseif ($strandSubject instanceof StrandSubject) {
+                        $query->where('external_subject_code', $strandSubject->code)
+                            ->orWhereHas('subject', fn ($sq) => $sq->where('code', $strandSubject->code))
+                            ->when(! $api, fn ($q) => $q->orWhere('classification', SubjectEnrolledEnum::NON_CREDITED->value));
+                    }
+                })
+                ->first();
+
+            abort_if(! $subjectEnrollment, 404, 'Subject enrollment not found or does not belong to this subject.');
+            if ($api && (
+                GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year) !== $validated['school_year']
+                || (int) $subjectEnrollment->semester !== (int) $validated['semester']
+            )) {
+                throw ValidationException::withMessages([
+                    'school_year' => 'An existing attempt must remain in its original term. Add a new historical record for a different term.',
+                ]);
+            }
+            if ($api) {
+                // Keep the stored legacy year format (e.g. 2023-2024) on edits.
+                $validated['school_year'] = $subjectEnrollment->school_year;
+            }
+        } elseif (! $isNewRecord) {
+            // Find latest existing enrollment
+            $subjectEnrollment = SubjectEnrollment::where('student_id', $student->id)
+                ->when(
+                    $subjectModel instanceof Subject,
+                    fn ($q) => $q->where('subject_id', $subjectModel->id),
+                    fn ($q) => $q->where('external_subject_code', $strandSubject?->code),
+                )
+                ->latest()
+                ->first();
+        } else {
+            $subjectEnrollment = null;
+        }
+
+        $gradingConfig = $gradingSystem->getConfig($student->school);
+
+        if (array_key_exists('grade', $validated) && $validated['grade'] !== null && $validated['grade'] !== '' && $validated['grade'] !== '-') {
+            $gradeInput = (string) $validated['grade'];
+            $normalizedSymbol = mb_strtoupper(mb_trim($gradeInput));
+            $recognizedSpecial = in_array($normalizedSymbol, ['DROP', 'DROPPED', 'DRP', 'W', 'WITHDRAWN', 'INC', 'INCOMPLETE'], true);
+
+            if (! $recognizedSpecial) {
+                if (($gradingConfig['input_type'] ?? 'numeric') === 'numeric') {
+                    if (! is_numeric($gradeInput)) {
+                        throw ValidationException::withMessages([
+                            'grade' => "Grade must be a number between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']} or a recognized status.",
+                        ]);
+                    }
+                    $numericVal = (float) $gradeInput;
+                    $isTransfereeClassification = in_array($validated['classification'] ?? '', [
+                        SubjectEnrolledEnum::CREDITED->value,
+                        SubjectEnrolledEnum::NON_CREDITED->value,
+                    ], true);
+
+                    $isTransfereeScale = $isTransfereeClassification
+                        && (bool) ($gradingConfig['transferee_scale_enabled'] ?? true)
+                        && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
+                        && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0);
+
+                    $isWithinPolicyBounds = $numericVal >= (float) $gradingConfig['numeric_min']
+                        && $numericVal <= (float) $gradingConfig['numeric_max'];
+
+                    if (! $isWithinPolicyBounds && ! $isTransfereeScale) {
+                        throw ValidationException::withMessages([
+                            'grade' => "Grade must be between {$gradingConfig['numeric_min']} and {$gradingConfig['numeric_max']}.",
+                        ]);
+                    }
+                } else {
+                    $validSymbols = collect($gradingConfig['bands'] ?? [])
+                        ->pluck('symbol')
+                        ->filter()
+                        ->map(fn ($s): string => mb_strtoupper(mb_trim((string) $s)))
+                        ->all();
+
+                    if (! in_array($normalizedSymbol, $validSymbols, true)) {
+                        throw ValidationException::withMessages([
+                            'grade' => 'Grade must be one of the configured symbols: '.implode(', ', $validSymbols).'.',
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $rawGrade = $validated['grade'] ?? null;
+        if ($rawGrade === '' || $rawGrade === '-') {
+            $rawGrade = null;
+        }
+
+        $evaluation = app(GradeEvaluationService::class)->evaluate($rawGrade, $gradingConfig, [
+            'classification' => $validated['classification'],
+        ]);
+
+        $data = [
+            'grade' => $evaluation['numeric_grade'],
+            'grade_symbol' => $evaluation['symbol'],
+            'grade_outcome' => $evaluation['outcome'],
+            'grade_quality_points' => $evaluation['quality_points'],
+            'grading_policy_version_id' => $gradingConfig['policy_version_id'] ?? null,
+            'remarks' => $validated['remarks'] ?? null,
+            'classification' => $validated['classification'],
+            'academic_year' => $validated['academic_year'],
+            'school_year' => $validated['school_year'],
+            'semester' => $validated['semester'],
+        ];
+
+        if ($validated['classification'] === SubjectEnrolledEnum::INTERNAL->value) {
+            $data['school_name'] = null;
+            $data['external_subject_code'] = $strandSubject instanceof StrandSubject ? $strandSubject->code : null;
+            $data['external_subject_title'] = $strandSubject instanceof StrandSubject ? $strandSubject->title : null;
+            $data['external_subject_units'] = $strandSubject instanceof StrandSubject ? 1 : null;
+            $data['credited_subject_id'] = null;
+        } else {
+            $data['school_name'] = $validated['school_name'];
+            $data['external_subject_code'] = $validated['external_subject_code'];
+            $data['external_subject_title'] = $validated['external_subject_title'];
+            $data['external_subject_units'] = $validated['external_subject_units'];
+
+            if ($validated['classification'] === SubjectEnrolledEnum::CREDITED->value) {
+                $data['credited_subject_id'] = $validated['credited_subject_id'];
+            } else {
+                $data['credited_subject_id'] = null;
+            }
+        }
+
+        $subjectCode = $subjectModel?->code
+            ?? $strandSubject?->code
+            ?? ($validated['external_subject_code'] ?? null)
+            ?? 'Subject';
+        $subjectTitle = $subjectModel?->title
+            ?? $strandSubject?->title
+            ?? ($validated['external_subject_title'] ?? null)
+            ?? $subjectCode;
+        $afterGrade = $data['grade_symbol'] ?? ($data['grade'] !== null ? (string) $data['grade'] : null);
+
+        if ($subjectEnrollment) {
+            $beforeSnapshot = [
+                'grade' => $subjectEnrollment->grade_symbol ?? ($subjectEnrollment->grade !== null ? (string) $subjectEnrollment->grade : null),
+                'remarks' => $subjectEnrollment->remarks,
+                'classification' => $subjectEnrollment->classification instanceof SubjectEnrolledEnum
+                    ? $subjectEnrollment->classification->value
+                    : (string) ($subjectEnrollment->classification ?? 'internal'),
+                'academic_year' => $subjectEnrollment->academic_year,
+                'school_year' => $subjectEnrollment->school_year,
+                'semester' => $subjectEnrollment->semester,
+            ];
+
+            if ($validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value) {
+                $data['subject_id'] = null;
+            }
+
+            $subjectEnrollment->update($data);
+
+            $gradeDiff = ($beforeSnapshot['grade'] ?? 'none').' → '.($afterGrade ?? 'none');
+            activity('students')
+                ->performedOn($student)
+                ->causedBy($request->user())
+                ->event('checklist_grade_updated')
+                ->withProperties([
+                    'source' => $api ? 'desktop_api' : 'web_admin',
+                    'subject_enrollment_id' => $subjectEnrollment->id,
+                    'subject_code' => $subjectCode,
+                    'subject_title' => $subjectTitle,
+                    'school_year' => $data['school_year'],
+                    'semester' => $data['semester'],
+                    'before' => $beforeSnapshot,
+                    'after' => [
+                        'grade' => $afterGrade,
+                        'remarks' => $data['remarks'],
+                        'classification' => $data['classification'],
+                        'academic_year' => $data['academic_year'],
+                    ],
+                ])
+                ->log("Updated checklist grade for {$subjectCode} ({$gradeDiff}) — SY {$data['school_year']}, Sem {$data['semester']}.");
+
+            return $subjectEnrollment;
+        }
+
+        $term = [
+            'student_id' => $student->id,
+            'school_year' => $validated['school_year'],
+            'semester' => $validated['semester'],
+        ];
+        $defaults = [
+            'status' => 'enrolled',
+            'academic_year' => $validated['academic_year'],
+            'course_id' => $student->course_id,
+        ];
+
+        if ($api) {
+            $term['school_id'] = (int) $studentSchoolId;
+            $enrollment = StudentEnrollment::query()
+                ->forSchool((int) $studentSchoolId)
+                ->where('student_id', $student->id)
+                ->forAcademicPeriod($validated['school_year'], $validated['semester'])
+                ->latest('id')
+                ->first() ?? StudentEnrollment::create($term + $defaults);
+            $data['school_id'] = (int) $studentSchoolId;
+            $data['school_year'] = $enrollment->school_year;
+        } else {
+            $enrollment = StudentEnrollment::firstOrCreate($term, $defaults);
+        }
+
+        $data['student_id'] = $student->id;
+        $data['subject_id'] = $validated['classification'] === SubjectEnrolledEnum::NON_CREDITED->value ? null : $subjectModel?->id;
+        $data['enrollment_id'] = $enrollment->id;
+
+        $createdRecord = SubjectEnrollment::create($data);
+
+        activity('students')
+            ->performedOn($student)
+            ->causedBy($request->user())
+            ->event('checklist_grade_created')
+            ->withProperties([
+                'source' => $api ? 'desktop_api' : 'web_admin',
+                'subject_enrollment_id' => $createdRecord->id,
+                'subject_code' => $subjectCode,
+                'subject_title' => $subjectTitle,
+                'school_year' => $data['school_year'],
+                'semester' => $data['semester'],
+                'classification' => $data['classification'],
+                'grade' => $afterGrade,
+                'remarks' => $data['remarks'],
+            ])
+            ->log(
+                ($afterGrade !== null ? "Posted checklist grade {$afterGrade} for {$subjectCode}" : "Added checklist enrollment for {$subjectCode}")
+                ." — SY {$data['school_year']}, Sem {$data['semester']}."
+            );
+
+        return $createdRecord;
     }
 
     /**

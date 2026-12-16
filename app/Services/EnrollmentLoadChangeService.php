@@ -221,11 +221,12 @@ final readonly class EnrollmentLoadChangeService
         bool $forceOverload = false,
         bool $confirmGradeLoss = false,
     ): EnrollmentLoadChange {
-        if ($change->status !== EnrollmentLoadChange::StatusPending) {
-            throw new RuntimeException('Only pending load-change requests can be approved.');
-        }
-
         return DB::transaction(function () use ($change, $actor, $forceOverload, $confirmGradeLoss): EnrollmentLoadChange {
+            $change = EnrollmentLoadChange::query()->lockForUpdate()->findOrFail($change->id);
+            if ($change->status !== EnrollmentLoadChange::StatusPending) {
+                throw new RuntimeException('Only pending load-change requests can be approved.');
+            }
+
             $enrollment = StudentEnrollment::query()
                 ->with(['course', 'studentTuition', 'additionalFees', 'subjectsEnrolled.subject'])
                 ->findOrFail($change->student_enrollment_id);
@@ -248,6 +249,8 @@ final readonly class EnrollmentLoadChangeService
                 }
 
                 $hasGrade = $subjectEnrollment->grade !== null
+                    || filled($subjectEnrollment->grade_symbol)
+                    || filled($subjectEnrollment->grade_outcome)
                     || ($subjectEnrollment->class_id !== null && ClassEnrollment::query()
                         ->where('student_id', $enrollment->student_id)
                         ->where('class_id', $subjectEnrollment->class_id)
@@ -255,7 +258,11 @@ final readonly class EnrollmentLoadChangeService
                             $query->whereNotNull('prelim_grade')
                                 ->orWhereNotNull('midterm_grade')
                                 ->orWhereNotNull('finals_grade')
-                                ->orWhereNotNull('total_average');
+                                ->orWhereNotNull('total_average')
+                                ->orWhereNotNull('grade_symbol')
+                                ->orWhereNotNull('grade_outcome')
+                                ->orWhere('is_grades_finalized', true)
+                                ->orWhere('is_grades_verified', true);
                         })
                         ->exists());
 
@@ -297,7 +304,7 @@ final readonly class EnrollmentLoadChangeService
                 $classId = $change->added_class_id;
                 $classSection = null;
                 if ($classId) {
-                    $class = Classes::query()->whereKey($classId)->lockForUpdate()->firstOrFail();
+                    $class = Classes::query()->with('schedules')->whereKey($classId)->lockForUpdate()->firstOrFail();
                     $classSection = $class->section;
                     $enrolledCount = ClassEnrollment::query()
                         ->where('class_id', $class->id)
@@ -306,6 +313,31 @@ final readonly class EnrollmentLoadChangeService
                         ->count();
                     if (! $forceOverload && $class->maximum_slots > 0 && $enrolledCount >= $class->maximum_slots) {
                         throw new RuntimeException(sprintf('Section %s for %s is full.', $class->section, $subject->code));
+                    }
+
+                    $existingClasses = ClassEnrollment::query()
+                        ->where('student_id', $enrollment->student_id)
+                        ->where('status', true)
+                        ->where('class_id', '!=', $class->id)
+                        ->whereHas('class', static function ($q) use ($enrollment): void {
+                            $q->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester);
+                        })
+                        ->with('class.schedules')
+                        ->get()
+                        ->pluck('class')
+                        ->filter(static fn ($c): bool => $c instanceof Classes);
+
+                    $conflictService = app(Scheduling\ScheduleConflictService::class);
+                    foreach ($existingClasses as $existingClass) {
+                        if ($conflictService->hasScheduleConflict($class, $existingClass)) {
+                            throw new RuntimeException(sprintf(
+                                'Section %s (%s) conflicts with %s (%s).',
+                                (string) $class->section,
+                                (string) $subject->code,
+                                (string) $existingClass->subject_code,
+                                (string) $existingClass->section,
+                            ));
+                        }
                     }
 
                     if ($forceOverload && $class->maximum_slots > 0 && $enrolledCount >= $class->maximum_slots) {
@@ -353,6 +385,7 @@ final readonly class EnrollmentLoadChangeService
                         $classEnrollment->restore();
                     }
                     $classEnrollment->status = true;
+                    $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
                     $classEnrollment->save();
 
                     EnrollmentClassWaitlist::query()

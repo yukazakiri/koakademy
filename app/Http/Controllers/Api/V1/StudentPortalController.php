@@ -4,27 +4,38 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\FinancialDocumentStatus;
+use App\Enums\FinancialDocumentType;
 use App\Enums\StudentType;
 use App\Enums\SubjectEnrolledEnum;
 use App\Http\Controllers\Controller;
+use App\Models\AdditionalFee;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\ClassPost;
+use App\Models\FinancialDocumentIssuance;
+use App\Models\GradeReleaseClearance;
 use App\Models\School;
 use App\Models\StrandSubject;
 use App\Models\Student;
+use App\Models\StudentHold;
 use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\Transaction;
 use App\Models\User;
+use App\Policies\ClassPostPolicy;
 use App\Services\EnrollmentBillingService;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
 use App\Services\GradeReleaseService;
 use App\Services\GradingSystemService;
+use App\Services\StudentCredentialRequestService;
+use App\Services\StudentFinanceAccessService;
 use App\Services\StudentHoldService;
+use App\Services\StudentTermEnrollmentStateService;
+use App\Services\TransactionOriginResolver;
 use App\Settings\SiteSettings;
 use BackedEnum;
 use DateTimeInterface;
@@ -34,6 +45,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Modules\Announcement\Services\AnnouncementDataService;
 use Throwable;
 
@@ -45,25 +57,44 @@ final class StudentPortalController extends Controller
         GradeReleaseService $gradeReleases,
         GradingSystemService $gradingSystem,
         GradeEvaluationService $gradeEvaluator,
+        StudentFinanceAccessService $studentFinanceAccess,
+        TransactionOriginResolver $originResolver,
+        StudentTermEnrollmentStateService $enrollmentStateService,
     ): JsonResponse|Response {
         /** @var User|null $user */
         $user = $request->user();
         abort_unless($user instanceof User && $user->isStudentRole(), 403);
 
+        $studentRelations = [
+            'Course' => static fn ($query) => $query->withoutSchoolScope(),
+            'shsStrand',
+        ];
+
         $student = Student::withoutSchoolScope()
-            ->with([
-                'Course' => static fn ($query) => $query->withoutSchoolScope(),
-                'shsStrand',
-            ])
-            ->where(function ($query) use ($user): void {
-                $query->where('user_id', $user->id)
-                    ->orWhere(function ($unclaimed) use ($user): void {
-                        $unclaimed->whereNull('user_id')
-                            ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))]);
-                    });
-            })
-            ->orderByRaw('CASE WHEN user_id = ? THEN 0 ELSE 1 END', [$user->id])
+            ->with($studentRelations)
+            ->where('user_id', $user->id)
             ->first();
+
+        if (! $student instanceof Student && filled($user->email)) {
+            $normalizedEmail = mb_strtolower(mb_trim((string) $user->email));
+            $unclaimedQuery = Student::withoutSchoolScope()
+                ->with($studentRelations)
+                ->whereNull('user_id')
+                ->whereRaw('LOWER(email) = ?', [$normalizedEmail]);
+
+            if ($user->school_id !== null) {
+                $unclaimedQuery->where(static function ($schoolScope) use ($user): void {
+                    $schoolScope->where('school_id', $user->school_id)
+                        ->orWhereNull('school_id');
+                });
+            }
+
+            $unclaimed = $unclaimedQuery->first();
+            if ($unclaimed instanceof Student) {
+                $unclaimed->forceFill(['user_id' => $user->id])->saveQuietly();
+                $student = $unclaimed;
+            }
+        }
 
         if (! $student instanceof Student) {
             return response()->json([
@@ -74,14 +105,46 @@ final class StudentPortalController extends Controller
         }
 
         $settings = $generalSettings->getGlobalSettingsModel();
-        $semester = (int) ($settings?->semester ?? $generalSettings->getCurrentSemester());
-        $schoolYear = $generalSettings->getCurrentSchoolYearString();
+        $currencyCode = $this->resolveCurrencyCode($generalSettings);
+        $currencySymbol = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
 
-        $enrollments = $student->getCurrentClasses();
-        if ($enrollments->isNotEmpty()) {
-            $enrollments->loadMissing(['class.schedules.room']);
-        } else {
-            $allEnrollments = ClassEnrollment::withoutSchoolScope()
+        $currentEnrollments = $student->getCurrentClasses();
+        if ($currentEnrollments->isNotEmpty()) {
+            $currentEnrollments->loadMissing(['class.schedules.room']);
+        }
+
+        $enrollmentStatus = $enrollmentStateService->resolve(
+            student: $student,
+            currentClassEnrollments: $currentEnrollments,
+            settings: $settings,
+            currencySymbol: $currencySymbol,
+        );
+        $schoolYear = (string) ($enrollmentStatus['current_term']['school_year'] ?? $generalSettings->getCurrentSchoolYearString());
+        $semester = (int) ($enrollmentStatus['current_term']['semester'] ?? $settings?->semester ?? $generalSettings->getCurrentSemester());
+
+        $publishedGrades = $this->resolvePublishedGrades($gradeReleases, $student);
+        $gradingConfig = $gradingSystem->getConfig($student->school);
+
+        $serializedCurrent = $this->serializeClassEnrollments(
+            enrollments: $currentEnrollments,
+            student: $student,
+            gradeReleases: $gradeReleases,
+            publishedGrades: $publishedGrades,
+            gradingSystem: $gradingSystem,
+            gradingConfig: $gradingConfig,
+        );
+        $courses = $serializedCurrent['courses'];
+        $termGwaEntries = $serializedCurrent['gwa_entries'];
+        $enrolledClassIds = $serializedCurrent['class_ids'];
+
+        $termGwa = $gradingSystem->computeGwa($termGwaEntries, $gradingConfig, $gradeEvaluator);
+        $termGwaIsHistorical = false;
+        $previousTermLabel = null;
+        $previousTermCourses = [];
+        $lastCompletedTerm = null;
+
+        if ($currentEnrollments->isEmpty()) {
+            $historicalEnrollments = ClassEnrollment::withoutSchoolScope()
                 ->where('student_id', $student->id)
                 ->with([
                     'class' => static fn ($query) => $query->withoutSchoolScope()->with([
@@ -97,29 +160,202 @@ final class StudentPortalController extends Controller
                 ->latest('id')
                 ->get()
                 ->filter(static fn (ClassEnrollment $enrollment): bool => $enrollment->class !== null)
+                ->sortByDesc(static function (ClassEnrollment $enrollment): array {
+                    $class = $enrollment->class;
+
+                    return [
+                        GeneralSettingsService::normalizeSchoolYear((string) ($class?->school_year ?? '')),
+                        (int) ($class?->semester ?? 0),
+                        (int) $enrollment->id,
+                    ];
+                })
                 ->values();
 
-            if ($allEnrollments->isNotEmpty()) {
-                $latestClass = $allEnrollments->first()->class;
-                $targetSy = (string) ($latestClass?->school_year ?? $schoolYear);
-                $targetSem = (int) ($latestClass?->semester ?? $semester);
-                $schoolYear = $targetSy;
-                $semester = $targetSem;
+            if ($historicalEnrollments->isNotEmpty()) {
+                $latestClass = $historicalEnrollments->first()->class;
+                $prevSyRaw = (string) ($latestClass?->school_year ?? '');
+                $prevSy = GeneralSettingsService::normalizeSchoolYear($prevSyRaw);
+                $prevSem = (int) ($latestClass?->semester ?? 1);
 
-                $enrollments = $allEnrollments
+                $prevTermEnrollments = $historicalEnrollments
                     ->filter(
-                        static fn (ClassEnrollment $enrollment): bool => (string) $enrollment->class?->school_year === $targetSy
-                            && (int) $enrollment->class?->semester === $targetSem
+                        static fn (ClassEnrollment $enrollment): bool => GeneralSettingsService::normalizeSchoolYear((string) ($enrollment->class?->school_year ?? '')) === $prevSy
+                            && (int) ($enrollment->class?->semester ?? 0) === $prevSem
                     )
                     ->values();
+
+                $serializedPrev = $this->serializeClassEnrollments(
+                    enrollments: $prevTermEnrollments,
+                    student: $student,
+                    gradeReleases: $gradeReleases,
+                    publishedGrades: $publishedGrades,
+                    gradingSystem: $gradingSystem,
+                    gradingConfig: $gradingConfig,
+                );
+                $previousTermCourses = $serializedPrev['courses'];
+                $prevTermGwa = $gradingSystem->computeGwa($serializedPrev['gwa_entries'], $gradingConfig, $gradeEvaluator);
+                $prevTermShort = match ($prevSem) {
+                    1 => 'First Semester',
+                    2 => 'Second Semester',
+                    default => 'Summer Term',
+                };
+                $previousTermLabel = $prevSy !== '' ? "{$prevTermShort} · A.Y. {$prevSy}" : $prevTermShort;
+
+                $lastCompletedTerm = [
+                    'school_year' => $prevSy,
+                    'semester' => $prevSem,
+                    'term_short' => $prevTermShort,
+                    'term_label' => $previousTermLabel,
+                    'subjects_count' => count($previousTermCourses),
+                    'units' => array_sum(array_map(static fn (array $course): int => (int) ($course['units'] ?? 0), $previousTermCourses)),
+                    'term_gwa' => $prevTermGwa['gwa_formatted'],
+                    'graded_units' => $prevTermGwa['graded_units'],
+                ];
+
+                if ($termGwa['gwa_formatted'] === null && $prevTermGwa['gwa_formatted'] !== null) {
+                    $termGwa = $prevTermGwa;
+                    $termGwaIsHistorical = true;
+                }
             }
         }
 
-        $publishedGrades = $this->resolvePublishedGrades($gradeReleases, $student);
-        $gradingConfig = $gradingSystem->getConfig($student->school);
+        $enrollmentStatus['last_completed_term'] = $lastCompletedTerm;
+
+        $financeEnabled = $studentFinanceAccess->isEnabledForUser($user);
+        $finance = $financeEnabled
+            ? $this->buildFinancePayload($student, $currencyCode, $originResolver)
+            : $this->buildDisabledFinancePayload($currencyCode);
+        $announcements = $this->buildAnnouncements($student, $enrolledClassIds);
+        $events = app(StudentCredentialRequestService::class)->upcomingEventsForUser($user);
+        $activeHolds = $this->resolveActiveHolds($student);
+        $holdNote = $this->formatHoldNoteFromActiveHolds($activeHolds);
+        $checklist = $this->buildChecklistPayload(
+            $student,
+            $gradeReleases,
+            $publishedGrades,
+            $gradingSystem,
+            $gradeEvaluator,
+        );
+
+        $programName = (string) (
+            $student->Course?->title
+            ?? $student->Course?->code
+            ?? $student->shsStrand?->strand_name
+            ?? 'College Program'
+        );
+        $yearLevel = $this->resolveYearLevel($student);
+        $yearGraduated = $enrollmentStatus['alumni']['year_graduated'] ?? $student->year_graduated;
+        $unenrolledSectionLabel = match ($enrollmentStatus['state'] ?? '') {
+            StudentTermEnrollmentStateService::STATE_GRADUATED => $yearGraduated !== null ? "Class of {$yearGraduated}" : 'Alumni',
+            StudentTermEnrollmentStateService::STATE_FORMER => (string) ($enrollmentStatus['student_status_label'] ?? 'Former Student'),
+            StudentTermEnrollmentStateService::STATE_ON_LEAVE => 'On Leave',
+            StudentTermEnrollmentStateService::STATE_IN_PROGRESS => 'In Progress',
+            default => 'Not Enrolled',
+        };
+        $firstSection = isset($courses[0]['section']) && mb_trim((string) $courses[0]['section']) !== ''
+            ? (string) $courses[0]['section']
+            : ((bool) $enrollmentStatus['is_enrolled_current_term'] ? 'Block A' : $unenrolledSectionLabel);
+        $termShort = match ($semester) {
+            1 => 'First Semester',
+            2 => 'Second Semester',
+            default => 'Summer Term',
+        };
+
+        [$termWeek, $termWeeks] = $this->resolveTermProgress(
+            $settings?->school_starting_date,
+            $settings?->school_ending_date,
+        );
+        $termStartDate = $this->formatIsoDate($settings?->school_starting_date);
+        $termEndDate = $this->formatIsoDate($settings?->school_ending_date);
+
+        $monday = now()->startOfWeek(Carbon::MONDAY);
+        $dayDates = [
+            'Mon' => (string) $monday->copy()->day,
+            'Tue' => (string) $monday->copy()->addDays(1)->day,
+            'Wed' => (string) $monday->copy()->addDays(2)->day,
+            'Thu' => (string) $monday->copy()->addDays(3)->day,
+            'Fri' => (string) $monday->copy()->addDays(4)->day,
+            'Sat' => (string) $monday->copy()->addDays(5)->day,
+        ];
+
+        $payloadData = [
+            'student' => [
+                'id' => $student->id,
+                'student_id' => (string) $student->student_id,
+                'full_name' => (string) ($student->full_name ?: $user->name),
+                'email' => (string) ($student->email ?: $user->email),
+                'avatar_url' => $this->resolvePublicAssetUrl($user->avatar_url),
+                'program' => $programName,
+                'year_level' => $yearLevel,
+                'section' => $firstSection,
+            ],
+            'term' => "{$termShort} · A.Y. {$schoolYear}",
+            'term_short' => $termShort,
+            'term_week' => $termWeek,
+            'term_weeks' => $termWeeks,
+            'term_start_date' => $termStartDate,
+            'term_end_date' => $termEndDate,
+            'month_label' => now()->format('F'),
+            'day_dates' => $dayDates,
+            'hold_note' => $holdNote,
+            'active_holds' => $activeHolds,
+            'school_year' => $schoolYear,
+            'semester' => $semester,
+            'is_enrolled_current_term' => (bool) $enrollmentStatus['is_enrolled_current_term'],
+            'enrollment_state' => (string) $enrollmentStatus['state'],
+            'enrollment_status' => $enrollmentStatus,
+            'alumni' => $enrollmentStatus['alumni'] ?? null,
+            'term_gwa' => $termGwa['gwa_formatted'],
+            'term_graded_units' => $termGwa['graded_units'],
+            'term_gwa_is_historical' => $termGwaIsHistorical,
+            'courses' => $courses,
+            'previous_term_label' => $previousTermLabel,
+            'previous_term_courses' => $previousTermCourses,
+            'checklist' => $checklist,
+            'finance_enabled' => $financeEnabled,
+            'finance' => $finance,
+            'announcements' => $announcements,
+            'events' => $events,
+        ];
+
+        $etag = '"'.hash('sha256', (string) json_encode($payloadData)).'"';
+        if (mb_trim((string) $request->header('If-None-Match')) === $etag) {
+            return response('', 304)->header('ETag', $etag);
+        }
+
+        $payloadData['synced_at'] = now()->toIso8601String();
+
+        return response()->json([
+            'data' => $payloadData,
+        ], 200, [
+            'ETag' => $etag,
+            'Cache-Control' => 'private, no-cache',
+        ]);
+    }
+
+    /**
+     * @param  Collection<int, ClassEnrollment>  $enrollments
+     * @param  Collection<string, mixed>  $publishedGrades
+     * @param  array<string, mixed>  $gradingConfig
+     * @return array{courses: list<array<string, mixed>>, gwa_entries: list<array<string, mixed>>, class_ids: list<int>}
+     */
+    private function serializeClassEnrollments(
+        Collection $enrollments,
+        Student $student,
+        GradeReleaseService $gradeReleases,
+        Collection $publishedGrades,
+        GradingSystemService $gradingSystem,
+        array $gradingConfig,
+    ): array {
         $courses = [];
-        $termGwaEntries = [];
-        $enrolledClassIds = [];
+        $gwaEntries = [];
+        $classIds = $enrollments
+            ->map(static fn (ClassEnrollment $enrollment): ?int => $enrollment->class !== null ? (int) $enrollment->class->id : null)
+            ->filter(static fn (?int $id): bool => $id !== null)
+            ->unique()
+            ->values()
+            ->all();
+        $attendancePercentMap = $this->computeAttendancePercentMap($student, $classIds);
 
         foreach ($enrollments as $enrollment) {
             $class = $enrollment->class;
@@ -127,7 +363,6 @@ final class StudentPortalController extends Controller
                 continue;
             }
 
-            $enrolledClassIds[] = (int) $class->id;
             $subject = $class->subject ?? $class->subjectByCode ?? $class->subjectByCodeFallback ?? $class->shsSubject;
             $subjectId = $subject?->id !== null ? (int) $subject->id : null;
             $courseCode = (string) ($class->subject_code ?? $subject?->code ?? 'COURSE');
@@ -162,7 +397,7 @@ final class StudentPortalController extends Controller
                 ->values()
                 ->all();
 
-            $termGwaEntries[] = [
+            $gwaEntries[] = [
                 'subject_id' => $subjectId,
                 'code' => $courseCode,
                 'title' => $courseTitle,
@@ -187,102 +422,57 @@ final class StudentPortalController extends Controller
                 'midterm_rating' => $this->formatGrade($enrollment->midterm_grade),
                 'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null),
                 'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null),
-                'attendance_percent' => $this->computeAttendancePercent($student, (int) $class->id),
+                'attendance_percent' => $attendancePercentMap[(int) $class->id] ?? 100,
             ];
         }
 
-        $termGwa = $gradingSystem->computeGwa($termGwaEntries, $gradingConfig, $gradeEvaluator);
-
-        $currencyCode = $this->resolveCurrencyCode($generalSettings);
-        $finance = $this->buildFinancePayload($student, $currencyCode);
-        $announcements = $this->buildAnnouncements($enrolledClassIds);
-        $holdNote = $this->resolveHoldNote($student);
-        $checklist = $this->buildChecklistPayload(
-            $student,
-            $gradeReleases,
-            $publishedGrades,
-            $gradingSystem,
-            $gradeEvaluator,
-        );
-
-        $programName = (string) (
-            $student->Course?->title
-            ?? $student->Course?->code
-            ?? $student->shsStrand?->strand_name
-            ?? 'College Program'
-        );
-        $yearLevel = $this->resolveYearLevel($student);
-        $firstSection = isset($courses[0]['section']) && mb_trim((string) $courses[0]['section']) !== ''
-            ? (string) $courses[0]['section']
-            : 'Block A';
-        $termShort = match ($semester) {
-            1 => 'First Semester',
-            2 => 'Second Semester',
-            default => 'Summer Term',
-        };
-
-        [$termWeek, $termWeeks] = $this->resolveTermProgress(
-            $settings?->school_starting_date,
-            $settings?->school_ending_date,
-        );
-
-        $monday = now()->startOfWeek(Carbon::MONDAY);
-        $dayDates = [
-            'Mon' => (string) $monday->copy()->day,
-            'Tue' => (string) $monday->copy()->addDays(1)->day,
-            'Wed' => (string) $monday->copy()->addDays(2)->day,
-            'Thu' => (string) $monday->copy()->addDays(3)->day,
-            'Fri' => (string) $monday->copy()->addDays(4)->day,
-            'Sat' => (string) $monday->copy()->addDays(5)->day,
-        ];
-
-        $payloadData = [
-            'student' => [
-                'id' => $student->id,
-                'student_id' => (string) $student->student_id,
-                'full_name' => (string) ($student->full_name ?: $user->name),
-                'email' => (string) ($student->email ?: $user->email),
-                'program' => $programName,
-                'year_level' => $yearLevel,
-                'section' => $firstSection,
-            ],
-            'term' => "{$termShort} · A.Y. {$schoolYear}",
-            'term_short' => $termShort,
-            'term_week' => $termWeek,
-            'term_weeks' => $termWeeks,
-            'month_label' => now()->format('F'),
-            'day_dates' => $dayDates,
-            'hold_note' => $holdNote,
-            'school_year' => $schoolYear,
-            'semester' => $semester,
-            'term_gwa' => $termGwa['gwa_formatted'],
-            'term_graded_units' => $termGwa['graded_units'],
+        return [
             'courses' => $courses,
-            'checklist' => $checklist,
-            'finance' => $finance,
-            'announcements' => $announcements,
+            'gwa_entries' => $gwaEntries,
+            'class_ids' => $classIds,
         ];
-
-        $etag = '"'.hash('sha256', (string) json_encode($payloadData)).'"';
-        if (mb_trim((string) $request->header('If-None-Match')) === $etag) {
-            return response('', 304)->header('ETag', $etag);
-        }
-
-        $payloadData['synced_at'] = now()->toIso8601String();
-
-        return response()->json([
-            'data' => $payloadData,
-        ], 200, [
-            'ETag' => $etag,
-            'Cache-Control' => 'private, no-cache',
-        ]);
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function buildFinancePayload(Student $student, string $currencyCode): array
+    private function buildDisabledFinancePayload(string $currencyCode): array
     {
+        $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
+
+        return [
+            'enabled' => false,
+            'currency' => $currency,
+            'tuition_total' => 0.0,
+            'tuition_paid' => 0.0,
+            'tuition_balance' => $this->formatMoney($currency, 0.0),
+            'tuition_due' => 'Unavailable',
+            'credit_amount' => 0.0,
+            'credit' => $this->formatMoney($currency, 0.0),
+            'downpayment' => 0.0,
+            'needs_finance_review' => false,
+            'grade_clearance' => null,
+            'discount_percent' => 0,
+            'discount_amount' => 0.0,
+            'discount_name' => null,
+            'assessment_adjustment' => 0.0,
+            'adjustment_note' => null,
+            'enrollment_id' => null,
+            'has_assessment_pdf' => false,
+            'fees' => [],
+            'payments' => [],
+            'terms' => [],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildFinancePayload(
+        Student $student,
+        string $currencyCode,
+        TransactionOriginResolver $originResolver,
+    ): array {
         $tuition = null;
         try {
             $tuition = $student->getCurrentTuitionModel();
@@ -297,6 +487,13 @@ final class StudentPortalController extends Controller
                 ->first();
         }
 
+        if ($tuition instanceof StudentTuition) {
+            $tuition->loadMissing([
+                'enrollmentDiscount',
+                'enrollment' => static fn ($query) => $query->withoutSchoolScope()->with('resources'),
+            ]);
+        }
+
         $billing = app(EnrollmentBillingService::class);
         $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
         $tuitionTotal = $tuition instanceof StudentTuition
@@ -305,38 +502,90 @@ final class StudentPortalController extends Controller
         $tuitionPaid = $tuition instanceof StudentTuition
             ? max(0.0, $billing->totalPaid($tuition))
             : 0.0;
-        $tuitionBalance = $tuition instanceof StudentTuition
-            ? max(0.0, $billing->balanceDue($tuition, $tuitionPaid))
+        $position = $tuition instanceof StudentTuition
+            ? $billing->accountPosition($tuition, $tuitionPaid)
+            : ['balance_due' => 0.0, 'credit' => 0.0];
+        $tuitionBalance = max(0.0, (float) $position['balance_due']);
+        $creditAmount = max(0.0, (float) $position['credit']);
+
+        $discountSummary = $tuition instanceof StudentTuition
+            ? $this->resolveDiscountSummary($tuition)
+            : ['percent' => 0, 'amount' => 0.0, 'name' => null, 'gross_lecture' => 0.0];
+        $assessmentAdjustment = $tuition instanceof StudentTuition
+            ? round((float) ($tuition->assessment_adjustment ?? 0.0), 2)
             : 0.0;
+        $adjustmentNote = $tuition instanceof StudentTuition
+            ? (mb_trim((string) ($tuition->adjustment_note ?? '')) ?: null)
+            : null;
+        $hasAssessmentPdf = $tuition instanceof StudentTuition
+            && $this->hasAssessmentResource($tuition);
 
         $fees = $tuition instanceof StudentTuition
-            ? $this->buildTuitionFees($tuition, $currency)
+            ? $this->buildTuitionFees($tuition, $currency, $discountSummary)
             : [];
 
         $dueLabel = $tuition instanceof StudentTuition
             ? $this->resolveTuitionDueLabel($tuition, $tuitionPaid, $tuitionBalance)
             : 'Up to date';
 
+        $receiptMap = $this->loadStudentReceiptIssuanceMap($student);
+
         $transactions = $student->transactions()
-            ->with('transaction')
+            ->with([
+                'transaction.user',
+                'transaction.studentTransactions',
+                'transaction.adminTransactions',
+                'transaction.paymentAllocations',
+            ])
             ->latest('id')
-            ->limit(15)
+            ->limit(50)
             ->get();
 
         $payments = $transactions
-            ->map(fn (StudentTransaction $row): ?array => $this->mapStudentTransactionRow($row, $currency))
+            ->map(fn (StudentTransaction $row): ?array => $this->mapStudentTransactionRow($row, $currency, $originResolver, $receiptMap))
             ->filter()
             ->values()
             ->all();
 
-        $terms = $this->buildBillingTermsPayload($student, $tuition, $currency, $payments);
+        $gradeClearanceMap = $this->loadGradeClearanceMap($student);
+        $currentGradeClearance = $tuition instanceof StudentTuition
+            ? ($gradeClearanceMap[mb_trim((string) ($tuition->school_year ?? '')).'|'.(int) ($tuition->semester ?? 0)] ?? null)
+            : null;
+        $downpayment = $tuition instanceof StudentTuition
+            ? (float) ($tuition->downpayment ?? 0.0)
+            : 0.0;
+        $needsFinanceReview = $tuition instanceof StudentTuition
+            && (bool) ($tuition->needs_finance_review ?? false);
+
+        $terms = $this->buildBillingTermsPayload(
+            $student,
+            $tuition,
+            $currency,
+            $payments,
+            $originResolver,
+            $receiptMap,
+            $gradeClearanceMap,
+        );
 
         return [
+            'enabled' => true,
             'currency' => $currency,
             'tuition_total' => $tuitionTotal,
             'tuition_paid' => $tuitionPaid,
             'tuition_balance' => $this->formatMoney($currency, $tuitionBalance),
             'tuition_due' => $dueLabel,
+            'credit_amount' => $creditAmount,
+            'credit' => $this->formatMoney($currency, $creditAmount),
+            'downpayment' => $downpayment,
+            'needs_finance_review' => $needsFinanceReview,
+            'grade_clearance' => $currentGradeClearance,
+            'discount_percent' => $discountSummary['percent'],
+            'discount_amount' => $discountSummary['amount'],
+            'discount_name' => $discountSummary['name'],
+            'assessment_adjustment' => $assessmentAdjustment,
+            'adjustment_note' => $adjustmentNote,
+            'enrollment_id' => $tuition?->enrollment_id ? (int) $tuition->enrollment_id : null,
+            'has_assessment_pdf' => $hasAssessmentPdf,
             'fees' => $fees,
             'payments' => $payments,
             'terms' => $terms,
@@ -344,15 +593,124 @@ final class StudentPortalController extends Controller
     }
 
     /**
+     * @return array{percent: int, amount: float, name: string|null, gross_lecture: float}
+     */
+    private function resolveDiscountSummary(StudentTuition $tuition): array
+    {
+        $percent = max(0, min(100, (int) ($tuition->discount ?? 0)));
+        $netLecture = (float) ($tuition->total_lectures ?? 0.0);
+        $grossLecture = (float) ($tuition->gross_lecture ?? 0.0);
+        $name = $tuition->relationLoaded('enrollmentDiscount')
+            ? $tuition->enrollmentDiscount?->name
+            : null;
+        if ($name === null && $tuition->discount_id !== null) {
+            try {
+                $name = $tuition->enrollmentDiscount()->value('name');
+            } catch (Throwable) {
+                $name = null;
+            }
+        }
+        $name = is_string($name) && mb_trim($name) !== '' ? mb_trim($name) : null;
+
+        if ($percent <= 0) {
+            return [
+                'percent' => 0,
+                'amount' => 0.0,
+                'name' => $name,
+                'gross_lecture' => $grossLecture > 0.0 ? $grossLecture : $netLecture,
+            ];
+        }
+
+        if ($grossLecture <= 0.0 && $netLecture > 0.0 && $percent < 100) {
+            $grossLecture = round($netLecture / (1.0 - ($percent / 100.0)), 2);
+        }
+
+        $discountAmount = $grossLecture > $netLecture
+            ? round($grossLecture - $netLecture, 2)
+            : 0.0;
+
+        if ($discountAmount <= 0.0 && $percent < 100 && (float) ($tuition->total_tuition ?? 0.0) > 0.0) {
+            $grossTuition = round((float) $tuition->total_tuition / (1.0 - ($percent / 100.0)), 2);
+            $discountAmount = max(0.0, round($grossTuition - (float) $tuition->total_tuition, 2));
+        }
+
+        return [
+            'percent' => $percent,
+            'amount' => $discountAmount,
+            'name' => $name,
+            'gross_lecture' => $grossLecture > 0.0 ? $grossLecture : $netLecture,
+        ];
+    }
+
+    private function hasAssessmentResource(StudentTuition $tuition): bool
+    {
+        $enrollment = $tuition->enrollment;
+        if ($enrollment === null) {
+            return false;
+        }
+
+        try {
+            if ($enrollment->relationLoaded('resources')) {
+                return $enrollment->resources->contains(
+                    static fn ($resource): bool => ($resource->type ?? null) === 'assessment'
+                        && is_string($resource->file_path ?? null)
+                        && $resource->file_path !== '',
+                );
+            }
+
+            return $enrollment->resources()
+                ->where('type', 'assessment')
+                ->whereNotNull('file_path')
+                ->where('file_path', '!=', '')
+                ->exists();
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function loadStudentReceiptIssuanceMap(Student $student): array
+    {
+        try {
+            if (! Schema::hasTable('financial_document_issuances')) {
+                return [];
+            }
+
+            return FinancialDocumentIssuance::query()
+                ->where('student_id', $student->id)
+                ->where('type', FinancialDocumentType::Receipt->value)
+                ->where('status', '!=', FinancialDocumentStatus::Revoked->value)
+                ->whereNotNull('transaction_id')
+                ->pluck('document_number', 'transaction_id')
+                ->mapWithKeys(static fn (mixed $docNum, mixed $txId): array => [(int) $txId => (string) $docNum])
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @param  array{percent: int, amount: float, name: string|null, gross_lecture: float}|null  $discountSummary
      * @return list<array{label: string, amount: string}>
      */
-    private function buildTuitionFees(StudentTuition $tuition, string $currency): array
-    {
+    private function buildTuitionFees(
+        StudentTuition $tuition,
+        string $currency,
+        ?array $discountSummary = null,
+    ): array {
+        $discountSummary ??= $this->resolveDiscountSummary($tuition);
         $fees = [];
-        if ((float) ($tuition->total_lectures ?? 0) > 0) {
+
+        $lectureDisplay = $discountSummary['percent'] > 0 && $discountSummary['amount'] > 0.0 && $discountSummary['gross_lecture'] > (float) ($tuition->total_lectures ?? 0.0)
+            ? $discountSummary['gross_lecture']
+            : (float) ($tuition->total_lectures ?? 0.0);
+
+        if ($lectureDisplay > 0) {
             $fees[] = [
                 'label' => 'Tuition / Lecture fees',
-                'amount' => $this->formatMoney($currency, (float) $tuition->total_lectures),
+                'amount' => $this->formatMoney($currency, $lectureDisplay),
             ];
         }
         if ((float) ($tuition->total_laboratory ?? 0) > 0) {
@@ -367,10 +725,50 @@ final class StudentPortalController extends Controller
                 'amount' => $this->formatMoney($currency, (float) $tuition->total_miscelaneous_fees),
             ];
         }
-        if ((float) ($tuition->discount ?? 0) > 0) {
+        if ($tuition->enrollment_id !== null) {
+            try {
+                if (Schema::hasTable('additional_fees')) {
+                    $additionalFees = AdditionalFee::query()
+                        ->where('enrollment_id', $tuition->enrollment_id)
+                        ->where(static function ($query): void {
+                            $query->where('is_separate_transaction', false)
+                                ->orWhereNull('is_separate_transaction');
+                        })
+                        ->orderBy('id')
+                        ->get(['fee_name', 'amount']);
+
+                    foreach ($additionalFees as $additionalFee) {
+                        $feeAmount = (float) ($additionalFee->amount ?? 0.0);
+                        if ($feeAmount <= 0.0) {
+                            continue;
+                        }
+                        $feeName = mb_trim((string) ($additionalFee->fee_name ?? ''));
+                        $fees[] = [
+                            'label' => $feeName !== '' ? $feeName : 'Additional fee',
+                            'amount' => $this->formatMoney($currency, $feeAmount),
+                        ];
+                    }
+                }
+            } catch (Throwable) {
+                // Skip additional fees if table or columns are unavailable.
+            }
+        }
+        if ($discountSummary['percent'] > 0) {
+            $labelBase = $discountSummary['name'] ?? 'Scholarship / Discount';
             $fees[] = [
-                'label' => 'Scholarship / Discount',
-                'amount' => '-'.$this->formatMoney($currency, (float) $tuition->discount),
+                'label' => "{$labelBase} ({$discountSummary['percent']}%)",
+                'amount' => $discountSummary['amount'] > 0.0
+                    ? '-'.$this->formatMoney($currency, $discountSummary['amount'])
+                    : ($discountSummary['percent'] >= 100 ? '100% Waived' : "-{$discountSummary['percent']}%"),
+            ];
+        }
+
+        $adjustment = round((float) ($tuition->assessment_adjustment ?? 0.0), 2);
+        if (abs($adjustment) >= 0.01) {
+            $note = mb_trim((string) ($tuition->adjustment_note ?? ''));
+            $fees[] = [
+                'label' => $note !== '' ? "Assessment adjustment · {$note}" : 'Assessment adjustment',
+                'amount' => ($adjustment < 0 ? '-' : '+').$this->formatMoney($currency, abs($adjustment)),
             ];
         }
 
@@ -378,10 +776,15 @@ final class StudentPortalController extends Controller
     }
 
     /**
-     * @return array{date: string, method: string, reference: string, amount: string}|null
+     * @param  array<int, string>  $receiptMap
+     * @return array<string, mixed>|null
      */
-    private function mapStudentTransactionRow(StudentTransaction $row, string $currency): ?array
-    {
+    private function mapStudentTransactionRow(
+        StudentTransaction $row,
+        string $currency,
+        TransactionOriginResolver $originResolver,
+        array $receiptMap = [],
+    ): ?array {
         $tx = $row->transaction;
         $hasTransaction = $tx instanceof Transaction && $tx->exists;
 
@@ -402,17 +805,84 @@ final class StudentPortalController extends Controller
         $reference = $hasTransaction
             ? (string) ($tx->invoicenumber ?: $tx->transaction_number ?: 'TX-'.$tx->id)
             : 'OR-'.$row->id;
+        $description = $hasTransaction
+            ? mb_trim((string) ($tx->description ?? ''))
+            : '';
+        $rawStatus = (string) ($row->status ?: ($hasTransaction ? ($tx->status ?? '') : ''));
+        $normalizedStatus = mb_strtolower(mb_trim($rawStatus));
+        $statusLabel = match ($normalizedStatus) {
+            'paid', 'completed', 'verified' => 'Verified',
+            'pending' => 'Pending',
+            'voided', 'reversed', 'cancelled', 'canceled' => 'Reversed',
+            '' => 'Posted',
+            default => ucfirst(str_replace('_', ' ', $normalizedStatus)),
+        };
+
+        $originChannel = null;
+        $originLabel = null;
+        $cashierName = null;
+        $officialReceiptAvailable = false;
+        $officialReceiptDocNumber = null;
+
+        if ($hasTransaction) {
+            try {
+                $origin = $originResolver->resolveOrigin($tx);
+                $originChannel = $origin['channel'];
+                $originLabel = $origin['label'];
+            } catch (Throwable) {
+                $originChannel = null;
+                $originLabel = null;
+            }
+            $cashierName = $tx->relationLoaded('user') ? $tx->user?->name : null;
+            $officialReceiptDocNumber = $receiptMap[(int) $tx->id] ?? null;
+            $officialReceiptAvailable = $amount > 0.0
+                && in_array($normalizedStatus, ['paid', 'completed', 'verified'], true)
+                && in_array(mb_strtolower(mb_trim((string) ($tx->status ?? ''))), ['paid', 'completed', 'verified'], true);
+        }
+
+        $allocations = [];
+        if ($hasTransaction && $tx->relationLoaded('paymentAllocations')) {
+            foreach ($tx->paymentAllocations as $allocation) {
+                $allocAmount = round((float) ($allocation->amount ?? 0.0), 2);
+                if ($allocAmount <= 0.0) {
+                    continue;
+                }
+                $rawCategory = mb_trim((string) ($allocation->charge_category ?? $allocation->target_type ?? ''));
+                $allocLabel = $rawCategory !== ''
+                    ? ucfirst(str_replace('_', ' ', $rawCategory))
+                    : 'Tuition payment';
+                $allocNotes = mb_trim((string) ($allocation->notes ?? ''));
+                $allocations[] = [
+                    'label' => $allocLabel,
+                    'amount' => $this->formatMoney($currency, $allocAmount),
+                    'amount_value' => $allocAmount,
+                    'notes' => $allocNotes !== '' ? $allocNotes : null,
+                ];
+            }
+        }
 
         return [
+            'id' => $hasTransaction ? (int) $tx->id : (int) $row->id,
+            'transaction_id' => $hasTransaction ? (int) $tx->id : null,
             'date' => $this->formatDateValue($dateValue, 'Recent'),
             'method' => $method !== '' ? $method : 'Cashier',
             'reference' => $reference,
             'amount' => $this->formatMoney($currency, $amount),
+            'description' => $description !== '' ? $description : 'Tuition Payment',
+            'status' => $statusLabel,
+            'origin_channel' => $originChannel,
+            'origin_label' => $originLabel,
+            'cashier_name' => $cashierName,
+            'official_receipt_available' => $officialReceiptAvailable,
+            'official_receipt_document_number' => $officialReceiptDocNumber,
+            'allocations' => $allocations,
         ];
     }
 
     /**
-     * @param  list<array{date: string, method: string, reference: string, amount: string}>  $fallbackCurrentPayments
+     * @param  list<array<string, mixed>>  $fallbackCurrentPayments
+     * @param  array<int, string>  $receiptMap
+     * @param  array<string, array{cleared: bool, remarks: string|null}>  $gradeClearanceMap
      * @return list<array<string, mixed>>
      */
     private function buildBillingTermsPayload(
@@ -420,11 +890,25 @@ final class StudentPortalController extends Controller
         ?StudentTuition $currentTuition,
         string $currency,
         array $fallbackCurrentPayments,
+        TransactionOriginResolver $originResolver,
+        array $receiptMap = [],
+        array $gradeClearanceMap = [],
     ): array {
         try {
+            $hasInstallmentsTable = Schema::hasTable('student_tuition_installments');
+            $withRelations = [
+                'enrollment' => static fn ($query) => $query->withoutSchoolScope()->with('resources'),
+                'enrollmentDiscount',
+            ];
+            if ($hasInstallmentsTable) {
+                $withRelations['installments'] = static fn ($query) => $query
+                    ->orderBy('sequence')
+                    ->select(['id', 'student_tuition_id', 'term', 'sequence', 'amount']);
+            }
+
             $allTuitions = StudentTuition::query()
                 ->where('student_id', $student->id)
-                ->with(['enrollment'])
+                ->with($withRelations)
                 ->orderByDesc('school_year')
                 ->orderByDesc('semester')
                 ->orderByDesc('id')
@@ -434,14 +918,18 @@ final class StudentPortalController extends Controller
                 return [];
             }
 
-            $hasInstallmentsTable = Schema::hasTable('student_tuition_installments');
             $terms = [];
 
             $billing = app(EnrollmentBillingService::class);
             foreach ($allTuitions as $index => $row) {
                 $total = (float) ($row->overall_tuition > 0 ? $row->overall_tuition : $row->total_tuition);
                 $paid = max(0.0, $billing->totalPaid($row));
-                $balance = max(0.0, $billing->balanceDue($row, $paid));
+                $position = $billing->accountPosition($row, $paid);
+                $balance = max(0.0, (float) $position['balance_due']);
+                $creditAmount = max(0.0, (float) $position['credit']);
+                $discountSummary = $this->resolveDiscountSummary($row);
+                $assessmentAdjustment = round((float) ($row->assessment_adjustment ?? 0.0), 2);
+                $adjustmentNote = mb_trim((string) ($row->adjustment_note ?? '')) ?: null;
                 $isCurrent = $currentTuition instanceof StudentTuition
                     ? (int) $row->id === (int) $currentTuition->id
                     : $index === 0;
@@ -466,12 +954,20 @@ final class StudentPortalController extends Controller
                 $installments = [];
                 if ($hasInstallmentsTable) {
                     try {
-                        $rows = $row->installments()
-                            ->orderBy('sequence')
-                            ->get(['term', 'sequence', 'amount']);
+                        $rows = $row->relationLoaded('installments')
+                            ? $row->installments
+                            : $row->installments()
+                                ->orderBy('sequence')
+                                ->get(['term', 'sequence', 'amount']);
                         $remainingPaid = max(0.0, $paid - (float) ($row->downpayment ?? 0.0));
                         foreach ($rows as $inst) {
-                            $instAmount = (float) ($inst->amount ?? 0.0);
+                            $instAmount = round((float) ($inst->amount ?? 0.0), 2);
+                            $paidTowardsInst = $balance <= 0.0
+                                ? $instAmount
+                                : round(min($instAmount, max(0.0, $remainingPaid)), 2);
+                            $remainingTowardsInst = $balance <= 0.0
+                                ? 0.0
+                                : round(max(0.0, $instAmount - $paidTowardsInst), 2);
                             $isPaid = $balance <= 0.0 || ($remainingPaid + 0.009 >= $instAmount && $instAmount > 0.0);
                             $remainingPaid = max(0.0, $remainingPaid - $instAmount);
                             $rawTerm = mb_trim((string) ($inst->term ?? ''));
@@ -480,6 +976,8 @@ final class StudentPortalController extends Controller
                                 'amount' => $this->formatMoney($currency, $instAmount),
                                 'amount_value' => $instAmount,
                                 'paid' => $isPaid,
+                                'paid_amount' => $paidTowardsInst,
+                                'remaining_amount' => $remainingTowardsInst,
                             ];
                         }
                     } catch (Throwable) {
@@ -492,9 +990,14 @@ final class StudentPortalController extends Controller
                     try {
                         $row->enrollment->setRelation('student', $student);
                         $termPayments = $row->enrollment->enrollmentTransactions()
-                            ->with('transaction')
+                            ->with([
+                                'transaction.user',
+                                'transaction.studentTransactions',
+                                'transaction.adminTransactions',
+                                'transaction.paymentAllocations',
+                            ])
                             ->get()
-                            ->map(fn (StudentTransaction $txRow): ?array => $this->mapStudentTransactionRow($txRow, $currency))
+                            ->map(fn (StudentTransaction $txRow): ?array => $this->mapStudentTransactionRow($txRow, $currency, $originResolver, $receiptMap))
                             ->filter()
                             ->values()
                             ->all();
@@ -515,20 +1018,32 @@ final class StudentPortalController extends Controller
 
                 $terms[] = [
                     'id' => (string) $row->id,
+                    'enrollment_id' => $row->enrollment_id ? (int) $row->enrollment_id : null,
+                    'has_assessment_pdf' => $this->hasAssessmentResource($row),
                     'school_year' => $sy,
                     'semester' => $semInt,
                     'term_label' => $termLabel,
                     'term_full' => $termFull,
                     'is_current' => $isCurrent,
                     'status' => $statusLabel,
+                    'currency' => $currency,
                     'tuition_total' => $total,
                     'tuition_paid' => $paid,
                     'tuition_balance_amount' => $balance,
                     'tuition_balance' => $this->formatMoney($currency, $balance),
                     'tuition_due' => $this->resolveTuitionDueLabel($row, $paid, $balance),
+                    'credit_amount' => $creditAmount,
+                    'credit' => $this->formatMoney($currency, $creditAmount),
                     'downpayment' => (float) ($row->downpayment ?? 0.0),
-                    'discount' => (float) ($row->discount ?? 0.0),
-                    'fees' => $this->buildTuitionFees($row, $currency),
+                    'needs_finance_review' => (bool) ($row->needs_finance_review ?? false),
+                    'grade_clearance' => $gradeClearanceMap["{$sy}|{$semInt}"] ?? null,
+                    'discount' => (float) $discountSummary['percent'],
+                    'discount_percent' => $discountSummary['percent'],
+                    'discount_amount' => $discountSummary['amount'],
+                    'discount_name' => $discountSummary['name'],
+                    'assessment_adjustment' => $assessmentAdjustment,
+                    'adjustment_note' => $adjustmentNote,
+                    'fees' => $this->buildTuitionFees($row, $currency, $discountSummary),
                     'installments' => $installments,
                     'payments' => $termPayments,
                 ];
@@ -548,9 +1063,11 @@ final class StudentPortalController extends Controller
 
         try {
             if (Schema::hasTable('student_tuition_installments')) {
-                $installments = $tuition->installments()
-                    ->orderBy('sequence')
-                    ->get(['term', 'sequence', 'amount']);
+                $installments = $tuition->relationLoaded('installments')
+                    ? $tuition->installments
+                    : $tuition->installments()
+                        ->orderBy('sequence')
+                        ->get(['term', 'sequence', 'amount']);
 
                 if ($installments->isNotEmpty()) {
                     $remainingPaid = max(0.0, $tuitionPaid - (float) ($tuition->downpayment ?? 0.0));
@@ -583,7 +1100,7 @@ final class StudentPortalController extends Controller
      * @param  array<int, int>  $classIds
      * @return array<int, array<string, string>>
      */
-    private function buildAnnouncements(array $classIds): array
+    private function buildAnnouncements(Student $student, array $classIds): array
     {
         $items = [];
 
@@ -613,12 +1130,13 @@ final class StudentPortalController extends Controller
         if ($classIds !== []) {
             try {
                 if (Schema::hasTable('class_posts')) {
-                    $posts = ClassPost::query()
+                    $query = ClassPost::query()
                         ->whereIn('class_id', $classIds)
                         ->with(['class' => static fn ($query) => $query->withoutSchoolScope()->select('id', 'subject_code')])
-                        ->latest('created_at')
-                        ->limit(6)
-                        ->get();
+                        ->latest('created_at');
+
+                    app(ClassPostPolicy::class)->scopeVisibleToStudent($query, $student);
+                    $posts = $query->limit(6)->get();
 
                     foreach ($posts as $post) {
                         $items[] = [
@@ -670,66 +1188,213 @@ final class StudentPortalController extends Controller
         }
     }
 
-    private function computeAttendancePercent(Student $student, int $classId): int
+    /**
+     * Batch-compute attendance percentages for all enrolled classes in a single query.
+     *
+     * @param  list<int>  $classIds
+     * @return array<int, int>
+     */
+    private function computeAttendancePercentMap(Student $student, array $classIds): array
     {
-        if (! class_exists(ClassAttendanceRecord::class)) {
-            return 100;
+        if ($classIds === [] || ! class_exists(ClassAttendanceRecord::class)) {
+            return [];
         }
 
         try {
             if (! Schema::hasTable('class_attendance_records')) {
-                return 100;
+                return [];
             }
 
             $records = ClassAttendanceRecord::query()
+                ->with('session:id,class_id')
                 ->where('student_id', $student->id)
-                ->where(static function ($query) use ($classId): void {
-                    $query->where('class_id', $classId)
-                        ->orWhereHas('session', static fn ($sessionQuery) => $sessionQuery->where('class_id', $classId));
+                ->where(static function ($query) use ($classIds): void {
+                    $query->whereIn('class_id', $classIds)
+                        ->orWhereHas('session', static fn ($sessionQuery) => $sessionQuery->whereIn('class_id', $classIds));
                 })
-                ->get(['status']);
+                ->get(['class_id', 'class_attendance_session_id', 'status']);
 
             if ($records->isEmpty()) {
-                return 100;
+                return [];
             }
 
-            $present = $records->filter(static function (ClassAttendanceRecord $record): bool {
+            $totals = [];
+            $attended = [];
+
+            foreach ($records as $record) {
+                $resolvedClassId = (int) ($record->class_id ?: ($record->session?->class_id ?? 0));
+                if ($resolvedClassId <= 0 || ! in_array($resolvedClassId, $classIds, true)) {
+                    continue;
+                }
+
+                $totals[$resolvedClassId] = ($totals[$resolvedClassId] ?? 0) + 1;
+
                 $rawStatus = $record->status instanceof BackedEnum
                     ? (string) $record->status->value
                     : (string) ($record->status ?? '');
 
-                return in_array(mb_strtolower($rawStatus), ['present', 'late', 'excused'], true);
-            })->count();
+                if (in_array(mb_strtolower($rawStatus), ['present', 'late', 'excused'], true)) {
+                    $attended[$resolvedClassId] = ($attended[$resolvedClassId] ?? 0) + 1;
+                }
+            }
 
-            return (int) round(($present / $records->count()) * 100);
+            $percentages = [];
+            foreach ($totals as $classId => $count) {
+                $percentages[$classId] = $count > 0
+                    ? (int) round((($attended[$classId] ?? 0) / $count) * 100)
+                    : 100;
+            }
+
+            return $percentages;
         } catch (Throwable) {
-            return 100;
+            return [];
         }
     }
 
-    private function resolveHoldNote(Student $student): ?string
+    private function resolvePublicAssetUrl(?string $value): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $trimmed = mb_trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (str_starts_with($trimmed, 'http://') || str_starts_with($trimmed, 'https://')) {
+            return $trimmed;
+        }
+
+        if (str_starts_with($trimmed, '/')) {
+            return url($trimmed);
+        }
+
+        $defaultDisk = (string) config('filesystems.default', 'public');
+        $r2BaseUrl = mb_rtrim((string) config('filesystems.disks.r2.url', ''), '/');
+        if ($defaultDisk === 'r2' && $r2BaseUrl !== '') {
+            return $r2BaseUrl.'/'.mb_ltrim($trimmed, '/');
+        }
+
+        $storageUrl = Storage::url($trimmed);
+        if (str_starts_with($storageUrl, 'http://') || str_starts_with($storageUrl, 'https://')) {
+            return $storageUrl;
+        }
+
+        return url($storageUrl);
+    }
+
+    /**
+     * @return array<string, array{cleared: bool, remarks: string|null}>
+     */
+    private function loadGradeClearanceMap(Student $student): array
+    {
+        try {
+            if (! Schema::hasTable('grade_release_clearances')) {
+                return [];
+            }
+
+            $map = [];
+            $rows = GradeReleaseClearance::query()
+                ->where('student_id', $student->id)
+                ->get(['school_year', 'semester', 'is_cleared', 'remarks']);
+
+            foreach ($rows as $row) {
+                $sy = mb_trim((string) ($row->school_year ?? ''));
+                $sem = (int) ($row->semester ?? 0);
+                if ($sy === '' || $sem <= 0) {
+                    continue;
+                }
+                $remarks = mb_trim((string) ($row->remarks ?? ''));
+                $map["{$sy}|{$sem}"] = [
+                    'cleared' => (bool) $row->is_cleared,
+                    'remarks' => $remarks !== '' ? $remarks : null,
+                ];
+            }
+
+            return $map;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @return list<array{id: int, office: string, office_label: string, title: string, reason: string, severity: string, blocks_enrollment: bool, blocks_grade_release: bool}>
+     */
+    private function resolveActiveHolds(Student $student): array
     {
         try {
             if (! Schema::hasTable('student_holds')) {
-                return null;
+                return [];
             }
 
             $activeHolds = app(StudentHoldService::class)->activeHoldsForStudent((int) $student->id);
             if ($activeHolds->isEmpty()) {
-                return null;
+                return [];
             }
 
             return $activeHolds
-                ->map(static function ($hold): string {
+                ->map(static function ($hold): array {
                     $office = $hold->office instanceof BackedEnum
                         ? (string) $hold->office->value
-                        : (string) ($hold->office ?? 'Campus');
-                    $title = (string) ($hold->title ?: ucfirst(str_replace('_', ' ', $office)).' Hold');
+                        : mb_trim((string) ($hold->office ?? 'campus'));
+                    $officeKey = mb_strtolower($office);
+                    $officeLabel = StudentHold::OFFICES[$officeKey]
+                        ?? ucfirst(str_replace('_', ' ', $office !== '' ? $office : 'Campus'));
+                    $title = mb_trim((string) ($hold->title ?? ''));
                     $reason = mb_trim((string) ($hold->reason ?? ''));
+                    $severity = $hold->severity instanceof BackedEnum
+                        ? (string) $hold->severity->value
+                        : mb_strtolower(mb_trim((string) ($hold->severity ?? 'warning')));
 
-                    return mb_trim($title.($reason !== '' ? ': '.$reason : ''));
+                    return [
+                        'id' => (int) ($hold->id ?? 0),
+                        'office' => $officeKey !== '' ? $officeKey : 'campus',
+                        'office_label' => $officeLabel,
+                        'title' => $title !== '' ? $title : "{$officeLabel} Hold",
+                        'reason' => $reason,
+                        'severity' => $severity !== '' ? $severity : 'warning',
+                        'blocks_enrollment' => (bool) ($hold->blocks_enrollment ?? false),
+                        'blocks_grade_release' => (bool) ($hold->blocks_grade_release ?? false),
+                    ];
                 })
-                ->implode(' · ');
+                ->values()
+                ->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * @param  list<array{id: int, office: string, office_label: string, title: string, reason: string, severity: string, blocks_enrollment: bool, blocks_grade_release: bool}>  $activeHolds
+     */
+    private function formatHoldNoteFromActiveHolds(array $activeHolds): ?string
+    {
+        if ($activeHolds === []) {
+            return null;
+        }
+
+        return collect($activeHolds)
+            ->map(static function (array $hold): string {
+                $title = $hold['title'];
+                $reason = $hold['reason'];
+
+                return mb_trim($title.($reason !== '' ? ': '.$reason : ''));
+            })
+            ->implode(' · ');
+    }
+
+    private function formatIsoDate(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        try {
+            if ($value instanceof DateTimeInterface) {
+                return Carbon::instance($value)->format('Y-m-d');
+            }
+
+            return Carbon::parse((string) $value)->format('Y-m-d');
         } catch (Throwable) {
             return null;
         }

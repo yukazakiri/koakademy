@@ -31,7 +31,7 @@ const repositoryDocuments = new Set([
     "LICENSE.md",
 ]);
 
-function documentationLink(fromTarget, sourceTarget, anchor = "") {
+function documentationLink(sourceTarget, anchor = "") {
     let target = targetBySource.get(sourceTarget);
 
     if (!target && /^docs\/src\/content\/docs\/.+\.mdx$/.test(sourceTarget)) {
@@ -46,24 +46,16 @@ function documentationLink(fromTarget, sourceTarget, anchor = "") {
         return `${sourceTarget}${anchor}`;
     }
 
-    const fromDirectory = path.posix.dirname(fromTarget.replace(/^docs\/src\/content\/docs\//, ""));
-    const targetRoute = target
-        .replace(/^docs\/src\/content\/docs\//, "")
-        .replace(/\.mdx$/, "");
-    let relative = path.posix.relative(fromDirectory, targetRoute);
-
-    if (!relative.startsWith(".")) {
-        relative = `./${relative}`;
-    }
-
-    return `${relative}/${anchor}`;
+    const targetRoute = target.slice("docs/src/content/docs/".length, -".mdx".length);
+    const route = targetRoute === "index" ? "" : targetRoute.endsWith("/index") ? targetRoute.slice(0, -5) : targetRoute + "/";
+    return "/koakademy/" + route + anchor;
 }
 
 function render(document, source) {
     const body = source
         .replace(/^# .+\r?\n+/, "")
-        .replace(/\]\(([A-Z][A-Z_]+\.md)(#[^)]+)?\)/g, (_match, target, anchor = "") => `](${documentationLink(document.target, target, anchor)})`)
-        .replace(/\]\((docs\/src\/content\/docs\/[^)]+?\.mdx)(#[^)]+)?\)/g, (_match, target, anchor = "") => `](${documentationLink(document.target, target, anchor)})`)
+        .replace(/\]\(([A-Z][A-Z_]+\.md)(#[^)]+)?\)/g, (_match, target, anchor = "") => `](${documentationLink(target, anchor)})`)
+        .replace(/\]\((docs\/src\/content\/docs\/[^)]+?\.mdx)(#[^)]+)?\)/g, (_match, target, anchor = "") => `](${documentationLink(target, anchor)})`)
         .trim();
 
     return `---\ntitle: ${document.title}\ndescription: ${document.description}\n---\n\n{/* GENERATED FILE. Source: /${document.source}. Run: npm run docs:sync */}\n\n${body}\n`;

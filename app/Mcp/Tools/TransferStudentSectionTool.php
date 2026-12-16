@@ -42,15 +42,24 @@ final class TransferStudentSectionTool extends Tool
         $this->entities ??= app(InstitutionEntityResolver::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('View:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $action = mb_strtolower((string) $request->get('action', 'preview'));
 
         $user = $action === 'preview'
-            ? $this->requireRead($request)
-            : $this->requireWrite($request);
+            ? $this->requireAdmin($request)
+            : $this->requireAdminWrite($request);
 
         $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view class enrollments.');
+
+        if ($action !== 'preview') {
+            $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to move students between sections.');
+        }
 
         $validated = $request->validate([
             'action' => ['nullable', 'string', 'in:preview,transfer'],
@@ -72,7 +81,8 @@ final class TransferStudentSectionTool extends Tool
             );
         }
 
-        $student = $this->entities->student($identifier, $this->school());
+        $school = $this->school(forMutation: $action !== 'preview');
+        $student = $this->entities->student($identifier, $school);
 
         if ($action === 'preview') {
             return Response::structured($this->transfers->preview(
@@ -82,8 +92,6 @@ final class TransferStudentSectionTool extends Tool
                 fromClassId: isset($validated['from_class_id']) ? (int) $validated['from_class_id'] : null,
             ));
         }
-
-        $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to move students between sections.');
 
         return Response::structured($this->transfers->transfer(
             student: $student,

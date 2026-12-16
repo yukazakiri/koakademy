@@ -104,10 +104,16 @@ export function AdminMobileBottomNav() {
         moduleAdminRoutes?: ModuleAdminRoute[];
         /** Role-scoped dashboard desks, already filtered by DashboardRegistry::navigationFor(). */
         deskRoutes?: ModuleAdminRoute[];
+        featureFlags?: {
+            library?: boolean;
+            libraryModuleAvailable?: boolean;
+        };
     }>();
     const user = (props.auth as any)?.user || ((props as any).user as User | undefined);
     const moduleAdminRoutes = props.moduleAdminRoutes ?? [];
     const deskRoutes = props.deskRoutes ?? [];
+    const libraryEnabled = props.featureFlags?.library === true;
+    const libraryModuleAvailable = props.featureFlags?.libraryModuleAvailable !== false;
     const [showMore, setShowMore] = useState(false);
     const visible = useScrollDirection();
     const touchStart = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -115,7 +121,9 @@ export function AdminMobileBottomNav() {
     // Build sections from allowed routes
     const sections = useMemo<SectionItem[]>(() => {
         if (!user) return [];
-        const allowed = getRoutesForRoleWithModules(user.role, user.permissions ?? [], moduleAdminRoutes, deskRoutes).filter((r) => !r.disabled);
+        const allowed = getRoutesForRoleWithModules(user.role, user.permissions ?? [], moduleAdminRoutes, deskRoutes).filter(
+            (r) => !r.disabled && (r.id !== "admin-library" || libraryModuleAvailable) && (r.id !== "admin-digital-library" || libraryEnabled),
+        );
         const map = new Map<RouteSection, SectionItem>();
         for (const route of allowed) {
             const section = (route.section || "core") as RouteSection;
@@ -128,7 +136,7 @@ export function AdminMobileBottomNav() {
             }
         }
         return Array.from(map.values());
-    }, [user, moduleAdminRoutes, deskRoutes]);
+    }, [user, moduleAdminRoutes, deskRoutes, libraryEnabled, libraryModuleAvailable]);
 
     const priority = useMemo(() => {
         const ordered = PRIORITY_IDS.map((id) => sections.find((s) => s.id === id)).filter(Boolean) as SectionItem[];
@@ -172,7 +180,7 @@ export function AdminMobileBottomNav() {
                 initial={false}
                 animate={{ y: visible ? 0 : 100 }}
                 transition={{ type: "spring", stiffness: 400, damping: 32 }}
-                className="fixed right-0 bottom-0 left-0 isolate z-50 md:hidden"
+                className="fixed right-0 bottom-0 left-0 isolate z-50 md:hidden print:hidden"
                 onTouchStart={handleTouchStart}
                 onTouchEnd={handleTouchEnd}
             >
@@ -252,7 +260,7 @@ export function AdminMobileBottomNav() {
                         animate={{ y: 0 }}
                         exit={{ y: "100%" }}
                         transition={{ type: "spring", stiffness: 400, damping: 35 }}
-                        className="bg-background/95 fixed inset-x-0 bottom-0 z-[60] rounded-t-2xl border-t backdrop-blur-2xl md:hidden"
+                        className="bg-background/95 fixed inset-x-0 bottom-0 z-[60] rounded-t-2xl border-t backdrop-blur-2xl md:hidden print:hidden"
                         onTouchStart={(e) => {
                             const t = e.touches[0];
                             touchStart.current = { x: t.clientX, y: t.clientY, time: Date.now() };

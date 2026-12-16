@@ -223,6 +223,29 @@ final class GradeReleaseService
                 ],
             ]);
 
+            activity('grade_release')
+                ->performedOn($student)
+                ->causedBy($actor)
+                ->event($isForced ? 'grades_force_published' : 'grades_published')
+                ->withProperties([
+                    'school_year' => $year,
+                    'semester' => $semester,
+                    'revision' => $release->revision,
+                    'forced' => $isForced,
+                    'graded_count' => $graded,
+                    'total_count' => $total,
+                    'missing_count' => $missing,
+                    'correction_reason' => $correctionReason,
+                ])
+                ->log(
+                    ($isForced
+                        ? "Force-published grades ({$graded}/{$total} subjects, rev {$release->revision})"
+                        : "Published grades ({$graded}/{$total} subjects, rev {$release->revision})")
+                    ." for SY {$year}, Sem {$semester}"
+                    .(filled($correctionReason) ? " — Reason: {$correctionReason}" : '')
+                    .'.'
+                );
+
             unset($this->releaseCache[$student->id]);
             $this->subjectEnrollmentCache = [];
 
@@ -265,6 +288,18 @@ final class GradeReleaseService
                 ],
             ]);
 
+            activity('grade_release')
+                ->performedOn($student)
+                ->causedBy($actor)
+                ->event('grades_unpublished')
+                ->withProperties([
+                    'school_year' => $year,
+                    'semester' => $semester,
+                    'revision' => $release->revision,
+                    'reason' => mb_trim($reason),
+                ])
+                ->log("Retracted published grades (rev {$release->revision}) for SY {$year}, Sem {$semester} — Reason: ".mb_trim($reason).'.');
+
             $release->delete();
 
             unset($this->releaseCache[$student->id]);
@@ -295,10 +330,61 @@ final class GradeReleaseService
                 'details' => ['remarks' => $remarks],
             ]);
 
+            activity('grade_release')
+                ->performedOn($student)
+                ->causedBy($actor)
+                ->event($cleared ? 'grade_clearance_granted' : 'grade_clearance_revoked')
+                ->withProperties([
+                    'school_year' => $year,
+                    'semester' => $semester,
+                    'is_cleared' => $cleared,
+                    'remarks' => $remarks,
+                ])
+                ->log(
+                    ($cleared ? 'Approved grade-release clearance' : 'Revoked grade-release clearance')
+                    ." for SY {$year}, Sem {$semester}"
+                    .(filled($remarks) ? " — Remarks: {$remarks}" : '')
+                    .'.'
+                );
+
             unset($this->clearanceCache[$student->id]);
 
             return $clearance;
         });
+    }
+
+    /**
+     * Batch-load grade releases for a list of students into the per-request cache.
+     *
+     * @param  list<int>  $studentIds
+     */
+    public function primeReleases(array $studentIds): void
+    {
+        $missing = array_values(array_unique(array_filter(
+            array_map(intval(...), $studentIds),
+            fn (int $id): bool => $id > 0 && ! array_key_exists($id, $this->releaseCache),
+        )));
+
+        if ($missing === []) {
+            return;
+        }
+
+        foreach ($missing as $studentId) {
+            $this->releaseCache[$studentId] = collect();
+        }
+
+        foreach (array_chunk($missing, 500) as $chunk) {
+            $grouped = GradeRelease::query()
+                ->whereIn('student_id', $chunk)
+                ->get()
+                ->groupBy('student_id');
+
+            foreach ($grouped as $studentId => $rows) {
+                $this->releaseCache[(int) $studentId] = $rows
+                    ->sortBy(fn (GradeRelease $row): string => ($row->updated_at?->format('Y-m-d H:i:s.u') ?? '').sprintf('%020d', $row->id))
+                    ->keyBy(fn (GradeRelease $release): string => $this->key($release->school_year, $release->semester));
+            }
+        }
     }
 
     /** @return Collection<string, GradeRelease> */

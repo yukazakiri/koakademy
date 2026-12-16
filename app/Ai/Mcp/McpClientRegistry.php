@@ -18,11 +18,7 @@ use Throwable;
 
 /**
  * Decides which external MCP servers apply to an agent, and registers each one
- * as a named MCP client so it can be resolved anywhere in the request.
- *
- * Every filter here is a security decision, not a convenience: a server is
- * only registered when it is active, usable, and explicitly pointed at the
- * agent, and only allowlisted tools are ever handed to the model.
+ * as a tenant-namespaced MCP client so servers across schools can never collide.
  */
 final class McpClientRegistry
 {
@@ -46,32 +42,51 @@ final class McpClientRegistry
     }
 
     /**
-     * Resolve a registered client by name.
-     *
-     * Registers on demand so a server added at runtime is usable without a
-     * redeploy, which a provider-boot registration alone would not allow.
+     * Resolve a registered client by name within the active school scope.
      */
     public function client(string $name): ?Client
     {
         $server = McpServer::query()->active()->where('name', $name)->first();
 
-        if (! $server instanceof McpServer || ! $server->isUsable()) {
+        if (! $server instanceof McpServer) {
             return null;
         }
 
-        Mcp::registerClient($name, fn (): Client => $this->factory->make($server));
+        return $this->clientForServer($server);
+    }
+
+    /**
+     * Build and register a client directly from the given McpServer record under
+     * a tenant- and server-ID-namespaced client key so Octane workers or two
+     * schools sharing a server name can never collide or bleed credentials.
+     */
+    public function clientForServer(McpServer $server): ?Client
+    {
+        if (! $server->isUsable()) {
+            return null;
+        }
+
+        $clientKey = $this->clientKey($server);
+
+        Mcp::registerClient($clientKey, fn (): Client => $this->factory->make($server));
 
         try {
-            return Mcp::client($name);
+            return Mcp::client($clientKey);
         } catch (Throwable $e) {
-            // A server that cannot be built must not take the whole turn down.
             Log::warning('mcp.client_build_failed', [
-                'server' => $name,
+                'school_id' => $server->school_id,
+                'server_id' => $server->id,
+                'server' => $server->name,
                 'error' => $e->getMessage(),
             ]);
 
             return null;
         }
+    }
+
+    public function clientKey(McpServer $server): string
+    {
+        return "school:{$server->school_id}:server:{$server->id}:{$server->name}";
     }
 
     /**
@@ -86,7 +101,7 @@ final class McpClientRegistry
             app(AiEndpointGuard::class)->assertSafe((string) $server->url);
         }
 
-        $client = $this->client($server->name);
+        $client = $this->clientForServer($server);
 
         if ($client === null) {
             throw new RuntimeException('The MCP client could not be configured. Check the server transport and authentication settings.');
@@ -103,8 +118,6 @@ final class McpClientRegistry
         ])->values()->all();
 
         $ttl = max(0, (int) $server->cache_ttl_seconds);
-        // Connection edits, credential rotation and TTL changes invalidate the
-        // catalog immediately, without putting secrets into a cache key.
         $key = 'mcp-tools:'.$server->school_id.':'.hash('sha256', serialize([
             $server->getKey(), $server->name, $server->transport, $server->url,
             $server->command, $server->command_arguments, $server->auth_type,
@@ -119,10 +132,7 @@ final class McpClientRegistry
     /**
      * Discover every tool a server advertises, for the administration screen.
      *
-     * Deliberately not filtered by the allowlist: an administrator has to see
-     * what exists before deciding what to enable.
-     *
-     * @return array{tools: list<array{name: string, title: ?string, description: ?string, enabled: bool}>, error: ?string}
+     * @return array{tools: list<array{name: string, title: ?string, description: ?string, enabled: bool, read_only: bool, remote_read_only_hint: bool}>, error: ?string}
      */
     public function discover(McpServer $server): array
     {
@@ -149,6 +159,8 @@ final class McpClientRegistry
                 'title' => $tool->title,
                 'description' => $tool->description,
                 'enabled' => $server->exposesTool($tool->name),
+                'read_only' => $server->isToolMarkedReadOnly($tool->name),
+                'remote_read_only_hint' => ($tool->annotations['readOnlyHint'] ?? false) === true,
             ])->values()->all(),
             'error' => null,
         ];

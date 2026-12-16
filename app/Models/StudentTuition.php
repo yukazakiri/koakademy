@@ -195,7 +195,12 @@ final class StudentTuition extends Model
      */
     protected function formattedSemester(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->semester.($this->semester === 1 ? 'st' : 'nd').' Semester');
+        return Attribute::make(get: fn (): string => match ((int) $this->semester) {
+            1 => '1st Semester',
+            2 => '2nd Semester',
+            3 => 'Summer',
+            default => "Semester {$this->semester}",
+        });
     }
 
     /**
@@ -281,7 +286,7 @@ final class StudentTuition extends Model
             'active_revision_id' => 'integer',
             'needs_finance_review' => 'boolean',
             'created_at' => 'datetime',
-            'updated_at' => 'date',
+            'updated_at' => 'datetime',
             'deleted_at' => 'datetime',
         ];
     }

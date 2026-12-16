@@ -119,17 +119,20 @@ final class Subject extends Model
 
     public function isCredited(): bool
     {
-        return $this->classification === SubjectEnrolledEnum::CREDITED->value;
+        return $this->classification === SubjectEnrolledEnum::CREDITED
+            || $this->classification === SubjectEnrolledEnum::CREDITED->value;
     }
 
     public function isNonCredited(): bool
     {
-        return $this->classification === SubjectEnrolledEnum::NON_CREDITED->value;
+        return $this->classification === SubjectEnrolledEnum::NON_CREDITED
+            || $this->classification === SubjectEnrolledEnum::NON_CREDITED->value;
     }
 
     public function isInternal(): bool
     {
-        return $this->classification === SubjectEnrolledEnum::INTERNAL->value;
+        return $this->classification === SubjectEnrolledEnum::INTERNAL
+            || $this->classification === SubjectEnrolledEnum::INTERNAL->value;
     }
 
     /** @return BelongsTo<Course, $this> */

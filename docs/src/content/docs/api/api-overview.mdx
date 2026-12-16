@@ -3,14 +3,15 @@ title: API Overview
 description: The tested public API subset for KoAkademy beta releases.
 ---
 
-# API Overview
-
-KoAkademy's API is beta. Only the routes listed here are a documented integration surface:
+Use the API on your own KoAkademy instance. Start by picking the operation you need and checking its authentication requirements below. The API is in beta; the table lists the supported integration entry points.
 
 | Authentication | Method and path | Purpose |
 | --- | --- | --- |
 | Optional feature, public | `GET /api/v1/public/settings` | Selected public website settings |
+| Public (signed QR token) | `GET /verify/registrar/{token}` | Verify issued registrar documents (COR, Registration Form, Grade Report) |
 | Laravel Sanctum | `GET /api/settings` and settings routes | Read and manage general settings |
+| Laravel Sanctum | `GET /api/v1/admin/enrollments/*` | Admin enrollment intake, lifecycle, waitlists, batch cohorts, and PDF document streaming |
+| Laravel Sanctum | `GET/PUT /api/v1/admin/settings/document-templates` | Configure institutional PDF document template providers and inspect audit history |
 | Laravel Sanctum | `POST /api/students/verify` | Match a student ID and email |
 | OAuth (read or approved write) or Laravel Sanctum (`mcp:*`) | `POST /mcp/koakademy` | Model Context Protocol (MCP) server for AI agents |
 
@@ -18,10 +19,10 @@ Routes that exist in the application but are not listed here are internal and ma
 
 ## Base URL
 
-Use the configured application origin and `/api`, for example:
+Use the origin of your KoAkademy instance, then append the complete path from the table. For example, a public settings request looks like:
 
 ```text
-https://school.example/api
+https://school.example/api/v1/public/settings
 ```
 
 Do not substitute a fictional shared KoAkademy API hostname; self-hosted installations serve their own API.
@@ -37,7 +38,7 @@ Accept: application/json
 
 Sanctum API-key issuance and revocation are deployment responsibilities. No public token-creation endpoint is documented in this release. Never put tokens in source code, browser logs, URLs, or public issue reports.
 
-MCP clients may instead use browser-based OAuth authorization, including optional write consent for eligible users. See the [MCP authentication guide](./mcp/#authentication--token-abilities).
+MCP clients may instead use browser-based OAuth authorization, including optional write consent for eligible users. See the [MCP authentication guide](/koakademy/api/mcp/#authentication--token-abilities).
 
 ## Stability and errors
 
@@ -45,4 +46,4 @@ Requests and responses use JSON and normal HTTP status codes. Callers must handl
 
 Field-level compatibility is limited to examples covered by endpoint tests. Pin the latest stable KoAkademy version and verify integrations in staging before upgrades.
 
-Continue with [Model Context Protocol (MCP)](./mcp/), [Authenticated settings](./developer-api/), or [Student verification](./student-verification-api/).
+Continue with [Admin Enrollment & Documents API](/koakademy/api/admin-enrollment-api/), [Model Context Protocol (MCP)](/koakademy/api/mcp/), [Authenticated settings](/koakademy/api/developer-api/), or [Student verification](/koakademy/api/student-verification-api/).

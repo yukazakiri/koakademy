@@ -6,6 +6,7 @@ namespace App\Http\Requests\Api\V1;
 
 use App\Models\Student;
 use App\Models\User;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -42,6 +43,18 @@ final class UpdateMobileStudentProfileRequest extends FormRequest
                 'max:255',
                 Rule::unique('users', 'email')->ignore($user?->id),
                 Rule::unique('students', 'email')->ignore($studentId),
+                static function (string $attribute, mixed $value, Closure $fail) use ($studentId): void {
+                    if (! is_string($value) || mb_trim($value) === '') {
+                        return;
+                    }
+                    $exists = Student::withoutSchoolScope()
+                        ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim($value))])
+                        ->when($studentId !== null, static fn ($q) => $q->where('id', '!=', $studentId))
+                        ->exists();
+                    if ($exists) {
+                        $fail('The email has already been taken.');
+                    }
+                },
             ],
             'phone' => ['sometimes', 'nullable', 'string', 'max:20'],
             'address' => ['sometimes', 'nullable', 'string', 'max:2000'],

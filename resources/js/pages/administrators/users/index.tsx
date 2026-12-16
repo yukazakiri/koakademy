@@ -54,7 +54,10 @@ const QUICK_VIEWS: { key: Queue; label: string }[] = [
 
 export default function UserIndex({ users, analytics, online_user_ids, options, filters, user, can_create }: PageProps) {
     const presence = useOnlinePresence();
-    const liveOnlineUserIds = presence.isReady ? presence.onlineUserIds : online_user_ids;
+    const liveOnlineUserIds = useMemo(
+        () => (presence.isReady ? Array.from(new Set([...online_user_ids, ...presence.onlineUserIds])) : online_user_ids),
+        [online_user_ids, presence.isReady, presence.onlineUserIds],
+    );
     const [queue, setQueue] = useState<Queue>("all");
 
     const liveAnalytics = useMemo(

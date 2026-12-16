@@ -31,6 +31,20 @@ use Illuminate\Database\Eloquent\Builder;
 trait HasAcademicPeriodScope
 {
     /**
+     * Resolve both the spaced and compact variants of a school year string.
+     * e.g., "2024 - 2025" → ["2024 - 2025", "2024-2025"]
+     *
+     * @return list<string>
+     */
+    public static function schoolYearVariants(string $schoolYear): array
+    {
+        $normalized = GeneralSettingsService::normalizeSchoolYear($schoolYear);
+        $compact = str_replace(' ', '', $normalized);
+
+        return array_values(array_unique([$normalized, $compact]));
+    }
+
+    /**
      * Scope a query to the current academic period derived from GeneralSettingsService.
      * Tolerates both "2024 - 2025" and "2024-2025" school year formats.
      *
@@ -84,16 +98,10 @@ trait HasAcademicPeriodScope
     }
 
     /**
-     * Resolve both the spaced and compact variants of a school year string.
-     * e.g., "2024 - 2025" → ["2024 - 2025", "2024-2025"]
-     *
-     * @return array<string>
+     * @return list<string>
      */
     protected function resolveSchoolYearVariants(string $schoolYear): array
     {
-        $normalized = GeneralSettingsService::normalizeSchoolYear($schoolYear);
-        $compact = str_replace(' ', '', $normalized);
-
-        return array_unique([$normalized, $compact]);
+        return self::schoolYearVariants($schoolYear);
     }
 }

@@ -370,12 +370,10 @@ export const ADMIN_ROUTES: AdminRoute[] = [
     },
     {
         id: "admin-academic-calendar",
-        title: "Calendar",
+        title: "Events & Calendar",
         icon: <IconCalendarEvent className="size-4" />,
-        link: "/administrators/academic-calendar",
+        link: "/administrators/events",
         section: "academic",
-        disabled: true,
-        disabledTooltip: "Academic calendar module coming soon",
         requiredPermission: "ViewAny:Event",
         allowedRoles: [...SYSTEM_ADMIN_ROLES, ...ACADEMIC_ADMIN_ROLES, ...STUDENT_SERVICES_ROLES],
     },
@@ -411,6 +409,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 title: "Documents",
                 link: "/administrators/students/documents",
                 icon: <IconFileDescription className="size-4" />,
+            },
+            {
+                title: "Alumni & Tracer",
+                link: "/administrators/students?status=graduated",
+                icon: <IconCertificate className="size-4" />,
             },
             {
                 title: "Duplicates",
@@ -475,8 +478,6 @@ export const ADMIN_ROUTES: AdminRoute[] = [
         icon: <IconCertificate className="size-4" />,
         link: "/administrators/document-requests",
         section: "student_services",
-        disabled: true,
-        disabledTooltip: "Document requests & credentials module coming soon",
         requiredPermission: "ViewAny:Student",
         allowedRoles: [...SYSTEM_ADMIN_ROLES, UserRole.Registrar, UserRole.AssistantRegistrar],
     },
@@ -506,6 +507,11 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 icon: <IconDashboard className="size-4" />,
             },
             {
+                title: "Circulation Desk",
+                link: "/administrators/library/circulation",
+                icon: <IconQrcode className="size-4" />,
+            },
+            {
                 title: "Books",
                 link: "/administrators/library/books",
                 icon: <IconBook className="size-4" />,
@@ -526,9 +532,34 @@ export const ADMIN_ROUTES: AdminRoute[] = [
                 icon: <IconClipboardCheck className="size-4" />,
             },
             {
+                title: "Holds & Waitlists",
+                link: "/administrators/library/holds",
+                icon: <IconChecklist className="size-4" />,
+            },
+            {
+                title: "Policies",
+                link: "/administrators/library/policies",
+                icon: <IconGavel className="size-4" />,
+            },
+            {
+                title: "Reading Lists",
+                link: "/administrators/library/reading-lists",
+                icon: <IconBooks className="size-4" />,
+            },
+            {
                 title: "Research",
                 link: "/administrators/library/research-papers",
                 icon: <IconFileDescription className="size-4" />,
+            },
+            {
+                title: "Tools & Stocktaking",
+                link: "/administrators/library/tools",
+                icon: <IconTools className="size-4" />,
+            },
+            {
+                title: "Trash & Restore",
+                link: "/administrators/library/trash",
+                icon: <IconHistory className="size-4" />,
             },
         ],
     },

@@ -1,125 +1,35 @@
 ---
-title: KoAkademy
-description: Developer, maintainer, and operator documentation for the KoAkademy school administration platform.
+title: KoAkademy documentation
+description: Guides for school staff, students, system administrators, and developers.
 template: splash
 hero:
-    title: KoAkademy
-    tagline: Self-hosted school administration and learning platform — Laravel 13, Filament 5, Inertia 3, and React 19 in a containerized FrankenPHP stack. Understand the system, contribute, or deploy it.
+    title: KoAkademy documentation
+    tagline: Find your class schedule, run enrollment, set up a server, or build an integration. Start with the guide for the work you need to do.
     image:
         file: ../../assets/logo.png
         alt: KoAkademy
     actions:
-        - text: Get Started
-          link: /koakademy/start-here/introduction/
+        - text: School guides
+          link: /koakademy/user-guide/introduction/
           icon: right-arrow
           variant: primary
-        - text: Contributor Guide
-          link: /koakademy/start-here/contributing/
-          icon: open-book
-        - text: Self-Host
+        - text: Install KoAkademy
           link: /koakademy/self-hosting/installation/
           icon: seti:shell
           variant: secondary
-        - text: GitHub
-          link: https://github.com/yukazakiri/koakademy
-          icon: external
-          variant: minimal
 ---
 
-import { Card, CardGrid, LinkCard } from "@astrojs/starlight/components";
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-## Platform Tour
-
-![KoAkademy Executive Overview Command Center](../../assets/screenshots/admin-dashboard.png)
+## What are you trying to do?
 
 <CardGrid>
-    <Card title="Enrollment & Blueprints" icon="approve-check-circle">
-        ![Enrollment management and blueprint studio](../../assets/screenshots/enrollments.png)
-        Applicants, verification handoffs, and versioned admission pipelines. [Explore Enrollment →](/koakademy/features/enrollment-management/)
-    </Card>
-    <Card title="Academics & Scheduling" icon="open-book">
-        ![Class management and weekly schedule planner](../../assets/screenshots/classes.png)
-        Class offerings, faculty load balancing, and conflict-aware timetables. [Explore Academics →](/koakademy/features/academics-scheduling/)
-    </Card>
-    <Card title="Finance & Cashier Desk" icon="document">
-        ![Finance desk and collection analytics](../../assets/screenshots/finance.png)
-        Tuition assessment, cashier work queues, and real-time collection health. [Explore Finance →](/koakademy/features/finance-cashiering/)
-    </Card>
-    <Card title="Digital Library" icon="laptop">
-        ![Digital library catalogue and eBooks](../../assets/screenshots/library.png)
-        Physical circulation, cataloguing, and rights-cleared digital eBooks. [Explore Modules →](/koakademy/features/bundled-modules/)
-    </Card>
-    <Card title="Faculty Portal" icon="pencil">
-        ![Faculty portal dashboard](../../assets/screenshots/faculty-portal.png)
-        Daily classes, attendance tracking, rosters, and gradebook workflows. [Explore Portals →](/koakademy/features/portals-workspaces/)
-    </Card>
-    <Card title="Student Portal" icon="star">
-        ![Student portal dashboard](../../assets/screenshots/student-portal.png)
-        Weekly schedules, academic progress, tuition statements, and QR digital IDs. [Explore Student Guide →](/koakademy/user-guide/student-portal/)
-    </Card>
+    <LinkCard title="Run your school" href="/koakademy/user-guide/admin-portal/" description="Find a student, process enrollment, check a payment, or manage school settings." />
+    <LinkCard title="Teach a class" href="/koakademy/user-guide/faculty-portal/" description="Find your roster, record attendance, and submit grades." />
+    <LinkCard title="Use the student portal" href="/koakademy/user-guide/student-portal/" description="Check your timetable, tuition, class work, or digital ID." />
+    <LinkCard title="Change enrollment rules" href="/koakademy/enrollment-policies/quick-start/" description="Set up a first blueprint, test it against a sample case, and decide when to turn it on." />
+    <LinkCard title="Host KoAkademy" href="/koakademy/self-hosting/installation/" description="Choose a deployment method, complete the setup wizard, and prepare for backups and upgrades." />
+    <LinkCard title="Develop or integrate" href="/koakademy/start-here/development/" description="Run the project locally, find its tests, and make your first change." />
 </CardGrid>
 
-## Quick Path Selection
-
-Choose your role to get straight to the relevant guides:
-
-<CardGrid>
-    <LinkCard
-        title="New Contributor"
-        href="/koakademy/start-here/contributing/"
-        description="Set up your local environment, write Pest tests, build React portals, and submit clean PRs."
-    />
-    <LinkCard
-        title="System Architect"
-        href="/koakademy/system/architecture-domain/"
-        description="Explore the domain model, multi-layer authorization, enrollment engine, and Pennant feature flags."
-    />
-    <LinkCard
-        title="Self-Host Operator"
-        href="/koakademy/self-hosting/installation/"
-        description="Deploy with the single-node Docker Swarm installer, Caddy HTTPS, PostgreSQL, Redis, and Gotenberg."
-    />
-    <LinkCard
-        title="School Staff & Registrar"
-        href="/koakademy/user-guide/introduction/"
-        description="Daily operational workflows, student management, and no-code enrollment blueprint configuration."
-    />
-</CardGrid>
-
-## For Contributors & Developers
-
-Everything needed to develop features, understand system internals, and run tests locally.
-
-<CardGrid>
-    <LinkCard title="Development Setup" href="/koakademy/start-here/development/" description="PHP 8.5, Laravel 13, Pest 5, Vite 8 — from clone to running test suites." />
-    <LinkCard title="Contributing Guide" href="/koakademy/start-here/contributing/" description="Contributor workflow, sample code, review checklist, and documentation rules." />
-    <LinkCard title="Frontend Architecture" href="/koakademy/system/frontend/" description="Inertia 3, React 19, Wayfinder typed route helpers, and the shadcn/Tailwind design system." />
-    <LinkCard title="Auth & Authorization" href="/koakademy/system/auth-authorization/" description="Web/Sanctum guards, 2FA/passkeys, role hierarchies, and policy enforcement." />
-    <LinkCard title="Modules & Feature Flags" href="/koakademy/system/modules-flags/" description="Bundled vs. standalone Composer modules and Pennant class-based feature flags." />
-    <LinkCard title="Enrollment Policy Extensions" href="/koakademy/development/enrollment-policy-extensions/" description="Add custom rules, actions, and strategies to the enrollment engine safely." />
-    <LinkCard title="Regulatory Report Providers" href="/koakademy/development/regulatory-report-providers/" description="Add compatible jurisdiction-specific adapters while keeping CHED as the only built-in provider." />
-</CardGrid>
-
-## For Maintainers
-
-Repository automation, releases, and CI/CD pipelines.
-
-<CardGrid>
-    <LinkCard title="CI Pipeline" href="/koakademy/maintainers/ci/" description="PR classification, Pest test runners, actionlint, zizmor security scans, and merge queue." />
-    <LinkCard title="Releases & Versioning" href="/koakademy/maintainers/releases/" description="Release Please automation, semantic versioning, and immutable container images." />
-    <LinkCard title="Create a Module" href="/koakademy/maintainers/create-module/" description="Build, test, and release a standalone Composer module package." />
-    <LinkCard title="Module Registry" href="/koakademy/maintainers/module-registry/" description="Publish and distribute signed catalog entries for the module ecosystem." />
-    <LinkCard title="Documentation System" href="/koakademy/maintainers/documentation/" description="Canonical root Markdown, sync scripts, and Starlight MDX structure." />
-    <LinkCard title="Repository Automation" href="/koakademy/maintainers/automation/" description="Issue labeling, project roadmap boards, and automated workflows." />
-</CardGrid>
-
-## For Operators
-
-Production deployment, service contracts, and operational troubleshooting.
-
-<CardGrid>
-    <LinkCard title="Installation Guide" href="/koakademy/self-hosting/installation/" description="One-line Linux installer for Docker Swarm with Caddy reverse proxy." />
-    <LinkCard title="Deployment & Upgrades" href="/koakademy/self-hosting/deployment/" description="Zero-downtime updates, database migrations, backups, and rollback." />
-    <LinkCard title="Configuration" href="/koakademy/self-hosting/configuration/" description="Environment variables, Docker secrets, S3/R2 storage, and SMTP setup." />
-    <LinkCard title="Troubleshooting & FAQ" href="/koakademy/self-hosting/troubleshooting/" description="Container diagnostics, database connectivity, PDF generation, and common fixes." />
-</CardGrid>
+Looking for a specific endpoint? See the [API and integrations overview](/koakademy/api/api-overview/).

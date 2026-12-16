@@ -1,11 +1,9 @@
 ---
-title: Enrollment Policies overview
+title: How enrollment blueprints work
 description: Understand Enrollment Blueprints, rollout safety, versions, snapshots, and the guided operator workspace.
 ---
 
-import { Card, CardGrid, Steps } from "@astrojs/starlight/components";
-
-# Enrollment Policies
+import { Steps } from "@astrojs/starlight/components";
 
 Enrollment Blueprints let a school administrator configure the full enrollment journey without editing code or JSON. A blueprint answers seven practical questions:
 
@@ -25,28 +23,16 @@ _The overview keeps rollout state, coverage, unfinished work, warnings, and the 
 The workspace turns administrator choices into a validated, versioned policy. New enrollments receive an immutable snapshot of the resolved policy, so later edits cannot silently change an active enrollment.
 :::
 
-<CardGrid>
-    <Card title="Guided for first-time setup" icon="list-checks">
-        Follow seven stages in order, with a progress rail, examples, recommendations, and contextual help.
-    </Card>
-    <Card title="Fast for returning administrators" icon="setting">
-        Jump directly to any stage, override inherited values, test, and publish a focused change.
-    </Card>
-    <Card title="Safe for deployed schools" icon="shield-check">
-        Legacy enrollment remains active until an authorized administrator explicitly activates the engine.
-    </Card>
-    <Card title="Extensible for open source" icon="puzzle">
-        Community handlers use stable keys and optional operator metadata. Executable class names are never stored in policy files.
-    </Card>
-</CardGrid>
-
 ## The safety model
 
 <Steps>
-    1. **Draft** — edit freely. Drafts never affect live enrollments. 2. **Simulate** — test a representative student against every matching policy
-    layer. Simulation performs no writes. 3. **Publish** — make an immutable version available for future matching enrollments. 4. **Activate** — opt
-    future enrollments into the policy engine. This is separate from publication. 5. **Pin** — each new policy enrollment stores its compiled snapshot
-    and continues with it permanently.
+
+1. **Draft** the rules. Draft changes do not affect live enrollment.
+2. **Simulate** a representative case. Check eligibility, documents, fees, and the approval path. The simulation doesn't change student records.
+3. **Publish** the version you want to make available.
+4. **Activate** the policy engine for future enrollments when the school is ready. Publishing on its own does not activate it.
+5. **Check** a new test enrollment through each supported entry path. Each new policy enrollment keeps the version it started with.
+
 </Steps>
 
 :::caution[Future versus existing enrollments]
@@ -77,7 +63,7 @@ Publishing, activation, deactivation, and rollback affect **future enrollments o
 
 ## Where to go next
 
-- [Quick start: preset to activation](./quick-start/)
-- [Scopes, inheritance, and overrides](./scopes-inheritance/)
-- [Simulation, publication, activation, rollback, and backup](./simulation-publication/)
-- [Maintainer extension reference](../development/enrollment-policy-extensions/)
+- [Quick start: preset to activation](/koakademy/enrollment-policies/quick-start/)
+- [Scopes, inheritance, and overrides](/koakademy/enrollment-policies/scopes-inheritance/)
+- [Simulation, publication, activation, rollback, and backup](/koakademy/enrollment-policies/simulation-publication/)
+- [Maintainer extension reference](/koakademy/development/enrollment-policy-extensions/)

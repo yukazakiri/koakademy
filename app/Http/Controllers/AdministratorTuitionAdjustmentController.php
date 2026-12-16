@@ -248,8 +248,9 @@ final class AdministratorTuitionAdjustmentController extends Controller
             ->with([
                 'student.Course', 'course', 'studentTuition.installments', 'additionalFees',
                 'enrollmentTransactions' => fn ($query) => $query
-                    ->select(['id', 'student_enrollment_id', 'amount', 'status'])
-                    ->whereIn('status', ['Paid', 'Completed', 'paid', 'completed']),
+                    ->select(['id', 'student_enrollment_id', 'transaction_id', 'amount', 'status'])
+                    ->whereIn('status', ['Paid', 'Completed', 'paid', 'completed'])
+                    ->with('transaction'),
             ])
             ->where('school_year', $schoolYear)
             ->where('semester', $semester)

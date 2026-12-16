@@ -2033,6 +2033,7 @@ it('resolves student and subject dynamically and supports batch subject enrollme
         ->tool(EnrollStudentSubjectTool::class, [
             'student_id' => (string) $student->student_id,
             'subject_code' => 'ENG101',
+            'idempotency_key' => 'mcp-dyn-single-1',
         ]);
 
     $singleRes->assertOk()
@@ -2048,6 +2049,7 @@ it('resolves student and subject dynamically and supports batch subject enrollme
     $batchRes = KoAkademyServer::actingAs($this->staff)
         ->tool(EnrollStudentSubjectTool::class, [
             'student_id' => (string) $student->id,
+            'idempotency_key' => 'mcp-dyn-batch-1',
             'subjects' => [
                 ['subject_code' => 'ENG101'],
                 ['subject_code' => 'MATH101'],
@@ -2228,7 +2230,7 @@ it('drops an enrolled subject releasing the record and recalculating tuition wit
 
 it('queries timetable schedule across rooms, students, and faculty via MCP', function (): void {
     $this->staff->createToken('Staff Agent', ['mcp:read']);
-    $this->staff->givePermissionTo('ViewAny:ClassSchedule');
+    $this->staff->givePermissionTo(['ViewAny:ClassSchedule', 'View:Student', 'ViewAny:Faculty']);
 
     $room = App\Models\Room::create(['name' => 'Room 402', 'is_active' => true]);
     $faculty = Faculty::factory()->create([
@@ -2627,7 +2629,7 @@ it('refuses to resolve a subject code when the named program does not exist', fu
 it('refuses to create a class for a subject code that more than one program uses', function (): void {
     config(['api.mcp.write_enabled' => true]);
     $this->staff->createToken('Staff Agent', ['mcp:read', 'mcp:write']);
-    $this->staff->givePermissionTo(['View:Subject', 'View:Classes', 'Update:Classes']);
+    $this->staff->givePermissionTo(['View:Subject', 'View:Classes', 'Create:Classes', 'Update:Classes']);
 
     $programA = Course::factory()->create(['school_id' => $this->school->id, 'code' => 'BSDS']);
     $programB = Course::factory()->create(['school_id' => $this->school->id, 'code' => 'BSIT']);
@@ -2707,7 +2709,10 @@ it('keeps a subject code that another program of the school already uses', funct
 it('performs curriculum subject and class schedule management via MCP', function (): void {
     config(['api.mcp.write_enabled' => true]);
     $this->staff->createToken('Staff Agent', ['mcp:read', 'mcp:write']);
-    $this->staff->givePermissionTo(['View:Subject', 'Update:Subject', 'View:Classes', 'Update:Classes', 'View:Room', 'Update:Room']);
+    Permission::firstOrCreate(['name' => 'Create:Room', 'guard_name' => 'web']);
+    Permission::firstOrCreate(['name' => 'Create:Classes', 'guard_name' => 'web']);
+    Permission::firstOrCreate(['name' => 'Delete:Classes', 'guard_name' => 'web']);
+    $this->staff->givePermissionTo(['View:Subject', 'Create:Subject', 'Update:Subject', 'View:Classes', 'Create:Classes', 'Update:Classes', 'Delete:Classes', 'View:Room', 'Create:Room', 'Update:Room']);
 
     $course = Course::factory()->create(['code' => 'BSDS', 'title' => 'Data Science']);
 

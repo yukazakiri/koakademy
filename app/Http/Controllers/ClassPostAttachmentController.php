@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\User;
+use App\Policies\ClassPostPolicy;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
@@ -33,8 +33,18 @@ final class ClassPostAttachmentController extends Controller
         }
 
         $matchedAttachment = null;
-        $posts = ClassPost::where('class_id', $class->id)->get();
-        foreach ($posts as $post) {
+        $policy = app(ClassPostPolicy::class);
+        $posts = ClassPost::where('class_id', $class->id);
+        if ($user->isStudentRole()) {
+            $student = $policy->resolveAuthenticatedStudent($user);
+            if ($student instanceof Student) {
+                $policy->scopeVisibleToStudent($posts, $student);
+            } else {
+                $posts->whereRaw('0 = 1');
+            }
+        }
+
+        foreach ($posts->get() as $post) {
             foreach ($post->attachments ?? [] as $att) {
                 if (is_array($att)) {
                     $attFilename = basename((string) ($att['path'] ?? parse_url($att['url'] ?? '', PHP_URL_PATH) ?? ''));
@@ -153,24 +163,18 @@ final class ClassPostAttachmentController extends Controller
 
     private function authorizeClassAccess(User $user, Classes $class): void
     {
-        if ($user->canAccessAdminPortal()) {
+        $policy = app(ClassPostPolicy::class);
+
+        if (! $user->isStudentRole() && $user->canAccessAdminPortal()) {
             return;
         }
 
-        if ($user->isFaculty()) {
-            $faculty = Faculty::where('email', $user->email)->first();
-            if ($faculty && $class->faculty_id === $faculty->id) {
-                return;
-            }
+        if ($user->isFaculty() && $policy->ownsClass($user, $class)) {
+            return;
         }
 
-        if ($user->isStudentRole()) {
-            $student = Student::where('email', $user->email)
-                ->orWhere('user_id', $user->id)
-                ->first();
-            if ($student && ClassEnrollment::where('class_id', $class->id)->where('student_id', $student->id)->exists()) {
-                return;
-            }
+        if ($user->isStudentRole() && $policy->isEnrolledInClass($user, (int) $class->id)) {
+            return;
         }
 
         abort(403);

@@ -36,9 +36,10 @@ interface StudentTabsProps {
     onAdjustTuition?: () => void;
     selectedTab: string;
     onTabChange: (tab: string) => void;
+    onJumpToChecklist?: () => void;
 }
 
-export function StudentTabs({ student, options, onAdjustTuition, selectedTab, onTabChange }: StudentTabsProps) {
+export function StudentTabs({ student, options, onAdjustTuition, selectedTab, onTabChange, onJumpToChecklist }: StudentTabsProps) {
     const { props } = usePage<{ branding?: Branding }>();
     const currency = props.branding?.currency || "PHP";
     const zeroString = currency === "USD" ? "$ 0.00" : "₱ 0.00";
@@ -130,14 +131,46 @@ export function StudentTabs({ student, options, onAdjustTuition, selectedTab, on
                                         </div>
                                         <div className="pl-5.5">
                                             {student.status === "graduated" ? (
-                                                <div className="bg-muted rounded-md p-3 text-sm">
-                                                    <div className="mb-1 flex items-center gap-2 font-medium">
-                                                        <GraduationCap className="h-4 w-4" />
-                                                        Alumni
+                                                <div className="bg-muted/70 space-y-2 rounded-md border p-3 text-sm">
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 font-medium">
+                                                            <GraduationCap className="h-4 w-4" />
+                                                            Alumni
+                                                            {student.year_graduated ? ` · Class of ${student.year_graduated}` : ""}
+                                                        </div>
+                                                        <Button
+                                                            render={
+                                                                <Link
+                                                                    href={`/administrators/document-requests?search=${encodeURIComponent(String(student.student_id ?? student.name))}`}
+                                                                />
+                                                            }
+                                                            nativeButton={false}
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="h-7 text-xs"
+                                                        >
+                                                            Credential Requests
+                                                        </Button>
                                                     </div>
                                                     <p className="text-muted-foreground text-xs leading-relaxed">
                                                         Student has successfully completed all program requirements.
+                                                        {student.graduation_date ? ` Graduated ${student.graduation_date}.` : ""}
+                                                        {student.honors_received ? ` Honors: ${student.honors_received}.` : ""}
                                                     </p>
+                                                    {(student.employment_status_label || student.employer_name) && (
+                                                        <div className="border-border/60 space-y-0.5 border-t pt-2 text-xs">
+                                                            <p className="text-foreground font-medium">
+                                                                Graduate Tracer: {student.employment_status_label ?? "Recorded"}
+                                                                {student.employed_by_institution ? " (Institution Staff)" : ""}
+                                                            </p>
+                                                            {student.employer_name && (
+                                                                <p className="text-muted-foreground">
+                                                                    Employer / Institution: {student.employer_name}
+                                                                    {student.employment_date ? ` · Since ${student.employment_date}` : ""}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             ) : (
                                                 <div className="flex flex-col gap-1.5 text-sm">
@@ -631,7 +664,7 @@ export function StudentTabs({ student, options, onAdjustTuition, selectedTab, on
                     )}
                 </TabsContent>
                 <TabsContent value="clearance">
-                    <GradeReleaseSection student={student} />
+                    <GradeReleaseSection student={student} onJumpToChecklist={onJumpToChecklist} />
                 </TabsContent>
                 <TabsContent value="audit">
                     <Card>

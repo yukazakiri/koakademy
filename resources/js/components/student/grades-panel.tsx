@@ -1,9 +1,10 @@
+import { GwaBreakdownButton } from "@/components/gwa-breakdown-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useGradingConfig } from "@/hooks/use-grading-config";
-import { formatGwa, gradeScaleLabel, gwaToneClass, isPassingGrade, type GradingConfig, type GwaResult } from "@/lib/gwa";
+import { formatGwa, getGwaExclusionMatch, gradeScaleLabel, gwaToneClass, isPassingGrade, type GradingConfig, type GwaItemLike, type GwaResult } from "@/lib/gwa";
 import { cn } from "@/lib/utils";
 import { Link } from "@inertiajs/react";
 import { motion, useReducedMotion } from "framer-motion";
@@ -20,6 +21,7 @@ export interface GradeInfo {
 
 export interface GradesPanelClass {
     id: number;
+    subject_id?: number | null;
     subject_code: string;
     subject_title: string;
     section: string;
@@ -166,6 +168,16 @@ function SubjectGradeCard({
     const average = classItem.grades.average;
     const remark = gradeRemark(average, config);
     const accent = classAccents[index % classAccents.length];
+    const exclusion = getGwaExclusionMatch(
+        {
+            subject_id: classItem.subject_id ?? null,
+            code: classItem.subject_code,
+            title: classItem.subject_title,
+            units: classItem.units ?? 0,
+            grade: classItem.grades.average,
+        },
+        config,
+    );
 
     return (
         <motion.div
@@ -187,6 +199,15 @@ function SubjectGradeCard({
                                         <span className="text-muted-foreground text-xs">Section {classItem.section}</span>
                                         {classItem.units !== undefined && classItem.units > 0 && (
                                             <span className="text-muted-foreground text-xs">{classItem.units}u</span>
+                                        )}
+                                        {exclusion && (
+                                            <Badge
+                                                variant="outline"
+                                                title={exclusion.reason}
+                                                className="border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-800 dark:text-amber-300"
+                                            >
+                                                {exclusion.shortLabel}
+                                            </Badge>
                                         )}
                                     </div>
                                     <h3 className="text-foreground text-sm leading-snug font-semibold text-balance">{classItem.subject_title}</h3>
@@ -310,7 +331,17 @@ function GradeComparisonChart({ classes, config }: { classes: GradesPanelClass[]
     );
 }
 
-function TermSnapshot({ gwaResult, classes, config }: { gwaResult: GwaResult; classes: GradesPanelClass[]; config: GradingConfig }) {
+function TermSnapshot({
+    gwaResult,
+    classes,
+    gwaItems,
+    config,
+}: {
+    gwaResult: GwaResult;
+    classes: GradesPanelClass[];
+    gwaItems: GwaItemLike[];
+    config: GradingConfig;
+}) {
     const total = classes.length;
     const withAnyGrade = classes.filter((classItem) => hasAnyPostedGrade(classItem.grades)).length;
     const withAverage = classes.filter((classItem) => classItem.grades.average !== null).length;
@@ -327,7 +358,7 @@ function TermSnapshot({ gwaResult, classes, config }: { gwaResult: GwaResult; cl
         detail = "Once enrollment is finalized, your grades will show up here.";
     } else if (allAwaiting) {
         headline = "Awaiting grades";
-        detail = "Faculty have not posted any grades yet. Check back after prelims.";
+        detail = "No final grades have been released for this term yet.";
     } else if (withAverage < total) {
         headline = "Grades in progress";
         detail = `${withAnyGrade} of ${total} subjects have grades posted. GWA updates as more averages arrive.`;
@@ -346,15 +377,24 @@ function TermSnapshot({ gwaResult, classes, config }: { gwaResult: GwaResult; cl
                         <p className="text-muted-foreground max-w-md text-sm leading-relaxed">{detail}</p>
                     </div>
 
-                    <div className="border-border/60 bg-background/45 flex min-w-[140px] shrink-0 flex-col items-start gap-1 rounded-xl border px-4 py-3 sm:items-end sm:text-right">
+                    <div className="border-border/60 bg-background/45 flex min-w-[160px] shrink-0 flex-col items-start gap-1 rounded-xl border px-4 py-3 sm:items-end sm:text-right">
                         <div className="flex items-center gap-1.5">
                             <Trophy className="h-3.5 w-3.5 text-amber-500" />
                             <span className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">GWA</span>
                         </div>
                         <p className={cn("font-mono text-3xl font-bold tracking-tight tabular-nums", gwaToneClass(gwaResult, config))}>{gwaLabel}</p>
                         <p className="text-muted-foreground text-[11px]">
-                            {withAverage > 0 ? `${withAverage}/${total} averages${scaleHint ? ` · ${scaleHint}` : ""}` : "No averages yet"}
+                            {withAverage > 0 ? `${gwaResult.gradedCount}/${total} counted${scaleHint ? ` · ${scaleHint}` : ""}` : "No averages yet"}
+                            {gwaResult.excludedCount > 0 ? ` · ${gwaResult.excludedCount} excl.` : ""}
                         </p>
+                        <GwaBreakdownButton
+                            title="Current Term GWA"
+                            items={gwaItems}
+                            config={config}
+                            compact
+                            label="How it's calculated"
+                            className="mt-1 px-1.5"
+                        />
                     </div>
                 </div>
 
@@ -386,20 +426,30 @@ function TermSnapshot({ gwaResult, classes, config }: { gwaResult: GwaResult; cl
     );
 }
 
-function ScaleLegend({ scale }: { scale: GradeScale | null }) {
-    if (scale === "percent") {
+function ScaleLegend({ config }: { config: GradingConfig }) {
+    if (config.input_type === "symbol") {
         return (
             <p className="text-muted-foreground text-center text-[11px] leading-relaxed">
-                Percent scale · higher is better · <span className="text-foreground/80 font-medium">75+</span> is typically passing
+                Symbol scale · {config.name}
             </p>
         );
     }
 
-    // Default point-scale tip (most PH schools)
+    const passBands = config.bands.filter((b) => b.outcome === "pass");
+    const passingHint =
+        config.direction === "lower_is_better"
+            ? passBands.length > 0
+                ? `${Math.max(...passBands.map((b) => b.max ?? 3))} or lower is passing`
+                : "lower is better"
+            : passBands.length > 0
+              ? `${Math.min(...passBands.map((b) => b.min ?? 75))}+ is passing`
+              : "higher is better";
+
     return (
         <p className="text-muted-foreground text-center text-[11px] leading-relaxed">
-            <span className="text-foreground/80 font-medium">1.0</span> excellent · <span className="text-foreground/80 font-medium">3.0</span>{" "}
-            passing · <span className="text-foreground/80 font-medium">5.0</span> failing
+            Scale {config.numeric_min}–{config.numeric_max} ·{" "}
+            {config.direction === "lower_is_better" ? "lower is better" : "higher is better"} ·{" "}
+            <span className="text-foreground/80 font-medium">{passingHint}</span>
         </p>
     );
 }
@@ -408,6 +458,19 @@ export function GradesPanel({ classes, gwaResult }: { classes: GradesPanelClass[
     const config = useGradingConfig();
     const reduceMotion = useReducedMotion() ?? false;
     const hasChartData = classes.some((classItem) => classItem.grades.average !== null);
+    const gwaItems = useMemo<GwaItemLike[]>(
+        () =>
+            classes.map((classItem) => ({
+                units: classItem.units ?? 0,
+                grade: classItem.grades.average,
+                code: classItem.subject_code,
+                title: classItem.subject_title,
+                subject_id: classItem.subject_id ?? null,
+                enrollment_id: classItem.id,
+                is_enrolled: true,
+            })),
+        [classes],
+    );
 
     if (classes.length === 0) {
         return (
@@ -433,7 +496,7 @@ export function GradesPanel({ classes, gwaResult }: { classes: GradesPanelClass[
 
     return (
         <div className="space-y-4">
-            <TermSnapshot gwaResult={gwaResult} classes={classes} config={config} />
+            <TermSnapshot gwaResult={gwaResult} classes={classes} gwaItems={gwaItems} config={config} />
 
             <div className="flex items-end justify-between gap-3">
                 <div>
@@ -456,7 +519,7 @@ export function GradesPanel({ classes, gwaResult }: { classes: GradesPanelClass[
 
             {hasChartData && <GradeComparisonChart classes={classes} config={config} />}
 
-            <ScaleLegend scale={gwaResult.scale} />
+            <ScaleLegend config={config} />
         </div>
     );
 }

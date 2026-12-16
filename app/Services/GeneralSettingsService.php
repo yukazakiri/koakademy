@@ -652,7 +652,8 @@ final class GeneralSettingsService
      *     public_settings_enabled: bool,
      *     public_settings_fields: list<string>,
      *     mcp_enabled: bool,
-     *     mcp_write_enabled: bool
+     *     mcp_write_enabled: bool,
+     *     mcp_student_self_service_enabled: bool
      * }
      */
     public function getApiManagementConfig(): array
@@ -669,6 +670,7 @@ final class GeneralSettingsService
             'public_settings_fields' => self::DEFAULT_PUBLIC_API_FIELDS,
             'mcp_enabled' => (bool) config('api.mcp.enabled', true),
             'mcp_write_enabled' => true,
+            'mcp_student_self_service_enabled' => (bool) config('api.mcp.student_self_service_enabled', false),
         ], is_array($savedConfig) ? $savedConfig : []);
 
         $config['public_api_enabled'] = (bool) ($config['public_api_enabled'] ?? true);
@@ -676,6 +678,7 @@ final class GeneralSettingsService
         $config['public_settings_fields'] = $this->sanitizePublicApiFields($config['public_settings_fields'] ?? []);
         $config['mcp_enabled'] = (bool) ($config['mcp_enabled'] ?? config('api.mcp.enabled', true));
         $config['mcp_write_enabled'] = (bool) ($config['mcp_write_enabled'] ?? true);
+        $config['mcp_student_self_service_enabled'] = (bool) ($config['mcp_student_self_service_enabled'] ?? config('api.mcp.student_self_service_enabled', false));
 
         return $config;
     }
@@ -687,7 +690,8 @@ final class GeneralSettingsService
      *     public_settings_enabled: bool,
      *     public_settings_fields: list<string>,
      *     mcp_enabled: bool,
-     *     mcp_write_enabled: bool
+     *     mcp_write_enabled: bool,
+     *     mcp_student_self_service_enabled: bool
      * }
      */
     public function updateApiManagementConfig(array $attributes): array
@@ -712,6 +716,9 @@ final class GeneralSettingsService
             'mcp_write_enabled' => array_key_exists('mcp_write_enabled', $attributes)
                 ? (bool) $attributes['mcp_write_enabled']
                 : (bool) ($existing['mcp_write_enabled'] ?? true),
+            'mcp_student_self_service_enabled' => array_key_exists('mcp_student_self_service_enabled', $attributes)
+                ? (bool) $attributes['mcp_student_self_service_enabled']
+                : (bool) ($existing['mcp_student_self_service_enabled'] ?? false),
         ];
 
         $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
@@ -802,6 +809,15 @@ final class GeneralSettingsService
         }
 
         return (bool) ($this->getApiManagementConfig()['mcp_write_enabled'] ?? true);
+    }
+
+    public function isMcpStudentSelfServiceEnabled(): bool
+    {
+        if (! $this->isMcpEnabled()) {
+            return false;
+        }
+
+        return (bool) ($this->getApiManagementConfig()['mcp_student_self_service_enabled'] ?? false);
     }
 
     /**

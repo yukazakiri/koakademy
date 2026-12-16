@@ -2523,6 +2523,14 @@ final class AdministratorClassManagementController extends Controller
                             ->where('subject_id', $classId);
                     })
                         ->orWhere(function (Builder $q) use ($classId): void {
+                            $q->where('subject_type', Schedule::class)
+                                ->whereIn('subject_id', function ($subQuery) use ($classId): void {
+                                    $subQuery->select('id')
+                                        ->from('schedule')
+                                        ->where('class_id', $classId);
+                                });
+                        })
+                        ->orWhere(function (Builder $q) use ($classId): void {
                             $q->where('subject_type', ClassEnrollment::class)
                                 ->whereIn('subject_id', function ($subQuery) use ($classId): void {
                                     $subQuery->select('id')

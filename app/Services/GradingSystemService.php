@@ -380,10 +380,30 @@ final class GradingSystemService
         $settings = GeneralSetting::firstOrCreateGlobal();
 
         $moreConfigs = is_array($settings->more_configs ?? null) ? $settings->more_configs : [];
+        $beforeKeywords = is_array($moreConfigs[self::CONFIG_KEY]['excluded_keywords'] ?? null)
+            ? $moreConfigs[self::CONFIG_KEY]['excluded_keywords']
+            : [];
         $normalized = $this->normalize($input);
         $moreConfigs[self::CONFIG_KEY] = $normalized;
 
         $settings->update(['more_configs' => $moreConfigs]);
+
+        if ($author instanceof User) {
+            $kwLabel = $normalized['excluded_keywords'] !== [] ? implode(', ', $normalized['excluded_keywords']) : 'none';
+            activity('grading_settings')
+                ->performedOn($settings)
+                ->causedBy($author)
+                ->event('grading_policy_updated')
+                ->withProperties([
+                    'name' => $normalized['name'],
+                    'gwa_formula' => $normalized['gwa_formula'] ?? 'weighted_units',
+                    'retake_strategy' => $normalized['retake_strategy'] ?? 'latest',
+                    'before_excluded_keywords' => $beforeKeywords,
+                    'excluded_keywords' => $normalized['excluded_keywords'],
+                    'excluded_subject_ids_count' => count($normalized['excluded_subject_ids'] ?? []),
+                ])
+                ->log("Updated default grading policy \"{$normalized['name']}\" (formula: ".($normalized['gwa_formula'] ?? 'weighted_units').", excluded keywords: {$kwLabel}).");
+        }
 
         return $normalized;
     }
@@ -402,6 +422,11 @@ final class GradingSystemService
                 ['name' => $normalized['name'], 'created_by' => $author?->id],
             );
 
+            $beforeConfig = $policy->activeVersion?->configuration;
+            $beforeKeywords = is_array($beforeConfig['excluded_keywords'] ?? null)
+                ? $beforeConfig['excluded_keywords']
+                : [];
+
             $policy->update(['name' => $normalized['name']]);
             $nextVersion = ((int) $policy->versions()->max('version')) + 1;
             $version = $policy->versions()->create([
@@ -414,6 +439,28 @@ final class GradingSystemService
             ]);
 
             $policy->update(['active_version_id' => $version->id]);
+
+            if ($author instanceof User) {
+                $kwLabel = $normalized['excluded_keywords'] !== [] ? implode(', ', $normalized['excluded_keywords']) : 'none';
+                activity('grading_settings')
+                    ->performedOn($version)
+                    ->causedBy($author)
+                    ->event('grading_policy_published')
+                    ->withProperties([
+                        'school_id' => $school->id,
+                        'school_name' => $school->name,
+                        'policy_id' => $policy->id,
+                        'policy_version_id' => $version->id,
+                        'version' => $version->version,
+                        'name' => $normalized['name'],
+                        'gwa_formula' => $normalized['gwa_formula'] ?? 'weighted_units',
+                        'retake_strategy' => $normalized['retake_strategy'] ?? 'latest',
+                        'before_excluded_keywords' => $beforeKeywords,
+                        'excluded_keywords' => $normalized['excluded_keywords'],
+                        'excluded_subject_ids_count' => count($normalized['excluded_subject_ids'] ?? []),
+                    ])
+                    ->log("Published grading policy \"{$normalized['name']}\" (v{$version->version}) for {$school->name} — formula: ".($normalized['gwa_formula'] ?? 'weighted_units').", excluded keywords: {$kwLabel}.");
+            }
 
             return [...$normalized, 'policy_version_id' => $version->id, 'policy_version' => $version->version];
         });

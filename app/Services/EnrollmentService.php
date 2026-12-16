@@ -68,9 +68,18 @@ final readonly class EnrollmentService
 
     public function undoHeadDeptVerification(StudentEnrollment $enrollment, ?User $actor = null): bool
     {
+        $resolvedActor = $this->optionalAuthenticatedActor($actor);
+        if ($enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+            return $this->workflow->undoAcademicVerification(
+                $enrollment,
+                $resolvedActor ?? $this->authenticatedActor($actor),
+                'Academic verification correction.',
+            )->successful;
+        }
+
         return $this->workflow->reopen(
             $enrollment,
-            $this->optionalAuthenticatedActor($actor),
+            $resolvedActor,
             null,
             'Academic verification correction.',
         )->successful;

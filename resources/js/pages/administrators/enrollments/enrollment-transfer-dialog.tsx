@@ -137,6 +137,7 @@ export function EnrollmentTransferDialog({
                     target_section: mode === "section_transfer" ? targetSection : null,
                     target_course_id: mode === "program_shift" ? Number(targetCourseId) : null,
                     target_year_level: mode === "program_shift" ? Number(targetYearLevel) : null,
+                    reconcile_curriculum: mode === "program_shift" ? reconcileCurriculum : undefined,
                     force_overload: forceOverload,
                 })
                 .then((res) => {
@@ -153,7 +154,7 @@ export function EnrollmentTransferDialog({
         }, 180);
 
         return () => clearTimeout(timer);
-    }, [open, enrollmentId, mode, targetSection, targetCourseId, targetYearLevel, forceOverload]);
+    }, [open, enrollmentId, mode, targetSection, targetCourseId, targetYearLevel, reconcileCurriculum, forceOverload]);
 
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
@@ -264,25 +265,42 @@ export function EnrollmentTransferDialog({
 
                                         {sectionPreview && (
                                             <Frame spacing="xs">
-                                                <FramePanel className="bg-muted/30 grid grid-cols-3 gap-2 p-3 text-xs">
-                                                    <div>
-                                                        <p className="text-muted-foreground text-[11px]">Ready to move</p>
-                                                        <p className="font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
-                                                            {sectionPreview.movable_count} class(es)
-                                                        </p>
+                                                <FramePanel className="bg-muted/30 space-y-2 p-3 text-xs">
+                                                    <div className="grid grid-cols-3 gap-2">
+                                                        <div>
+                                                            <p className="text-muted-foreground text-[11px]">Ready to move</p>
+                                                            <p className="font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+                                                                {sectionPreview.movable_count} class(es)
+                                                            </p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-muted-foreground text-[11px]">Full in target</p>
+                                                            <p className="font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                                                                {sectionPreview.full_count}
+                                                            </p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-muted-foreground text-[11px]">No match</p>
+                                                            <p className="text-muted-foreground font-semibold tabular-nums">
+                                                                {sectionPreview.unmatched_count}
+                                                            </p>
+                                                        </div>
                                                     </div>
-                                                    <div>
-                                                        <p className="text-muted-foreground text-[11px]">Full in target</p>
-                                                        <p className="font-semibold text-amber-600 tabular-nums dark:text-amber-400">
-                                                            {sectionPreview.full_count}
+                                                    {sectionPreview.movable.length > 0 && (
+                                                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                                                            Moving: {sectionPreview.movable.map((m) => m.subject_code).join(", ")}
                                                         </p>
-                                                    </div>
-                                                    <div>
-                                                        <p className="text-muted-foreground text-[11px]">No match</p>
-                                                        <p className="text-muted-foreground font-semibold tabular-nums">
-                                                            {sectionPreview.unmatched_count}
+                                                    )}
+                                                    {sectionPreview.full.length > 0 && (
+                                                        <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                                                            Full: {sectionPreview.full.map((f) => `${f.subject_code} (${f.enrolled_count}/${f.max_slots})`).join(", ")}
                                                         </p>
-                                                    </div>
+                                                    )}
+                                                    {sectionPreview.unmatched.length > 0 && (
+                                                        <p className="text-muted-foreground text-[11px]">
+                                                            Unmatched: {sectionPreview.unmatched.map((u) => u.subject_code).join(", ")}
+                                                        </p>
+                                                    )}
                                                 </FramePanel>
                                             </Frame>
                                         )}
@@ -319,6 +337,8 @@ export function EnrollmentTransferDialog({
                                                                 Year {y}
                                                             </SelectItem>
                                                         ))}
+                                                        <SelectItem value="11">Grade 11 (SHS)</SelectItem>
+                                                        <SelectItem value="12">Grade 12 (SHS)</SelectItem>
                                                     </SelectContent>
                                                 </Select>
                                             </div>
@@ -363,6 +383,21 @@ export function EnrollmentTransferDialog({
                                                             </p>
                                                         </div>
                                                     </div>
+                                                    {programPreview.credited_subjects.length > 0 && (
+                                                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                                                            Credited: {programPreview.credited_subjects.map((s) => s.to_code).join(", ")}
+                                                        </p>
+                                                    )}
+                                                    {programPreview.added_subjects.length > 0 && (
+                                                        <p className="text-[11px] text-blue-700 dark:text-blue-400">
+                                                            Added: {programPreview.added_subjects.map((s) => s.code).join(", ")}
+                                                        </p>
+                                                    )}
+                                                    {programPreview.dropped_subjects.length > 0 && (
+                                                        <p className="text-destructive text-[11px]">
+                                                            Dropped: {programPreview.dropped_subjects.map((s) => s.code).join(", ")}
+                                                        </p>
+                                                    )}
                                                 </FramePanel>
                                             </Frame>
                                         )}

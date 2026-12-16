@@ -130,6 +130,16 @@ final class GeneralSettingPolicy
         return $this->canUpdateSection($user, 'finance_documents');
     }
 
+    public function viewDocumentTemplates(User $user): bool
+    {
+        return $this->canViewSection($user, 'document_templates');
+    }
+
+    public function updateDocumentTemplates(User $user): bool
+    {
+        return $this->canUpdateSection($user, 'document_templates');
+    }
+
     public function viewTuitionPaymentSchedule(User $user): bool
     {
         return $this->canViewSection($user, 'tuition_payment_schedule');

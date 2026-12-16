@@ -90,15 +90,24 @@ export interface LoadSchedulePanelProps {
     enrollingClassId: number | null;
 }
 
-function hasGradeValue(value: number | null | undefined): value is number {
-    return value !== null && value !== undefined && !Number.isNaN(value);
+function parseNumericGrade(value: number | string | null | undefined): number | null {
+    if (value === null || value === undefined || value === "") {
+        return null;
+    }
+    const parsed = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
 }
 
-function formatGradeCell(value: number | null | undefined): string {
-    if (!hasGradeValue(value)) {
+function hasGradeValue(value: number | string | null | undefined): boolean {
+    return parseNumericGrade(value) !== null;
+}
+
+function formatGradeCell(value: number | string | null | undefined): string {
+    const numeric = parseNumericGrade(value);
+    if (numeric === null) {
         return "—";
     }
-    return Number.isInteger(value) ? String(value) : value.toFixed(2);
+    return Number.isInteger(numeric) ? String(numeric) : numeric.toFixed(2);
 }
 
 interface QuickSectionSwapPopoverProps {

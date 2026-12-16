@@ -8,13 +8,19 @@ use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentFeePolicy;
 use App\Enums\StudentStatus;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
+use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentWorkflowEvent;
+use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
+use App\Models\User;
 use App\Services\ClassEnrollmentService;
+use App\Services\EnrollmentBillingService;
+use App\Services\GeneralSettingsService;
 use BackedEnum;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\DB;
@@ -25,9 +31,8 @@ use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsIdempotent;
-use Throwable;
 
-#[Description('Enroll a student in an academic subject under an enrollment record, optionally assigning a scheduled class section. Requires MCP write access, Update:StudentEnrollment permission, and an idempotency key.')]
+#[Description('Enroll a student in an academic subject (or batch of up to 25 subjects) under an enrollment record, optionally assigning scheduled class sections. Requires MCP write access, Update:StudentEnrollment permission, and an idempotency key.')]
 #[IsIdempotent]
 final class EnrollStudentSubjectTool extends Tool
 {
@@ -38,9 +43,14 @@ final class EnrollStudentSubjectTool extends Tool
         $this->classEnrollments ??= app(ClassEnrollmentService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForAdmin('Update:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
-        $user = $this->requireWrite($request);
+        $user = $this->requireAdminWrite($request);
         $this->requirePermission($user, 'Update:StudentEnrollment', 'You are not permitted to enroll students in subjects.');
 
         $validated = $request->validate([
@@ -51,15 +61,21 @@ final class EnrollStudentSubjectTool extends Tool
             'class_id' => ['nullable', 'integer', 'min:1'],
             'section' => ['nullable', 'string', 'max:50'],
             'is_modular' => ['nullable', 'boolean'],
-            'idempotency_key' => ['nullable', 'string', 'min:1', 'max:96'],
-            'subjects' => ['nullable', 'array'],
-            'subjects.*.subject_id' => ['nullable', 'integer'],
-            'subjects.*.subject_code' => ['nullable', 'string'],
-            'subjects.*.class_id' => ['nullable', 'integer'],
-            'subjects.*.section' => ['nullable', 'string'],
+            'create_enrollment_if_missing' => ['nullable', 'boolean'],
+            'confirm' => ['nullable', 'boolean'],
+            'idempotency_key' => ['required', 'string', 'min:1', 'max:96'],
+            'subjects' => ['nullable', 'array', 'max:25'],
+            'subjects.*.subject_id' => ['nullable', 'integer', 'min:1'],
+            'subjects.*.subject_code' => ['nullable', 'string', 'max:50'],
+            'subjects.*.class_id' => ['nullable', 'integer', 'min:1'],
+            'subjects.*.section' => ['nullable', 'string', 'max:50'],
+            'subjects.*.is_modular' => ['nullable', 'boolean'],
+        ], [
+            'idempotency_key.required' => 'An idempotency key is required so subject enrollments can be safely retried.',
         ]);
 
-        $idempotencyKey = $validated['idempotency_key'] ?? (string) \Illuminate\Support\Str::uuid();
+        $school = $this->school(forMutation: true);
+        $idempotencyKey = (string) $validated['idempotency_key'];
 
         $enrollment = null;
         $student = null;
@@ -69,52 +85,51 @@ final class EnrollStudentSubjectTool extends Tool
                 $student = $enrollment->student;
             }
         } elseif (filled($validated['student_id'] ?? null)) {
-            $student = $this->resolveStudent((string) $validated['student_id']);
-            if ($student instanceof \App\Models\Student) {
-                $enrollment = $student->studentEnrollments()->latest('id')->first();
+            $student = $this->resolveSchoolStudent((string) $validated['student_id'], school: $school);
+            if ($student instanceof Student) {
+                $enrollment = $student->studentEnrollments()->where('school_id', $school->id)->latest('id')->first();
             }
         }
 
-        // Validate any requested single subject or batch subjects before performing writes
+        if ($enrollment instanceof StudentEnrollment && ! $enrollment->belongsToCurrentSchool()) {
+            throw new AuthorizationException('The enrollment record does not belong to the selected school.');
+        }
+
+        // Validate single subject before creating any enrollment
         $singleSubject = null;
-        if (filled($validated['subject_id'] ?? null)) {
-            $singleSubject = Subject::query()->find($validated['subject_id']);
-            if (! $singleSubject instanceof Subject) {
-                throw ValidationException::withMessages([
-                    'subject_id' => "Subject with ID [{$validated['subject_id']}] not found.",
-                ]);
-            }
-        } elseif (filled($validated['subject_code'] ?? null)) {
-            $codeClean = mb_strtoupper(mb_trim((string) $validated['subject_code']));
-            $courseIdToMatch = $enrollment?->course_id ?? $student?->course_id;
-            $singleSubject = Subject::query()->where('code', $codeClean)
-                ->when($courseIdToMatch, fn ($q) => $q->where('course_id', $courseIdToMatch))
-                ->first() ?? Subject::query()->where('code', $codeClean)->first();
+        if (empty($validated['subjects'])) {
+            $singleSubject = $this->resolveSubject(
+                isset($validated['subject_id']) ? (int) $validated['subject_id'] : null,
+                $validated['subject_code'] ?? null,
+                $enrollment?->course_id ?? $student?->course_id,
+            );
 
-            if (! $singleSubject instanceof Subject) {
-                throw ValidationException::withMessages([
-                    'subject_code' => "Subject with code [{$validated['subject_code']}] not found.",
-                ]);
+            $courseIdForCheck = $enrollment?->course_id ?? $student?->course_id;
+            if ($singleSubject instanceof Subject && $courseIdForCheck !== null && (int) $singleSubject->course_id !== (int) $courseIdForCheck) {
+                throw new AuthorizationException("Subject [{$singleSubject->code}] does not belong to the enrollment program.");
             }
         }
 
-        $courseIdForCheck = $enrollment?->course_id ?? $student?->course_id;
-        if ($singleSubject instanceof Subject && $courseIdForCheck !== null && (int) $singleSubject->course_id !== (int) $courseIdForCheck) {
-            throw new \Illuminate\Auth\Access\AuthorizationException("Subject [{$singleSubject->code}] does not belong to the enrollment program.");
-        }
+        if (! $enrollment instanceof StudentEnrollment && $student instanceof Student) {
+            $allowAutoCreate = (bool) ($validated['create_enrollment_if_missing'] ?? false)
+                || (bool) ($validated['confirm'] ?? false);
 
-        // If no existing enrollment was found but a valid student was resolved,
-        // create the new StudentEnrollment record safely inside a transaction.
-        if (! $enrollment instanceof StudentEnrollment && $student instanceof \App\Models\Student) {
-            $settings = app(\App\Services\GeneralSettingsService::class);
+            if (! $allowAutoCreate) {
+                throw ValidationException::withMessages([
+                    'enrollment_id' => 'No active enrollment exists for this student. Pass create_enrollment_if_missing=true (with Create:StudentEnrollment permission) or create an enrollment first.',
+                ]);
+            }
+
+            $this->requirePermission($user, 'Create:StudentEnrollment', 'You are not permitted to auto-create student enrollment records.');
+
+            $settings = app(GeneralSettingsService::class);
             $currentSy = (string) ($settings->getCurrentSchoolYearString() ?: date('Y').' - '.(date('Y') + 1));
             $currentSem = (int) ($settings->getCurrentSemester() ?: 1);
-            $schoolId = $student->school_id ?: $this->school()->id;
 
-            $enrollment = DB::transaction(function () use ($student, $schoolId, $currentSem, $currentSy): StudentEnrollment {
+            $enrollment = DB::transaction(function () use ($student, $school, $currentSem, $currentSy, $user): StudentEnrollment {
                 $newEnrollment = StudentEnrollment::query()->create([
                     'student_id' => (string) $student->id,
-                    'school_id' => $schoolId,
+                    'school_id' => $school->id,
                     'course_id' => $student->course_id,
                     'academic_year' => $student->academic_year ?: 1,
                     'semester' => $currentSem,
@@ -123,10 +138,17 @@ final class EnrollStudentSubjectTool extends Tool
                     'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
                 ]);
 
-                // Update student status if currently applicant
                 if ($student->status === StudentStatus::Applicant || $student->status === 'applicant' || $student->status === null) {
                     $student->update(['status' => StudentStatus::Enrolled]);
                 }
+
+                EnrollmentWorkflowEvent::query()->create([
+                    'student_enrollment_id' => $newEnrollment->id,
+                    'actor_id' => $user->id,
+                    'event_type' => 'enrollment_auto_created',
+                    'reason' => 'Auto-created via EnrollStudentSubjectTool with explicit confirmation.',
+                    'status' => 'enrolled',
+                ]);
 
                 return $newEnrollment;
             });
@@ -138,77 +160,45 @@ final class EnrollStudentSubjectTool extends Tool
             ]);
         }
 
-        if (! $enrollment->belongsToCurrentSchool()) {
-            if ($user->canAccessAdminPortal() || $user->hasRole('super_admin')) {
-                $school = \App\Models\School::query()->find($enrollment->school_id);
-                if ($school instanceof \App\Models\School) {
-                    app(\App\Services\TenantContext::class)->setCurrentSchool($school);
-                }
-            } else {
-                throw new \Illuminate\Auth\Access\AuthorizationException('The enrollment record does not belong to the selected school.');
-            }
-        }
-
-        // Handle batch of subjects if provided
+        // Batch mode: run every subject through the exact same validated transactional pipeline
         if (! empty($validated['subjects'])) {
             $enrolledItems = [];
             $totalUnits = 0;
-            foreach ($validated['subjects'] as $subInput) {
-                $sId = $subInput['subject_id'] ?? null;
-                $sCode = $subInput['subject_code'] ?? null;
-                $subject = null;
-                if ($sId) {
-                    $subject = Subject::query()->find($sId);
-                } elseif ($sCode) {
-                    $subject = Subject::query()->where('code', mb_strtoupper(mb_trim((string) $sCode)))
-                        ->when($enrollment->course_id, fn ($q) => $q->where('course_id', $enrollment->course_id))
-                        ->first() ?? Subject::query()->where('code', mb_strtoupper(mb_trim((string) $sCode)))->first();
-                }
+
+            foreach ($validated['subjects'] as $index => $subInput) {
+                $subject = $this->resolveSubject(
+                    isset($subInput['subject_id']) ? (int) $subInput['subject_id'] : null,
+                    $subInput['subject_code'] ?? null,
+                    $enrollment->course_id,
+                );
 
                 if (! $subject instanceof Subject) {
-                    continue;
+                    throw ValidationException::withMessages([
+                        "subjects.{$index}" => 'Subject could not be resolved. Provide a valid subject_id or subject_code.',
+                    ]);
                 }
 
-                $existing = SubjectEnrollment::query()
-                    ->where('enrollment_id', $enrollment->id)
-                    ->where('subject_id', $subject->id)
-                    ->first();
-
-                if ($existing instanceof SubjectEnrollment) {
-                    $enrolledItems[] = [
-                        'subject_id' => $subject->id,
-                        'code' => $subject->code,
-                        'title' => $subject->title,
-                        'units' => $subject->units,
-                        'replayed' => true,
-                    ];
-                    $totalUnits += $subject->units;
-
-                    continue;
-                }
-
-                $cId = $subInput['class_id'] ?? null;
-                $cSec = $subInput['section'] ?? null;
-                $se = SubjectEnrollment::query()->create([
-                    'enrollment_id' => $enrollment->id,
-                    'student_id' => $enrollment->student_id,
-                    'subject_id' => $subject->id,
-                    'class_id' => $cId,
-                    'section' => $cSec,
-                    'school_year' => $enrollment->school_year,
-                    'semester' => $enrollment->semester,
-                    'is_modular' => false,
-                ]);
+                [$record, $replayed] = $this->enrollSingleSubject(
+                    enrollment: $enrollment,
+                    subject: $subject,
+                    classId: isset($subInput['class_id']) ? (int) $subInput['class_id'] : null,
+                    classSection: $subInput['section'] ?? null,
+                    isModular: (bool) ($subInput['is_modular'] ?? $validated['is_modular'] ?? false),
+                    idempotencyKey: "{$idempotencyKey}:item:{$index}",
+                    actor: $user,
+                );
 
                 $enrolledItems[] = [
-                    'id' => $se->id,
+                    'id' => $record->id,
                     'subject_id' => $subject->id,
                     'code' => $subject->code,
                     'title' => $subject->title,
                     'units' => $subject->units,
-                    'replayed' => false,
+                    'class_id' => $record->class_id,
+                    'section' => $record->section,
+                    'replayed' => $replayed,
                 ];
-                $totalUnits += $subject->units;
+                $totalUnits += (int) ($subject->units ?? 0);
             }
 
             return Response::structured([
@@ -216,26 +206,15 @@ final class EnrollStudentSubjectTool extends Tool
                 'action' => 'batch_enroll',
                 'enrollment_id' => $enrollment->id,
                 'student_id' => $enrollment->student_id,
+                'idempotency_key' => $idempotencyKey,
                 'total_enrolled' => count($enrolledItems),
                 'total_units' => $totalUnits,
                 'subjects' => $enrolledItems,
             ]);
         }
 
-        $subject = $singleSubject;
-        if (! $subject instanceof Subject) {
-            if (filled($validated['subject_id'] ?? null)) {
-                $subject = Subject::query()->findOrFail($validated['subject_id']);
-            } elseif (filled($validated['subject_code'] ?? null)) {
-                $subject = Subject::query()->where('code', mb_strtoupper(mb_trim((string) $validated['subject_code'])))
-                    ->when($enrollment->course_id, fn ($q) => $q->where('course_id', $enrollment->course_id))
-                    ->first() ?? Subject::query()->where('code', mb_strtoupper(mb_trim((string) $validated['subject_code'])))->first();
-            }
-        }
-
-        // If no subjects were specified, return success confirmation for the enrollment creation/inspection
-        if (! $subject instanceof Subject && empty($validated['subjects'])) {
-            $studentName = isset($student) && $student instanceof \App\Models\Student
+        if (! $singleSubject instanceof Subject) {
+            $studentName = $student instanceof Student
                 ? "{$student->first_name} {$student->last_name}"
                 : "Student ID {$enrollment->student_id}";
 
@@ -254,130 +233,17 @@ final class EnrollStudentSubjectTool extends Tool
             ]);
         }
 
-        if (! $subject instanceof Subject) {
-            throw ValidationException::withMessages([
-                'subject_id' => 'Subject could not be resolved. Please specify a valid subject_id or subject_code.',
-            ]);
-        }
+        [$subjectEnrollment, $replayed] = $this->enrollSingleSubject(
+            enrollment: $enrollment,
+            subject: $singleSubject,
+            classId: isset($validated['class_id']) ? (int) $validated['class_id'] : null,
+            classSection: $validated['section'] ?? null,
+            isModular: (bool) ($validated['is_modular'] ?? false),
+            idempotencyKey: $idempotencyKey,
+            actor: $user,
+        );
 
-        if ($enrollment->course_id !== null && (int) $subject->course_id !== (int) $enrollment->course_id) {
-            throw new \Illuminate\Auth\Access\AuthorizationException("Subject [{$subject->code}] does not belong to the enrollment program.");
-        }
-
-        $scopedKey = hash('sha256', "mcp:enroll-subject:{$enrollment->id}:{$subject->id}:{$idempotencyKey}");
-
-        $existingEvent = EnrollmentWorkflowEvent::query()->where('idempotency_key', $scopedKey)->first();
-        if ($existingEvent instanceof EnrollmentWorkflowEvent) {
-            $existingRecord = SubjectEnrollment::query()->find($existingEvent->result['subject_enrollment_id'] ?? null);
-            if ($existingRecord instanceof SubjectEnrollment) {
-                return $this->buildResponse($existingRecord, $idempotencyKey, true);
-            }
-        }
-
-        // Avoid duplicate subject enrollment in the same term
-        $existing = SubjectEnrollment::query()
-            ->where('enrollment_id', $enrollment->id)
-            ->where('subject_id', $subject->id)
-            ->first();
-
-        if ($existing instanceof SubjectEnrollment) {
-            return $this->buildResponse($existing, $idempotencyKey, true);
-        }
-
-        $classId = isset($validated['class_id']) ? (int) $validated['class_id'] : null;
-        $classSection = $validated['section'] ?? null;
-
-        if ($classId !== null) {
-            $class = Classes::query()->lockForUpdate()->findOrFail($classId);
-
-            if (! $class->belongsToCurrentSchool()) {
-                throw new \Illuminate\Auth\Access\AuthorizationException('The specified class does not belong to the selected school.');
-            }
-
-            $classMatchesPeriod = Classes::query()->whereKey($class->id)
-                ->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester)
-                ->exists();
-
-            if (! $classMatchesPeriod) {
-                throw ValidationException::withMessages([
-                    'class_id' => "Class section [{$class->section}] is not scheduled for school year [{$enrollment->school_year}], semester [{$enrollment->semester}].",
-                ]);
-            }
-
-            $classCode = mb_trim((string) $class->subject_code);
-            $subjectCode = mb_trim((string) $subject->code);
-            $subjectMatches = (int) $class->subject_id === (int) $subject->id
-                || ($classCode !== '' && $subjectCode !== '' && $classCode === $subjectCode)
-                || in_array((int) $subject->id, array_map(intval(...), $class->subject_ids ?? []), true);
-
-            if (! $subjectMatches) {
-                throw ValidationException::withMessages([
-                    'class_id' => "Class section [{$class->section}] ({$class->subject_code}) does not match subject [{$subject->code}].",
-                ]);
-            }
-
-            $enrolledCount = $class->class_enrollments()->where('status', true)->count();
-            $alreadyEnrolledInClass = \App\Models\ClassEnrollment::query()
-                ->where('class_id', $class->id)
-                ->where('student_id', $enrollment->student_id)
-                ->exists();
-
-            if (! $alreadyEnrolledInClass && (int) $class->maximum_slots > 0 && $enrolledCount >= (int) $class->maximum_slots) {
-                throw ValidationException::withMessages([
-                    'class_id' => "Class section [{$class->section}] has no available seats ({$enrolledCount}/{$class->maximum_slots}).",
-                ]);
-            }
-
-            $classSection ??= $class->section;
-        }
-
-        $subjectEnrollment = DB::transaction(function () use ($enrollment, $subject, $classId, $classSection, $validated, $scopedKey, $user): SubjectEnrollment {
-            $fees = (new EnrollmentFeeCalculator)->subject($subject->toArray(), (new EnrollmentFeePolicy)->forEnrollment($enrollment), (bool) ($validated['is_modular'] ?? false));
-            $created = SubjectEnrollment::query()->create([
-                'lecture_fee' => $fees['lecture_fee'],
-                'laboratory_fee' => $fees['laboratory_fee'],
-                'student_id' => $enrollment->student_id,
-                'subject_id' => $subject->id,
-                'enrollment_id' => $enrollment->id,
-                'class_id' => $classId,
-                'section' => $classSection,
-                'academic_year' => $enrollment->academic_year ?? $subject->academic_year ?? 1,
-                'school_year' => $enrollment->school_year,
-                'semester' => $enrollment->semester,
-                'classification' => $subject->classification instanceof BackedEnum ? $subject->classification->value : 'internal',
-                'is_modular' => (bool) ($validated['is_modular'] ?? false),
-                'enrolled_lecture_units' => $subject->lecture ?? 0,
-                'enrolled_laboratory_units' => $subject->laboratory ?? 0,
-                'school_id' => $enrollment->school_id,
-            ]);
-
-            if ($classId !== null && $enrollment->student_id) {
-                $this->classEnrollments->enrollOnce((int) $enrollment->student_id, $classId, [
-                    'status' => true,
-                    'school_id' => $enrollment->school_id,
-                ]);
-            }
-
-            if ($enrollment->studentTuition()->exists()) {
-                app(\App\Services\EnrollmentBillingService::class)->recalculateEnrollmentTuition($enrollment);
-            }
-
-            EnrollmentWorkflowEvent::query()->create([
-                'student_enrollment_id' => $enrollment->id,
-                'actor_id' => $user->id,
-                'event_type' => 'subject_enrolled',
-                'idempotency_key' => $scopedKey,
-                'result' => [
-                    'subject_enrollment_id' => $created->id,
-                    'subject_code' => $subject->code,
-                    'class_id' => $classId,
-                ],
-            ]);
-
-            return $created;
-        }, 3);
-
-        return $this->buildResponse($subjectEnrollment, $idempotencyKey, false);
+        return $this->buildResponse($subjectEnrollment, $idempotencyKey, $replayed);
     }
 
     /** @return array<string, Type> */
@@ -390,16 +256,190 @@ final class EnrollStudentSubjectTool extends Tool
             'subject_code' => $schema->string()->description('Subject code to enroll in (e.g. CS101, GE 1).'),
             'class_id' => $schema->integer()->min(1)->description('Optional scheduled class section ID.'),
             'section' => $schema->string()->max(50)->description('Optional section name override.'),
-            'subjects' => $schema->array()->description('List of subjects for batch enrollment.')->items(
+            'is_modular' => $schema->boolean()->description('Whether the subject is modular.'),
+            'create_enrollment_if_missing' => $schema->boolean()->description('Must be true to explicitly auto-create a StudentEnrollment if none exists.'),
+            'subjects' => $schema->array()->description('List of up to 25 subjects for batch enrollment.')->items(
                 $schema->object(fn ($s) => [
                     'subject_id' => $s->integer()->description('Subject ID.'),
                     'subject_code' => $s->string()->description('Subject code.'),
                     'class_id' => $s->integer()->description('Class ID.'),
                     'section' => $s->string()->description('Section.'),
+                    'is_modular' => $s->boolean()->description('Modular flag.'),
                 ])
             ),
-            'idempotency_key' => $schema->string()->min(1)->max(96)->description('Unique idempotency key for safe retries.'),
+            'idempotency_key' => $schema->string()->min(1)->max(96)->required()->description('Unique idempotency key for safe retries.'),
         ];
+    }
+
+    private function resolveSubject(?int $subjectId, ?string $subjectCode, ?int $courseId): ?Subject
+    {
+        if ($subjectId !== null) {
+            $subject = Subject::query()->find($subjectId);
+            if (! $subject instanceof Subject) {
+                throw ValidationException::withMessages([
+                    'subject_id' => "Subject with ID [{$subjectId}] not found.",
+                ]);
+            }
+
+            return $subject;
+        }
+
+        if (filled($subjectCode)) {
+            $codeClean = mb_strtoupper(mb_trim((string) $subjectCode));
+            $subject = Subject::query()->where('code', $codeClean)
+                ->when($courseId, fn ($q) => $q->where('course_id', $courseId))
+                ->first() ?? Subject::query()->where('code', $codeClean)->first();
+
+            if (! $subject instanceof Subject) {
+                throw ValidationException::withMessages([
+                    'subject_code' => "Subject with code [{$subjectCode}] not found.",
+                ]);
+            }
+
+            return $subject;
+        }
+
+        return null;
+    }
+
+    /**
+     * Transactional single-subject enrollment pipeline used by both single and batch modes.
+     *
+     * @return array{0: SubjectEnrollment, 1: bool}
+     */
+    private function enrollSingleSubject(
+        StudentEnrollment $enrollment,
+        Subject $subject,
+        ?int $classId,
+        ?string $classSection,
+        bool $isModular,
+        string $idempotencyKey,
+        User $actor,
+    ): array {
+        if ($enrollment->course_id !== null && (int) $subject->course_id !== (int) $enrollment->course_id) {
+            throw new AuthorizationException("Subject [{$subject->code}] does not belong to the enrollment program.");
+        }
+
+        $school = $this->school(forMutation: true);
+        $scopedKey = hash('sha256', "mcp:enroll-subject:{$school->id}:{$enrollment->id}:{$subject->id}:{$idempotencyKey}");
+
+        $existingEvent = EnrollmentWorkflowEvent::query()->where('idempotency_key', $scopedKey)->first();
+        if ($existingEvent instanceof EnrollmentWorkflowEvent) {
+            $existingRecord = SubjectEnrollment::query()
+                ->where('school_id', $school->id)
+                ->find($existingEvent->result['subject_enrollment_id'] ?? null);
+            if ($existingRecord instanceof SubjectEnrollment) {
+                return [$existingRecord, true];
+            }
+        }
+
+        $existing = SubjectEnrollment::query()
+            ->where('enrollment_id', $enrollment->id)
+            ->where('subject_id', $subject->id)
+            ->first();
+
+        if ($existing instanceof SubjectEnrollment) {
+            return [$existing, true];
+        }
+
+        $created = DB::transaction(function () use ($enrollment, $subject, $classId, $classSection, $isModular, $scopedKey, $actor, $school): SubjectEnrollment {
+            $resolvedSection = $classSection;
+
+            if ($classId !== null) {
+                $class = Classes::query()->lockForUpdate()->findOrFail($classId);
+
+                if (! $class->belongsToCurrentSchool()) {
+                    throw new AuthorizationException('The specified class does not belong to the selected school.');
+                }
+
+                $classMatchesPeriod = Classes::query()->whereKey($class->id)
+                    ->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester)
+                    ->exists();
+
+                if (! $classMatchesPeriod) {
+                    throw ValidationException::withMessages([
+                        'class_id' => "Class section [{$class->section}] is not scheduled for school year [{$enrollment->school_year}], semester [{$enrollment->semester}].",
+                    ]);
+                }
+
+                $classCode = mb_trim((string) $class->subject_code);
+                $subjectCode = mb_trim((string) $subject->code);
+                $subjectMatches = (int) $class->subject_id === (int) $subject->id
+                    || ($classCode !== '' && $subjectCode !== '' && $classCode === $subjectCode)
+                    || in_array((int) $subject->id, array_map(intval(...), $class->subject_ids ?? []), true);
+
+                if (! $subjectMatches) {
+                    throw ValidationException::withMessages([
+                        'class_id' => "Class section [{$class->section}] ({$class->subject_code}) does not match subject [{$subject->code}].",
+                    ]);
+                }
+
+                $enrolledCount = $class->class_enrollments()->where('status', true)->count();
+                $alreadyEnrolledInClass = ClassEnrollment::query()
+                    ->where('class_id', $class->id)
+                    ->where('student_id', $enrollment->student_id)
+                    ->exists();
+
+                if (! $alreadyEnrolledInClass && (int) $class->maximum_slots > 0 && $enrolledCount >= (int) $class->maximum_slots) {
+                    throw ValidationException::withMessages([
+                        'class_id' => "Class section [{$class->section}] has no available seats ({$enrolledCount}/{$class->maximum_slots}).",
+                    ]);
+                }
+
+                $resolvedSection ??= $class->section;
+            }
+
+            $fees = (new EnrollmentFeeCalculator)->subject(
+                $subject->toArray(),
+                (new EnrollmentFeePolicy)->forEnrollment($enrollment),
+                $isModular,
+            );
+
+            $record = SubjectEnrollment::query()->create([
+                'lecture_fee' => $fees['lecture_fee'],
+                'laboratory_fee' => $fees['laboratory_fee'],
+                'student_id' => $enrollment->student_id,
+                'subject_id' => $subject->id,
+                'enrollment_id' => $enrollment->id,
+                'class_id' => $classId,
+                'section' => $resolvedSection,
+                'academic_year' => $enrollment->academic_year ?? $subject->academic_year ?? 1,
+                'school_year' => $enrollment->school_year,
+                'semester' => $enrollment->semester,
+                'classification' => $subject->classification instanceof BackedEnum ? $subject->classification->value : 'internal',
+                'is_modular' => $isModular,
+                'enrolled_lecture_units' => $subject->lecture ?? 0,
+                'enrolled_laboratory_units' => $subject->laboratory ?? 0,
+                'school_id' => $school->id,
+            ]);
+
+            if ($classId !== null && $enrollment->student_id) {
+                $this->classEnrollments->enrollOnce((int) $enrollment->student_id, $classId, [
+                    'status' => true,
+                    'school_id' => $school->id,
+                ]);
+            }
+
+            if ($enrollment->studentTuition()->exists()) {
+                app(EnrollmentBillingService::class)->recalculateEnrollmentTuition($enrollment);
+            }
+
+            EnrollmentWorkflowEvent::query()->create([
+                'student_enrollment_id' => $enrollment->id,
+                'actor_id' => $actor->id,
+                'event_type' => 'subject_enrolled',
+                'idempotency_key' => $scopedKey,
+                'result' => [
+                    'subject_enrollment_id' => $record->id,
+                    'subject_code' => $subject->code,
+                    'class_id' => $classId,
+                ],
+            ]);
+
+            return $record;
+        }, 3);
+
+        return [$created, false];
     }
 
     private function buildResponse(SubjectEnrollment $se, string $idempotencyKey, bool $replayed): ResponseFactory
@@ -418,60 +458,11 @@ final class EnrollStudentSubjectTool extends Tool
             ],
             'class_id' => $se->class_id,
             'section' => $se->section,
-            'school_year' => $se->school_year,
-            'semester' => $se->semester,
-            'replayed' => $replayed,
+            'is_modular' => (bool) $se->is_modular,
+            'lecture_fee' => (float) $se->lecture_fee,
+            'laboratory_fee' => (float) $se->laboratory_fee,
             'idempotency_key' => $idempotencyKey,
+            'replayed' => $replayed,
         ]);
-    }
-
-    private function resolveStudent(string $identifier): ?\App\Models\Student
-    {
-        $query = \App\Models\Student::query()
-            ->where(function ($query) use ($identifier) {
-                if (is_numeric($identifier)) {
-                    if ((string) (int) $identifier === $identifier) {
-                        $query->where('id', (int) $identifier);
-                    }
-                }
-                $query->orWhere('student_id', $identifier)
-                    ->orWhere('email', $identifier);
-            });
-
-        $school = null;
-        try {
-            $school = $this->school();
-        } catch (Throwable) {
-            // Context resolution fallback
-        }
-
-        if ($school instanceof \App\Models\School) {
-            $scoped = (clone $query)
-                ->where(fn ($q) => $q->where('school_id', $school->id)->orWhere('institution_id', $school->id))
-                ->first();
-
-            if ($scoped instanceof \App\Models\Student) {
-                return $scoped;
-            }
-        }
-
-        // Cross-school lookup for administrators
-        $user = $this->currentCaller ?? \Illuminate\Support\Facades\Auth::user();
-        if ($user instanceof \App\Models\User && ($user->canAccessAdminPortal() || $user->hasRole('super_admin') || $user->isAdministrative())) {
-            $student = $query->first();
-            if ($student instanceof \App\Models\Student) {
-                $targetSchoolId = $student->school_id ?: $student->institution_id;
-                if ($targetSchoolId) {
-                    $targetSchool = \App\Models\School::query()->find($targetSchoolId);
-                    if ($targetSchool instanceof \App\Models\School) {
-                        app(\App\Services\TenantContext::class)->setCurrentSchool($targetSchool);
-                    }
-                }
-
-                return $student;
-            }
-        }
-
-        return null;
     }
 }

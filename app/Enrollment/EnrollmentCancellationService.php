@@ -105,7 +105,10 @@ final readonly class EnrollmentCancellationService
                     : $this->studentSynchronization->reverseAppliedSynchronizations($locked);
                 $releasedSeats = $this->releaseReservedSeats($locked);
 
-                $updates = ['terminal_outcome' => self::OUTCOME];
+                $updates = [
+                    'terminal_outcome' => self::OUTCOME,
+                    'deduplication_key' => null,
+                ];
                 if (is_array($cancelledStage)) {
                     // A policy that defines a cancellation stage keeps reporting under the
                     // vocabulary its author chose; otherwise the last real stage status stays.
@@ -245,7 +248,10 @@ final readonly class EnrollmentCancellationService
                 continue;
             }
 
-            $seat->forceFill(['status' => false])->save();
+            $seat->forceFill([
+                'status' => false,
+                'enrollment_status' => ClassEnrollment::STATUS_DROPPED,
+            ])->save();
             $subject->forceFill(['class_id' => null])->save();
 
             $released[] = [
@@ -261,8 +267,13 @@ final readonly class EnrollmentCancellationService
     private function classIsReferencedByAnotherEnrollment(StudentEnrollment $enrollment, int $classId): bool
     {
         return SubjectEnrollment::query()
+            ->where('student_id', $enrollment->student_id)
             ->where('class_id', $classId)
             ->where('enrollment_id', '!=', $enrollment->id)
+            ->whereHas('enrollment', static function ($query): void {
+                $query->whereNull('terminal_outcome')
+                    ->orWhereNotIn('terminal_outcome', [self::OUTCOME, 'rejected']);
+            })
             ->exists();
     }
 

@@ -417,7 +417,7 @@ export function DocumentsStudioPanel({
                                     </p>
                                 </div>
                             </div>
-                            <div>
+                            <div className="flex flex-col gap-2">
                                 <Button
                                     size="sm"
                                     variant="outline"
@@ -436,6 +436,27 @@ export function DocumentsStudioPanel({
                                     <ExternalLink className="size-3.5" />
                                     Preview {assessmentLabel}
                                 </Button>
+                                {documentLinks.assessment_download_url &&
+                                    !enrollment.is_trashed && (
+                                        <Button
+                                            size="sm"
+                                            variant="default"
+                                            className="w-full"
+                                            nativeButton={false}
+                                            render={
+                                                <a
+                                                    href={
+                                                        documentLinks.assessment_download_url
+                                                    }
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                />
+                                            }
+                                        >
+                                            <Download className="size-3.5" />
+                                            Download Assessment PDF
+                                        </Button>
+                                    )}
                             </div>
                         </div>
                     </div>

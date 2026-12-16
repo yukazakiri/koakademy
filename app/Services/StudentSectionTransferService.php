@@ -60,9 +60,27 @@ final readonly class StudentSectionTransferService
         try {
             DB::beginTransaction();
 
-            // Update the class enrollment
+            $lockedTargetClass = Classes::query()->whereKey($newClassId)->lockForUpdate()->firstOrFail();
+            if (! $forceOverload && $lockedTargetClass->maximum_slots > 0) {
+                $activeSeats = ClassEnrollment::query()
+                    ->where('class_id', $newClassId)
+                    ->where('student_id', '!=', $studentId)
+                    ->where('status', true)
+                    ->count();
+                if ($activeSeats >= $lockedTargetClass->maximum_slots) {
+                    throw new Exception("Section {$lockedTargetClass->section} has reached maximum capacity ({$lockedTargetClass->maximum_slots}).");
+                }
+            }
+
+            // Update the class enrollment and migrate linked attendance rows to the new class
             $classEnrollment->class_id = $newClassId;
+            $classEnrollment->status = true;
+            $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
             $classEnrollment->save();
+
+            \App\Models\ClassAttendanceRecord::query()
+                ->where('class_enrollment_id', $classEnrollment->id)
+                ->update(['class_id' => $newClassId]);
 
             // Update the corresponding subject enrollment
             $subjectEnrollment = $this->updateSubjectEnrollment(

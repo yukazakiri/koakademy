@@ -124,8 +124,15 @@ final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperat
     private function dateWindow(array $configuration): RuleResult
     {
         $now = CarbonImmutable::now();
-        $startsAt = isset($configuration['starts_at']) ? CarbonImmutable::parse($configuration['starts_at']) : null;
-        $endsAt = isset($configuration['ends_at']) ? CarbonImmutable::parse($configuration['ends_at']) : null;
+        $startsAt = isset($configuration['starts_at']) && $configuration['starts_at'] !== ''
+            ? CarbonImmutable::parse((string) $configuration['starts_at'])
+            : null;
+        $rawEndsAt = isset($configuration['ends_at']) ? mb_trim((string) $configuration['ends_at']) : '';
+        $endsAt = $rawEndsAt !== ''
+            ? (preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawEndsAt) === 1
+                ? CarbonImmutable::parse($rawEndsAt)->endOfDay()
+                : CarbonImmutable::parse($rawEndsAt))
+            : null;
 
         if (($startsAt && $now->isBefore($startsAt)) || ($endsAt && $now->isAfter($endsAt))) {
             return RuleResult::fail('Enrollment is outside the configured date window.');
@@ -149,10 +156,22 @@ final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperat
             return RuleResult::pass();
         }
 
+        $schoolYearVariants = $context->schoolYear !== null && mb_trim($context->schoolYear) !== ''
+            ? StudentEnrollment::schoolYearVariants($context->schoolYear)
+            : [];
+
         $query = $context->enrollment->newQuery()
             ->where('student_id', $context->enrollment->student_id)
-            ->where('school_year', $context->schoolYear)
-            ->where('semester', $context->semester);
+            ->when(
+                $schoolYearVariants !== [],
+                fn ($q) => $q->whereIn('school_year', $schoolYearVariants),
+                fn ($q) => $q->where('school_year', $context->schoolYear),
+            )
+            ->where('semester', $context->semester)
+            ->where(static function ($active): void {
+                $active->whereNull('terminal_outcome')
+                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+            });
         if ($context->enrollment->exists) {
             $query->whereKeyNot($context->enrollment->getKey());
         }
@@ -179,15 +198,17 @@ final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperat
         $factKey = (string) ($configuration['fact_key'] ?? str_replace('.', '_', $this->handlerKey));
         $expected = $configuration['expected'] ?? true;
 
+        // Authoritative server-record checks must take precedence over caller-supplied facts
+        // whenever a persisted enrollment exists, preventing client-side fact spoofing.
+        $recordResult = $this->evaluateFromServerRecords($context, $configuration);
+        if ($recordResult instanceof RuleResult) {
+            return $recordResult;
+        }
+
         if (array_key_exists($factKey, $context->facts)) {
             return $context->facts[$factKey] === $expected
                 ? RuleResult::pass(['fact' => $factKey])
                 : RuleResult::fail((string) ($configuration['message'] ?? "Eligibility requirement [{$this->label}] was not satisfied."));
-        }
-
-        $recordResult = $this->evaluateFromServerRecords($context, $configuration);
-        if ($recordResult instanceof RuleResult) {
-            return $recordResult;
         }
 
         return RuleResult::fail("Required eligibility fact [{$factKey}] is unavailable.");
@@ -259,17 +280,45 @@ final readonly class ConfiguredEnrollmentRuleHandler implements EnrollmentOperat
 
     private function evaluateGrades(StudentEnrollment $enrollment): RuleResult
     {
-        $failedCount = SubjectEnrollment::query()
+        $completedScope = static fn ($query) => $query
+            ->where('school_id', $enrollment->school_id)
+            ->where('terminal_outcome', 'completed');
+
+        $failedSubjectIds = SubjectEnrollment::query()
             ->where('student_id', $enrollment->student_id)
             ->where('enrollment_id', '!=', $enrollment->id)
+            ->whereNotNull('subject_id')
             ->whereIn('grade_outcome', ['fail', 'failed', 'inc', 'incomplete'])
-            ->whereHas('enrollment', fn ($query) => $query->where('school_id', $enrollment->school_id)->where('terminal_outcome', 'completed'))
-            ->count();
+            ->whereHas('enrollment', $completedScope)
+            ->pluck('subject_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->values();
 
-        return $failedCount === 0
+        if ($failedSubjectIds->isEmpty()) {
+            return RuleResult::pass(['source' => 'server_records']);
+        }
+
+        // Retake-aware: exclude subjects the student subsequently passed in a completed term.
+        $passedSubjectIds = SubjectEnrollment::query()
+            ->where('student_id', $enrollment->student_id)
+            ->where('enrollment_id', '!=', $enrollment->id)
+            ->whereIn('subject_id', $failedSubjectIds->all())
+            ->whereIn('grade_outcome', ['pass', 'passed'])
+            ->whereHas('enrollment', $completedScope)
+            ->pluck('subject_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->all();
+
+        $unresolvedFailed = $failedSubjectIds->reject(
+            static fn (int $subjectId): bool => in_array($subjectId, $passedSubjectIds, true),
+        );
+
+        return $unresolvedFailed->isEmpty()
             ? RuleResult::pass(['source' => 'server_records'])
             : RuleResult::fail('Student has unresolved failing or incomplete grades from prior terms.', [
-                'failed_count' => $failedCount,
+                'failed_count' => $unresolvedFailed->count(),
                 'source' => 'server_records',
             ]);
     }

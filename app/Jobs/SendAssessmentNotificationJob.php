@@ -9,7 +9,6 @@ use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Notifications\MigrateToStudent;
 use App\Services\AssessmentFormDataService;
-use App\Services\PdfGenerationService;
 use App\Support\PrivateExportStorage;
 use App\Support\StreamedStorage;
 use Exception;
@@ -319,14 +318,12 @@ final class SendAssessmentNotificationJob implements ShouldQueue
                 'target_filename' => $assessmentFilename,
             ]);
 
-            // Use PdfGenerationService
-            $pdfService = app(PdfGenerationService::class);
+            // Use AssessmentFormPdfRenderer so System Settings document templates apply
+            $resolvedTemplate = app(\App\Services\Documents\DocumentTemplateRegistry::class)->resolve('assessment_form');
 
-            $pdfService->generatePdfFromView(
-                'pdf.assesment-form',
-                $data,
+            app(\App\Contracts\AssessmentFormPdfRenderer::class)->render(
+                $this->studentEnrollment,
                 $temporaryFilePath,
-                PdfGenerationService::assessmentPdfOptions()
             );
 
             // Verify file was created
@@ -368,6 +365,9 @@ final class SendAssessmentNotificationJob implements ShouldQueue
                     'semester' => $data['semester'],
                     'generation_method' => 'pdf_generation_service',
                     'generated_at' => format_timestamp_now(),
+                    'template_provider' => $resolvedTemplate['provider_key'],
+                    'template_key' => $resolvedTemplate['template_key'],
+                    'template_revision' => $resolvedTemplate['revision'],
                 ],
             ]);
 

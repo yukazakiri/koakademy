@@ -303,9 +303,8 @@ final class EnrollmentRegistrationController extends Controller
 
             return redirect()->back()->with('flash', [
                 'error' => sprintf(
-                    'A student record with the same %s already exists (ID: %s). Please use the returning-student lookup above instead of registering again.',
+                    'A student record with the same %s already exists. Please sign in to the student portal or use the returning-student lookup with your assigned Student ID, or contact the registrar for assistance.',
                     $reason,
-                    (string) $duplicate->student_id
                 ),
             ]);
         }
@@ -926,8 +925,8 @@ final class EnrollmentRegistrationController extends Controller
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
-            'academic_year' => ['required', 'integer', 'in:1,2,3,4'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'academic_year' => ['required', 'integer', 'in:1,2,3,4,5,11,12'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'subjects' => ['required', 'array', 'min:1'],
             'subjects.*.subject_id' => ['required', 'integer', 'distinct', 'exists:subject,id'],
             'subjects.*.is_modular' => ['sometimes', 'boolean'],
@@ -968,6 +967,7 @@ final class EnrollmentRegistrationController extends Controller
             StudentStatus::Dropped->value,
             StudentStatus::Graduated->value,
             StudentStatus::Transferred->value,
+            StudentStatus::OnLeave->value,
         ], true)) {
             return back()->with('flash', [
                 'error' => 'Your student status is not eligible for online re-enrollment. Please contact the registrar.',
@@ -1014,9 +1014,13 @@ final class EnrollmentRegistrationController extends Controller
 
         $periodService = app(\App\Services\EnrollmentPeriodService::class);
         $periodStatus = $periodService->describe($schoolYear, $semester);
-        if (($periodStatus['has_configured_period'] ?? false) === true && ($periodStatus['is_open'] ?? true) === false) {
+        if (
+            ($periodStatus['configured'] ?? false) === true
+            && ($periodStatus['enforce_windows'] ?? false) === true
+            && ($periodStatus['can_enroll'] ?? true) === false
+        ) {
             return back()->with('flash', [
-                'error' => (string) ($periodStatus['message'] ?? 'The enrollment window for this term is currently closed.'),
+                'error' => (string) ($periodStatus['summary_text'] ?? 'The enrollment window for this term is currently closed.'),
             ]);
         }
 
@@ -1073,12 +1077,17 @@ final class EnrollmentRegistrationController extends Controller
             default => 'Semester '.$semester,
         };
 
-        // Duplicate guard 1: any enrollment for this exact student row in the
-        // given school year + semester.
+        // Duplicate guard 1: any active enrollment for this exact student row in the
+        // given school year + semester (cancelled/rejected terms allow re-submission).
+        $schoolYearVariants = StudentEnrollment::schoolYearVariants($schoolYear);
         $existing = StudentEnrollment::query()
             ->where('student_id', $student->id)
-            ->where('school_year', $schoolYear)
+            ->whereIn('school_year', $schoolYearVariants)
             ->where('semester', $semester)
+            ->where(static function ($active): void {
+                $active->whereNull('terminal_outcome')
+                    ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+            })
             ->first();
 
         // Duplicate guard 2: catch duplicate Student records that share the
@@ -1104,8 +1113,12 @@ final class EnrollmentRegistrationController extends Controller
             if ($relatedStudentIds->isNotEmpty()) {
                 $existing = StudentEnrollment::query()
                     ->whereIn('student_id', $relatedStudentIds)
-                    ->where('school_year', $schoolYear)
+                    ->whereIn('school_year', $schoolYearVariants)
                     ->where('semester', $semester)
+                    ->where(static function ($active): void {
+                        $active->whereNull('terminal_outcome')
+                            ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                    })
                     ->first();
             }
         }
@@ -1131,6 +1144,20 @@ final class EnrollmentRegistrationController extends Controller
                     'marketing_consent_at' => $marketingConsent ? now() : null,
                 ]);
 
+                $priorCancelledAttempts = StudentEnrollment::withTrashed()
+                    ->where('student_id', $student->id)
+                    ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
+                    ->where('semester', $semester)
+                    ->whereIn('terminal_outcome', ['cancelled', 'rejected'])
+                    ->count();
+                $continuingIdempotencyKey = sprintf(
+                    'continuing-%d-%s-%d%s',
+                    $student->id,
+                    str_replace(' ', '', $schoolYear),
+                    $semester,
+                    $priorCancelledAttempts > 0 ? '-attempt-'.($priorCancelledAttempts + 1) : '',
+                );
+
                 $submission = new EnrollmentSubmissionData(
                     enrollmentAttributes: [
                         'school_id' => $schoolId,
@@ -1143,7 +1170,7 @@ final class EnrollmentRegistrationController extends Controller
                     subjects: $computedSubjects,
                     billingOverrides: ['discount_percentage' => 0, 'downpayment' => 0],
                     channel: 'continuing',
-                    idempotencyKey: 'continuing-'.$student->id.'-'.$schoolYear.'-'.$semester,
+                    idempotencyKey: $continuingIdempotencyKey,
                 );
                 $enrollment = $workflowCoordinator->submit(
                     $submission,
@@ -1404,15 +1431,22 @@ final class EnrollmentRegistrationController extends Controller
         $course = Course::query()->find($student->course_id);
         $lecturePerUnit = (float) ($course?->lec_per_unit ?? 0);
         $laboratoryPerUnit = (float) ($course?->lab_per_unit ?? 0);
+        $feeCalculator = app(EnrollmentFeeCalculator::class);
+        $feeConfiguration = [
+            ...EnrollmentFeeCalculator::Defaults,
+            'course_lecture_rate_per_unit' => $lecturePerUnit,
+            'course_laboratory_rate_per_unit' => $laboratoryPerUnit,
+        ];
 
         $subjectPayloads = [];
         $classAssignments = [];
         foreach ($subjects as $subject) {
+            $computedFees = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
             $subjectPayloads[] = [
                 'subject_id' => $subject->id,
                 'is_modular' => false,
-                'lecture_fee' => ((int) $subject->lecture + (int) $subject->laboratory) * $lecturePerUnit,
-                'laboratory_fee' => (int) $subject->laboratory > 0 ? $laboratoryPerUnit : 0,
+                'lecture_fee' => $computedFees['lecture_fee'],
+                'laboratory_fee' => $computedFees['laboratory_fee'],
                 'enrolled_lecture_units' => (int) $subject->lecture,
                 'enrolled_laboratory_units' => (int) $subject->laboratory,
             ];

@@ -1,13 +1,11 @@
 ---
-title: Quick start — preset to activation
+title: Set up your first enrollment blueprint
 description: Publish and safely activate a first Enrollment Blueprint using the seven-stage guided checklist.
 ---
 
 import { Steps } from "@astrojs/starlight/components";
 
-# Quick start: preset to activation
-
-Use this guide when configuring Enrollment Policies for the first time on a new or existing installation.
+Start with one school-wide blueprint. Test it against a representative case before deciding whether to use it for new enrollments.
 
 ![Mobile Enrollment Blueprint view showing responsive blueprint selection and future-only safety guidance](../../../assets/enrollment-policies/blueprint-mobile.png)
 
@@ -24,11 +22,18 @@ Confirm that you can manage System Management settings and that the school, prog
 ## Create the global blueprint
 
 <Steps>
-    1. Open **System Management → Enrollment Blueprint**. 2. Select **New blueprint**. 3. Enter a descriptive name such as `School-wide enrollment
-    foundation`. 4. Choose a preset: - **Current legacy process** is safest when migrating an established school. - **Registrar and cashier approval**
-    provides a common two-approval starting point. - **Manual enrollment** keeps assignment decisions with staff. - **Automatic curriculum
-    assignment** recommends or assigns curriculum subjects. - **No-payment enrollment** removes the minimum-payment gate. 5. Leave all scope fields
-    blank. The coverage preview should say this is the global blueprint. 6. Select **Create guided draft**.
+
+1. Open **System Management → Enrollment Blueprint**.
+2. Select **New blueprint** and enter a name, such as `School-wide enrollment rules`.
+3. Choose a preset:
+   - **Current legacy process**: start here if the school already uses KoAkademy.
+   - **Registrar and cashier approval**: use this if both offices need to approve.
+   - **Manual enrollment**: staff choose the subjects and classes.
+   - **Automatic curriculum assignment**: use curriculum rules to suggest or assign subjects.
+   - **No-payment enrollment**: don't require a minimum payment to complete enrollment.
+4. Leave all scope fields blank. The coverage preview should say the blueprint is global.
+5. Select **Create guided draft**.
+
 </Steps>
 
 :::note[What this does]
@@ -94,6 +99,6 @@ Start with a policy that mirrors the current legacy process. After a stable roll
 
 ## Next steps
 
-- [Create scoped overrides](./scopes-inheritance/)
-- [Understand the simulation report](./simulation-publication/)
-- [Use the deployment-safety checklist](./troubleshooting-deployment/)
+- [Create scoped overrides](/koakademy/enrollment-policies/scopes-inheritance/)
+- [Understand the simulation report](/koakademy/enrollment-policies/simulation-publication/)
+- [Use the deployment-safety checklist](/koakademy/enrollment-policies/troubleshooting-deployment/)

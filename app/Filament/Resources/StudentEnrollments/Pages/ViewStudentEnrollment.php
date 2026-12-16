@@ -589,14 +589,6 @@ final class ViewStudentEnrollment extends ViewRecord
                         array $data,
                         StudentEnrollment $record
                     ): void {
-                        $originalConfigValue = config(
-                            'enrollment.force_enroll_when_full'
-                        );
-                        if ($data['force_enrollment']) {
-                            config([
-                                'enrollment.force_enroll_when_full' => true,
-                            ]);
-                        }
                         try {
                             $student = $record->student;
                             if (! $student) {
@@ -610,7 +602,7 @@ final class ViewStudentEnrollment extends ViewRecord
 
                                 return;
                             }
-                            $student->autoEnrollInClasses($record->id);
+                            $student->autoEnrollInClasses($record->id, (bool) ($data['force_enrollment'] ?? false));
                             Notification::make()
                                 ->success()
                                 ->title('Enrollment Retry Complete')
@@ -624,12 +616,6 @@ final class ViewStudentEnrollment extends ViewRecord
                                 ->title('Enrollment Retry Failed')
                                 ->body('An error occurred: '.$e->getMessage())
                                 ->send();
-                        } finally {
-                            if ($data['force_enrollment']) {
-                                config([
-                                    'enrollment.force_enroll_when_full' => $originalConfigValue,
-                                ]);
-                            }
                         }
                     }),
                 Action::make('advancePipelineStep')
@@ -683,7 +669,7 @@ final class ViewStudentEnrollment extends ViewRecord
                     ->requiresConfirmation()
                     ->modalHeading('Undo Cashier Verification?')
                     ->modalDescription(
-                        'This will restore the enrollment and revert the status to the previous workflow step. Financial transactions will NOT be automatically reversed and may require manual correction. Proceed?'
+                        'This will restore the enrollment, revert its status to the previous workflow step, revoke linked receipts, reverse enrollment-linked payment transactions, and recalculate the tuition balance. Proceed?'
                     )
                     ->visible(function (StudentEnrollment $record): bool {
                         $currentRecord = StudentEnrollment::withTrashed()->find(

@@ -27,6 +27,11 @@ final class GetSchoolDetailsTool extends Tool
         $this->curriculumCapabilities ??= app(CurriculumCapabilityResolver::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, faculty: true, student: true);
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $this->requireRead($request);

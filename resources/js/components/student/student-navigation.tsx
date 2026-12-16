@@ -1,7 +1,7 @@
 import type { NavItem, NavSubItem } from "@/components/nav-main";
 import { Badge } from "@/components/ui/badge";
 import { index as libraryIndex } from "@/routes/library";
-import { IconBooks, IconCalendar, IconDashboard, IconFileText, IconQrcode, IconReceipt, IconSchool, IconSpeakerphone, IconUsers } from "@tabler/icons-react";
+import { IconBooks, IconCalendar, IconCertificate, IconDashboard, IconFileText, IconQrcode, IconReceipt, IconSchool, IconSpeakerphone, IconUsers } from "@tabler/icons-react";
 
 export interface StudentPortalClass {
     id: number;
@@ -110,6 +110,12 @@ export function getStudentPortalNavigation(
             title: "Documents",
             icon: IconFileText,
             url: "/student/documents",
+        },
+        {
+            id: "services",
+            title: "Services & Events",
+            icon: IconCertificate,
+            url: "/student/services",
         },
         {
             id: "announcements",

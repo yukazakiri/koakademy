@@ -106,13 +106,17 @@ final class ModuleManifestRepository
 
     public function owningFile(string $file): ?InstalledModule
     {
-        $installed = $this->installed();
-
         if (array_key_exists($file, $this->cachedOwningFiles)) {
             return $this->cachedOwningFiles[$file];
         }
 
         $realFile = realpath($file) ?: $file;
+
+        if ($this->isCoreApplicationFile($realFile)) {
+            return $this->cachedOwningFiles[$file] = null;
+        }
+
+        $installed = $this->installed();
 
         foreach ($installed as $module) {
             if ($module->containsFile($realFile)) {
@@ -156,6 +160,39 @@ final class ModuleManifestRepository
             $this->all(),
             fn (ModuleManifest $manifest): bool => $this->states->isEnabled($manifest->name),
         ));
+    }
+
+    private function isCoreApplicationFile(string $realFile): bool
+    {
+        if ($this->modulesPath !== null) {
+            return false;
+        }
+
+        $appRoot = realpath(app_path()) ?: app_path();
+        $normalizedAppRoot = str_replace('\\', '/', mb_rtrim($appRoot, '\\/')).'/';
+        $normalizedFile = str_replace('\\', '/', $realFile);
+
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $normalizedAppRoot = mb_strtolower($normalizedAppRoot);
+            $normalizedFile = mb_strtolower($normalizedFile);
+        }
+
+        if (! str_starts_with($normalizedFile, $normalizedAppRoot)) {
+            return false;
+        }
+
+        foreach ($this->manifestDirectories() as $directory) {
+            $normalizedDir = str_replace('\\', '/', mb_rtrim($directory, '\\/'));
+            if (DIRECTORY_SEPARATOR === '\\') {
+                $normalizedDir = mb_strtolower($normalizedDir);
+            }
+
+            if (str_starts_with($normalizedDir.'/', $normalizedAppRoot)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

@@ -1,70 +1,50 @@
 ---
-title: Installation
-description: Install KoAkademy with the supported production topology.
+title: Install KoAkademy on a Linux server
+description: Choose a deployment method and complete the first-run setup on your server.
 ---
 
+Use the release installer if you're starting with one Linux server and don't already manage a reverse proxy. It sets up a single-node Docker Swarm installation, including HTTPS, the app, PostgreSQL, Redis, and PDF rendering.
 
-KoAkademy runs as a self-managed Linux service with flexible deployment targets.
+## Choose a deployment method
 
-## Deployment Options Matrix
+| Your server already uses… | Use |
+| --- | --- |
+| A new Linux VPS with ports 80 and 443 free | [The release installer](#quickstart-one-line-installer) below |
+| Docker Compose and your own reverse proxy | [Docker Compose](/koakademy/self-hosting/docker-compose/) |
+| A deployment platform | [Dokploy](/koakademy/self-hosting/dokploy/) or [Coolify](/koakademy/self-hosting/coolify/) |
+| Your own cluster | [Docker Swarm](/koakademy/self-hosting/docker-swarm/), [Kubernetes](/koakademy/self-hosting/kubernetes/), or [OpenShift](/koakademy/self-hosting/openshift/) |
+| Linux without Docker | [Standalone VPS reference](#standalone-vps-deployment-without-docker) |
 
-Choose the self-hosting method that best aligns with your infrastructure:
-
-| Platform / Method | Support Tier | Recommended Use Case | Reverse Proxy / SSL | Multi-Node / HA | Guide |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Linux VPS (1-Line Installer)** | **Tier 1 (Official, CI-Tested)** | Dedicated VPS / Bare Metal | Built-in Caddy (Auto HTTPS) | Single-node Swarm | [Quickstart](#quickstart-one-line-installer) |
-| **Docker Compose** | **Tier 1 (Official, CI-Tested)** | Custom proxy / existing Docker host | Caddy / Nginx / Traefik | Single host | [Compose Guide](./docker-compose/) |
-| **Dokploy** | Tier 2 (Manifest-Validated Reference) | Self-hosted PaaS / Zero-Downtime UI | Traefik (Automated) | Project-based | [Dokploy Guide](./dokploy/) |
-| **Coolify** | Tier 2 (Manifest-Validated Reference) | Self-hosted PaaS / Multi-server UI | Traefik (Automated) | Multi-server | [Coolify Guide](./coolify/) |
-| **Docker Swarm (Manual)** | Tier 2 (Manifest-Validated Reference) | Lightweight container clustering | Caddy / Swarm Ingress | Native Multi-node | [Swarm Guide](./docker-swarm/) |
-| **Kubernetes (K8s / K3s)** | Tier 2 (Manifest-Validated Reference) | Enterprise / Cloud orchestration | Ingress / cert-manager | Native Multi-node | [K8s Guide](./kubernetes/) |
-| **Red Hat OpenShift** | Tier 2 (Manifest-Validated Reference) | Enterprise OCP / OKD / ROSA | OpenShift Route (TLS) | Native Multi-node | [OpenShift Guide](./openshift/) |
-| **Standalone VPS (No Docker)** | Tier 2 (Reference Runbook) | Native systemd / PHP 8.5 host | External Caddy / Nginx | Single host | [Bare VPS Runbook](#standalone-vps-deployment-without-docker) |
-
-KoAkademy is beta software. Use staging first, review release notes, and keep a tested recovery path for institutional data.
+Cluster and platform guides are references, not a guarantee of availability or failover. Try them in staging. If KoAkademy is already running on the server, use the [upgrade and recovery guide](/koakademy/self-hosting/deployment/) instead of starting over.
 
 ## Prerequisites
 
-- A Linux VPS with root access
-- A public domain with its DNS pointing to the VPS
-- Free ports 80 and 443 for Caddy
-- At least 4 GB RAM for a small evaluation
-- Outbound access to GitHub, GHCR, Docker Hub, and any external providers
+- A 64-bit Linux server (AMD64 or ARM64) with root access and at least 4 GB RAM for a small evaluation.
+- A domain pointed at the server, with incoming ports 80 and 443 available.
+- Outbound access to GitHub and the container registries your deployment uses.
+- For a school rollout, a test environment and a recovery plan before using real records.
 
-Docker does not need to be preinstalled. The installer uses Docker's official installer when the engine is absent. It supports Docker's Linux distributions and AMD64 or ARM64 hosts.
+The installer can set up Docker Engine if it isn't installed. If this host already serves another site on ports 80 or 443, choose a guide that works with your existing proxy.
 
 ## Quickstart (One-line Installer)
 
-The fastest and officially supported production path is the automated one-line installer from the latest verified GitHub Release:
+1. On the server, download the installer from the latest stable release and inspect it before running it:
 
-```sh
-curl -fsSL https://github.com/yukazakiri/koakademy/releases/latest/download/install.sh | bash
-```
+   ```sh
+   curl -fSLo install.sh https://github.com/yukazakiri/koakademy/releases/latest/download/install.sh
+   less install.sh
+   ```
 
-For non-interactive automation (e.g. cloud-init or CI), pass the target domain directly:
+2. From a root shell, replace `school.example.com` with your real hostname, then run:
 
-```sh
-curl -fsSL https://github.com/yukazakiri/koakademy/releases/latest/download/install.sh \
-  | env KOAKADEMY_DOMAIN=school.example.com bash
-```
+   ```sh
+   KOAKADEMY_DOMAIN=school.example.com bash install.sh
+   ```
 
-### What `install.sh` Does Under the Hood
+3. Run `koakademy status` to check the services. Open `https://school.example.com/setup` with your real hostname and create the first administrator account.
+4. Sign in. Before inviting staff, verify [mail and storage](/koakademy/self-hosting/configuration/) and [practice restoring a backup](/koakademy/self-hosting/deployment/).
 
-The installer bootstrap executes with zero unnecessary assumptions and performs:
-
-1. **Host Verification**: Validates a supported Linux host (`amd64` / `arm64`). Installs Docker Engine automatically via Docker's official script if missing.
-2. **Docker Swarm Setup**: Initializes or preserves an active single-node Docker Swarm manager.
-3. **Secret Generation**: Securely generates cryptographic Docker Secrets for `APP_KEY`, PostgreSQL credentials, and Redis passwords.
-4. **Private Overlay Network**: Creates an isolated `koakademy_private` Swarm overlay network.
-5. **Caddy Edge Proxy**: Starts Caddy on ports 80 and 443 with automatic TLS/HTTPS certificates.
-6. **Isolated Services**: Spawns FrankenPHP (Laravel Octane on port 8000), PostgreSQL 18, Redis 8, and Gotenberg 8 (PDF rendering) on the private overlay network.
-7. **Database Migrations**: Automatically runs database migrations before routing live traffic.
-8. **CLI Installation**: Installs the `koakademy` management CLI to `/usr/local/bin/koakademy` (or `/opt/koakademy/koakademy`).
-9. **User Permissions**: Configures the invoking user into the `docker` group for rootless Docker commands.
-
-Once complete, open `https://school.example.com/setup` to finish the web setup wizard and register your school's initial super administrator.
-
----
+If HTTPS doesn't open, check DNS and ports 80 and 443 first, then see [deployment troubleshooting](/koakademy/self-hosting/troubleshooting/).
 
 ## Operating KoAkademy via CLI
 
@@ -176,7 +156,7 @@ the release assets before changing the host.
 
 ## Existing Swarm installation
 
-The new installer deliberately refuses a host that still has legacy `koakademy-*` services. It makes no changes and points to the [legacy Swarm migration guide](./deployment/#legacy-swarm-migration). Back up PostgreSQL and storage, migrate during a maintenance window, and do not run the two topologies against the same data volumes.
+The new installer deliberately refuses a host that still has legacy `koakademy-*` services. It makes no changes and points to the [legacy Swarm migration guide](/koakademy/self-hosting/deployment/#legacy-swarm-migration). Back up PostgreSQL and storage, migrate during a maintenance window, and do not run the two topologies against the same data volumes.
 
 ## Manual Docker Compose installation
 
@@ -195,7 +175,7 @@ docker compose --env-file .env -f compose.production.yaml run --rm app php artis
 docker compose --env-file .env -f compose.production.yaml up -d app scheduler
 ```
 
-Configure HTTPS in front of the Compose loopback port and complete `/setup`. Review [Configuration](./configuration/) and [Deployment](./deployment/) before accepting traffic.
+Configure HTTPS in front of the Compose loopback port and complete `/setup`. Review [Configuration](/koakademy/self-hosting/configuration/) and [Deployment](/koakademy/self-hosting/deployment/) before accepting traffic.
 
 ---
 

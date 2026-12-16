@@ -15,9 +15,13 @@ final class RegistryClient
 {
     private const string OFFICIAL_REGISTRY_URL = 'https://yukazakiri.github.io/koakademy-modules/registry.json';
 
-    private const string RETIRED_OFFICIAL_PUBLIC_KEY = 'gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs';
+    /** @var list<string> */
+    private const array RETIRED_OFFICIAL_PUBLIC_KEYS = [
+        'gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs',
+        'KCJJ_FC2iE_wABYvTlN9mAe-ShCj4bIN4CCcTqIKM8U',
+    ];
 
-    private const string CURRENT_OFFICIAL_PUBLIC_KEY = 'KCJJ_FC2iE_wABYvTlN9mAe-ShCj4bIN4CCcTqIKM8U';
+    private const string CURRENT_OFFICIAL_PUBLIC_KEY = '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU';
 
     /**
      * @return list<RegistryEntry>
@@ -117,7 +121,7 @@ final class RegistryClient
 
         $publicKey = mb_trim($publicKey);
 
-        if ($registryUrl === self::OFFICIAL_REGISTRY_URL && $publicKey === self::RETIRED_OFFICIAL_PUBLIC_KEY) {
+        if ($registryUrl === self::OFFICIAL_REGISTRY_URL && in_array($publicKey, self::RETIRED_OFFICIAL_PUBLIC_KEYS, true)) {
             $publicKey = self::CURRENT_OFFICIAL_PUBLIC_KEY;
         }
 

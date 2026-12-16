@@ -85,6 +85,8 @@ final class EnrollmentBillingService
             return 0.0;
         }
 
+        $this->primeVerifiedPaid($records);
+
         $total = 0.0;
 
         foreach ($records as $record) {
@@ -92,6 +94,220 @@ final class EnrollmentBillingService
         }
 
         return round($total, 2);
+    }
+
+    /**
+     * Batch-populate the per-request verified-paid memoization cache for a set of
+     * tuition records so callers iterating over an entire semester pay O(1) queries
+     * instead of O(N) per-tuition allocation/transaction lookups.
+     *
+     * @param  iterable<int, StudentTuition>  $tuitions
+     */
+    public function primeVerifiedPaid(iterable $tuitions): void
+    {
+        $pending = [];
+
+        foreach ($tuitions as $tuition) {
+            if (! $tuition instanceof StudentTuition) {
+                continue;
+            }
+
+            $cacheKey = $this->verifiedPaidCacheKey($tuition);
+            if ($cacheKey === null || $this->getMemoizedVerifiedPaid($cacheKey) !== null) {
+                continue;
+            }
+
+            $pending[$cacheKey] = $tuition;
+        }
+
+        if ($pending === []) {
+            return;
+        }
+
+        $paidStatuses = ['Paid', 'Completed', 'paid', 'completed'];
+
+        foreach (array_chunk($pending, 500, true) as $chunk) {
+            $tuitionIds = array_values(array_unique(array_map(
+                static fn (StudentTuition $t): int => (int) $t->getKey(),
+                $chunk,
+            )));
+
+            $tuitionIdsWithAllocations = PaymentAllocation::query()
+                ->whereIn('student_tuition_id', $tuitionIds)
+                ->where('target_type', 'assessment')
+                ->distinct()
+                ->pluck('student_tuition_id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all();
+            $hasAllocationsLookup = array_fill_keys($tuitionIdsWithAllocations, true);
+
+            $allocatedPaidByTuition = $tuitionIdsWithAllocations !== []
+                ? PaymentAllocation::query()
+                    ->whereIn('student_tuition_id', $tuitionIdsWithAllocations)
+                    ->where('target_type', 'assessment')
+                    ->whereHas('transaction', static fn ($query) => $query->whereIn('status', $paidStatuses))
+                    ->selectRaw('student_tuition_id, SUM(amount) as total_amount')
+                    ->groupBy('student_tuition_id')
+                    ->pluck('total_amount', 'student_tuition_id')
+                    ->all()
+                : [];
+
+            $enrollmentIds = array_values(array_unique(array_filter(array_map(
+                static fn (StudentTuition $t): int => (int) ($t->enrollment_id ?? 0),
+                $chunk,
+            ), static fn (int $id): bool => $id > 0)));
+
+            $studentTransactionsByEnrollment = $enrollmentIds !== []
+                ? StudentTransaction::query()
+                    ->whereIn('student_enrollment_id', $enrollmentIds)
+                    ->whereIn('status', $paidStatuses)
+                    ->with('transaction')
+                    ->get()
+                    ->groupBy('student_enrollment_id')
+                : collect();
+
+            $candidateTxIds = $tuitionIdsWithAllocations !== []
+                ? $studentTransactionsByEnrollment
+                    ->flatten(1)
+                    ->pluck('transaction_id')
+                    ->filter()
+                    ->map(static fn (mixed $id): int => (int) $id)
+                    ->unique()
+                    ->values()
+                    ->all()
+                : [];
+
+            $allocatedTxLookup = $candidateTxIds !== []
+                ? array_fill_keys(
+                    PaymentAllocation::query()
+                        ->whereIn('transaction_id', $candidateTxIds)
+                        ->distinct()
+                        ->pluck('transaction_id')
+                        ->map(static fn (mixed $id): int => (int) $id)
+                        ->all(),
+                    true,
+                )
+                : [];
+
+            $missingEnrollmentIds = [];
+            foreach ($chunk as $tuition) {
+                $tid = (int) $tuition->getKey();
+                if (isset($hasAllocationsLookup[$tid])) {
+                    continue;
+                }
+                if ($tuition->enrollment_id && ! $tuition->relationLoaded('enrollment')) {
+                    $missingEnrollmentIds[] = (int) $tuition->enrollment_id;
+                }
+            }
+            $missingEnrollmentIds = array_values(array_unique($missingEnrollmentIds));
+
+            $enrollmentsById = $missingEnrollmentIds !== []
+                ? StudentEnrollment::query()
+                    ->whereIn('id', $missingEnrollmentIds)
+                    ->get(['id', 'student_id', 'workflow_runtime'])
+                    ->keyBy('id')
+                : collect();
+
+            /** @var array<string, list<array{cache_key: string, tuition: StudentTuition, student_id: int}>> $legacyByPeriod */
+            $legacyByPeriod = [];
+
+            foreach ($chunk as $cacheKey => $tuition) {
+                $tid = (int) $tuition->getKey();
+                $enrollmentId = $tuition->enrollment_id ? (int) $tuition->enrollment_id : null;
+
+                if (isset($hasAllocationsLookup[$tid])) {
+                    $allocatedPaid = (float) ($allocatedPaidByTuition[$tid] ?? 0.0);
+                    $legacyPaid = 0.0;
+
+                    if ($enrollmentId !== null) {
+                        foreach ($studentTransactionsByEnrollment->get($enrollmentId, collect()) as $link) {
+                            if (! $link instanceof StudentTransaction) {
+                                continue;
+                            }
+                            $tx = $link->transaction;
+                            if (! $tx instanceof Transaction || ! in_array($tx->status, $paidStatuses, true)) {
+                                continue;
+                            }
+                            if (isset($allocatedTxLookup[(int) $link->transaction_id])) {
+                                continue;
+                            }
+                            $legacyPaid += $this->tuitionPaymentFromSettlements($tx, $tuition);
+                        }
+                    }
+
+                    $this->rememberVerifiedPaid($cacheKey, round($allocatedPaid + $legacyPaid, 2));
+
+                    continue;
+                }
+
+                $enrollment = $tuition->relationLoaded('enrollment')
+                    ? $tuition->enrollment
+                    : ($enrollmentId !== null ? $enrollmentsById->get($enrollmentId) : null);
+
+                if ($enrollment instanceof StudentEnrollment) {
+                    $linkedPayments = $enrollment->relationLoaded('enrollmentTransactions')
+                        ? $enrollment->enrollmentTransactions
+                        : $studentTransactionsByEnrollment->get($enrollment->id, collect());
+
+                    if ($linkedPayments->isNotEmpty()) {
+                        $linkedPaid = (float) $linkedPayments->sum(fn (StudentTransaction $link): float => $link->transaction && in_array($link->transaction->status, $paidStatuses, true)
+                            ? $this->tuitionPaymentFromSettlements($link->transaction, $tuition)
+                            : 0.0);
+
+                        $this->rememberVerifiedPaid($cacheKey, $linkedPaid);
+
+                        continue;
+                    }
+
+                    if ($enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+                        $this->rememberVerifiedPaid($cacheKey, 0.0);
+
+                        continue;
+                    }
+                }
+
+                // Legacy non-policy tuition without allocations or linked enrollment transactions:
+                // batch by academic period + student_id instead of running 4 queries per student.
+                $studentId = (int) ($tuition->student_id ?: ($enrollment?->student_id ?? 0));
+                $schoolYear = $this->normalizeSchoolYear($tuition->school_year);
+                $semester = (int) $tuition->semester;
+                if ($studentId <= 0 || $schoolYear === null || ! in_array($semester, [1, 2, 3], true)) {
+                    $this->rememberVerifiedPaid($cacheKey, 0.0);
+
+                    continue;
+                }
+
+                $periodKey = "{$schoolYear}|{$semester}";
+                $legacyByPeriod[$periodKey][] = [
+                    'cache_key' => $cacheKey,
+                    'tuition' => $tuition,
+                    'student_id' => $studentId,
+                ];
+            }
+
+            foreach ($legacyByPeriod as $periodKey => $items) {
+                [$schoolYear, $semesterRaw] = explode('|', $periodKey, 2);
+                $semester = (int) $semesterRaw;
+                $studentIds = array_values(array_unique(array_column($items, 'student_id')));
+
+                $txByStudent = Transaction::query()
+                    ->join('student_transactions', 'transactions.id', '=', 'student_transactions.transaction_id')
+                    ->whereIn('student_transactions.student_id', $studentIds)
+                    ->forAcademicPeriod($schoolYear, $semester)
+                    ->whereIn('transactions.status', $paidStatuses)
+                    ->select('transactions.*', 'student_transactions.student_id as pivot_student_id')
+                    ->get()
+                    ->groupBy('pivot_student_id');
+
+                foreach ($items as $item) {
+                    $studentTransactions = $txByStudent->get($item['student_id'], collect());
+                    $paid = (float) $studentTransactions->sum(
+                        fn (Transaction $transaction): float => $this->tuitionPaymentFromSettlements($transaction, $item['tuition']),
+                    );
+                    $this->rememberVerifiedPaid($item['cache_key'], $paid);
+                }
+            }
+        }
     }
 
     public function totalPaid(StudentTuition $tuition): float
@@ -267,7 +483,14 @@ final class EnrollmentBillingService
                     ->whereIn('status', ['Paid', 'Completed', 'paid', 'completed'])
                     ->with('transaction')->get();
             if ($linkedPayments->isNotEmpty()) {
-                $linkedPaid = $linkedPayments->sum(fn (StudentTransaction $link): float => $link->transaction && in_array($link->transaction->status, ['Paid', 'Completed', 'paid', 'completed'], true)
+                // The linked legacy receipts are evidence only when not allocated to a specific charge.
+                $allocatedIds = PaymentAllocation::query()
+                    ->whereIn('transaction_id', $linkedPayments->pluck('transaction_id'))
+                    ->where('target_type', 'assessment')
+                    ->distinct()
+                    ->pluck('transaction_id');
+                $legacyPayments = $linkedPayments->whereNotIn('transaction_id', $allocatedIds);
+                $linkedPaid = $legacyPayments->sum(fn (StudentTransaction $link): float => $link->transaction && in_array($link->transaction->status, ['Paid', 'Completed', 'paid', 'completed'], true)
                         ? $this->tuitionPaymentFromSettlements($link->transaction, $tuition)
                         : 0.0
                 );
@@ -290,12 +513,14 @@ final class EnrollmentBillingService
         }
 
         $semester = (int) $tuition->semester;
-        if (! in_array($semester, [1, 2], true)) {
+        if (! in_array($semester, [1, 2, 3], true)) {
             return 0.0;
         }
 
         $transactionPaid = (float) $student->Transaction()
             ->forAcademicPeriod($schoolYear, $semester)
+            // Date inference must not credit a receipt allocated to a different assessment.
+            ->whereDoesntHave('paymentAllocations', fn ($query) => $query->where('target_type', 'assessment'))
             ->whereIn('transactions.status', ['Paid', 'Completed', 'paid', 'completed'])
             ->get()
             ->sum(fn (Transaction $transaction): float => $this->tuitionPaymentFromSettlements($transaction, $tuition));

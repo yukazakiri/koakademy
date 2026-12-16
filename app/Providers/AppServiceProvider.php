@@ -11,6 +11,7 @@ use App\Filament\Handlers\ExportFailureHandler;
 use App\Filament\Plugins\Widgets\PennantFeatureAdoptionWidget;
 use App\Http\Controllers\ApproveMcpAuthorizationController;
 use App\Http\Controllers\McpAuthorizationController;
+use App\Http\Middleware\EnsureMcpOAuthEnabled;
 use App\Mcp\McpOAuth;
 use App\Mcp\OAuth\CoordinatedAuthCodeGrant;
 use App\Mcp\OAuth\CoordinatedRefreshTokenGrant;
@@ -120,6 +121,8 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Services\TenantContext::class);
         $this->app->scoped(\App\Services\StudentConfigurationService::class);
         $this->app->scoped(\App\Services\FeatureAccessService::class);
+        $this->app->scoped(\App\Services\Documents\DocumentTemplateSettingsService::class);
+        $this->app->scoped(\App\Services\Documents\DocumentTemplateRegistry::class);
         $this->app->bind(AssessmentFormPdfRenderer::class, LaravelAssessmentFormPdfRenderer::class);
 
         $this->app->singleton(\Tighten\Ziggy\BladeRouteGenerator::class, function (): \Tighten\Ziggy\BladeRouteGenerator {
@@ -163,7 +166,12 @@ final class AppServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('api', function (Request $request): Limit {
-            return Limit::perMinute((int) config('api.rate_limit', 60))
+            $limit = (int) config('api.rate_limit', 60);
+            if ($request->user() !== null && $request->is('api/v1/desktop/*', 'api/v1/admin/*')) {
+                $limit = max($limit, (int) config('api.admin_rate_limit', 300));
+            }
+
+            return Limit::perMinute($limit)
                 ->by($request->user()?->getAuthIdentifier() ?? $request->ip());
         });
 
@@ -267,6 +275,8 @@ final class AppServiceProvider extends ServiceProvider
 
         RateLimiter::for('mcp-registration', fn (Request $request): Limit => Limit::perMinute(10)->by($request->ip()));
 
+        RateLimiter::for('mcp-token', fn (Request $request): Limit => Limit::perMinute(20)->by($request->ip()));
+
         RateLimiter::for('public-enrollment-lookup', function (Request $request): array {
             $normalizedEmail = mb_strtolower(mb_trim((string) $request->input('email')));
 
@@ -281,11 +291,28 @@ final class AppServiceProvider extends ServiceProvider
         Passport::tokensCan([
             McpOAuth::READ => 'Read data available to your account through MCP.',
             McpOAuth::WRITE => 'Create, update, or delete data through available MCP tools, within your existing permissions.',
+            McpOAuth::STUDENT_ACTION => 'Submit safe student self-service requests (pending advising plan, credential request, help ticket, campus event RSVP) on your own account only.',
         ]);
         Passport::defaultScopes([McpOAuth::READ]);
         Passport::tokensExpireIn(now()->addHour());
         Passport::refreshTokensExpireIn(now()->addDays(30));
         Passport::authorizationView('mcp.authorize');
+
+        $this->app->booted(function (): void {
+            $routes = $this->app->make('router')->getRoutes();
+
+            foreach (['passport.authorizations.authorize', 'passport.authorizations.approve', 'passport.authorizations.deny'] as $routeName) {
+                $route = $routes->getByName($routeName);
+                if ($route !== null) {
+                    $route->middleware([EnsureMcpOAuthEnabled::class]);
+                }
+            }
+
+            $tokenRoute = $routes->getByName('passport.token');
+            if ($tokenRoute !== null) {
+                $tokenRoute->middleware([EnsureMcpOAuthEnabled::class, 'throttle:mcp-token']);
+            }
+        });
 
         // Validate and consume one-time credentials under the same database
         // row locks used by account-wide revocation, including across replicas.

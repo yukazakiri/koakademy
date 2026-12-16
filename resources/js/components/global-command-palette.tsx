@@ -265,12 +265,17 @@ export function GlobalCommandContent({
         enabled: isOpen,
     });
     const aiEnabled = props.featureFlags?.ai?.any === true;
+    const libraryEnabled = props.featureFlags?.library === true;
+    const libraryModuleAvailable = props.featureFlags?.libraryModuleAvailable !== false;
     const allowedAdminRoutes = useMemo(
         () =>
             getRoutesForRoleWithModules(resolvedUserRole, resolvedUserPermissions, moduleAdminRoutes, deskRoutes).filter(
-                (route) => route.id !== "admin-ai-chat" || aiEnabled,
+                (route) =>
+                    (route.id !== "admin-ai-chat" || aiEnabled) &&
+                    (route.id !== "admin-library" || libraryModuleAvailable) &&
+                    (route.id !== "admin-digital-library" || libraryEnabled),
             ),
-        [aiEnabled, deskRoutes, moduleAdminRoutes, resolvedUserPermissions, resolvedUserRole],
+        [aiEnabled, deskRoutes, libraryEnabled, libraryModuleAvailable, moduleAdminRoutes, resolvedUserPermissions, resolvedUserRole],
     );
     const allowedAdminRouteIds = useMemo(() => new Set(allowedAdminRoutes.map((route) => route.id)), [allowedAdminRoutes]);
 

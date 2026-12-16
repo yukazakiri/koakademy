@@ -65,6 +65,8 @@ export function SiteHeader({ user }: SiteHeaderProps) {
         if (path.includes("/classes")) return isStudent ? "My Academics" : "My Classes";
         if (path.includes("/tuition")) return "Tuition & Fees";
         if (path.includes("/schedule")) return "Class Schedule";
+        if (path.includes("/documents")) return "Documents";
+        if (path.includes("/services")) return "Services & Events";
         if (path.includes("/announcements")) return "Announcements";
         if (path.includes("/resources")) return "Online Resources";
         if (path.includes("/action-center")) return "Action Center";

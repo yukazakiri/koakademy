@@ -649,7 +649,7 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
             }
         }
 
-        const discountPercent = parseInt(discount, 10) || 0;
+        const discountPercent = Number.parseFloat(discount) || 0;
         const discountScope = activeBillingConfig.discount_scope ?? "lecture_only";
         const lectureDiscountAmount = (lectureFees * discountPercent) / 100;
         const labDiscountAmount =
@@ -737,6 +737,19 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
             );
         });
 
+        const additionalFeesChanged = (() => {
+            const orig = enrollment?.additional_fees ?? [];
+            if (orig.length !== additionalFees.length) return true;
+            return additionalFees.some((fee, idx) => {
+                const prev = orig[idx];
+                if (!prev) return true;
+                return (
+                    prev.fee_name.trim() !== fee.fee_name.trim() ||
+                    Number(prev.amount) !== (parseFloat(fee.amount) || 0)
+                );
+            });
+        })();
+
         const metaChanged = isEdit
             ? String(enrollment?.semester) !== semester ||
               String(enrollment?.academic_year) !== academicYear ||
@@ -744,7 +757,7 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
               String(enrollment?.tuition?.miscellaneous_fee ?? 3500) !== miscellaneousFee ||
               String(enrollment?.tuition?.downpayment ?? 0) !== downpayment ||
               (enrollment?.remarks ?? "") !== remarks ||
-              (enrollment?.additional_fees?.length ?? 0) !== additionalFees.length
+              additionalFeesChanged
             : Boolean(selectedStudent) || subjectsEnrolled.length > 0;
 
         const isDirty =
@@ -890,9 +903,11 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
     }, [diff.isDirty, submitting]);
 
     const blockingHolds = useMemo(() => {
-        return studentHolds.filter((hold) =>
-            isEdit ? hold.blocks_add_drop : hold.blocks_enrollment,
-        );
+        return studentHolds.filter((hold) => {
+            if (hold.status && hold.status !== "active") return false;
+            if (hold.severity && hold.severity !== "blocking") return false;
+            return isEdit ? hold.blocks_add_drop : hold.blocks_enrollment;
+        });
     }, [studentHolds, isEdit]);
 
     const subjectsModifiedInEdit =
@@ -928,7 +943,7 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
                 enrolled_lecture_units: Number(sub.lecture_units) || 0,
                 enrolled_laboratory_units: Number(sub.laboratory_units) || 0,
             })),
-            discount: parseInt(discount, 10) || 0,
+            discount: Number.parseFloat(discount) || 0,
             discount_id: discountId,
             miscellaneous_fee: parseFloat(miscellaneousFee) || 0,
             downpayment: parseFloat(downpayment) || 0,

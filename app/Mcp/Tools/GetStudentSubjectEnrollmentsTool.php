@@ -9,6 +9,7 @@ use App\Models\StudentEnrollment;
 use App\Models\SubjectEnrollment;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeReleaseService;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
@@ -29,25 +30,46 @@ final class GetStudentSubjectEnrollmentsTool extends Tool
         $this->settings ??= app(GeneralSettingsService::class);
     }
 
+    public function shouldRegister(): bool
+    {
+        return $this->canRegisterForPersonas(admin: true, student: true, adminAnyPermission: 'View:StudentEnrollment');
+    }
+
     public function handle(Request $request): ResponseFactory
     {
         $user = $this->requireRead($request);
         $enrollmentId = $request->get('enrollment_id') !== null ? (int) $request->get('enrollment_id') : null;
 
-        if ($enrollmentId !== null) {
-            $enrollment = StudentEnrollment::query()->with('student')->findOrFail($enrollmentId);
-
-            if (! $enrollment->belongsToCurrentSchool()) {
-                throw new \Illuminate\Auth\Access\AuthorizationException('The enrollment record does not belong to the selected school.');
+        if (! $user->isStudentRole()) {
+            if (! $user->isMcpAdmin()) {
+                throw new AuthorizationException('You are not permitted to view student subject enrollments.');
             }
 
+            $this->authorizeBeforeStudentResolve($user, 'View:StudentEnrollment', 'You are not permitted to view student subject enrollments.');
+        }
+
+        if ($enrollmentId !== null) {
+            $query = StudentEnrollment::query()
+                ->where('school_id', $this->school()->id)
+                ->with('student');
+
             if ($user->isStudentRole()) {
-                $myStudent = app(\App\Services\ApiIdentityService::class)->studentFor($user);
-                if (! $myStudent || (int) $myStudent->id !== (int) $enrollment->student_id) {
-                    throw new \Illuminate\Auth\Access\AuthorizationException('Students can only view their own subject enrollments.');
+                $myStudent = $this->resolveStudentForCaller($user);
+                $enrollment = $query->find($enrollmentId);
+
+                if (
+                    ! $enrollment instanceof StudentEnrollment
+                    || ! $enrollment->belongsToCurrentSchool()
+                    || (int) $myStudent->id !== (int) $enrollment->student_id
+                ) {
+                    throw new AuthorizationException('Students can only view their own subject enrollments.');
                 }
             } else {
-                $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view student subject enrollments.');
+                $enrollment = $query->findOrFail($enrollmentId);
+
+                if (! $enrollment->belongsToCurrentSchool()) {
+                    throw new AuthorizationException('The enrollment record does not belong to the selected school.');
+                }
             }
 
             $subjectEnrollments = SubjectEnrollment::query()
@@ -61,10 +83,6 @@ final class GetStudentSubjectEnrollmentsTool extends Tool
         } else {
             $studentId = $request->get('student_id') !== null ? (int) $request->get('student_id') : null;
             $student = $this->resolveStudentForCaller($user, $studentId);
-
-            if (! $user->isStudentRole()) {
-                $this->requirePermission($user, 'View:StudentEnrollment', 'You are not permitted to view student subject enrollments.');
-            }
 
             $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) ($request->get('school_year') ?? $this->settings->getCurrentSchoolYearString()));
             $semester = (int) ($request->get('semester') ?? $this->settings->getCurrentSemester());

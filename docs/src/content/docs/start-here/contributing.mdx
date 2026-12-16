@@ -17,7 +17,7 @@ Thank you for contributing to KoAkademy! Contributions should be focused, well-t
 
 ## Development Setup
 
-KoAkademy runs on **PHP 8.5.12 or newer**, **Laravel 13**, **Inertia 3**, **React 19**, and **Node.js 22.23.4 or newer** (`.node-version` and `mise.toml` pin **PHP 8.5.12** and **Node.js 26.13.0** to match CI and production Docker builds). The PHP and Node.js floors are security requirements: PHP 8.5.12 fixes CVE-2026-109618 and CVE-2026-109619, and Node.js 22.23.4 fixes CVE-2026-111497. Follow the [Development guide](./development/) for Docker, Dev Containers, and system package details:
+KoAkademy runs on **PHP 8.5.12 or newer**, **Laravel 13**, **Inertia 3**, **React 19**, and **Node.js 22.23.4 or newer** (`.node-version` and `mise.toml` pin **PHP 8.5.12** and **Node.js 26.13.0** to match CI and production Docker builds). The PHP and Node.js floors are security requirements: PHP 8.5.12 fixes CVE-2026-109618 and CVE-2026-109619, and Node.js 22.23.4 fixes CVE-2026-111497. Follow the [Development guide](/koakademy/start-here/development/) for Docker, Dev Containers, and system package details:
 
 ```sh
 # 1. Clone the repository
@@ -202,7 +202,7 @@ KoAkademy maintains a **single-source documentation system**:
 
 ## Standalone Module Contributions
 
-Announcement, Cashier, Inventory, LibrarySystem, NotificationCenter, StudentMedicalRecords, and Forms are owned by their dedicated repositories in the [KoAkademy module registry](https://github.com/yukazakiri/koakademy-modules). Submit extension source changes there. The core repository owns integration, package requirements, the Composer lockfile, and the shared SDK. See [Module ownership and migration](../maintainers/module-ownership/); do not restore duplicate copies under `Modules/`. Check the [Module Creation Guide](../maintainers/create-module/) and registry guidelines before publishing a new module package.
+Announcement, Cashier, Inventory, LibrarySystem, NotificationCenter, StudentMedicalRecords, and Forms are owned by their dedicated repositories in the [KoAkademy module registry](https://github.com/yukazakiri/koakademy-modules). Submit extension source changes there. The core repository owns integration, package requirements, the Composer lockfile, and the shared SDK. See [Module ownership and migration](/koakademy/maintainers/module-ownership/); do not restore duplicate copies under `Modules/`. Check the [Module Creation Guide](/koakademy/maintainers/create-module/) and registry guidelines before publishing a new module package.
 
 ## Regulatory Report Providers
 
@@ -220,4 +220,4 @@ Public extension packages are published on [Packagist](https://packagist.org/);
 Marketplace listings are separately reviewed and signed. Use your own Composer
 vendor namespace, tag a tested release matching `module.json`, submit and verify
 the package on Packagist, then propose its repository in the catalog's
-`modules.json`. See the [contributor workflow](../maintainers/module-registry/).
+`modules.json`. See the [contributor workflow](/koakademy/maintainers/module-registry/).

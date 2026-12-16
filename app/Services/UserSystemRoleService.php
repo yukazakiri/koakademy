@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Enums\UserRole;
+use App\Mcp\McpOAuth;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\PersonalAccessToken;
 use Spatie\Permission\Models\Role;
 
 final class UserSystemRoleService
@@ -38,6 +40,8 @@ final class UserSystemRoleService
     /** @param list<int>|null $additionalRoleIds null preserves existing custom access */
     public function assign(User $user, UserRole $role, ?array $additionalRoleIds = null): void
     {
+        $previousRole = $user->role;
+
         DB::transaction(function () use ($user, $role, $additionalRoleIds): void {
             $extras = $additionalRoleIds === null
                 ? $user->roles()->get()
@@ -53,5 +57,23 @@ final class UserSystemRoleService
             $user->setRawAttributes(array_replace($user->getAttributes(), ['role' => $role->value]), true);
             $user->unsetRelation('roles');
         });
+
+        if ($previousRole !== $role) {
+            $user->revokeMcpOAuthTokens();
+
+            $isDowngrade = ($previousRole instanceof UserRole && $role->getHierarchyLevel() < $previousRole->getHierarchyLevel())
+                || ! McpOAuth::userMayWrite($user);
+
+            if ($isDowngrade) {
+                $writeAbility = (string) config('api.mcp.abilities.write', 'mcp:write');
+
+                $user->tokens()->get()->each(static function (PersonalAccessToken $token) use ($writeAbility): void {
+                    $abilities = is_array($token->abilities) ? $token->abilities : [];
+                    if (in_array($writeAbility, $abilities, true) || in_array('*', $abilities, true)) {
+                        $token->delete();
+                    }
+                });
+            }
+        }
     }
 }

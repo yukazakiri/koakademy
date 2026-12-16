@@ -55,6 +55,7 @@ use App\Services\ApplicantCancellationService;
 use App\Services\ApplicantDirectoryService;
 use App\Services\AssessmentExportPayloadService;
 use App\Services\AssessmentFormDataService;
+use App\Services\AssessmentPdfDownloadService;
 use App\Services\ClassScheduleChangeNotificationService;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\EnrollmentBillingService;
@@ -80,6 +81,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -945,7 +947,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                 'is_trashed' => $record->trashed(),
                 'show_url' => route('administrators.enrollments.show', $record->id),
                 'edit_url' => route('administrators.enrollments.edit', $record->id),
-                'assessment_download_url' => route('assessment.download', ['record' => $record->id]),
+                'assessment_download_url' => route('administrators.enrollments.assessment-download', $record->id, false),
                 'assessment_preview_url' => route('administrators.enrollments.assessment-preview', $record->id),
             ],
             'student' => [
@@ -1523,7 +1525,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                 ...$tuitionSummary,
                 'active_revision_id' => $enrollment->studentTuition->active_revision_id,
                 'needs_finance_review' => (bool) $enrollment->studentTuition->needs_finance_review,
-                'credit' => (float) ($enrollment->studentTuition->credit ?? 0),
+                'credit' => (float) ($tuitionSummary['credit'] ?? 0),
                 'assessment_adjustment' => (float) ($enrollment->studentTuition->assessment_adjustment ?? 0),
                 'discount_id' => $enrollment->studentTuition->discount_id,
                 'discount_name' => $discountRecord?->name,
@@ -1896,7 +1898,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                     'file_name' => $res->file_name,
                     'file_size' => $res->file_size,
                     'created_at' => $res->created_at?->toDateTimeString(),
-                    'download_url' => route('assessment.download', ['record' => $enrollment->id, 'resource' => $res->id], false),
+                    'download_url' => route('administrators.enrollments.assessment-download', ['enrollment' => $enrollment->id, 'resource' => $res->id], false),
                 ])->values(),
                 'requirements' => $enrollment->requirements->map(fn ($requirement): array => [
                     'id' => $requirement->id,
@@ -1943,6 +1945,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             ),
             'document_links' => [
                 'assessment_preview_url' => route('administrators.enrollments.assessment-preview', $enrollment->id, false),
+                'assessment_download_url' => route('administrators.enrollments.assessment-download', $enrollment->id, false),
                 'cor_pdf_url' => $enrollment->student_id ? route('administrators.registrar.documents.pdf', [
                     'template' => 'certificate_of_enrollment',
                     'variant' => 'full_certificate',
@@ -2570,22 +2573,13 @@ final class AdministratorEnrollmentManagementController extends Controller
         }
 
         $force = $request->boolean('force_enrollment', false);
-        $originalConfig = config('enrollment.force_enroll_when_full');
-
-        if ($force) {
-            config(['enrollment.force_enroll_when_full' => true]);
-        }
 
         try {
-            $enrollment->student->autoEnrollInClasses($enrollment->id);
+            $enrollment->student->autoEnrollInClasses($enrollment->id, $force);
 
             return back()->with('flash', ['success' => 'Enrollment retry process completed.']);
         } catch (Exception $e) {
             return back()->with('flash', ['error' => $e->getMessage()]);
-        } finally {
-            if ($force) {
-                config(['enrollment.force_enroll_when_full' => $originalConfig]);
-            }
         }
     }
 
@@ -2681,7 +2675,25 @@ final class AdministratorEnrollmentManagementController extends Controller
         return Inertia::render('administrators/enrollments/assessment-preview', [
             'data' => $assessmentFormDataService->build($enrollment),
             'enrollmentId' => $enrollment->id,
+            'assessmentDownloadUrl' => route('administrators.enrollments.assessment-download', $enrollment->id, false),
+            'hideMobileNavigation' => true,
         ]);
+    }
+
+    /**
+     * Download the assessment PDF for an enrollment (serving stored PDF or generating on demand).
+     */
+    public function downloadAssessment(
+        Request $request,
+        StudentEnrollment $enrollment,
+        AssessmentPdfDownloadService $assessmentPdfDownloadService,
+    ): HttpResponse {
+        $user = Auth::user();
+        abort_unless($user instanceof User && $this->canViewEnrollment($user, $enrollment), 403);
+
+        $resourceId = $request->integer('resource');
+
+        return $assessmentPdfDownloadService->download($enrollment, $resourceId > 0 ? $resourceId : null);
     }
 
     public function quickEnroll(Request $request, StudentEnrollment $enrollment): RedirectResponse
@@ -2801,6 +2813,10 @@ final class AdministratorEnrollmentManagementController extends Controller
                 $studentTransaction->update([
                     'amount' => $newAmount,
                 ]);
+
+                \App\Models\AdminTransaction::query()
+                    ->where('transaction_id', $lockedTx->id)
+                    ->update(['amount' => $newAmount]);
 
                 $tuition = $enrollment->studentTuition;
                 if ($tuition instanceof StudentTuition) {
@@ -3250,10 +3266,31 @@ final class AdministratorEnrollmentManagementController extends Controller
                     fn (SubjectEnrollment $subject): bool => ! in_array((int) $subject->subject_id, $incomingSubjectIds, true)
                 );
 
+                $removedClassIds = $removedSubjects->pluck('class_id')->filter()->map(fn ($id): int => (int) $id)->unique()->values()->all();
+                $gradedClassIds = $removedClassIds !== []
+                    ? ClassEnrollment::query()
+                        ->where('student_id', $enrollment->student_id)
+                        ->whereIn('class_id', $removedClassIds)
+                        ->where(function ($query): void {
+                            $query->whereNotNull('prelim_grade')
+                                ->orWhereNotNull('midterm_grade')
+                                ->orWhereNotNull('finals_grade')
+                                ->orWhereNotNull('total_average')
+                                ->orWhereNotNull('grade_symbol')
+                                ->orWhereNotNull('grade_outcome')
+                                ->orWhere('is_grades_finalized', true)
+                                ->orWhere('is_grades_verified', true);
+                        })
+                        ->pluck('class_id')
+                        ->map(fn ($id): int => (int) $id)
+                        ->all()
+                    : [];
+
                 $gradedRemovals = $removedSubjects->filter(
                     fn (SubjectEnrollment $subject): bool => $subject->grade !== null
                         || filled($subject->grade_symbol)
                         || filled($subject->grade_outcome)
+                        || ($subject->class_id !== null && in_array((int) $subject->class_id, $gradedClassIds, true))
                 );
 
                 if ($gradedRemovals->isNotEmpty() && ! (bool) ($validated['confirm_grade_loss'] ?? false)) {
@@ -3648,11 +3685,15 @@ final class AdministratorEnrollmentManagementController extends Controller
                     overrideReason: isset($validated['override_holds_reason']) ? (string) $validated['override_holds_reason'] : null,
                 );
 
-                // Check for existing enrollment in the same period
+                // Check for existing active enrollment in the same period
                 $existingEnrollment = StudentEnrollment::query()
                     ->where('student_id', $student->id)
-                    ->where('school_year', $schoolYear)
+                    ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
                     ->where('semester', $validated['semester'])
+                    ->where(static function ($active): void {
+                        $active->whereNull('terminal_outcome')
+                            ->orWhereNotIn('terminal_outcome', ['cancelled', 'rejected']);
+                    })
                     ->first();
 
                 if ($existingEnrollment) {
@@ -4115,7 +4156,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             'enrollment_id' => ['nullable', 'integer'],
             'student_id' => ['nullable', 'integer'],
             'is_modular' => ['sometimes', 'boolean'],
-            'semester' => ['sometimes', 'integer', 'in:1,2'],
+            'semester' => ['sometimes', 'integer', 'in:1,2,3'],
             'school_year' => ['sometimes', 'string', 'max:50'],
         ]);
         $subjectId = $request->input('subject_id');
@@ -6020,10 +6061,12 @@ final class AdministratorEnrollmentManagementController extends Controller
                 'course_lecture_rate_per_unit' => $feeConfiguration['course_lecture_rate_per_unit'] ?? (float) ($subject->course?->lec_per_unit ?? 0),
                 'course_laboratory_rate_per_unit' => $feeConfiguration['course_laboratory_rate_per_unit'] ?? (float) ($subject->course?->lab_per_unit ?? 0),
             ];
-            $assessedOverrides = $allowClientOverrides ? array_filter([
-                'lecture_fee' => array_key_exists('lecture_fee', $subjectData) && $subjectData['lecture_fee'] !== null ? $subjectData['lecture_fee'] : null,
-                'laboratory_fee' => array_key_exists('laboratory_fee', $subjectData) && $subjectData['laboratory_fee'] !== null ? $subjectData['laboratory_fee'] : null,
-            ], static fn (mixed $v): bool => $v !== null) : [];
+            $assessedOverrides = array_filter([
+                'enrolled_lecture_units' => array_key_exists('enrolled_lecture_units', $subjectData) && $subjectData['enrolled_lecture_units'] !== null ? (int) $subjectData['enrolled_lecture_units'] : null,
+                'enrolled_laboratory_units' => array_key_exists('enrolled_laboratory_units', $subjectData) && $subjectData['enrolled_laboratory_units'] !== null ? (int) $subjectData['enrolled_laboratory_units'] : null,
+                'lecture_fee' => $allowClientOverrides && array_key_exists('lecture_fee', $subjectData) && $subjectData['lecture_fee'] !== null ? $subjectData['lecture_fee'] : null,
+                'laboratory_fee' => $allowClientOverrides && array_key_exists('laboratory_fee', $subjectData) && $subjectData['laboratory_fee'] !== null ? $subjectData['laboratory_fee'] : null,
+            ], static fn (mixed $v): bool => $v !== null);
 
             $computed = $this->feeCalculator->subject(
                 $subject->toArray(),

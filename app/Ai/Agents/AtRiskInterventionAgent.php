@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace App\Ai\Agents;
 
+use App\Ai\Middleware\AuditAiUsageMiddleware;
+use App\Ai\Middleware\SanitizePromptMiddleware;
 use App\Ai\Tools\DetectAtRiskStudentsTool;
 use Laravel\Ai\Contracts\Agent;
 use Laravel\Ai\Contracts\CanActAsTool;
+use Laravel\Ai\Contracts\HasMiddleware;
 use Laravel\Ai\Contracts\HasTools;
 use Laravel\Ai\Promptable;
 use Stringable;
 
-final class AtRiskInterventionAgent implements Agent, CanActAsTool, HasTools
+final class AtRiskInterventionAgent implements Agent, CanActAsTool, HasMiddleware, HasTools
 {
     use Promptable;
 
@@ -38,6 +41,14 @@ INSTRUCTIONS;
     {
         return [
             new DetectAtRiskStudentsTool,
+        ];
+    }
+
+    public function middleware(): array
+    {
+        return [
+            new SanitizePromptMiddleware,
+            new AuditAiUsageMiddleware,
         ];
     }
 }

@@ -213,8 +213,17 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
      */
     public function toSearchableArray(): array
     {
+        if (config('scout.driver') === 'database') {
+            return [
+                'id' => $this->id,
+                'name' => $this->name,
+                'email' => $this->email,
+            ];
+        }
+
         return [
             'id' => $this->id,
+            'school_id' => $this->school_id !== null ? (int) $this->school_id : null,
             'name' => $this->name,
             'email' => $this->email,
         ];
@@ -781,6 +790,31 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
         }
 
         return $this->isSupportStaff();
+    }
+
+    public function isMcpAdmin(): bool
+    {
+        if ($this->suspended_at !== null) {
+            return false;
+        }
+
+        $superAdminRole = (string) config('filament-shield.super_admin.name', UserRole::SuperAdmin->value);
+        if ($this->hasAnyRole([$superAdminRole, UserRole::SuperAdmin->value, UserRole::Developer->value])) {
+            return true;
+        }
+
+        if (! $this->role instanceof UserRole) {
+            return false;
+        }
+
+        if ($this->role->isStudent() || $this->role->isFaculty()) {
+            return false;
+        }
+
+        return $this->role->isAdministrative()
+            || $this->role->isStudentServices()
+            || $this->role->isFinance()
+            || in_array($this->role, [UserRole::ITSupport, UserRole::AdministrativeAssistant], true);
     }
 
     public function isSupportStaff(): bool

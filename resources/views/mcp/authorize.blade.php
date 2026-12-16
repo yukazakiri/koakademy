@@ -44,6 +44,14 @@
                             <span id="write-description" class="text-muted-foreground text-sm">Allow this application to create, update, or delete records through any available MCP tool. Only actions your account is permitted to perform are allowed.</span>
                         </span>
                     </label>
+                @elseif (\App\Mcp\McpOAuth::studentActionGrantable($user))
+                    <label for="allow-student-action" class="hover:bg-muted/40 flex cursor-pointer items-start gap-3 rounded-lg border p-4">
+                        <input id="allow-student-action" type="checkbox" name="allow_student_action" value="1" class="accent-primary focus-visible:ring-primary mt-1 h-4 w-4 shrink-0 focus-visible:ring-2 focus-visible:ring-offset-2" aria-describedby="student-action-description">
+                        <span class="flex flex-col gap-1">
+                            <span class="text-sm font-medium">Allow safe student self-service actions</span>
+                            <span id="student-action-description" class="text-muted-foreground text-sm">Allow submitting pending continuing-enrollment advising plans, credential requests, support tickets, and campus event RSVPs on your own account only. Grades, holds, and financial ledgers remain strictly read-only.</span>
+                        </span>
+                    </label>
                 @else
                     <div class="bg-muted/40 rounded-lg border p-4">
                         <p class="text-sm font-medium">Write access unavailable</p>
@@ -60,7 +68,11 @@
 
             @php($redirectUri = request()->query('redirect_uri', $client->redirect_uris[0] ?? null))
             @if ($redirectUri)
-                <p class="text-muted-foreground text-xs break-all">After authorization you will be redirected to {{ $redirectUri }}</p>
+                @php($redirectHost = parse_url((string) $redirectUri, PHP_URL_HOST) ?: parse_url((string) $redirectUri, PHP_URL_SCHEME))
+                <div class="bg-muted/30 rounded-lg border p-3">
+                    <p class="text-xs font-semibold">Redirect destination: <span class="font-mono">{{ $redirectHost }}</span></p>
+                    <p class="text-muted-foreground mt-1 text-xs break-all">Full callback URL: {{ $redirectUri }}</p>
+                </div>
             @endif
 
             <div class="flex gap-3 pt-2">

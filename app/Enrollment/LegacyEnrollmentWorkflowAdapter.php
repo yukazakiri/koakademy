@@ -10,6 +10,7 @@ use App\Models\Account;
 use App\Models\AdminTransaction;
 use App\Models\Classes;
 use App\Models\GeneralSetting;
+use App\Models\PaymentAllocation;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentStatusRecord;
@@ -327,6 +328,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $separateTransaction = Transaction::query()->create([
                     'description' => 'Payment for '.$separateTransactionFee->fee_name,
                     'payment_method' => $paymentMethod,
+                    'transaction_type' => 'enrollment',
                     'settlements' => ['others' => $separateTransactionFee->amount], // Put in 'others' category
                     'status' => 'Paid',
                     'transaction_date' => $transactionDate,
@@ -366,6 +368,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             $transaction = Transaction::query()->create([
                 'description' => 'Downpayment for student Tuition', // Consider making this more dynamic
                 'payment_method' => $paymentMethod,
+                'transaction_type' => 'enrollment',
                 'settlements' => $settlements,
                 'status' => 'Paid', // Assuming paid upon verification
                 'transaction_date' => $transactionDate,
@@ -807,12 +810,22 @@ final readonly class LegacyEnrollmentWorkflowAdapter
 
             if ($transactionIds->isNotEmpty()) {
                 StudentTransaction::query()->where('student_enrollment_id', $enrollmentRecord->id)->delete();
-                AdminTransaction::query()->whereIn('transaction_id', $transactionIds->all())->delete();
-                Transaction::query()
+                $orphanTransactionIds = Transaction::query()
                     ->whereIn('id', $transactionIds->all())
                     ->whereDoesntHave('studentTransactions')
-                    ->delete();
+                    ->pluck('id')
+                    ->all();
+                if ($orphanTransactionIds !== []) {
+                    PaymentAllocation::query()->whereIn('transaction_id', $orphanTransactionIds)->delete();
+                    AdminTransaction::query()->whereIn('transaction_id', $orphanTransactionIds)->delete();
+                    Transaction::query()->whereIn('id', $orphanTransactionIds)->delete();
+                }
             }
+
+            $enrollmentRecord->additionalFees()
+                ->where('is_separate_transaction', true)
+                ->whereNotNull('transaction_number')
+                ->update(['transaction_number' => null]);
 
             if ($enrollmentRecord->studentTuition) {
                 $this->billingService->syncTuitionBalance($enrollmentRecord->studentTuition);

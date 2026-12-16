@@ -94,6 +94,7 @@ function administratorInertiaPageCatalog(): array
         ['administrators.system-management.api.index', 'administrators/system-management/api'],
         ['administrators.system-management.notifications.index', 'administrators/system-management/notifications'],
         ['administrators.system-management.finance_documents.index', 'administrators/system-management/finance-documents'],
+        ['administrators.system-management.document_templates.index', 'administrators/system-management/document-templates'],
         ['administrators.system-management.tuition_payment_schedule.index', 'administrators/system-management/tuition-payment-schedule'],
         ['administrators.system-management.grading.index', 'administrators/system-management/grading'],
         ['administrators.system-management.identifiers.index', 'administrators/system-management/identifiers'],

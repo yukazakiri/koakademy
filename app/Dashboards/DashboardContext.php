@@ -6,7 +6,9 @@ namespace App\Dashboards;
 
 use App\Models\Department;
 use App\Models\School;
+use App\Services\GeneralSettingsService;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
 
 /**
  * The tenant, academic period and range a desk payload is computed for.
@@ -34,7 +36,7 @@ final readonly class DashboardContext
      */
     public static function for(?string $range = null, ?Department $department = null): self
     {
-        $settings = app(\App\Services\GeneralSettingsService::class);
+        $settings = app(GeneralSettingsService::class);
         $tenants = app(\App\Services\TenantContext::class);
 
         $schoolYear = $settings->getCurrentSchoolYearString();
@@ -44,6 +46,29 @@ final readonly class DashboardContext
         [$from, $to] = self::resolveRange($range, $schoolYear, $semester);
 
         return new self($school, $schoolYear, $semester, $from, $to, $department);
+    }
+
+    /** @return array{0: string, 1: int} */
+    public static function resolveApiPeriod(Request $request, GeneralSettingsService $settings): array
+    {
+        $year = $request->string('school_year')->trim()->toString();
+        $headerYear = filter_var($request->header('X-KoAkademy-School-Year'), FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1900, 'max_range' => 9998],
+        ]);
+        if ($year === '' && $headerYear !== false) {
+            $year = $headerYear.' - '.($headerYear + 1);
+        }
+
+        $semester = filter_var(
+            $request->query('semester', $request->header('X-KoAkademy-Semester')),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1, 'max_range' => 3]],
+        );
+
+        return [
+            $year !== '' ? GeneralSettingsService::normalizeSchoolYear($year) : $settings->getCurrentSchoolYearString(),
+            $semester !== false ? $semester : $settings->getCurrentSemester(),
+        ];
     }
 
     /** Human-readable period label, e.g. "SY 2025-2026, Semester 1". */
@@ -65,12 +90,13 @@ final readonly class DashboardContext
     public function cacheKey(): string
     {
         return sprintf(
-            '%s:%s:sem%d:%s:%s',
+            '%s:%s:sem%d:%s:%s:dept%s',
             $this->school?->id ?? 'all',
             $this->schoolYear,
             $this->semester,
             $this->from->format('Ymd'),
             $this->to->format('Ymd'),
+            $this->department?->id ?? 'all',
         );
     }
 

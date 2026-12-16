@@ -2,25 +2,21 @@ import { Area, AreaChart, ChartTooltip, Grid, XAxis, chartCssVars } from "@/comp
 import { Badge } from "@/components/reui/badge";
 import { Frame, FrameDescription, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame";
 import { IconTile } from "@/components/reui/icon-tile";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { router } from "@inertiajs/react";
 import { BarChart3, TrendingUp } from "lucide-react";
 import { useMemo } from "react";
-import { DESK_RANGES, formatDeskValue, type DeskTrend, type DeskTrendPoint } from "./types";
+import { formatDeskValue, type DeskTrend, type DeskTrendPoint } from "./types";
 
 type TrendCardProps = {
     trend: DeskTrend;
-    /** Current window from the URL, so the control reflects server state. */
-    range: string;
 };
 
 /**
  * A single time series on the project's visx chart kit.
  *
  * Polished ReUI Frame + FramePanel with header stats telemetry (Total, Average, Peak),
- * Range toggle group (Year / 6 Months), and Visx AreaChart with smooth gradient fills and zero layout shift.
+ * and a Visx area chart.
  */
-export function TrendCard({ trend, range }: TrendCardProps) {
+export function TrendCard({ trend }: TrendCardProps) {
     const points = trend.data ?? [];
 
     const dataKey = useMemo(() => {
@@ -69,29 +65,6 @@ export function TrendCard({ trend, range }: TrendCardProps) {
                                     ) : null}
                                 </div>
                             </div>
-
-                            <ToggleGroup
-                                type="single"
-                                variant="outline"
-                                size="sm"
-                                value={range}
-                                onValueChange={(next: string) => {
-                                    if (next && next !== range) {
-                                        router.get(window.location.pathname, { range: next }, { preserveState: true, preserveScroll: true });
-                                    }
-                                }}
-                                className="bg-muted/40 border-border/60 rounded-lg border p-0.5"
-                            >
-                                {DESK_RANGES.map((option) => (
-                                    <ToggleGroupItem
-                                        key={option.value}
-                                        value={option.value}
-                                        className="data-[state=on]:bg-background data-[state=on]:text-foreground rounded-md px-2.5 py-1 text-xs font-medium transition-all data-[state=on]:shadow-2xs"
-                                    >
-                                        {option.label}
-                                    </ToggleGroupItem>
-                                ))}
-                            </ToggleGroup>
                         </div>
                     </FrameHeader>
 
@@ -100,9 +73,7 @@ export function TrendCard({ trend, range }: TrendCardProps) {
                             <BarChart3 className="size-5" />
                         </IconTile>
                         <p className="text-foreground text-sm font-semibold">No data points recorded</p>
-                        <p className="text-muted-foreground mt-1 max-w-sm text-xs">
-                            There are no trend records available for the selected {range === "year" ? "school year" : "time window"}.
-                        </p>
+                        <p className="text-muted-foreground mt-1 max-w-sm text-xs">No records are available for this date range.</p>
                     </div>
                 </FramePanel>
             </Frame>
@@ -129,32 +100,6 @@ export function TrendCard({ trend, range }: TrendCardProps) {
                                     <FrameDescription className="text-muted-foreground text-xs leading-normal">{trend.description}</FrameDescription>
                                 ) : null}
                             </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 self-start sm:self-center">
-                            <span className="text-muted-foreground hidden text-[11px] font-medium tracking-wider uppercase sm:inline">Window:</span>
-                            <ToggleGroup
-                                type="single"
-                                variant="outline"
-                                size="sm"
-                                value={range}
-                                onValueChange={(next: string) => {
-                                    if (next && next !== range) {
-                                        router.get(window.location.pathname, { range: next }, { preserveState: true, preserveScroll: true });
-                                    }
-                                }}
-                                className="bg-muted/40 border-border/60 rounded-lg border p-0.5"
-                            >
-                                {DESK_RANGES.map((option) => (
-                                    <ToggleGroupItem
-                                        key={option.value}
-                                        value={option.value}
-                                        className="data-[state=on]:bg-background data-[state=on]:text-foreground rounded-md px-2.5 py-1 text-xs font-medium transition-all data-[state=on]:shadow-2xs"
-                                    >
-                                        {option.label}
-                                    </ToggleGroupItem>
-                                ))}
-                            </ToggleGroup>
                         </div>
                     </div>
 

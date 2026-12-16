@@ -78,6 +78,7 @@ export type DeskMeta = {
 };
 
 export type DeskContext = {
+    school_name?: string | null;
     period_label: string;
     range_label: string;
     range: string;
@@ -94,6 +95,7 @@ export type DeskProps = {
     desk: DeskMeta;
     desks: DeskOption[];
     context: DeskContext;
+    generated_at: string;
     kpis: DeskKpi[];
     queues: DeskQueueItem[];
     /** Department this view is limited to, or null for an institution-wide view. */

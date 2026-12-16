@@ -134,7 +134,8 @@ final class AdminDashboardDeskApiController extends Controller
 
         $range = $this->resolveRangeKey($request);
         $context = $this->buildContext($request, $user, $range);
-        $payload = $this->loadDeskPayload($user, $resolved, $context);
+        $snapshot = $this->loadDeskSnapshot($user, $resolved, $context);
+        $payload = $snapshot['payload'];
 
         $data = [
             'id' => $resolved->id(),
@@ -142,7 +143,7 @@ final class AdminDashboardDeskApiController extends Controller
             'description' => $resolved->description(),
             'period_label' => $context->periodLabel(),
             'range' => $range,
-            'generated_at' => now()->toIso8601String(),
+            'generated_at' => $snapshot['generated_at'],
             'scope' => $this->normalizeScope($payload['scope'] ?? null),
             'kpis' => $this->normalizeKpis(is_array($payload['kpis'] ?? null) ? $payload['kpis'] : []),
             'queues' => $this->normalizeQueues(is_array($payload['queues'] ?? null) ? $payload['queues'] : []),
@@ -150,31 +151,12 @@ final class AdminDashboardDeskApiController extends Controller
             'tables' => $this->normalizeTables(is_array($payload['tables'] ?? null) ? $payload['tables'] : []),
         ];
 
-        $enrichments = match ($resolved->id()) {
-            'executive' => [
-                'finance_snapshot' => $this->buildFinanceSnapshot($context),
-                'demographics' => $this->buildDemographics(),
-                'multi_campus' => $this->buildMultiCampusRows($user, $context),
-            ],
-            'accounting' => [
-                'finance_snapshot' => $this->buildFinanceSnapshot($context),
-            ],
-            'registrar' => [
-                'data_quality' => $this->buildDataQualitySummary($context),
-                'demographics' => $this->buildDemographics(),
-            ],
-            'academic' => [
-                'grade_release' => $this->buildGradeReleaseSummary($context),
-            ],
-            'it-admin' => [
-                'ecosystem_health' => $this->buildEcosystemHealth($user),
-            ],
-            default => [],
-        };
+        $enrichments = array_intersect_key($payload, array_flip([
+            'finance_snapshot', 'demographics', 'multi_campus', 'data_quality', 'grade_release', 'ecosystem_health',
+        ]));
 
-        return response()->json([
-            'data' => array_merge($data, $enrichments),
-        ]);
+        return response()->json(['data' => [...$data, ...$enrichments]])
+            ->setVary(['X-KoAkademy-School-Year', 'X-KoAkademy-Semester']);
     }
 
     public function monitoringOverview(Request $request): JsonResponse
@@ -211,17 +193,8 @@ final class AdminDashboardDeskApiController extends Controller
     {
         $school = $this->tenantContext->getCurrentSchool();
 
-        $rawSchoolYear = mb_trim((string) $request->query('school_year', ''));
-        $schoolYear = $rawSchoolYear !== ''
-            ? GeneralSettingsService::normalizeSchoolYear($rawSchoolYear)
-            : $this->settingsService->getCurrentSchoolYearString();
-
-        $rawSemester = $request->query('semester');
-        $semester = is_numeric($rawSemester) && (int) $rawSemester >= 1 && (int) $rawSemester <= 3
-            ? (int) $rawSemester
-            : $this->settingsService->getCurrentSemester();
-
-        [$from, $to] = $this->resolveDateWindow($range);
+        [$schoolYear, $semester] = DashboardContext::resolveApiPeriod($request, $this->settingsService);
+        [$from, $to] = $this->resolveDateWindow($range, $schoolYear, $semester);
         $department = $this->resolveDepartment($request, $user);
 
         return new DashboardContext($school, $schoolYear, $semester, $from, $to, $department);
@@ -230,10 +203,19 @@ final class AdminDashboardDeskApiController extends Controller
     /**
      * @return array{0: CarbonImmutable, 1: CarbonImmutable}
      */
-    private function resolveDateWindow(string $range): array
+    private function resolveDateWindow(string $range, string $schoolYear, int $semester): array
     {
         $now = CarbonImmutable::now();
         $to = $now->endOfDay();
+
+        if ($range === 'term') {
+            $dates = $this->settingsService->getCurrentAcademicPeriodDates($schoolYear, $semester);
+            if ($dates['starts_at'] !== null && $dates['ends_at'] !== null) {
+                $start = $dates['starts_at'];
+
+                return [$start, $dates['ends_at']->min($to)->max($start)];
+            }
+        }
 
         return match ($range) {
             'today' => [$now->startOfDay(), $to],
@@ -274,19 +256,36 @@ final class AdminDashboardDeskApiController extends Controller
             : null;
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private function loadDeskPayload(User $user, Dashboard $resolved, DashboardContext $context): array
+    /** @return array{payload: array<string, mixed>, generated_at: string} */
+    private function loadDeskSnapshot(User $user, Dashboard $resolved, DashboardContext $context): array
     {
+        $enrich = fn (): array => match ($resolved->id()) {
+            'executive' => [
+                'finance_snapshot' => $this->buildFinanceSnapshot($context),
+                'demographics' => $this->buildDemographics(),
+                'multi_campus' => $this->buildMultiCampusRows($user, $context),
+            ],
+            'accounting' => ['finance_snapshot' => $this->buildFinanceSnapshot($context)],
+            'registrar' => [
+                'data_quality' => $this->buildDataQualitySummary($context),
+                'demographics' => $this->buildDemographics(),
+            ],
+            'academic' => ['grade_release' => $this->buildGradeReleaseSummary($context)],
+            'it-admin' => ['ecosystem_health' => $this->buildEcosystemHealth($user)],
+            default => [],
+        };
+
         try {
-            return $this->registry->payloadFor($user, $resolved, $context);
+            return $this->registry->snapshotFor($user, $resolved, $context, $enrich);
         } catch (Throwable $exception) {
-            if ($resolved->id() === 'it-admin') {
-                return $this->safeItAdminPayload();
+            if ($resolved->id() !== 'it-admin') {
+                throw $exception;
             }
 
-            throw $exception;
+            return [
+                'payload' => [...$this->safeItAdminPayload(), ...$enrich()],
+                'generated_at' => now()->toIso8601String(),
+            ];
         }
     }
 

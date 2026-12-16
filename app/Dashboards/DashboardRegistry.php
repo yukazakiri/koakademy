@@ -167,17 +167,33 @@ final class DashboardRegistry
      */
     public function payloadFor(User $user, Dashboard $desk, DashboardContext $context): array
     {
-        $key = sprintf('admin_dashboard:%s:%s:%d', $desk->id(), $context->cacheKey(), $user->id);
+        return $this->snapshotFor($user, $desk, $context)['payload'];
+    }
 
-        $payload = $this->cache->remember(
+    /**
+     * @param  (callable(): array<string, mixed>)|null  $apiDetails
+     * @return array{payload: array<string, mixed>, generated_at: string}
+     */
+    public function snapshotFor(User $user, Dashboard $desk, DashboardContext $context, ?callable $apiDetails = null): array
+    {
+        $permissions = $this->permissionsFor($user);
+        sort($permissions, SORT_STRING);
+        $access = hash('sha256', implode("\n", [$user->role?->value ?? '', ...$permissions]));
+        $surface = $apiDetails !== null ? 'api' : 'web';
+        $key = sprintf('admin_dashboard:v2:%s:%s:%s:%d:%s', $surface, $desk->id(), $context->cacheKey(), $user->id, $access);
+
+        $snapshot = $this->cache->remember(
             $key,
-            300,
-            fn (): array => $desk->data($user, $context),
+            $desk->id() === 'it-admin' ? 15 : 30,
+            fn (): array => [
+                'payload' => [...$desk->data($user, $context), ...($apiDetails !== null ? $apiDetails() : [])],
+                'generated_at' => now()->toIso8601String(),
+            ],
         );
 
-        // Widgets are filtered per request rather than cached: permission grants can change
-        // between requests and a cached payload must not outlive a revoked permission.
-        return $this->filterByPermissions($payload, $this->permissionsFor($user));
+        $snapshot['payload'] = $this->filterByPermissions($snapshot['payload'], $permissions);
+
+        return $snapshot;
     }
 
     /**

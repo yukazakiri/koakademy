@@ -143,13 +143,8 @@ final class AccountingDesk implements Dashboard
         // actually fetch keeps this driver-agnostic: SQLite json_each and MySQL JSON_TABLE
         // would both be extra, non-portable SQL for what is one array_sum.
         return Transaction::query()
-            ->forAcademicPeriod($context->schoolYear, $context->semester)
+            ->forCampusAcademicPeriod($context->schoolYear, $context->semester, $context->school?->id)
             ->whereBetween('transaction_date', [$context->from->toDateTimeString(), $context->to->toDateTimeString()])
-            ->when($context->school?->id !== null, fn ($query) => $query
-                // Transaction carries no school scope, so reach the tenant through the
-                // student transactions pointing at it.
-                ->whereHas('studentTransactions.enrollment', fn ($enrollment) => $enrollment
-                    ->where('school_id', $context->school->id)))
             ->orderBy('transaction_date')
             ->get()
             ->groupBy(fn (Transaction $transaction): string => $transaction->transaction_date?->format('Y-m-d') ?? 'unknown')

@@ -77,11 +77,7 @@ final class AdministratorDashboardController extends Controller
      * An unknown desk id and a desk the user may not see both 403, so the response never
      * reveals which desks exist to someone without access to them.
      *
-     * Charts and tables are sent with the rest of the payload rather than behind an Inertia
-     * defer group. Deferring was measured and removed: DashboardRegistry already caches each
-     * desk for five minutes, so a desk costs 2 queries warm and 5-11 cold, and the whole
-     * payload is under 2.3 KB. Deferring bought a second round trip to avoid serializing at
-     * most 1.3 KB of it, which is a worse trade than just sending the page once.
+     * The initial visit and subsequent partial reloads share the same scoped snapshot.
      */
     public function show(Request $request, string $desk): Response|RedirectResponse
     {
@@ -100,7 +96,8 @@ final class AdministratorDashboardController extends Controller
             $this->resolveDepartment($request, $user),
         );
 
-        $payload = $this->registry->payloadFor($user, $resolved, $context);
+        $snapshot = $this->registry->snapshotFor($user, $resolved, $context);
+        $payload = $snapshot['payload'];
 
         return Inertia::render('administrators/desks/show', [
             'user' => [
@@ -116,6 +113,7 @@ final class AdministratorDashboardController extends Controller
             ],
             'desks' => $this->registry->optionsFor($user),
             'context' => [
+                'school_name' => $context->school?->name,
                 'period_label' => $context->periodLabel(),
                 'range_label' => $context->rangeLabel(),
                 'range' => $request->string('range')->toString() ?: 'year',
@@ -123,6 +121,7 @@ final class AdministratorDashboardController extends Controller
             // Which department this view is limited to, so the UI can state the scope
             // rather than implying an institution-wide figure.
             'scope' => $payload['scope'] ?? null,
+            'generated_at' => $snapshot['generated_at'],
             'kpis' => $payload['kpis'] ?? [],
             'queues' => $payload['queues'] ?? [],
             'trends' => $payload['trends'] ?? [],

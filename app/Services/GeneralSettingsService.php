@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\GeneralSetting;
+use App\Models\User;
 use App\Models\UserSetting;
 use App\Support\ScheduleDelivery;
 use Carbon\CarbonImmutable;
@@ -136,6 +137,11 @@ final class GeneralSettingsService
 
     private bool $userSettingLoaded = false;
 
+    /**
+     * @var array<int, UserSetting|null>
+     */
+    private array $userSettingsByUserId = [];
+
     public function __construct() {}
 
     /**
@@ -189,11 +195,12 @@ final class GeneralSettingsService
 
     /**
      * Get the effective current semester.
-     * Prioritizes user's setting, then global, then a default.
+     * Prioritizes the given user's setting, then the authenticated user's,
+     * then the global setting, then a default.
      */
-    public function getCurrentSemester(): int
+    public function getCurrentSemester(?User $user = null): int
     {
-        $userSetting = $this->getUserSetting();
+        $userSetting = $this->getUserSetting($user);
 
         if ($userSetting && ! is_null($userSetting->semester)) {
             return (int) $userSetting->semester;
@@ -213,11 +220,12 @@ final class GeneralSettingsService
 
     /**
      * Get the effective current school year start.
-     * Prioritizes user's setting, then global, then a default.
+     * Prioritizes the given user's setting, then the authenticated user's,
+     * then the global setting, then a default.
      */
-    public function getCurrentSchoolYearStart(): int
+    public function getCurrentSchoolYearStart(?User $user = null): int
     {
-        $userSetting = $this->getUserSetting();
+        $userSetting = $this->getUserSetting($user);
 
         if (
             $userSetting &&
@@ -244,9 +252,9 @@ final class GeneralSettingsService
      * Get the display string for the current school year.
      * e.g., "2023 - 2024"
      */
-    public function getCurrentSchoolYearString(): string
+    public function getCurrentSchoolYearString(?User $user = null): string
     {
-        $startYear = $this->getCurrentSchoolYearStart();
+        $startYear = $this->getCurrentSchoolYearStart($user);
 
         return $startYear.' - '.($startYear + 1);
     }
@@ -276,6 +284,10 @@ final class GeneralSettingsService
      *
      * Returns null boundaries when the school calendar is incomplete instead of
      * guessing dates the institution has not configured.
+     *
+     * When a school year is provided, the configured calendar is shifted to
+     * that year so callers can bound classes to their own academic period
+     * instead of the global one.
      *
      * @return array{starts_at: CarbonImmutable|null, ends_at: CarbonImmutable|null}
      */
@@ -957,11 +969,23 @@ final class GeneralSettingsService
     }
 
     /**
-     * Get the user setting for the currently authenticated user.
+     * Get the user setting for the given user, or the currently authenticated user.
      * Loads lazily since the service might be instantiated before Auth.
      */
-    private function getUserSetting(): ?UserSetting
+    private function getUserSetting(?User $user = null): ?UserSetting
     {
+        if ($user instanceof User) {
+            $userId = (int) $user->getKey();
+
+            if (array_key_exists($userId, $this->userSettingsByUserId)) {
+                return $this->userSettingsByUserId[$userId];
+            }
+
+            return $this->userSettingsByUserId[$userId] = UserSetting::query()
+                ->where('user_id', $userId)
+                ->first();
+        }
+
         if ($this->userSettingLoaded) {
             return $this->userSetting;
         }

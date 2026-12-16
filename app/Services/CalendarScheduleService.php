@@ -32,16 +32,24 @@ final class CalendarScheduleService
     ) {}
 
     /**
-     * Resolve the date boundaries of the current academic period.
+     * Resolve the date boundaries of the given user's academic period.
      *
-     * A null boundary means the institution has not configured the school calendar;
+     * Without a user, the authenticated or global period is used. A null
+     * boundary means the institution has not configured the school calendar;
      * callers must not invent one.
      *
      * @return array{starts_at: CarbonImmutable|null, ends_at: CarbonImmutable|null}
      */
-    public function getAcademicPeriodBounds(): array
+    public function getAcademicPeriodBounds(?User $user = null): array
     {
-        return $this->generalSettings->getCurrentAcademicPeriodDates();
+        if (! $user instanceof User) {
+            return $this->generalSettings->getCurrentAcademicPeriodDates();
+        }
+
+        return $this->generalSettings->getCurrentAcademicPeriodDates(
+            $this->generalSettings->getCurrentSchoolYearString($user),
+            $this->generalSettings->getCurrentSemester($user),
+        );
     }
 
     /**
@@ -63,7 +71,9 @@ final class CalendarScheduleService
      */
     public function getOccurrences(User $user): array
     {
-        $period = $this->getAcademicPeriodBounds();
+        $period = $this->getAcademicPeriodBounds($user);
+        $schoolYear = $this->generalSettings->getCurrentSchoolYearString($user);
+        $semester = $this->generalSettings->getCurrentSemester($user);
         $now = CarbonImmutable::now((string) config('app.timezone', 'UTC'));
         $rruleWeeks = max(1, $this->integrationSettings->getCalendarFeedRruleWeeks());
         $occurrences = [];
@@ -74,7 +84,18 @@ final class CalendarScheduleService
             ->first();
 
         if ($student instanceof Student) {
-            $enrollments = $student->getCurrentClasses()
+            $enrollments = $student->classEnrollments()
+                ->forAcademicPeriod($schoolYear, $semester)
+                ->with([
+                    'class.subject',
+                    'class.subjectByCode',
+                    'class.subjectByCodeFallback',
+                    'class.shsSubject',
+                    'class.faculty',
+                    'class.schedules.room',
+                    'class.room',
+                ])
+                ->get()
                 ->filter(fn (ClassEnrollment $enrollment): bool => in_array(
                     $enrollment->resolvedEnrollmentStatus(),
                     ClassEnrollment::ACTIVE_ENROLLMENT_STATUSES,
@@ -104,7 +125,8 @@ final class CalendarScheduleService
         $faculty = Faculty::query()->where('email', $user->email)->first();
 
         if ($faculty instanceof Faculty) {
-            $classes = $faculty->currentClasses()
+            $classes = $faculty->classes()
+                ->forAcademicPeriod($schoolYear, $semester)
                 ->with([
                     'subject',
                     'subjectByCode',

@@ -213,6 +213,14 @@ type IncomeModeOption = {
     brackets: IncomeBracketOption[];
 };
 
+interface EnrollmentInitialSelection {
+    student_type?: "college" | "tesda" | null;
+    course_id?: string | null;
+    course_code?: string | null;
+    course_title?: string | null;
+    department?: string | null;
+}
+
 interface EnrollmentCreateProps {
     student_configuration: StudentConfiguration;
     departments: Department[];
@@ -220,6 +228,7 @@ interface EnrollmentCreateProps {
     flash?: Flash;
     college_enrollment_enabled?: boolean;
     tesda_enrollment_enabled?: boolean;
+    initial_selection?: EnrollmentInitialSelection;
     income_modes?: IncomeModeOption[];
     default_income_mode?: string;
     currency_symbol?: string;
@@ -371,6 +380,7 @@ export default function EnrollmentCreate({
     flash,
     college_enrollment_enabled = false,
     tesda_enrollment_enabled = true,
+    initial_selection,
     income_modes = [],
     default_income_mode = "annual",
     currency_symbol = "₱",
@@ -472,10 +482,22 @@ export default function EnrollmentCreate({
         return Object.values(availableDocuments).some((v) => v);
     }, [availableDocuments]);
 
+    const defaultStudentType: "college" | "tesda" =
+        initial_selection?.student_type === "college" && college_enrollment_enabled
+            ? "college"
+            : initial_selection?.student_type === "tesda" && tesda_enrollment_enabled
+              ? "tesda"
+              : tesda_enrollment_enabled
+                ? "tesda"
+                : "college";
+
+    const defaultDepartment =
+        initial_selection?.department ?? (defaultStudentType === "tesda" ? "TESDA" : "");
+
     const { data, setData, processing, errors, reset } = useForm<EnrollmentFormData>({
-        student_type: tesda_enrollment_enabled ? "tesda" : "college",
-        department: "TESDA",
-        course_id: "",
+        student_type: defaultStudentType,
+        department: defaultDepartment,
+        course_id: initial_selection?.course_id ?? "",
         academic_year: "1",
 
         first_name: "",
@@ -654,8 +676,14 @@ export default function EnrollmentCreate({
         data.last_name,
     ]);
 
-    // Reset dependent fields when student type changes
+    // Reset dependent fields ONLY when student type actually changes (preserve deep-link initial_selection on mount)
+    const previousStudentTypeRef = useRef(defaultStudentType);
     useEffect(() => {
+        if (previousStudentTypeRef.current === data.student_type) {
+            return;
+        }
+        previousStudentTypeRef.current = data.student_type;
+
         if (data.student_type === "tesda") {
             setData("department", "TESDA");
         } else if (data.department === "TESDA") {
@@ -1348,6 +1376,15 @@ export default function EnrollmentCreate({
                             <Badge variant="secondary" className="mb-2">
                                 Required before enrollment
                             </Badge>
+                            {selectedCourse && (
+                                <div className="border-primary/30 bg-primary/5 mb-2 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1.5 text-xs">
+                                    <Sparkles className="text-primary h-3.5 w-3.5 shrink-0" />
+                                    <span className="text-muted-foreground">Pre-selected program:</span>
+                                    <span className="text-foreground font-semibold">
+                                        {selectedCourse.title} ({selectedCourse.code})
+                                    </span>
+                                </div>
+                            )}
                             <h2 className="text-foreground text-2xl font-bold sm:text-3xl">Data Privacy Notice</h2>
                             <p className="text-muted-foreground mt-2 text-sm leading-relaxed sm:text-base">
                                 When you submit this form, it will not automatically collect your details like name and email address unless you
@@ -1488,6 +1525,15 @@ export default function EnrollmentCreate({
                                 Let&apos;s get you started. If you&apos;re a returning student, we&apos;ll pull up your record. If you&apos;re new,
                                 we&apos;ll guide you through a quick registration.
                             </p>
+                            {selectedCourse && (
+                                <div className="border-primary/30 bg-primary/5 mx-auto mt-4 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border px-4 py-1.5 text-xs font-medium">
+                                    <Sparkles className="text-primary h-3.5 w-3.5" />
+                                    <span className="text-muted-foreground">Pre-selected program:</span>
+                                    <span className="text-foreground font-semibold">
+                                        {selectedCourse.title} ({selectedCourse.code})
+                                    </span>
+                                </div>
+                            )}
                         </div>
 
                         {/* Lookup card */}
@@ -1587,9 +1633,18 @@ export default function EnrollmentCreate({
                                     <UserPlus className="h-6 w-6" />
                                 </div>
                                 <div className="flex-1">
-                                    <h3 className="text-foreground text-lg font-semibold">I&apos;m a new applicant</h3>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <h3 className="text-foreground text-lg font-semibold">I&apos;m a new applicant</h3>
+                                        {selectedCourse && (
+                                            <Badge variant="secondary" className="font-mono text-[10px]">
+                                                Prefilled: {selectedCourse.code}
+                                            </Badge>
+                                        )}
+                                    </div>
                                     <p className="text-muted-foreground mt-1 text-sm">
-                                        First time applying? Register here &mdash; we&apos;ll walk you through a short 5-step form.
+                                        {selectedCourse
+                                            ? `Continue registering for ${selectedCourse.title} — your track and course are already selected.`
+                                            : "First time applying? Register here — we'll walk you through a short 5-step form."}
                                     </p>
                                 </div>
                                 <ArrowRight className="text-muted-foreground h-5 w-5" />

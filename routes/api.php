@@ -124,6 +124,14 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/bootstrap', [DesktopBootstrapController::class, 'bootstrap'])->name('bootstrap');
     });
 
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:120,1'])->prefix('active-jobs')->name('active-jobs.')->group(function (): void {
+        Route::get('/', [ActiveJobsController::class, 'index'])->name('index');
+        Route::get('/{assessmentExport}', [ActiveJobsController::class, 'show'])->name('show');
+        Route::post('/{assessmentExport}/retry', [ActiveJobsController::class, 'retry'])->name('retry');
+        Route::post('/{assessmentExport}/cancel', [ActiveJobsController::class, 'cancel'])->name('cancel');
+        Route::delete('/{assessmentExport}', [ActiveJobsController::class, 'dismiss'])->name('dismiss');
+    });
+
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('admin')->name('admin.')->group(function (): void {
         Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->middleware('api.etag')->name('organizations.index');
         Route::put('/context', [DesktopBootstrapController::class, 'updateContext'])->name('context.update');

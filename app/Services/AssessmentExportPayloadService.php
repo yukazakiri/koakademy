@@ -46,6 +46,7 @@ final class AssessmentExportPayloadService
                 'report_url' => $export->report_path && ! $isRegulatory ? route('download.bulk-assessment-report', $export, false) : null,
             ],
             'download_url' => $export->output_path ? route($downloadRoute, $export, false) : null,
+            'api_download_url' => $export->output_path ? route('api.v1.admin.reports.exports.download', $export, false) : null,
             'error' => $export->error_message ? [
                 'code' => $export->error_code,
                 'summary' => $export->error_message,

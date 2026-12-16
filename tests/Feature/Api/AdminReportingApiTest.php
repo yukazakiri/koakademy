@@ -857,3 +857,80 @@ it('enforces capability access and returns multi-campus rollup on GET /api/v1/ad
         ->assertJsonPath('data.totals.enrollments', 2)
         ->assertJsonCount(1, 'data.rows');
 });
+
+it('exposes sanctum active-jobs endpoints for desktop export polling, cancel, retry, and dismiss', function (): void {
+    Queue::fake();
+
+    $registrar = reportingApiUser(UserRole::Registrar, $this->schoolA);
+    $otherRegistrar = reportingApiUser(UserRole::Registrar, $this->schoolA);
+
+    $this->getJson(route('api.v1.active-jobs.index'))->assertUnauthorized();
+
+    $completed = AssessmentExport::withoutSchoolScope()->create([
+        'user_id' => $registrar->id,
+        'school_id' => $this->schoolA->id,
+        'status' => 'completed',
+        'stage' => 'ready',
+        'filters' => [
+            'export_type' => 'regulatory_report',
+            'report_key' => RegulatoryReportRegistry::CHED_BACCALAUREATE,
+            'report_title' => 'CHED Baccalaureate',
+        ],
+        'percentage' => 100,
+        'message' => 'CHED Excel workbook is ready to download.',
+        'output_disk' => 'local',
+        'output_path' => 'regulatory-reports/test/baccalaureate.xlsx',
+        'output_name' => 'CHED_Baccalaureate.xlsx',
+        'completed_at' => now(),
+    ]);
+
+    $pending = AssessmentExport::withoutSchoolScope()->create([
+        'user_id' => $registrar->id,
+        'school_id' => $this->schoolA->id,
+        'status' => 'pending',
+        'stage' => 'queued',
+        'filters' => [
+            'export_type' => 'regulatory_report',
+            'report_key' => RegulatoryReportRegistry::CHED_EFORM_BC,
+            'report_title' => 'CHED E-Form B/C',
+        ],
+        'percentage' => 0,
+        'message' => 'Queued.',
+    ]);
+
+    $indexResponse = $this->actingAs($registrar, 'sanctum')
+        ->getJson(route('api.v1.active-jobs.index'))
+        ->assertOk()
+        ->assertJsonPath('count', 2)
+        ->assertJsonPath('has_active', true);
+
+    $completedJob = collect($indexResponse->json('jobs'))->firstWhere('id', $completed->id);
+    expect($completedJob)->not->toBeNull()
+        ->and($completedJob['api_download_url'])->toBe(route('api.v1.admin.reports.exports.download', $completed, false))
+        ->and($completedJob['actions']['can_download'])->toBeTrue();
+
+    // Another user cannot view or cancel someone else's job
+    $this->actingAs($otherRegistrar, 'sanctum')
+        ->getJson(route('api.v1.active-jobs.show', $pending))
+        ->assertNotFound();
+
+    // Cancel pending regulatory export, then retry it, then dismiss the completed export
+    $this->actingAs($registrar, 'sanctum')
+        ->postJson(route('api.v1.active-jobs.cancel', $pending))
+        ->assertAccepted()
+        ->assertJsonPath('job.status', 'cancelled');
+
+    $this->actingAs($registrar, 'sanctum')
+        ->postJson(route('api.v1.active-jobs.retry', $pending))
+        ->assertAccepted()
+        ->assertJsonPath('job.status', 'processing');
+
+    Queue::assertPushed(GenerateRegulatoryReportExportJob::class, fn (GenerateRegulatoryReportExportJob $job): bool => $job->exportId === $pending->id);
+
+    $this->actingAs($registrar, 'sanctum')
+        ->deleteJson(route('api.v1.active-jobs.dismiss', $completed))
+        ->assertOk()
+        ->assertJsonPath('success', true);
+
+    expect($completed->fresh()?->dismissed_at)->not->toBeNull();
+});

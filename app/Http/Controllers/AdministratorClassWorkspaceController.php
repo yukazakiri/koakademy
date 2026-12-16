@@ -10,6 +10,7 @@ use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentClassWaitlist;
 use App\Models\Schedule;
+use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\ClassRosterManagementService;
 use App\Services\ClassScheduleChangeNotificationService;
@@ -460,9 +461,16 @@ final class AdministratorClassWorkspaceController extends Controller
             ? (int) $rawInspect
             : null;
 
-        return response()->json(
-            $scheduleWorkspace->parallelSectionsWorkspace($class, $inspectStudentId)
-        );
+        $payload = $scheduleWorkspace->parallelSectionsWorkspace($class, $inspectStudentId);
+        $viewer = $request->user();
+        $canViewWaitlist = $viewer instanceof User
+            && $viewer->can('viewWaitlist', StudentEnrollment::class);
+
+        if (! $canViewWaitlist) {
+            $payload['waitlist'] = [];
+        }
+
+        return response()->json($payload);
     }
 
     public function promoteWaitlist(
@@ -472,17 +480,18 @@ final class AdministratorClassWorkspaceController extends Controller
     ): JsonResponse {
         $this->authorizeMutation($request);
 
+        $actor = $request->user();
+        abort_unless(
+            $actor instanceof User && $actor->can('manageWaitlist', StudentEnrollment::class),
+            403,
+        );
+
         $validated = $request->validate([
             'waitlist_id' => ['nullable', 'integer', 'exists:enrollment_class_waitlists,id', 'required_without:waitlist_ids'],
             'waitlist_ids' => ['nullable', 'array', 'min:1', 'required_without:waitlist_id'],
             'waitlist_ids.*' => ['required', 'integer', 'exists:enrollment_class_waitlists,id'],
             'force_overload' => ['sometimes', 'boolean'],
         ]);
-
-        $actor = $request->user();
-        if (! $actor instanceof User) {
-            abort(403);
-        }
 
         $ids = collect([$validated['waitlist_id'] ?? null])
             ->merge($validated['waitlist_ids'] ?? [])

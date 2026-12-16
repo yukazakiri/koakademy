@@ -83,9 +83,10 @@ return new class extends Migration
      * Repair legacy rows before the unique indexes are created.
      *
      * Duplicate waiting rows for one subject enrollment are cancelled (their
-     * historical position is kept). Remaining waiting rows are bumped just
-     * enough to make each scope's positions strictly increasing, preserving
-     * gaps and prior order instead of renumbering the whole queue.
+     * historical position is kept). Remaining waiting rows are bumped only
+     * when needed and never take a historical position. Prior FIFO order and
+     * existing gaps are preserved wherever the legacy data permits.
+     * Rolling back the schema cannot restore these legacy data changes.
      */
     private function normalizeWaitingQueue(): void
     {
@@ -137,13 +138,25 @@ return new class extends Migration
         }
 
         foreach ($positionsByScope as $scopeRows) {
+            $first = $scopeRows[0];
+            $reserved = DB::table('enrollment_class_waitlists')
+                ->where('subject_id', $first->subject_id)
+                ->where('school_year', $first->school_year)
+                ->where('semester', $first->semester)
+                ->where('status', '!=', 'waiting')
+                ->pluck('position')
+                ->mapWithKeys(fn ($position): array => [(int) $position => true])
+                ->all();
             $previousPosition = 0;
 
             foreach ($scopeRows as $row) {
                 $position = (int) $row->position;
 
-                if ($position <= $previousPosition) {
-                    $position = $previousPosition + 1;
+                if ($position <= $previousPosition || isset($reserved[$position])) {
+                    $position = max($position, $previousPosition + 1);
+                    while (isset($reserved[$position])) {
+                        $position++;
+                    }
 
                     DB::table('enrollment_class_waitlists')
                         ->where('id', $row->id)

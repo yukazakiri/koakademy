@@ -687,3 +687,67 @@ it('supports range, period overrides, and department scoping on the academic des
         ->assertJsonPath('data.scope.id', $deptA->id)
         ->assertJsonPath('data.scope.code', 'SBA');
 });
+
+it('honors desktop term headers and reuses the scoped response until the live cache expires', function (): void {
+    $this->freezeTime();
+    $admin = deskApiUser(UserRole::SuperAdmin, $this->schoolA);
+    $route = route('api.v1.admin.desks.show', ['desk' => 'executive', 'range' => '7d']);
+    $headers = [
+        'X-KoAkademy-School' => (string) $this->schoolA->id,
+        'X-KoAkademy-School-Year' => mb_substr($this->priorSchoolYear, 0, 4),
+        'X-KoAkademy-Semester' => '2',
+    ];
+
+    $first = $this->actingAs($admin, 'sanctum')->getJson($route, $headers)
+        ->assertOk()
+        ->assertJsonPath('data.period_label', "SY {$this->priorSchoolYear}, Semester 2");
+    $etag = $first->headers->get('ETag');
+    expect($etag)->not->toBeNull();
+
+    $this->travel(10)->seconds();
+    $this->getJson($route, [...$headers, 'If-None-Match' => $etag])->assertStatus(304);
+
+    $this->travel(31)->seconds();
+    $afterRefresh = $this->getJson($route, [...$headers, 'If-None-Match' => $etag])->assertOk();
+    expect($afterRefresh->json('data.generated_at'))->not->toBe($first->json('data.generated_at'));
+});
+
+it('provides dashboard collections using only the requested campus and term', function (): void {
+    $admin = deskApiUser(UserRole::SuperAdmin, $this->schoolA);
+    foreach ([[$this->schoolA, $this->currentSchoolYear, 200], [$this->schoolB, $this->currentSchoolYear, 900], [$this->schoolA, $this->priorSchoolYear, 300]] as [$school, $year, $amount]) {
+        $student = Student::factory()->create(['school_id' => $school->id]);
+        $enrollment = StudentEnrollment::factory()->create([
+            'school_id' => $school->id,
+            'student_id' => $student->id,
+            'school_year' => $year,
+            'semester' => 1,
+        ]);
+        $payment = Transaction::query()->create([
+            'description' => 'Enrollment payment',
+            'status' => 'Paid',
+            'payment_method' => 'Cash',
+            'transaction_date' => now()->subDays(40),
+            'settlements' => ['tuition_fee' => $amount],
+        ]);
+        StudentTransaction::query()->create([
+            'transaction_id' => $payment->id,
+            'student_id' => $student->id,
+            'student_enrollment_id' => $enrollment->id,
+            'amount' => $amount,
+            'status' => 'Paid',
+        ]);
+    }
+
+    $this->actingAs($admin, 'sanctum')->getJson('/api/v1/admin/transactions?dashboard=1&range=90d', [
+        'X-KoAkademy-School' => (string) $this->schoolA->id,
+        'X-KoAkademy-School-Year' => mb_substr($this->currentSchoolYear, 0, 4),
+        'X-KoAkademy-Semester' => '1',
+    ])
+        ->assertOk()
+        ->assertJsonPath('data.range', '90d')
+        ->assertJsonPath('data.total_count', 1)
+        ->assertJsonPath('data.total_volume', 200)
+        ->assertJsonPath('data.methods.0.amount', 200)
+        ->assertJsonPath('data.daily_series.0.amount', 200)
+        ->assertJsonPath('data.is_partial', false);
+});

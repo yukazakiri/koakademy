@@ -142,30 +142,20 @@ it('gives every kpi the fields the front-end renders', function (): void {
 it('drops a widget the viewer lacks permission for', function (): void {
     $registry = app(DashboardRegistry::class);
     $user = deskUser(UserRole::Dean);
-    $desk = $registry->resolve($user, 'executive');
     $context = DashboardContext::for();
 
-    $cache = app(Illuminate\Contracts\Cache\Repository::class);
-    $cache->put(
-        sprintf('admin_dashboard:executive:%s:%d', $context->cacheKey(), $user->id),
-        [
-            'kpis' => [],
-            'queues' => [],
-            'trends' => [],
-            'tables' => [
-                ['id' => 'allowed', 'permission' => 'ViewAny:Student'],
-                ['id' => 'forbidden', 'permission' => 'ViewAny:Role'],
-                ['id' => 'ungated', 'title' => 'No permission required'],
-            ],
+    $desk = Mockery::mock(Dashboard::class);
+    $desk->shouldReceive('id')->andReturn('permission-test');
+    $desk->shouldReceive('data')->once()->with($user, $context)->andReturn([
+        'tables' => [
+            ['id' => 'allowed', 'permission' => 'ViewAny:Student'],
+            ['id' => 'forbidden', 'permission' => 'ViewAny:Role'],
+            ['id' => 'ungated', 'title' => 'No permission required'],
         ],
-        300,
-    );
+    ]);
 
     $tables = $registry->payloadFor($user, $desk, $context)['tables'];
-    $ids = array_column($tables, 'id');
-
-    expect($ids)->toContain('allowed', 'ungated');
-    expect($ids)->not->toContain('forbidden');
+    expect(array_column($tables, 'id'))->toBe(['allowed', 'ungated']);
 });
 
 it('scopes the academic desk to the viewer own department', function (): void {
@@ -194,19 +184,21 @@ it('gives the academic desk no scope when the viewer has no department', functio
     expect($payload['scope'])->toBeNull();
 });
 
-it('caches a desk payload and isolates it per user', function (): void {
-    $cache = app(Illuminate\Contracts\Cache\Repository::class);
+it('keeps the generation time on warm reads and isolates the desk snapshot per user', function (): void {
+    $this->freezeTime();
     $registry = app(DashboardRegistry::class);
     $context = DashboardContext::for();
-
     $first = deskUser(UserRole::Dean);
     $second = deskUser(UserRole::Dean);
-
     $desk = $registry->resolve($first, 'executive');
-    $registry->payloadFor($first, $desk, $context);
 
-    expect($cache->has(sprintf('admin_dashboard:executive:%s:%d', $context->cacheKey(), $first->id)))->toBeTrue();
-    expect($cache->has(sprintf('admin_dashboard:executive:%s:%d', $context->cacheKey(), $second->id)))->toBeFalse();
+    $initial = $registry->snapshotFor($first, $desk, $context);
+    $this->travel(10)->seconds();
+    expect($registry->snapshotFor($first, $desk, $context)['generated_at'])->toBe($initial['generated_at']);
+    expect($registry->snapshotFor($second, $desk, $context)['generated_at'])->not->toBe($initial['generated_at']);
+
+    $this->travel(31)->seconds();
+    expect($registry->snapshotFor($first, $desk, $context)['generated_at'])->not->toBe($initial['generated_at']);
 });
 
 it('builds a school-aware cache key', function (): void {
@@ -516,6 +508,7 @@ it('lets institutional roles choose a department by id', function (): void {
     $school = School::factory()->create();
     $dept = Department::factory()->create(['school_id' => $school->id, 'code' => 'CHOSEN']);
 
+    $other = Department::factory()->create(['school_id' => $school->id, 'code' => 'OTHER']);
     $user = deskUser(UserRole::Dean);
 
     $this->actingAs($user);
@@ -523,6 +516,9 @@ it('lets institutional roles choose a department by id', function (): void {
     $this->get("/administrators/desks/academic?department={$dept->id}")
         ->assertOk()
         ->assertInertia(fn ($page) => $page->where('scope.id', $dept->id));
+    $this->get("/administrators/desks/academic?department={$other->id}")
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page->where('scope.id', $other->id));
 });
 
 it('ignores a department id for an inactive department', function (): void {

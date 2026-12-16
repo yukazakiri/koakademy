@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Dashboards\Support;
 
+use App\Dashboards\DashboardContext;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Models\School;
 use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\Transaction;
@@ -28,6 +30,21 @@ use Illuminate\Support\Carbon;
  */
 final class StatAggregates
 {
+    /** @return list<array{date: string, label: string, enrollments: int}> */
+    public function deskEnrollmentTrend(DashboardContext $context): array
+    {
+        $query = StudentEnrollment::query()->forAcademicPeriod($context->schoolYear, $context->semester);
+        $trend = Trend::query($query)->between($context->from, $context->to);
+        $daily = $context->from->diffInDays($context->to) < 31;
+        $series = $daily ? $trend->perDay()->count() : $trend->perMonth()->count();
+
+        return $series->map(static fn (TrendValue $point): array => [
+            'date' => $point->date,
+            'label' => Carbon::parse($point->date)->format($daily ? 'M j' : 'M Y'),
+            'enrollments' => (int) $point->aggregate,
+        ])->values()->all();
+    }
+
     /**
      * All student statistics in one aggregated query, replacing 16+ individual COUNT queries.
      *

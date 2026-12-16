@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace App\Dashboards;
 
 use App\Dashboards\Contracts\Dashboard;
+use App\Dashboards\Support\StatAggregates;
 use App\Enums\UserRole;
 use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentPipelineService;
 use App\Services\StudentDocumentService;
-use Flowframe\Trend\Trend;
 
 /**
  * Admissions and records desk for the Registrar's office.
@@ -148,8 +148,8 @@ final class RegistrarDesk implements Dashboard
                 [
                     'id' => 'applications',
                     'title' => 'Applications received',
-                    'description' => 'Enrollment records created per month.',
-                    'data' => $this->trend($context),
+                    'description' => 'Enrollment records created in the selected academic period.',
+                    'data' => app(StatAggregates::class)->deskEnrollmentTrend($context),
                 ],
             ],
             'tables' => [
@@ -190,24 +190,6 @@ final class RegistrarDesk implements Dashboard
                 'key' => (string) ($step['status'] ?? $step['key'] ?? ''),
                 'label' => (string) ($step['label'] ?? $step['status'] ?? ''),
                 'count' => (int) ($counts[(string) ($step['status'] ?? '')] ?? 0),
-            ])
-            ->values()
-            ->all();
-    }
-
-    /**
-     * @return list<array<string, mixed>>
-     */
-    private function trend(DashboardContext $context): array
-    {
-        return Trend::model(StudentEnrollment::class)
-            ->between($context->from, $context->to)
-            ->perMonth()
-            ->count()
-            ->map(fn (object $trend): array => [
-                'date' => $trend->date,
-                'label' => date('M Y', strtotime((string) $trend->date)),
-                'enrollments' => $trend->aggregate,
             ])
             ->values()
             ->all();

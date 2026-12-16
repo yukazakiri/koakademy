@@ -14,7 +14,6 @@ use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentPipelineService;
-use Flowframe\Trend\Trend;
 
 /**
  * Institution-wide view for leadership (President, VP, Dean, Associate Dean).
@@ -64,8 +63,8 @@ final class ExecutiveDesk implements Dashboard
                 [
                     'id' => 'enrollment',
                     'title' => 'Enrollment trend',
-                    'description' => 'Verified enrollments per month across all departments.',
-                    'data' => $this->enrollmentTrend($context),
+                    'description' => 'Enrollment records created in the selected academic period.',
+                    'data' => app(StatAggregates::class)->deskEnrollmentTrend($context),
                     'permission' => 'ViewAny:StudentEnrollment',
                 ],
             ],
@@ -92,8 +91,7 @@ final class ExecutiveDesk implements Dashboard
         $studentStats = app(StatAggregates::class)->studentStats();
         $totalStudents = (int) $studentStats->total;
         $enrolled = StudentEnrollment::query()
-            ->where('school_year', $context->schoolYear)
-            ->where('semester', $context->semester)
+            ->forAcademicPeriod($context->schoolYear, $context->semester)
             ->whereNotNull('student_id')
             ->distinct('student_id')
             ->count('student_id');
@@ -105,7 +103,7 @@ final class ExecutiveDesk implements Dashboard
             [
                 'label' => 'Total Students',
                 'value' => $totalStudents,
-                'description' => 'All enrolled student profiles.',
+                'description' => 'Student profiles in the selected campus.',
                 'tone' => 'neutral',
                 'format' => 'number',
             ],
@@ -173,23 +171,6 @@ final class ExecutiveDesk implements Dashboard
                 'icon' => 'users',
             ],
         ];
-    }
-
-    /**
-     * @return list<array<string, mixed>>
-     */
-    private function enrollmentTrend(DashboardContext $context): array
-    {
-        $series = Trend::model(StudentEnrollment::class)
-            ->between($context->from, $context->to)
-            ->perMonth()
-            ->count();
-
-        return $series->map(fn (object $trend): array => [
-            'date' => $trend->date,
-            'label' => date('M Y', strtotime((string) $trend->date)),
-            'enrollments' => $trend->aggregate,
-        ])->values()->all();
     }
 
     /**

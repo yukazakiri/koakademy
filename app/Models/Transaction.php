@@ -36,6 +36,7 @@ use Override;
  *
  * @method static Builder<static>|Transaction dateRange($startDate = null, $endDate = null)
  * @method static Builder<static>|Transaction forAcademicPeriod(string $schoolYear, int $semester)
+ * @method static Builder<static>|Transaction forCampusAcademicPeriod(string $schoolYear, int $semester, ?int $schoolId)
  * @method static Builder<static>|Transaction newModelQuery()
  * @method static Builder<static>|Transaction newQuery()
  * @method static Builder<static>|Transaction query()
@@ -357,6 +358,21 @@ final class Transaction extends Model
         }
 
         return $query->whereBetween('transactions.created_at', [$startDate, $endDate]);
+    }
+
+    protected function scopeForCampusAcademicPeriod(Builder $query, string $schoolYear, int $semester, ?int $schoolId): Builder
+    {
+        return $query->where(static function (Builder $period) use ($schoolYear, $semester, $schoolId): void {
+            $period->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($schoolYear, $semester, $schoolId): void {
+                $enrollment->forAcademicPeriod($schoolYear, $semester)
+                    ->when($schoolId !== null, static fn (Builder $q) => $q->where('school_id', $schoolId));
+            })->orWhere(static function (Builder $unlinked) use ($schoolYear, $semester, $schoolId): void {
+                $unlinked->whereDoesntHave('studentTransactions', static fn (Builder $payments) => $payments->whereNotNull('student_enrollment_id'))
+                    ->whereHas('studentTransactions.student', static fn (Builder $student) => $student
+                        ->when($schoolId !== null, static fn (Builder $q) => $q->where('school_id', $schoolId)))
+                    ->forAcademicPeriod($schoolYear, $semester);
+            });
+        });
     }
 
     protected function casts(): array

@@ -7,13 +7,14 @@ import { Head } from "@inertiajs/react";
  * Administrative Desk Page Wrapper.
  *
  * Wraps role-scoped administrative desks in the unified AdminLayout, with
- * semantic SEO/meta tags, breadcrumbs and responsive container chrome.
+ * metadata and the shared administrator layout.
  */
-export default function AdministratorDesk({ user, desk, desks, context, scope, kpis, queues, trends, tables }: DeskProps) {
-    const pageTitle = `${desk.title} Desk | Administrative Command`;
+export default function AdministratorDesk({ desk, desks, context, scope, generated_at, kpis, queues, trends, tables }: DeskProps) {
+    const deskTitle = desk.title.endsWith("Desk") ? desk.title : `${desk.title} Desk`;
+    const pageTitle = `${deskTitle} | Dashboard`;
 
     return (
-        <AdminLayout user={user as any} title={`${desk.title} Desk`}>
+        <AdminLayout title={deskTitle}>
             <Head>
                 <title>{pageTitle}</title>
                 <meta name="description" content={desk.description} />
@@ -21,7 +22,18 @@ export default function AdministratorDesk({ user, desk, desks, context, scope, k
             </Head>
 
             <div className="py-2">
-                <DeskShell desk={desk} desks={desks} context={context} scope={scope} kpis={kpis} queues={queues} trends={trends} tables={tables} />
+                <DeskShell
+                    key={desk.id}
+                    desk={desk}
+                    desks={desks}
+                    context={context}
+                    scope={scope}
+                    generated_at={generated_at}
+                    kpis={kpis}
+                    queues={queues}
+                    trends={trends}
+                    tables={tables}
+                />
             </div>
         </AdminLayout>
     );

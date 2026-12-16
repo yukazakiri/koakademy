@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Dashboards\DashboardContext;
+use App\Dashboards\DashboardRegistry;
 use App\Http\Controllers\Controller;
 use App\Models\FinancialDocumentIssuance;
 use App\Models\GeneralSetting;
@@ -13,12 +15,15 @@ use App\Models\StudentTuitionUpdateRequest;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
+use App\Services\GeneralSettingsService;
+use App\Services\TenantContext;
 use App\Services\TransactionOriginResolver;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 use Throwable;
 
@@ -35,6 +40,10 @@ final class AdminTransactionAnalyticsApiController extends Controller
         $admin = $this->requireAdmin($request);
         if (! $admin instanceof User) {
             return $this->forbidden();
+        }
+
+        if ($request->boolean('dashboard')) {
+            return $this->dashboardSummary($request, $admin);
         }
 
         $range = mb_strtolower(mb_trim($request->string('range', '30d')->toString()));
@@ -337,6 +346,84 @@ final class AdminTransactionAnalyticsApiController extends Controller
         ]);
     }
 
+    private function dashboardSummary(Request $request, User $user): JsonResponse
+    {
+        $registry = app(DashboardRegistry::class);
+        if ($registry->resolve($user, 'accounting') === null && $registry->resolve($user, 'executive') === null) {
+            return $this->forbidden('Finance dashboard access is required.');
+        }
+
+        $range = $request->string('range', '30d')->trim()->lower()->toString();
+        if (! in_array($range, ['7d', '30d', '90d', 'term'], true)) {
+            $range = '30d';
+        }
+
+        [$schoolYear, $semester] = DashboardContext::resolveApiPeriod($request, app(GeneralSettingsService::class));
+        $schoolId = app(TenantContext::class)->getCurrentSchool()?->id;
+        $now = Carbon::now();
+        $key = 'admin_dashboard:transactions:'.hash('sha256', implode(':', [
+            $user->id, $schoolId ?? 'all', $schoolYear, $semester, $range, $now->toDateString(),
+        ]));
+
+        $summary = Cache::remember(
+            $key,
+            30,
+            fn (): array => $this->buildDashboardSummary($schoolId, $schoolYear, $semester, $range, $now),
+        );
+
+        return response()->json(['data' => $summary]);
+    }
+
+    /** @return array<string, mixed> */
+    private function buildDashboardSummary(?int $schoolId, string $schoolYear, int $semester, string $range, Carbon $now): array
+    {
+        [$start, $end, , , $label] = $this->resolveRangeBounds($range, $now);
+        $query = Transaction::query()->with($this->eagerRelations())->forCampusAcademicPeriod($schoolYear, $semester, $schoolId);
+        if ($range !== 'term') {
+            $this->applyDateBounds($query, $range, $start, $end);
+        }
+
+        $transactions = $query->latest('transaction_date')->orderByDesc('id')->limit(self::MAX_ANALYTICS_ROWS + 1)->get();
+        $partial = $transactions->count() > self::MAX_ANALYTICS_ROWS;
+        $rows = $transactions->take(self::MAX_ANALYTICS_ROWS)->map(fn (Transaction $transaction): array => [
+            'tx' => $transaction,
+            'row' => $this->resolver->serializeRow($transaction),
+        ]);
+
+        $analytics = $this->buildAnalytics($rows, $range, $label, $now, null, [], []);
+        $amount = static fn (array $row): array => [...$row, 'amount' => $row['volume']];
+        $series = $rows
+            ->filter(static fn (array $entry): bool => ($entry['tx']->transaction_date ?? $entry['tx']->created_at) !== null)
+            ->groupBy(static fn (array $entry): string => ($entry['tx']->transaction_date ?? $entry['tx']->created_at)->toDateString())
+            ->sortKeys()
+            ->map(static fn (Collection $day, string $date): array => [
+                'date' => $date,
+                'label' => Carbon::parse($date)->format('M j'),
+                'amount' => round((float) $day->sum('row.amount'), 2),
+                'count' => $day->count(),
+            ])->values()->all();
+
+        return [
+            'range' => $range,
+            'total_volume' => $analytics['total_volume'],
+            'total_count' => $analytics['transaction_count'],
+            'average_ticket' => $analytics['average_ticket'],
+            'today_volume' => $analytics['today_volume'],
+            'today_count' => $analytics['today_count'],
+            'methods' => array_map($amount, $analytics['by_method']),
+            'categories' => array_map($amount, $analytics['by_category']),
+            'origins' => array_map($amount, $analytics['by_origin']),
+            'top_cashiers' => array_map($amount, $analytics['top_cashiers']),
+            'programs' => array_map(static fn (array $row): array => [
+                ...$amount($row),
+                'program_code' => $row['code'],
+                'program_name' => $row['title'],
+            ], $analytics['by_program']),
+            'daily_series' => $series,
+            'is_partial' => $partial,
+        ];
+    }
+
     /**
      * @return list<string>
      */
@@ -385,6 +472,13 @@ final class AdminTransactionAnalyticsApiController extends Controller
                 $now->copy()->subDays(13)->startOfDay(),
                 $now->copy()->subDays(7)->endOfDay(),
                 'Last 7 Days',
+            ],
+            '90d' => [
+                $now->copy()->subDays(89)->startOfDay(),
+                $now->copy()->endOfDay(),
+                null,
+                null,
+                'Last 90 Days',
             ],
             '30d' => [
                 $now->copy()->subDays(29)->startOfDay(),

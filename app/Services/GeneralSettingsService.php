@@ -279,7 +279,7 @@ final class GeneralSettingsService
      *
      * @return array{starts_at: CarbonImmutable|null, ends_at: CarbonImmutable|null}
      */
-    public function getCurrentAcademicPeriodDates(): array
+    public function getCurrentAcademicPeriodDates(?string $schoolYear = null, ?int $semester = null): array
     {
         $settings = $this->getGlobalSettingsModel();
         $schoolStart = $settings?->school_starting_date;
@@ -292,7 +292,13 @@ final class GeneralSettingsService
         $start = CarbonImmutable::instance($schoolStart)->startOfDay();
         $end = CarbonImmutable::instance($schoolEnd)->endOfDay();
 
-        if ($this->getCurrentSemester() === 1) {
+        if ($schoolYear !== null && preg_match('/^(\d{4})\s*-\s*\d{4}$/D', $schoolYear, $years) === 1) {
+            $shift = (int) $years[1] - $start->year;
+            $start = $start->addYearsNoOverflow($shift);
+            $end = $end->addYearsNoOverflow($shift);
+        }
+
+        if (($semester ?? $this->getCurrentSemester()) === 1) {
             $semesterEnd = $start->setDate($start->year, 12, 31)->endOfDay();
 
             if ($semesterEnd->lessThan($end)) {

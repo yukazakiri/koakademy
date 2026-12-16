@@ -55,6 +55,7 @@ final class DesktopBootstrapController extends Controller
                     'email' => $user->email,
                     'role' => $user->role?->value ?? 'user',
                     'role_label' => $user->role?->getLabel() ?? 'Administrator',
+                    'department_id' => $user->department_id,
                     'avatar_url' => method_exists($user, 'getFilamentAvatarUrl') ? $user->getFilamentAvatarUrl() : null,
                     'can_access_all_organizations' => $this->tenantContext->canAccessAllOrganizations(),
                     'permissions' => $this->resolvePermissions($user),

@@ -14,6 +14,8 @@ use App\Models\User;
 use Illuminate\Support\Facades\Cache;
 use Laravel\Pennant\Feature;
 use Modules\Announcement\Models\Announcement;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
 
 beforeEach(function (): void {
     Cache::forget('general_settings_id');
@@ -340,4 +342,29 @@ it('preselects a course when deep-linked by normalized program title', function 
             ->where('initial_selection.course_code', 'ACT')
             ->where('initial_selection.department', 'CCS')
         );
+});
+
+it('allows administrators to target the school website location when creating announcements', function (): void {
+    $role = Role::query()->firstOrCreate(['name' => 'admin', 'guard_name' => 'web']);
+    Permission::findOrCreate('Create:Announcement', 'web');
+    $role->givePermissionTo('Create:Announcement');
+
+    $admin = User::factory()->create(['role' => 'admin']);
+    $admin->assignRole($role);
+
+    $response = $this->actingAs($admin)->post(route('administrators.announcements.store'), [
+        'title' => 'Website Advisory',
+        'content' => 'Enrollment desk open Saturday.',
+        'type' => 'enrollment',
+        'priority' => 'high',
+        'display_mode' => 'banner',
+        'display_locations' => ['website'],
+        'is_active' => true,
+    ]);
+
+    $response->assertRedirect();
+
+    $announcement = Announcement::query()->where('title', 'Website Advisory')->first();
+    expect($announcement)->not->toBeNull()
+        ->and($announcement->display_locations)->toBe(['website']);
 });

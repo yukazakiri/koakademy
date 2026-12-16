@@ -39,7 +39,7 @@
         "inertiajs/inertia-laravel": "^3.0",
         "joaopaulolndev/filament-edit-profile": "^3.0",
         "joaopaulolndev/filament-general-settings": "^3.0",
-        "koakademy/announcement": "^1.1",
+        "koakademy/announcement": "^1.2",
         "koakademy/cashier": "^1.1",
         "koakademy/forms": "^1.10",
         "koakademy/inventory": "^1.1",

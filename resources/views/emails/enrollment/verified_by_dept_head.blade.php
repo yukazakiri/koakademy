@@ -13,11 +13,13 @@
     @endif
 </div>
 
-# Enrollment Verified
+# Academic Clearance Approved
 
 Dear {{ $student_name }},
 
 <p>{!! nl2br(e($intro)) !!}</p>
+
+This notice confirms that your subjects were approved. It is not confirmation of final enrollment.
 
 ### Approved Subjects
 <x-mail::table>
@@ -30,15 +32,22 @@ Dear {{ $student_name }},
 
 @if(!empty($tuition))
 ### Financial Summary
-Please proceed to the Cashier's Office to settle your downpayment.
-
 <x-mail::panel>
 **Total Tuition:** ₱{{ number_format($tuition->overall_tuition ?? 0, 2) }}
+@if($downpaymentDue !== null)
 <br>
-**Downpayment Due:** ₱{{ number_format($tuition->downpayment ?? 0, 2) }}
+**Downpayment Due:** ₱{{ number_format($downpaymentDue, 2) }}
+@endif
 </x-mail::panel>
 
-Please visit the school within **3 to 5 days** to complete your payment.
+@endif
+
+@if($downpaymentDue !== null && $downpaymentDue > 0)
+Please proceed to the Cashier's Office to settle your remaining downpayment. Check the Student Portal for your payment and enrollment details.
+@elseif($downpaymentDue === 0.0)
+No downpayment is due at this step. Check the Student Portal for your next enrollment step.
+@else
+Check the Student Portal for your next enrollment step and any payment details.
 @endif
 
 <x-mail::button :url="config('app.url')">

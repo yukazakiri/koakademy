@@ -62,6 +62,13 @@ final class StudentEnrolledVerified extends Notification implements ShouldQueue
             'organization_name' => $organizationName,
         ];
 
+        $tuition = $this->record->studentTuition;
+        $requiredDownpayment = $tuition?->downpayment;
+        $paid = max(0.0, (float) ($tuition?->paid ?? 0));
+        $downpaymentDue = is_numeric($requiredDownpayment)
+            ? round(max(0.0, (float) $requiredDownpayment - $paid), 2)
+            : null;
+
         $renderer = app(EmailTemplateRenderer::class);
 
         return (new MailMessage)
@@ -71,7 +78,8 @@ final class StudentEnrolledVerified extends Notification implements ShouldQueue
                 'intro' => $renderer->intro('academic_verified', $tokens, $this->customTemplate),
                 'buttonLabel' => $this->customTemplate['button_label'] ?? 'Visit Student Portal',
                 'subjects' => $this->record->SubjectsEnrolled,
-                'tuition' => $this->record->studentTuition,
+                'tuition' => $tuition,
+                'downpaymentDue' => $downpaymentDue,
                 'siteSettings' => $siteSettings,
                 'logoUrl' => $logoUrl,
             ]);

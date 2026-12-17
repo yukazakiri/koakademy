@@ -21,7 +21,7 @@ const data: EmailTemplateEditorData = {
         defaults: {
             notification: key,
             subject: "Application: {{ status }}",
-            headline: key === "academic_verified" ? "Enrollment Verified" : key === "assessment" ? "Welcome to Test Academy!" : "Application update",
+            headline: key === "academic_verified" ? "Academic Clearance Approved" : key === "assessment" ? "Welcome to Test Academy!" : "Application update",
             custom_body: "First paragraph for {{ student_name }}.\n\nSecond paragraph with next steps.",
             button_label: key === "assessment" ? "Access Student Portal" : "Visit Student Portal",
             button_url: "",

@@ -112,31 +112,32 @@ unusable after completion. The queue must be running for delivery.
 
 ### Contributor steps
 
-1. Maintain the extension in a public repository under a Composer vendor namespace you control. Match `composer.json`'s `name` to `module.json`'s `composer_package`, and supply license, support, tests, and compatibility details. The `koakademy` namespace requires its existing maintainer's authorization.
-2. Run `composer validate --strict`, package tests, and host integration checks. Tag the exact release `vX.Y.Z`, matching `module.json`'s version.
-3. [Submit the repository to Packagist](https://packagist.org/packages/submit), configure GitHub synchronization, and verify the package name, release, and source commit appear there.
-4. Open a PR to the [registry repository](https://github.com/yukazakiri/koakademy-modules) adding the repository to `modules.json`. Include the release, Packagist link, package/host CI evidence, migrations, permissions, compatibility, and rollback notes.
-5. Maintainers manually verify the Packagist release matches the reviewed tag and commit, then review the generated catalog and legacy index, validate both contracts, and sign with the existing key. The registry builder does not currently verify Packagist availability. Publishing to Packagist does not automatically approve a Marketplace listing.
+1. Maintain the extension in a public repository under a Composer vendor namespace you control. Match `composer.json`'s `name` to `module.json`'s `composer_package`, ensure module and host CI pass, and supply license, support, tests, and compatibility details. The `koakademy` namespace requires its existing maintainer's authorization.
+2. Tag the exact release `vX.Y.Z` matching `module.json`'s version, [submit the repository to Packagist](https://packagist.org/packages/submit) with GitHub synchronization, and verify that the package name, tag, and `source.reference` commit SHA appear on Packagist.
+3. Open a PR to the [registry repository](https://github.com/yukazakiri/koakademy-modules) adding your repository to `modules.json` (leave `registry.json` unsigned in git; do not create or commit signatures in PRs). Include the release, Packagist link, package/host CI evidence, migrations, permissions, compatibility, and rollback notes.
 
 Contributors must never create a competing signing key.
 
-The live registry and this host are separate repositories. Registry automation changes belong in the [registry repository](https://github.com/yukazakiri/koakademy-modules). Follow `integrations/module-registry/README.md` for the review and signing handoff; deploying the host alone does not change registry automation.
+The live registry and this host are separate repositories. Registry automation changes belong in the [registry repository](https://github.com/yukazakiri/koakademy-modules). Follow `integrations/module-registry/README.md` for the review handoff; deploying the host alone does not change registry automation.
 
-### Maintainer steps
+### Automated rebuilds & publish-time signing
 
-After reviewing the module and the generated diff, use the existing private
-registry key from protected storage:
+- **Unsigned source in git:** `modules.json`, unsigned `registry.json`, `packages.json`, and `registry-public-key.txt` are stored in git without committing `signature` or `packages_sha256`.
+- **Automated rebuild PRs (`rebuild.yml`):** Tagging `vX.Y.Z` (via `registry-dispatch.yml`) or running the scheduled rebuild creates an isolated per-module PR on branch `chore/registry-rebuild-<slug>`, verifies that the release and exact `source.reference` commit exist on Packagist (`https://packagist.org/packages/{pkg}.json`), and enables auto-merge only for first-party `yukazakiri/*` modules once both tag CI and Packagist checks pass. Third-party modules always wait for manual maintainer review.
+- **Publish-time signing (`pages.yml`):** On `master`, the `build` job runs inside the protected `registry-publish` GitHub Environment, signs `dist/registry.json` using `REGISTRY_SIGNING_PRIVATE_KEY` (binding `packages_sha256`), validates and verifies `dist/registry.json`, and publishes to GitHub Pages without committing the signature back to git.
+
+### Emergency local signing fallback
+
+Only when emergency out-of-band verification or local testing is required, maintainers can use `scripts/sign-registry.php` against an untracked output path (`dist/registry.json`) rather than committing signatures back to `master`:
 
 ```sh
 php scripts/validate-registry.php
 php /path/to/koakademy/scripts/validate-module-catalog.php registry.json
-php scripts/sign-registry.php registry.json /secure/registry-private.key registry.json
-php scripts/validate-registry.php
-php scripts/verify-registry.php
+php scripts/sign-registry.php registry.json /secure/registry-private.key dist/registry.json packages.json
+php scripts/validate-registry.php dist/registry.json packages.json
+php scripts/verify-registry.php dist/registry.json registry-public-key.txt packages.json
 ```
 
-Merge only after the signature verifies. Registry CI validates every change;
-the Pages workflow validates the signed files again before publishing them.
 Never generate a replacement key for an ordinary module update. Existing
 applications trust the current public key, so key rotation requires a separate
 migration of every `MODULE_REGISTRY_PUBLIC_KEY` secret.

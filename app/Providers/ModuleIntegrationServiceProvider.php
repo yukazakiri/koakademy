@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Mcp\ModuleMcpRegistry;
 use App\Modules\Livewire\ModuleAvailabilityHook;
 use App\Modules\ModuleAccessService;
 use App\Modules\ModuleManifestRepository;
@@ -18,6 +19,7 @@ final class ModuleIntegrationServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(ModuleAccessService::class);
+        $this->app->scoped(ModuleMcpRegistry::class);
         $this->app->bind(CallQueuedHandler::class, ModuleCallQueuedHandler::class);
     }
 

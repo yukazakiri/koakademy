@@ -8,9 +8,10 @@ return [
     | Public module registry
     |--------------------------------------------------------------------------
     |
-    | Registry access is disabled until a public, signed registry is configured.
-    | This keeps an application from fetching or executing third-party module
-    | code merely because the marketplace layer is present.
+    | Marketplace registry access is enabled by default (MODULE_MARKETPLACE_ENABLED=true)
+    | and verifies Ed25519 signatures against the configured trust root before
+    | exposing catalog metadata. Composer and the application image remain the
+    | sole code delivery boundary.
     |
     */
     'enabled' => (bool) env('MODULE_MARKETPLACE_ENABLED', true),

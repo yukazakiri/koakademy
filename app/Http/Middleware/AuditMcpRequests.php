@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Mcp\ModuleMcpRegistry;
 use App\Models\McpAuditLog;
 use App\Models\User;
 use App\Services\TenantContext;
@@ -47,15 +48,21 @@ final class AuditMcpRequests
         'medical',
         'ssn',
         'tin',
+        'login_username',
+        'wifi_ssid',
+        'diagnosis',
+        'prescription',
+        'treatment',
     ];
 
     /**
      * Recursively redact sensitive keys and cap long strings before persisting audit entries.
      *
      * @param  array<mixed>  $data
+     * @param  list<string>  $extraKeys
      * @return array<mixed>
      */
-    public static function redactArguments(array $data, int $depth = 0): array
+    public static function redactArguments(array $data, int $depth = 0, array $extraKeys = []): array
     {
         if ($depth > 5) {
             return ['[TRUNCATED]'];
@@ -65,14 +72,14 @@ final class AuditMcpRequests
 
         foreach ($data as $key => $value) {
             $keyLower = is_string($key) ? mb_strtolower($key) : '';
-            if ($keyLower !== '' && self::shouldRedactKey($keyLower)) {
+            if ($keyLower !== '' && self::shouldRedactKey($keyLower, $extraKeys)) {
                 $result[$key] = '[REDACTED]';
 
                 continue;
             }
 
             if (is_array($value)) {
-                $result[$key] = self::redactArguments($value, $depth + 1);
+                $result[$key] = self::redactArguments($value, $depth + 1, $extraKeys);
             } elseif (is_string($value)) {
                 $result[$key] = Str::limit($value, 200);
             } else {
@@ -101,9 +108,20 @@ final class AuditMcpRequests
         return $response;
     }
 
-    private static function shouldRedactKey(string $key): bool
+    /**
+     * @param  list<string>  $extraKeys
+     */
+    private static function shouldRedactKey(string $key, array $extraKeys = []): bool
     {
-        foreach (self::REDACT_KEYS as $sensitive) {
+        $keys = self::REDACT_KEYS;
+        foreach ($extraKeys as $extraKey) {
+            $normalized = mb_strtolower(mb_trim($extraKey));
+            if ($normalized !== '') {
+                $keys[] = $normalized;
+            }
+        }
+
+        foreach ($keys as $sensitive) {
             if ($key === $sensitive || str_contains($key, $sensitive)) {
                 return true;
             }
@@ -126,14 +144,25 @@ final class AuditMcpRequests
 
         $rpcMethod = is_string($payload['method'] ?? null) ? Str::limit($payload['method'], 128, '') : null;
         $params = is_array($payload['params'] ?? null) ? $payload['params'] : [];
-        $toolName = match ($rpcMethod) {
-            'tools/call', 'prompts/get' => is_string($params['name'] ?? null) ? Str::limit($params['name'], 128, '') : null,
-            'resources/read' => is_string($params['uri'] ?? null) ? Str::limit($params['uri'], 128, '') : null,
+        $rawIdentifier = match ($rpcMethod) {
+            'tools/call', 'prompts/get' => is_string($params['name'] ?? null) ? $params['name'] : null,
+            'resources/read' => is_string($params['uri'] ?? null) ? $params['uri'] : null,
             default => null,
         };
+        $toolName = $rawIdentifier !== null ? Str::limit($rawIdentifier, 128, '') : null;
 
+        $registry = app(ModuleMcpRegistry::class);
         $rawArgs = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
-        $redactedArgs = $rawArgs !== [] ? self::redactArguments($rawArgs) : null;
+        $extraRedactKeys = $registry->allInstalledRedactKeys();
+        $redactedArgs = $rawArgs !== [] ? self::redactArguments($rawArgs, 0, $extraRedactKeys) : null;
+
+        /** @var array<string, mixed> $typedArgs */
+        $typedArgs = $rawArgs;
+        $dispatchedOwner = $registry->consumeDispatchedOwner();
+        $moduleName = $dispatchedOwner?->manifest->name
+            ?? ($rpcMethod !== null && $rawIdentifier !== null
+                ? $registry->ownerForPrimitive($rpcMethod, $rawIdentifier, $typedArgs)?->manifest->name
+                : null);
 
         [$authGuard, $tokenOrClientId] = $this->resolveAuthMetadata($user);
         $httpStatus = $response->getStatusCode();
@@ -142,7 +171,7 @@ final class AuditMcpRequests
         $schoolId = app(TenantContext::class)->getCurrentSchoolId()
             ?? ($user instanceof User ? $user->school_id : null);
 
-        McpAuditLog::withoutSchoolScope()->create([
+        $attributes = [
             'school_id' => $schoolId,
             'user_id' => $user instanceof User ? $user->id : null,
             'user_role' => $user instanceof User && $user->role instanceof BackedEnum ? $user->role->value : null,
@@ -156,7 +185,13 @@ final class AuditMcpRequests
             'duration_ms' => max(0, $durationMs),
             'ip_address' => $request->ip(),
             'created_at' => now(),
-        ]);
+        ];
+
+        if (Schema::hasColumn('mcp_audit_logs', 'module_name')) {
+            $attributes['module_name'] = $moduleName;
+        }
+
+        McpAuditLog::withoutSchoolScope()->create($attributes);
     }
 
     /**
@@ -190,30 +225,31 @@ final class AuditMcpRequests
             return 'denied';
         }
 
+        $content = $response->getContent();
+        if (is_string($content) && $content !== '') {
+            $decoded = json_decode($content, true);
+            if (is_array($decoded)) {
+                if (is_array($decoded['error'] ?? null)) {
+                    $rawMessage = $decoded['error']['message'] ?? '';
+                    $message = mb_strtolower(is_string($rawMessage) ? $rawMessage : '');
+
+                    return $this->looksLikeDenial($message) ? 'denied' : 'error';
+                }
+
+                $result = $decoded['result'] ?? null;
+                if (is_array($result) && ($result['isError'] ?? false) === true) {
+                    $contentItems = $result['content'] ?? null;
+                    $firstItem = is_array($contentItems) ? ($contentItems[0] ?? null) : null;
+                    $rawText = is_array($firstItem) ? ($firstItem['text'] ?? '') : '';
+                    $text = mb_strtolower(is_string($rawText) ? $rawText : '');
+
+                    return $this->looksLikeDenial($text) ? 'denied' : 'error';
+                }
+            }
+        }
+
         if ($httpStatus >= 400) {
             return 'error';
-        }
-
-        $content = $response->getContent();
-        if (! is_string($content) || $content === '') {
-            return 'ok';
-        }
-
-        $decoded = json_decode($content, true);
-        if (! is_array($decoded)) {
-            return 'ok';
-        }
-
-        if (isset($decoded['error'])) {
-            $message = mb_strtolower((string) ($decoded['error']['message'] ?? ''));
-
-            return $this->looksLikeDenial($message) ? 'denied' : 'error';
-        }
-
-        if (($decoded['result']['isError'] ?? false) === true) {
-            $text = mb_strtolower((string) ($decoded['result']['content'][0]['text'] ?? ''));
-
-            return $this->looksLikeDenial($text) ? 'denied' : 'error';
         }
 
         return 'ok';
@@ -229,6 +265,13 @@ final class AuditMcpRequests
             || str_contains($text, 'only access')
             || str_contains($text, 'only permitted')
             || str_contains($text, 'disabled in system settings')
-            || str_contains($text, 'suspended');
+            || str_contains($text, 'suspended')
+            || str_contains($text, 'package is disabled')
+            || str_contains($text, 'capability is turned off')
+            || str_contains($text, 'school license does not include')
+            || str_contains($text, 'user permission required')
+            || str_contains($text, 'excluded from mcp')
+            || str_contains($text, 'extension or module mcp access')
+            || str_contains($text, 'unavailable');
     }
 }

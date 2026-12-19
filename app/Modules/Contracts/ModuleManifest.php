@@ -15,6 +15,16 @@ final readonly class ModuleManifest
      * @param  list<string>  $providers
      * @param  list<array<array-key, mixed>>  $capabilities
      * @param  list<string>  $permissions
+     * @param  array{
+     *     enabled_by_default?: bool,
+     *     prefix?: string,
+     *     tools?: list<string>,
+     *     resources?: list<string>,
+     *     prompts?: list<string>,
+     *     skills?: list<string>,
+     *     redact_keys?: list<string>,
+     *     instructions?: string
+     * }  $mcp
      */
     public function __construct(
         public string $name,
@@ -31,6 +41,7 @@ final readonly class ModuleManifest
         public ?string $homepage = null,
         public array $capabilities = [],
         public array $permissions = [],
+        public array $mcp = [],
     ) {}
 
     /**
@@ -81,6 +92,8 @@ final readonly class ModuleManifest
             throw new InvalidArgumentException("Module Composer package [{$composerPackage}] is invalid.");
         }
 
+        $mcp = self::parseMcp($data['mcp'] ?? null, array_key_exists('mcp', $data));
+
         return new self(
             name: $name,
             alias: $alias,
@@ -96,7 +109,26 @@ final readonly class ModuleManifest
             homepage: self::optionalString($data, 'homepage'),
             capabilities: $capabilities,
             permissions: $permissions,
+            mcp: $mcp,
         );
+    }
+
+    public static function assertSafeRelativeSkillPath(string $skillPath): void
+    {
+        if (
+            $skillPath === ''
+            || str_starts_with($skillPath, '/')
+            || str_starts_with($skillPath, '\\')
+            || str_contains($skillPath, '\\')
+            || preg_match('/^[A-Za-z]:/', $skillPath) === 1
+        ) {
+            throw new InvalidArgumentException("Module manifest field [mcp.skills] contains an invalid non-relative path [{$skillPath}].");
+        }
+
+        $segments = explode('/', $skillPath);
+        if (in_array('..', $segments, true)) {
+            throw new InvalidArgumentException("Module manifest field [mcp.skills] path [{$skillPath}] must not contain parent directory traversal (..).");
+        }
     }
 
     /**
@@ -116,6 +148,7 @@ final readonly class ModuleManifest
             'providers' => $this->providers,
             ...($this->capabilities !== [] ? ['capabilities' => $this->capabilities] : []),
             ...($this->permissions !== [] ? ['permissions' => $this->permissions] : []),
+            ...($this->mcp !== [] ? ['mcp' => $this->mcp] : []),
             ...array_filter([
                 'composer_package' => $this->composerPackage,
                 'repository' => $this->repository,
@@ -198,5 +231,87 @@ final readonly class ModuleManifest
         }
 
         return $values;
+    }
+
+    /**
+     * @return array{
+     *     enabled_by_default?: bool,
+     *     prefix?: string,
+     *     tools?: list<string>,
+     *     resources?: list<string>,
+     *     prompts?: list<string>,
+     *     skills?: list<string>,
+     *     redact_keys?: list<string>,
+     *     instructions?: string
+     * }
+     */
+    private static function parseMcp(mixed $rawMcp, bool $hasMcpKey): array
+    {
+        if (! $hasMcpKey) {
+            return [];
+        }
+
+        if (! is_array($rawMcp) || ($rawMcp !== [] && array_is_list($rawMcp))) {
+            throw new InvalidArgumentException('Module manifest field [mcp] must be an object.');
+        }
+
+        $allowedKeys = [
+            'enabled_by_default',
+            'prefix',
+            'tools',
+            'resources',
+            'prompts',
+            'skills',
+            'redact_keys',
+            'instructions',
+        ];
+
+        foreach (array_keys($rawMcp) as $key) {
+            if (! is_string($key) || ! in_array($key, $allowedKeys, true)) {
+                $displayKey = (string) $key;
+                throw new InvalidArgumentException("Module manifest field [mcp.{$displayKey}] is not supported.");
+            }
+        }
+
+        $parsed = [];
+
+        if (array_key_exists('enabled_by_default', $rawMcp)) {
+            if (! is_bool($rawMcp['enabled_by_default'])) {
+                throw new InvalidArgumentException('Module manifest field [mcp.enabled_by_default] must be a boolean.');
+            }
+            $parsed['enabled_by_default'] = $rawMcp['enabled_by_default'];
+        }
+
+        if (array_key_exists('prefix', $rawMcp)) {
+            $prefix = $rawMcp['prefix'];
+            if (! is_string($prefix) || mb_trim($prefix) === '' || preg_match('/^[a-z0-9][a-z0-9-]*$/', mb_trim($prefix)) !== 1) {
+                throw new InvalidArgumentException('Module manifest field [mcp.prefix] must match /^[a-z0-9][a-z0-9-]*$/.');
+            }
+            $parsed['prefix'] = mb_trim($prefix);
+        }
+
+        foreach (['tools', 'resources', 'prompts', 'redact_keys'] as $listKey) {
+            if (array_key_exists($listKey, $rawMcp)) {
+                $parsed[$listKey] = self::stringList($rawMcp[$listKey], "mcp.{$listKey}");
+            }
+        }
+
+        if (array_key_exists('skills', $rawMcp)) {
+            $skills = self::stringList($rawMcp['skills'], 'mcp.skills');
+            foreach ($skills as $skillPath) {
+                self::assertSafeRelativeSkillPath($skillPath);
+            }
+            $parsed['skills'] = $skills;
+        }
+
+        if (array_key_exists('instructions', $rawMcp)) {
+            $instructions = $rawMcp['instructions'];
+            if (! is_string($instructions) || mb_trim($instructions) === '') {
+                throw new InvalidArgumentException('Module manifest field [mcp.instructions] must be a non-empty string.');
+            }
+            $parsed['instructions'] = mb_trim($instructions);
+        }
+
+        return $parsed;
     }
 }

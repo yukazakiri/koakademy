@@ -8,7 +8,7 @@
             <form
                 id="passkeyForm"
                 x-data="{
-                    name: @entangle('name'),
+                    name: $wire.entangle('name'),
                     async register() {
                         if (! this.name?.trim()) {
                             return
@@ -55,7 +55,7 @@
         @if($passkeys->isNotEmpty())
             <div class="fi-in-entry mt-4">
                 @foreach($passkeys as $passkey)
-                    <div class="fi-sc fi-inline fi-sc-has-gap mb-3">
+                    <div wire:key="passkey-{{ $passkey->id }}" class="fi-sc fi-inline fi-sc-has-gap mb-3">
                         <div>
                             <x-filament::icon
                                 icon="heroicon-o-key"

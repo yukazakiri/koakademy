@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Enums\UserRole;
+use App\Mcp\Servers\KoAkademyServer;
+use App\Models\GeneralSetting;
 use App\Models\School;
 use App\Models\User;
 use App\Modules\ModuleManifestRepository;
@@ -11,6 +13,7 @@ use App\Modules\ModuleStateRepository;
 use App\Services\TenantContext;
 use Illuminate\Support\Facades\File;
 use Inertia\Testing\AssertableInertia;
+use Koakademy\SchoolNotes\Mcp\Tools\SchoolNotesListTool;
 use Koakademy\SchoolNotes\Models\SchoolNote;
 
 uses(Tests\TestCase::class);
@@ -82,4 +85,43 @@ it('blocks direct read and write routes when the extension is disabled', functio
     $this->actingAs($user)->get(route('administrators.school-notes.index'))->assertNotFound();
     $this->actingAs($user)->post(route('administrators.school-notes.store'), ['body' => 'Not saved'])->assertNotFound();
     $this->assertDatabaseCount('school_notes_extension_notes', 0);
+});
+
+it('lists only authorized active-school notes via SchoolNotesListTool and blocks disabled access', function (): void {
+    GeneralSetting::create([
+        'school_starting_date' => now()->startOfYear(),
+        'school_ending_date' => now()->startOfYear()->addYear(),
+        'semester' => 1,
+        'site_name' => 'Starter MCP School',
+    ]);
+
+    $school = School::factory()->create();
+    $other = School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $school->id]);
+    $user->createToken('Starter MCP', ['mcp:read']);
+    app(TenantContext::class)->setCurrentSchool($school);
+
+    SchoolNote::query()->create(['school_id' => $school->id, 'created_by' => $user->id, 'body' => 'Campus A note']);
+    SchoolNote::query()->create(['school_id' => $other->id, 'created_by' => $user->id, 'body' => 'Campus B secret']);
+
+    KoAkademyServer::actingAs($user)
+        ->tool(SchoolNotesListTool::class, [])
+        ->assertHasErrors(['You are not permitted to view school notes.']);
+
+    $user->givePermissionTo('school-notes.view');
+
+    KoAkademyServer::actingAs($user)
+        ->tool(SchoolNotesListTool::class, [])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('school_id', $school->id)
+            ->where('count', 1)
+            ->where('notes.0.body', 'Campus A note')
+            ->etc());
+
+    app(ModuleStateRepository::class)->setEnabled('SchoolNotes', false);
+
+    KoAkademyServer::actingAs($user)
+        ->tool(SchoolNotesListTool::class, [])
+        ->assertHasErrors(['You are not authorized']);
 });

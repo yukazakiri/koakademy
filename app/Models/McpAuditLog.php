@@ -24,6 +24,7 @@ final class McpAuditLog extends Model
         'token_or_client_id',
         'rpc_method',
         'tool_name',
+        'module_name',
         'arguments_redacted',
         'status',
         'http_status',

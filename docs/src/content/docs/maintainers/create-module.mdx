@@ -64,6 +64,9 @@ composer.json
 app/Providers/CampusNotesServiceProvider.php
 app/Http/Controllers/
 app/Http/Requests/
+app/Mcp/Tools/
+app/Mcp/Resources/
+app/Mcp/Prompts/
 app/Models/
 app/Policies/
 app/Jobs/
@@ -71,11 +74,41 @@ app/Filament/*Plugin.php
 config/navigation.php
 database/migrations/
 resources/assets/js/Pages/
+resources/mcp/skills/
 tests/
 .github/workflows/ci.yml
 ```
 
 The manifest declares a semantic version, unique identity, requirements, compatibility, and providers. `requires.modules` maps module names to Composer version constraints. Optional `permissions` lists explicit permission names; optional `capabilities` describes enterprise capabilities. Do not add commercial requirements to a free community feature.
+
+## Exposing MCP tools, resources, prompts, and skills
+
+Extensions can optionally expose Model Context Protocol (MCP) primitives by declaring an `mcp` block in `module.json` and placing classes under `app/Mcp/Tools/`, `app/Mcp/Resources/`, or `app/Mcp/Prompts/`:
+
+```json
+{
+  "mcp": {
+    "enabled_by_default": true,
+    "prefix": "school-notes",
+    "tools": [],
+    "resources": [],
+    "prompts": [],
+    "skills": ["resources/mcp/skills"],
+    "redact_keys": ["note_secret"],
+    "instructions": "Use school-notes-* tools to inspect school-scoped notes when SchoolNotes is enabled."
+  }
+}
+```
+
+- **Keep `laravel/mcp` optional:** Do **not** add `laravel/mcp` to your module's `require` section; list `"laravel/mcp": "^1.0"` in `suggest` (and `require-dev` if needed) so standalone installs stay lightweight. The host loads `app/Mcp/*` lazily when `Laravel\Mcp\Server\Tool` is present.
+- **Naming and collision rules (`modules:validate --all`):**
+  - Every tool and prompt name must start with `{prefix}-` (defaulting to `{alias}-`).
+  - Every resource URI (including `HasUriTemplate` patterns) must start with `module://{alias}/` or `ui://koakademy/modules/{alias}/`.
+  - Names and URIs must not collide with core `KoAkademyServer` primitives or sibling modules.
+  - `mcp.skills` paths must be relative to the module root (no `..`, leading `/`, `\`, or drive letters) and resolve inside the module directory.
+- **Authorization and tenancy:** Use `App\Mcp\Concerns\AuthorizesModuleMcpRequests` (`canRegisterForModuleAdmin`, `canRegisterForModuleFaculty`, `canRegisterForModuleStudent`, `requireModuleCapability`) and optional `#[RequiresCapability('...')]` attributes. All module tools are grouped under `KoAkademyServer`'s `ToolSearch` (`search_tools` / `execute_tools`) and protected fail-closed by `EnforcesModuleMcpAccess` across `tools/call`, `resources/read`, and `prompts/get`.
+- **Defaults and exclusions:** First-party `koakademy/*` modules default MCP on unless overridden by `enabled_by_default` or admin `mcp_modules` settings; third-party modules default off until explicitly enabled by an administrator. `StudentMedicalRecords` is permanently excluded via `config('api.mcp.excluded_modules')`.
+- **Reference tool:** See `extensions/starter/app/Mcp/Tools/SchoolNotesListTool.php` for a complete school-scoped, read-only reference tool.
 
 Composer declares PSR-4 mappings and Laravel provider discovery. For the starter contract, extend `App\Modules\ExtensionServiceProvider` and implement `moduleName()`. Put that provider under `app/Providers`; the base provider loads its package routes, views, and migrations. Add package-specific boot configuration in the protected `bootExtension()` hook. Registration is independent of enabled state, so cached routes remain predictable. `ensure.module` guards access on each request.
 

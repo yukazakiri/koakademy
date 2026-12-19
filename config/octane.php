@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Mcp\ModuleMcpRegistry;
 use App\Modules\ModuleManifestRepository;
 use App\Modules\ModuleStateRepository;
 use App\Services\FeatureAccessService;
@@ -151,6 +152,7 @@ return [
         FeatureAccessService::class,
         ModuleStateRepository::class,
         ModuleManifestRepository::class,
+        ModuleMcpRegistry::class,
     ],
 
     /*

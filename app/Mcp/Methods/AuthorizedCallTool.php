@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Mcp\Methods;
 
+use App\Mcp\Concerns\EnforcesModuleMcpAccess;
+use App\Mcp\ModuleMcpRegistry;
 use Generator;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -13,6 +16,7 @@ use Laravel\Mcp\Server\Methods\CallTool;
 use Laravel\Mcp\Server\ServerContext;
 use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\ToolInvoker;
+use Laravel\Mcp\Server\Tools\ExecuteTools;
 use Laravel\Mcp\Server\Tools\ToolSearch;
 use Laravel\Mcp\Transport\JsonRpcRequest;
 use Laravel\Mcp\Transport\JsonRpcResponse;
@@ -27,6 +31,8 @@ use Throwable;
  */
 final class AuthorizedCallTool extends CallTool
 {
+    use EnforcesModuleMcpAccess;
+
     /**
      * @return JsonRpcResponse|Generator<JsonRpcResponse>
      *
@@ -46,7 +52,8 @@ final class AuthorizedCallTool extends CallTool
             );
         }
 
-        $toolName = (string) $request->params['name'];
+        $rawName = $request->get('name');
+        $toolName = is_string($rawName) ? $rawName : '';
 
         $tool = $context
             ->tools()
@@ -56,7 +63,13 @@ final class AuthorizedCallTool extends CallTool
 
         if (! $tool instanceof Tool) {
             $tool = $this->findConfiguredTool($context, $toolName);
-            $wasHiddenByRegistration = $tool instanceof Tool;
+
+            if ($tool instanceof Tool) {
+                $wasHiddenByRegistration = ! $tool->eligibleForRegistration();
+            } else {
+                $tool = Container::getInstance()->make(ModuleMcpRegistry::class)->findInstalledToolByName($toolName);
+                $wasHiddenByRegistration = $tool instanceof Tool;
+            }
         }
 
         if (! $tool instanceof Tool) {
@@ -64,6 +77,22 @@ final class AuthorizedCallTool extends CallTool
                 "Tool [{$toolName}] not found.",
                 -32602,
                 $request->id,
+            );
+        }
+
+        try {
+            $this->enforceModuleAccess($tool);
+
+            if ($tool instanceof ExecuteTools) {
+                $this->enforceExecuteToolsAccess($request, $context);
+            }
+        } catch (AuthorizationException $exception) {
+            return JsonRpcResponse::result(
+                $request->id,
+                [
+                    'content' => [['type' => 'text', 'text' => $exception->getMessage()]],
+                    'isError' => true,
+                ],
             );
         }
 
@@ -76,6 +105,44 @@ final class AuthorizedCallTool extends CallTool
         }
 
         return (new ToolInvoker)->invoke($tool, $request);
+    }
+
+    /**
+     * @throws AuthorizationException
+     */
+    private function enforceExecuteToolsAccess(JsonRpcRequest $request, ServerContext $context): void
+    {
+        $arguments = $request->get('arguments');
+        if (! is_array($arguments)) {
+            return;
+        }
+
+        $calls = $arguments['calls'] ?? null;
+        if (! is_array($calls)) {
+            return;
+        }
+
+        $registry = Container::getInstance()->make(ModuleMcpRegistry::class);
+
+        foreach ($calls as $call) {
+            if (! is_array($call) || ! is_string($call['name'] ?? null) || $call['name'] === '') {
+                continue;
+            }
+
+            $targetName = $call['name'];
+            $targetTool = $this->findConfiguredTool($context, $targetName)
+                ?? $registry->findInstalledToolByName($targetName);
+
+            if (! $targetTool instanceof Tool) {
+                continue;
+            }
+
+            $this->enforceModuleAccess($targetTool);
+
+            if (! $targetTool->eligibleForRegistration()) {
+                throw new AuthorizationException('You are not authorized to access this tool.');
+            }
+        }
     }
 
     private function invokeHiddenToolFailClosed(Tool $tool, JsonRpcRequest $request): JsonRpcResponse
@@ -105,7 +172,8 @@ final class AuthorizedCallTool extends CallTool
 
         if ($response instanceof JsonRpcResponse) {
             $payload = $response->toArray();
-            if (($payload['result']['isError'] ?? false) === true) {
+            $result = $payload['result'] ?? null;
+            if (is_array($result) && ($result['isError'] ?? false) === true) {
                 return $response;
             }
         }

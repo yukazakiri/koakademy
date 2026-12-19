@@ -20,9 +20,10 @@ final class RegistryClient
     private const array RETIRED_OFFICIAL_PUBLIC_KEYS = [
         'gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs',
         'KCJJ_FC2iE_wABYvTlN9mAe-ShCj4bIN4CCcTqIKM8U',
+        '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU',
     ];
 
-    private const string CURRENT_OFFICIAL_PUBLIC_KEY = '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU';
+    private const string CURRENT_OFFICIAL_PUBLIC_KEY = 'uW2xN1JlUPgn7XbfaZaLe1DlmN3f7FXNUuIMh0Tvs4E';
 
     /**
      * @return list<RegistryEntry>

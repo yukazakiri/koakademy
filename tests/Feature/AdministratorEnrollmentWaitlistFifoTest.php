@@ -1,0 +1,445 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Enums\UserRole;
+use App\Models\ClassEnrollment;
+use App\Models\Classes;
+use App\Models\Course;
+use App\Models\EnrollmentClassWaitlist;
+use App\Models\GeneralSetting;
+use App\Models\School;
+use App\Models\Student;
+use App\Models\StudentEnrollment;
+use App\Models\Subject;
+use App\Models\SubjectEnrollment;
+use App\Models\User;
+use App\Services\EnrollmentWaitlistService;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
+
+/**
+ * @return array{
+ *     admin: User,
+ *     course: Course,
+ *     subject: Subject,
+ *     class: Classes,
+ *     entries: list<array{student: Student, enrollment: StudentEnrollment, subject_enrollment: SubjectEnrollment}>
+ * }
+ */
+function makeWaitlistScenario(int $studentCount = 2): array
+{
+    $admin = User::factory()->create(['role' => UserRole::Admin]);
+    $course = Course::factory()->create(['code' => 'BSIT']);
+    $subject = Subject::factory()->create([
+        'course_id' => $course->id,
+        'code' => 'IT101',
+    ]);
+
+    $class = Classes::factory()->create([
+        'subject_code' => 'IT101',
+        'subject_ids' => [$subject->id],
+        'course_codes' => [(string) $course->id],
+        'section' => 'BSIT-1A',
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'maximum_slots' => 30,
+    ]);
+
+    $entries = [];
+
+    for ($index = 0; $index < $studentCount; $index++) {
+        $student = Student::factory()->create(['course_id' => $course->id]);
+        $enrollment = StudentEnrollment::factory()->create([
+            'student_id' => $student->id,
+            'course_id' => $course->id,
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
+            'school_id' => null,
+        ]);
+
+        $subjectEnrollment = SubjectEnrollment::query()->create([
+            'enrollment_id' => $enrollment->id,
+            'student_id' => $student->id,
+            'subject_id' => $subject->id,
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
+            'academic_year' => 1,
+            'school_id' => null,
+        ]);
+
+        $entries[] = [
+            'student' => $student,
+            'enrollment' => $enrollment,
+            'subject_enrollment' => $subjectEnrollment,
+        ];
+    }
+
+    return [
+        'admin' => $admin,
+        'course' => $course,
+        'subject' => $subject,
+        'class' => $class,
+        'entries' => $entries,
+    ];
+}
+
+it('blocks promoting a later waitlist entry while an earlier eligible entry is waiting', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    expect($first->position)->toBe(1)
+        ->and($second->position)->toBe(2);
+
+    expect(fn () => $service->promoteWaitlist($second->fresh(), $scenario['admin'], (int) $scenario['class']->id))
+        ->toThrow(RuntimeException::class, 'ahead of this student');
+
+    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+
+    $service->promoteWaitlist($first->fresh(), $scenario['admin'], (int) $scenario['class']->id);
+    $service->promoteWaitlist($second->fresh(), $scenario['admin'], (int) $scenario['class']->id);
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusPromoted)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusPromoted);
+});
+
+it('prevents direct and bulk waitlist assignment from bypassing an earlier entry', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    expect(fn () => $service->assignClass(
+        $scenario['entries'][1]['subject_enrollment'],
+        $scenario['class'],
+        $scenario['admin'],
+    ))->toThrow(RuntimeException::class, 'ahead of this student');
+
+    $this->actingAs($scenario['admin'])
+        ->post(portalUrlForAdministrators("/administrators/enrollments/waitlists/assign/{$second->subject_enrollment_id}"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('flash.error', fn (string $message): bool => str_contains($message, 'ahead of this student'));
+
+    $summary = $service->bulkAutoAssign(
+        $scenario['admin'],
+        [(int) $scenario['entries'][1]['subject_enrollment']->id],
+        false,
+        '2025 - 2026',
+        1,
+    );
+
+    expect($summary['assigned_count'])->toBe(0)
+        ->and($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and(ClassEnrollment::query()->where('student_id', $second->student_id)->exists())->toBeFalse();
+});
+
+it('blocks a later waiting student from being assigned through enrollment management', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $enrollment = $scenario['entries'][1]['enrollment'];
+    $subjectEnrollment = $scenario['entries'][1]['subject_enrollment'];
+
+    $this->actingAs($scenario['admin'])
+        ->patch(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/subjects/{$subjectEnrollment->id}/section"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('flash.error', fn (string $message): bool => str_contains($message, 'ahead of this student'));
+
+    $this->actingAs($scenario['admin'])
+        ->post(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/enroll-class"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('flash.error', fn (string $message): bool => str_contains($message, 'ahead of this student'));
+
+    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($subjectEnrollment->fresh()->class_id)->toBeNull()
+        ->and(ClassEnrollment::query()->where('student_id', $second->student_id)->exists())->toBeFalse();
+});
+
+it('blocks out-of-order waitlist assignment through the enrollment management API', function (): void {
+    $school = School::factory()->create(['is_active' => true]);
+    $scenario = makeWaitlistScenario(2);
+    $scenario['admin']->forceFill(['school_id' => $school->id])->save();
+    $scenario['admin']->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
+    $scenario['subject']->update(['school_id' => $school->id]);
+    $scenario['class']->update(['school_id' => $school->id]);
+    foreach ($scenario['entries'] as $entry) {
+        $entry['student']->update(['school_id' => $school->id]);
+        $entry['enrollment']->update(['school_id' => $school->id]);
+        $entry['subject_enrollment']->update(['school_id' => $school->id]);
+    }
+
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $first->forceFill(['school_id' => $school->id])->save();
+    $second->forceFill(['school_id' => $school->id])->save();
+    $enrollment = $scenario['entries'][1]['enrollment'];
+    $subjectEnrollment = $scenario['entries'][1]['subject_enrollment'];
+
+    $this->actingAs($scenario['admin'], 'sanctum')
+        ->patchJson("/api/v1/admin/enrollments/{$enrollment->id}/subjects/{$subjectEnrollment->id}/section", [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonFragment(['error' => true]);
+
+    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and(ClassEnrollment::query()->where('student_id', $second->student_id)->exists())->toBeFalse();
+});
+
+it('does not bypass the queue when retrying automatic class enrollment', function (): void {
+    GeneralSetting::factory()->create([
+        'school_starting_date' => '2025-08-01',
+        'school_ending_date' => '2026-05-30',
+        'semester' => 1,
+    ]);
+    $scenario = makeWaitlistScenario(2);
+    $scenario['class']->update(['course_codes' => [$scenario['course']->id]]);
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $student = $scenario['entries'][1]['student'];
+    $enrollment = $scenario['entries'][1]['enrollment'];
+
+    $student->autoEnrollInClasses($enrollment->id);
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and(ClassEnrollment::query()->where('student_id', $student->id)->exists())->toBeFalse();
+
+    $service->cancelWaitlist($first);
+    $student->autoEnrollInClasses($enrollment->id);
+
+    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and(ClassEnrollment::query()->where('student_id', $student->id)->exists())->toBeFalse();
+});
+
+it('does not let cancelled or abandoned earlier entries block FIFO promotion', function (): void {
+    $scenario = makeWaitlistScenario(3);
+    $service = app(EnrollmentWaitlistService::class);
+
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $third = $service->addToWaitlist($scenario['entries'][2]['subject_enrollment'], $scenario['admin']);
+
+    $service->cancelWaitlist($first);
+
+    $abandonedEnrollment = $scenario['entries'][1]['enrollment'];
+    $abandonedEnrollment->forceFill(['terminal_outcome' => 'withdrawn'])->save();
+
+    $service->promoteWaitlist($third->fresh(), $scenario['admin'], (int) $scenario['class']->id);
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusCancelled)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($third->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusPromoted);
+});
+
+it('treats deleted, missing, and already-assigned earlier enrollments as ineligible', function (): void {
+    $scenario = makeWaitlistScenario(4);
+    $service = app(EnrollmentWaitlistService::class);
+    $entries = collect($scenario['entries'])->map(
+        fn (array $item) => $service->addToWaitlist($item['subject_enrollment'], $scenario['admin']),
+    );
+    $scenario['entries'][0]['enrollment']->delete();
+    $scenario['entries'][1]['subject_enrollment']->deleteQuietly();
+    $scenario['entries'][2]['subject_enrollment']->forceFill(['class_id' => $scenario['class']->id])->saveQuietly();
+    ClassEnrollment::query()->create([
+        'student_id' => $scenario['entries'][2]['student']->id,
+        'class_id' => $scenario['class']->id,
+        'status' => true,
+    ]);
+
+    $promoted = $service->promoteWaitlist($entries[3], $scenario['admin'], $scenario['class']->id);
+
+    expect($promoted->status)->toBe(EnrollmentClassWaitlist::StatusPromoted);
+});
+
+it('keeps historical positions when an entry is cancelled and re-added', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $service->cancelWaitlist($first);
+
+    $readded = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $idempotent = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $secondStudent = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusCancelled)
+        ->and($first->fresh()->position)->toBe(1)
+        ->and($readded->position)->toBe(2)
+        ->and($idempotent->id)->toBe($readded->id)
+        ->and($secondStudent->position)->toBe(3)
+        ->and(EnrollmentClassWaitlist::query()->waiting()->count())->toBe(2);
+
+    expect(fn () => EnrollmentClassWaitlist::query()->create([
+        'student_enrollment_id' => $scenario['entries'][0]['enrollment']->id,
+        'student_id' => $scenario['entries'][0]['student']->id,
+        'subject_enrollment_id' => $scenario['entries'][0]['subject_enrollment']->id,
+        'subject_id' => $scenario['subject']->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'position' => 99,
+        'status' => EnrollmentClassWaitlist::StatusWaiting,
+        'added_by' => $scenario['admin']->id,
+    ]))->toThrow(UniqueConstraintViolationException::class);
+});
+
+it('rejects duplicate waiting positions in the same queue', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+
+    expect(fn () => EnrollmentClassWaitlist::query()->create([
+        'student_enrollment_id' => $scenario['entries'][1]['enrollment']->id,
+        'student_id' => $scenario['entries'][1]['student']->id,
+        'subject_enrollment_id' => $scenario['entries'][1]['subject_enrollment']->id,
+        'subject_id' => $scenario['subject']->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'position' => $first->position,
+        'status' => EnrollmentClassWaitlist::StatusWaiting,
+        'added_by' => $scenario['admin']->id,
+    ]))->toThrow(UniqueConstraintViolationException::class);
+});
+
+it('repairs legacy duplicate entries without assigning a historical position', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $migration = require database_path('migrations/2026_12_16_000001_enforce_fifo_waitlist_queue_integrity.php');
+
+    $migration->down();
+    DB::table('enrollment_class_waitlists')->where('id', $second->id)->update(['position' => 1]);
+    $duplicateId = DB::table('enrollment_class_waitlists')->insertGetId([
+        'student_enrollment_id' => $second->student_enrollment_id,
+        'student_id' => $second->student_id,
+        'subject_enrollment_id' => $second->subject_enrollment_id,
+        'subject_id' => $second->subject_id,
+        'school_year' => $second->school_year,
+        'semester' => $second->semester,
+        'position' => 2,
+        'status' => EnrollmentClassWaitlist::StatusWaiting,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $migration->up();
+
+    expect($first->fresh()->position)->toBe(1)
+        ->and($second->fresh()->position)->toBe(3)
+        ->and(EnrollmentClassWaitlist::query()->findOrFail($duplicateId)->status)->toBe(EnrollmentClassWaitlist::StatusCancelled)
+        ->and(EnrollmentClassWaitlist::query()->findOrFail($duplicateId)->position)->toBe(2);
+});
+
+it('requires an authorized reason before overriding FIFO order', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    expect(fn () => $service->promoteWaitlist(
+        $second->fresh(),
+        $scenario['admin'],
+        (int) $scenario['class']->id,
+    ))->toThrow(RuntimeException::class, 'ahead of this student');
+
+    expect(fn () => $service->promoteWaitlist(
+        $second->fresh(),
+        $cashier,
+        (int) $scenario['class']->id,
+        false,
+        'Registrar approved an exception',
+    ))->toThrow(RuntimeException::class, 'not authorized');
+
+    $promoted = $service->promoteWaitlist(
+        $second->fresh(),
+        $scenario['admin'],
+        (int) $scenario['class']->id,
+        false,
+        'Registrar approved an exception',
+    );
+
+    expect($promoted->status)->toBe(EnrollmentClassWaitlist::StatusPromoted)
+        ->and($promoted->fifo_override_reason)->toBe('Registrar approved an exception')
+        ->and($promoted->fifo_overridden_by)->toBe($scenario['admin']->id)
+        ->and($promoted->fifo_overridden_at)->not->toBeNull()
+        ->and($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+});
+
+it('leaves the override audit empty if the assignment fails', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    $scenario['class']->update(['maximum_slots' => 1]);
+    $other = Student::factory()->create(['course_id' => $scenario['course']->id]);
+    ClassEnrollment::query()->create(['class_id' => $scenario['class']->id, 'student_id' => $other->id, 'status' => true]);
+
+    expect(fn () => $service->promoteWaitlist(
+        $second,
+        $scenario['admin'],
+        $scenario['class']->id,
+        false,
+        'Registrar approved an exception',
+    ))->toThrow(RuntimeException::class, 'full capacity');
+
+    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($second->fresh()->fifo_override_reason)->toBeNull()
+        ->and($second->fresh()->fifo_overridden_by)->toBeNull();
+});
+
+it('records an authorized override through the web endpoint and rejects unauthorized overrides', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    $this->actingAs($cashier)
+        ->post(portalUrlForAdministrators("/administrators/enrollments/waitlists/{$second->id}/promote"), [
+            'class_id' => $scenario['class']->id,
+            'fifo_override_reason' => 'Registrar approved an exception',
+        ])
+        ->assertForbidden();
+
+    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+
+    Permission::firstOrCreate(['name' => 'Update:StudentEnrollment', 'guard_name' => 'web']);
+    $cashier->givePermissionTo('Update:StudentEnrollment');
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    $cashier->refresh();
+
+    $this->actingAs($cashier)
+        ->post(portalUrlForAdministrators("/administrators/enrollments/waitlists/{$second->id}/promote"), [
+            'class_id' => $scenario['class']->id,
+            'fifo_override_reason' => 'Registrar approved an exception',
+        ])
+        ->assertRedirect();
+
+    $second->refresh();
+
+    expect($second->status)->toBe(EnrollmentClassWaitlist::StatusPromoted)
+        ->and($second->fifo_override_reason)->toBe('Registrar approved an exception')
+        ->and($second->fifo_overridden_by)->toBe($cashier->id)
+        ->and($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+});

@@ -29,12 +29,14 @@ use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Notifications\DatabaseNotificationCollection;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Scout\Searchable;
 use Override;
 use Overtrue\LaravelVersionable\Versionable;
 use Overtrue\LaravelVersionable\VersionStrategy;
+use RuntimeException;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -973,10 +975,21 @@ final class Student extends Model implements RecordsActivity
                             break;
                         }
 
-                        app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
-                            (int) $this->id,
-                            (int) $availableClass->id,
-                        );
+                        DB::transaction(function () use ($subjectEnrollment, $subject, $availableClass): void {
+                            $hasWaitingEntry = app(\App\Services\EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                                (int) $subject->id,
+                                $subjectEnrollment->enrollment_id,
+                            );
+
+                            if ($hasWaitingEntry) {
+                                throw new RuntimeException('Use the waitlist promotion action to assign this student.');
+                            }
+
+                            app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
+                                (int) $this->id,
+                                (int) $availableClass->id,
+                            );
+                        });
 
                         // If we got here, enrollment was successful
                         $remainingSlots = $maxSlots

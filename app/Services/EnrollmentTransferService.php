@@ -204,6 +204,14 @@ final readonly class EnrollmentTransferService
 
         return DB::transaction(function () use ($enrollment, $preview, $fromSection, $targetSection, $reason, $actor, $forceOverload): EnrollmentTransferLog {
             $reassigned = 0;
+            $subjectIds = SubjectEnrollment::query()
+                ->whereIn('id', collect($preview['movable'])->pluck('subject_enrollment_id'))
+                ->whereNotNull('subject_id')
+                ->pluck('subject_id')->unique()->sort()->values();
+            foreach ($subjectIds as $subjectId) {
+                app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed((int) $subjectId, $enrollment->id);
+            }
+
             $targetClassIds = collect($preview['movable'])->pluck('to_class_id')->filter()->map(fn ($id): int => (int) $id)->unique()->values();
             $lockedClasses = $targetClassIds->isNotEmpty()
                 ? Classes::query()->whereIn('id', $targetClassIds)->lockForUpdate()->get()->keyBy('id')

@@ -506,7 +506,12 @@ final class AdminEnrollmentOperationsApiController extends Controller
         $validated = $request->validate([
             'target_class_id' => ['nullable', 'integer', 'exists:classes,id'],
             'force_overload' => ['sometimes', 'boolean'],
+            'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);
+
+        if (! empty($validated['fifo_override_reason']) && ! $this->waitlistService->canOverrideFifo($admin)) {
+            return $this->forbidden('You are not authorized to override the waitlist FIFO order.');
+        }
 
         try {
             $this->waitlistService->promoteWaitlist(
@@ -514,6 +519,7 @@ final class AdminEnrollmentOperationsApiController extends Controller
                 $admin,
                 isset($validated['target_class_id']) ? (int) $validated['target_class_id'] : null,
                 (bool) ($validated['force_overload'] ?? false),
+                isset($validated['fifo_override_reason']) ? (string) $validated['fifo_override_reason'] : null,
             );
 
             return response()->json(['message' => 'Waitlisted student promoted to open section.']);

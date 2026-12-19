@@ -2,9 +2,9 @@
 
 # 🎓 KoAkademy
 
-**School management that institutions can own — and developers can help shape.**
+**Test your enrollment rules before they reach students.**
 
-An open-source, self-hosted platform for enrollment, academics, finance, and day-to-day school operations. Built with real school workflows in mind, starting in the Philippines.
+KoAkademy is an open-source, self-hosted student information system for colleges and universities. It brings enrollment, classes, grades, and tuition into one application, starting with Philippine higher-education workflows.
 
 [Explore the project](#what-is-koakademy) · [Run it locally](#try-koakademy-locally) · [View the architecture](#under-the-hood) · [Contribute](#join-the-community)
 
@@ -31,6 +31,11 @@ KoAkademy brings essential school workflows into one self-hosted Laravel applica
 **Why build it?** The project began in 2023 as a college feasibility project in the Philippines. Its first version used vanilla PHP; it was rebuilt with Laravel in 2024. Experience with actual school operations shaped the workflows you see here — especially enrollment, registrar processes, and billing.
 
 This is not a claim that one system already fits every institution. It is an invitation to **build more accessible, adaptable school software together**.
+
+### What to try first
+
+- **Simulate an enrollment rule change.** Use [Enrollment Blueprints](docs/src/content/docs/enrollment-policies/overview.mdx) to draft and simulate eligibility, documents, fees, and approval steps before activation. An in-progress enrollment keeps the policy version it started with.
+- **Connect an AI client without giving it unrestricted access.** The [MCP server](docs/src/content/docs/api/mcp.mdx) exposes tools according to the caller’s role and permissions. High-impact changes require a preview and explicit confirmation.
 
 ### What you can explore
 

@@ -14,6 +14,8 @@ use App\Services\EnrollmentWaitlistService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 use RuntimeException;
@@ -36,9 +38,19 @@ final class AdministratorEnrollmentWaitlistController extends Controller
             ? (int) $request->query('course_id')
             : null;
 
+        $unassignedPage = max(1, (int) $request->query('unassigned_page', $request->query('page', 1)));
+        $waitlistPage = max(1, (int) $request->query('waitlist_page', $request->query('page', 1)));
+        $perPage = max(1, min(
+            EnrollmentWaitlistService::MAX_PER_PAGE,
+            (int) $request->query('per_page', EnrollmentWaitlistService::DEFAULT_PER_PAGE),
+        ));
+
         $snapshot = $this->waitlistService->queueSnapshot(
             search: $search !== '' ? $search : null,
             courseId: $courseId,
+            unassignedPage: $unassignedPage,
+            waitlistPage: $waitlistPage,
+            perPage: $perPage,
         );
 
         return Inertia::render('administrators/enrollments/waitlists', [
@@ -50,7 +62,9 @@ final class AdministratorEnrollmentWaitlistController extends Controller
             ],
             'term' => $snapshot['term'],
             'unassigned' => $snapshot['unassigned'],
+            'unassigned_pagination' => $snapshot['unassigned_pagination'],
             'waitlists' => $snapshot['waitlists'],
+            'waitlists_pagination' => $snapshot['waitlists_pagination'],
             'stats' => $snapshot['stats'],
             'courses' => Course::query()->orderBy('code')->get(['id', 'code', 'title']),
             'filters' => [
@@ -155,15 +169,58 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
 
         $validated = $request->validate([
+            'scope' => ['nullable', Rule::in(['filtered', 'selected', 'term'])],
             'subject_enrollment_ids' => ['nullable', 'array'],
             'subject_enrollment_ids.*' => ['integer', 'exists:subject_enrollments,id'],
+            'search' => ['nullable', 'string', 'max:255'],
+            'course_id' => ['nullable'],
             'waitlist_when_full' => ['boolean'],
+            'confirm_entire_term' => ['boolean'],
         ]);
+
+        $search = mb_trim((string) ($validated['search'] ?? ''));
+        $search = $search !== '' ? $search : null;
+        $courseRaw = $validated['course_id'] ?? null;
+        $courseId = $courseRaw !== null && $courseRaw !== '' && $courseRaw !== 'all' && is_numeric($courseRaw)
+            ? (int) $courseRaw
+            : null;
+        $ids = isset($validated['subject_enrollment_ids']) && is_array($validated['subject_enrollment_ids'])
+            ? array_values(array_map('intval', $validated['subject_enrollment_ids']))
+            : null;
+        $hasFilters = $search !== null || $courseId !== null;
+        $scope = (string) ($validated['scope'] ?? ($ids !== null && $ids !== [] ? 'selected' : ($hasFilters ? 'filtered' : 'term')));
+
+        if ($scope === 'selected' && ($ids === null || $ids === [])) {
+            throw ValidationException::withMessages([
+                'subject_enrollment_ids' => 'Select at least one subject enrollment for a selected-records auto-assign.',
+            ]);
+        }
+
+        $isTermWide = $scope === 'term' || ($scope === 'filtered' && ! $hasFilters);
+
+        if ($scope === 'selected') {
+            $search = null;
+            $courseId = null;
+        } else {
+            $ids = null;
+            if ($scope === 'term') {
+                $search = null;
+                $courseId = null;
+            }
+        }
+
+        if ($isTermWide && ! (bool) ($validated['confirm_entire_term'] ?? false)) {
+            return back()->with('flash', [
+                'error' => 'Confirm that you want to auto-assign unassigned students across the entire term.',
+            ]);
+        }
 
         $summary = $this->waitlistService->bulkAutoAssign(
             actor: $actor,
-            subjectEnrollmentIds: $validated['subject_enrollment_ids'] ?? null,
+            subjectEnrollmentIds: $scope === 'selected' ? $ids : null,
             waitlistWhenFull: (bool) ($validated['waitlist_when_full'] ?? true),
+            search: $scope === 'filtered' ? $search : null,
+            courseId: $scope === 'filtered' ? $courseId : null,
         );
 
         return back()->with('flash', [

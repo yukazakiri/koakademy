@@ -22,6 +22,7 @@ use App\Services\StudentHoldService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 final class AdminEnrollmentOperationsApiController extends Controller
@@ -382,15 +383,24 @@ final class AdminEnrollmentOperationsApiController extends Controller
             return $this->forbidden();
         }
 
-        $search = mb_trim((string) $request->query('q', ''));
+        $search = mb_trim((string) $request->query('q', $request->query('search', '')));
         $courseId = $request->filled('course_id') && is_numeric($request->query('course_id'))
             ? (int) $request->query('course_id')
             : null;
+        $unassignedPage = max(1, (int) $request->query('unassigned_page', $request->query('page', 1)));
+        $waitlistPage = max(1, (int) $request->query('waitlist_page', $request->query('page', 1)));
+        $perPage = max(1, min(
+            EnrollmentWaitlistService::MAX_PER_PAGE,
+            (int) $request->query('per_page', EnrollmentWaitlistService::DEFAULT_PER_PAGE),
+        ));
 
         return response()->json([
             'data' => $this->waitlistService->queueSnapshot(
                 search: $search !== '' ? $search : null,
                 courseId: $courseId,
+                unassignedPage: $unassignedPage,
+                waitlistPage: $waitlistPage,
+                perPage: $perPage,
             ),
         ]);
     }
@@ -440,19 +450,59 @@ final class AdminEnrollmentOperationsApiController extends Controller
         }
 
         $validated = $request->validate([
+            'scope' => ['nullable', Rule::in(['filtered', 'selected', 'term'])],
             'subject_enrollment_ids' => ['nullable', 'array'],
             'subject_enrollment_ids.*' => ['integer'],
+            'search' => ['nullable', 'string', 'max:255'],
+            'course_id' => ['nullable'],
             'waitlist_when_full' => ['sometimes', 'boolean'],
+            'confirm_entire_term' => ['sometimes', 'boolean'],
         ]);
 
-        $ids = isset($validated['subject_enrollment_ids'])
+        $search = mb_trim((string) ($validated['search'] ?? ''));
+        $search = $search !== '' ? $search : null;
+        $courseRaw = $validated['course_id'] ?? null;
+        $courseId = $courseRaw !== null && $courseRaw !== '' && $courseRaw !== 'all' && is_numeric($courseRaw)
+            ? (int) $courseRaw
+            : null;
+        $ids = isset($validated['subject_enrollment_ids']) && is_array($validated['subject_enrollment_ids'])
             ? array_values(array_map('intval', $validated['subject_enrollment_ids']))
             : null;
+        $hasFilters = $search !== null || $courseId !== null;
+        $scope = (string) ($validated['scope'] ?? ($ids !== null && $ids !== [] ? 'selected' : ($hasFilters ? 'filtered' : 'term')));
+
+        if ($scope === 'selected' && ($ids === null || $ids === [])) {
+            throw ValidationException::withMessages([
+                'subject_enrollment_ids' => 'Select at least one subject enrollment for a selected-records auto-assign.',
+            ]);
+        }
+
+        $isTermWide = $scope === 'term' || ($scope === 'filtered' && ! $hasFilters);
+
+        if ($scope === 'selected') {
+            $search = null;
+            $courseId = null;
+        } else {
+            $ids = null;
+            if ($scope === 'term') {
+                $search = null;
+                $courseId = null;
+            }
+        }
+
+        if ($isTermWide && ! (bool) ($validated['confirm_entire_term'] ?? false)) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Confirm that you want to auto-assign unassigned students across the entire term.',
+            ], 422);
+        }
 
         $summary = $this->waitlistService->bulkAutoAssign(
             actor: $admin,
-            subjectEnrollmentIds: $ids,
+            subjectEnrollmentIds: $scope === 'selected' ? $ids : null,
             waitlistWhenFull: (bool) ($validated['waitlist_when_full'] ?? true),
+            search: $scope === 'filtered' ? $search : null,
+            courseId: $scope === 'filtered' ? $courseId : null,
         );
 
         return response()->json([

@@ -18,6 +18,6 @@ return [
     'registry_url' => env('MODULE_REGISTRY_URL', 'https://yukazakiri.github.io/koakademy-modules/registry.json'),
     'cache_ttl' => (int) env('MODULE_REGISTRY_CACHE_TTL', 3600),
     'require_signature' => (bool) env('MODULE_REGISTRY_REQUIRE_SIGNATURE', true),
-    'public_key' => env('MODULE_REGISTRY_PUBLIC_KEY', '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU'),
+    'public_key' => env('MODULE_REGISTRY_PUBLIC_KEY', 'iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc'),
     'public_key_file' => env('MODULE_REGISTRY_PUBLIC_KEY_FILE'),
 ];

@@ -532,7 +532,7 @@ final class StudentEnrollment extends Model
 
     protected function studentName(): Attribute
     {
-        return Attribute::make(get: fn () => $this->student->full_name);
+        return Attribute::make(get: fn () => $this->student?->full_name);
     }
 
     protected function assessmentPath(): Attribute

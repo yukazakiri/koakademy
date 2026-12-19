@@ -23,7 +23,7 @@ final class RegistryClient
         '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU',
     ];
 
-    private const string CURRENT_OFFICIAL_PUBLIC_KEY = 'uW2xN1JlUPgn7XbfaZaLe1DlmN3f7FXNUuIMh0Tvs4E';
+    private const string CURRENT_OFFICIAL_PUBLIC_KEY = 'iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc';
 
     /**
      * @return list<RegistryEntry>

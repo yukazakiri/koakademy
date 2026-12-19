@@ -163,7 +163,7 @@ if [[ "$channel" == stable ]]; then
     export KOAKADEMY_INSTALLER_TEST_IMAGE="ghcr.io/yukazakiri/koakademy:sha-1111111111111111111111111111111111111111"
     bash "$state_directory/runtime/bin/koakademy" update --stable
     unset KOAKADEMY_INSTALLER_TEST_IMAGE
-    grep -Fq 'MODULE_REGISTRY_PUBLIC_KEY=uW2xN1JlUPgn7XbfaZaLe1DlmN3f7FXNUuIMh0Tvs4E' \
+    grep -Fq 'MODULE_REGISTRY_PUBLIC_KEY=iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc' \
         "$state_directory/runtime/runtime.env"
 
     # A resumed install must adopt the image the current operator resolves

@@ -26,7 +26,6 @@
     {{ $slot }}
 
     @filamentScripts
-    @vite('resources/js/app.js')
     @RegisterServiceWorkerScript
 </body>
 

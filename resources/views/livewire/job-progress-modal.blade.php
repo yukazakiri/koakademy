@@ -1,4 +1,7 @@
 <div>
+    @if($isOpen && $progress['percentage'] < 100 && ! $progress['failed'])
+        <div wire:key="job-progress-poll-{{ $jobId }}" wire:poll.3s="refreshProgress" class="hidden" aria-hidden="true"></div>
+    @endif
     <!-- Progress Modal -->
     <x-filament::modal
         id="job-progress-modal"
@@ -11,15 +14,12 @@
             <div class="flex items-center gap-3">
                 <x-filament::icon
                     :icon="$this->progressIcon"
-                    :class="[
-                        'h-6 w-6',
-                        match($this->progressColor) {
-                            'success' => 'text-success-600',
-                            'danger' => 'text-danger-600',
-                            'warning' => 'text-warning-600',
-                            default => 'text-primary-600'
-                        }
-                    ]"
+                    class="h-6 w-6 {{ match($this->progressColor) {
+                        'success' => 'text-success-600',
+                        'danger' => 'text-danger-600',
+                        'warning' => 'text-warning-600',
+                        default => 'text-primary-600',
+                    } }}"
                 />
                 <span>{{ $jobType }} Progress</span>
             </div>
@@ -119,6 +119,7 @@
                     color="gray"
                     wire:click="refreshProgress"
                     wire:loading.attr="disabled"
+                    class="data-loading:opacity-50"
                 >
                     <x-filament::loading-indicator wire:loading wire:target="refreshProgress" class="h-4 w-4" />
                     <span wire:loading.remove wire:target="refreshProgress">Refresh</span>
@@ -128,7 +129,7 @@
                 <!-- Auto-refresh indicator -->
                 <div class="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                     <div class="animate-pulse w-2 h-2 bg-primary-600 rounded-full"></div>
-                    <span>Auto-refreshing every 5 seconds</span>
+                    <span>Auto-refreshing every 3 seconds</span>
                 </div>
             @endif
 
@@ -143,34 +144,4 @@
             @endif
         </x-slot>
     </x-filament::modal>
-
-    <!-- Auto-refresh Script -->
-    @if($isOpen && $progress['percentage'] < 100 && !$progress['failed'])
-        <script>
-            setTimeout(() => {
-                if (@js($isOpen) && @js($progress['percentage']) < 100 && !@js($progress['failed'])) {
-                    @this.call('refreshProgress');
-                }
-            }, 5000);
-        </script>
-    @endif
-
-    <!-- Real-time updates via polling -->
-    @script
-    <script>
-        // Auto-refresh when modal is open and job is not complete
-        const refreshInterval = setInterval(() => {
-            if (@js($isOpen) && @js($progress['percentage']) < 100 && !@js($progress['failed'])) {
-                $wire.refreshProgress();
-            } else if (@js($progress['percentage']) >= 100 || @js($progress['failed'])) {
-                clearInterval(refreshInterval);
-            }
-        }, 3000); // Refresh every 3 seconds
-
-        // Clean up interval when component is destroyed
-        document.addEventListener('livewire:navigated', () => {
-            clearInterval(refreshInterval);
-        });
-    </script>
-    @endscript
 </div>

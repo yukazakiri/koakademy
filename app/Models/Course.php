@@ -289,11 +289,11 @@ final class Course extends Model
     /**
      * Get the appropriate miscellaneous fee based on curriculum year
      */
-    public function getMiscellaneousFee(): int
+    public function getMiscellaneousFee(): float
     {
         // If the course has a specific miscellaneous fee set, use it
         if ($this->miscelaneous !== null) {
-            return (int) $this->miscelaneous;
+            return round((float) $this->miscelaneous, 2);
         }
 
         // Determine fee based on curriculum year

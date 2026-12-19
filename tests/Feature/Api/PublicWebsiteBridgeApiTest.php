@@ -49,6 +49,7 @@ it('returns live public enrollment status with open courses, discounts, and SHS 
         'units' => 24,
         'lec_per_unit' => '550.00',
         'lab_per_unit' => '750.00',
+        'miscelaneous' => '125.75',
         'ched_tuition_per_unit' => '550.00',
         'year_level' => 1,
         'semester' => 1,
@@ -104,7 +105,8 @@ it('returns live public enrollment status with open courses, discounts, and SHS 
         ->assertJsonPath('data.shs_enrollment_mode', 'custom_inquiry')
         ->assertJsonPath('data.open_course_codes', ['BSIT'])
         ->assertJsonCount(1, 'data.open_courses')
-        ->assertJsonPath('data.open_courses.0.code', 'BSIT');
+        ->assertJsonPath('data.open_courses.0.code', 'BSIT')
+        ->assertJsonPath('data.open_courses.0.miscellaneous_fee', 125.75);
 
     expect(collect($response->json('data.discounts'))->contains(
         fn (array $discount): bool => $discount['name'] === 'Academic Honor Discount' && $discount['percentage'] === 25

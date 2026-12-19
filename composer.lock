@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ab112c85699e78f4649098fcfaa4428b",
+    "content-hash": "da44cdedf1e1fdb090b850791f1dac6a",
     "packages": [
         {
             "name": "achyutn/filament-log-viewer",
@@ -5765,16 +5765,16 @@
         },
         {
             "name": "koakademy/online-resources",
-            "version": "v1.3.0",
+            "version": "v1.4.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-online-resources.git",
-                "reference": "f3a485a9af9db2ab9369a1d722f8c7ca62e41f72"
+                "reference": "718a5315023a4c054302fa5773a280b42cbe3755"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-online-resources/zipball/f3a485a9af9db2ab9369a1d722f8c7ca62e41f72",
-                "reference": "f3a485a9af9db2ab9369a1d722f8c7ca62e41f72",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-online-resources/zipball/718a5315023a4c054302fa5773a280b42cbe3755",
+                "reference": "718a5315023a4c054302fa5773a280b42cbe3755",
                 "shasum": ""
             },
             "require": {
@@ -5790,6 +5790,9 @@
                 "orchestra/testbench": "^11.0",
                 "pestphp/pest": "^5.0",
                 "pestphp/pest-plugin-laravel": "^5.0"
+            },
+            "suggest": {
+                "laravel/mcp": "^1.0"
             },
             "type": "library",
             "extra": {
@@ -5826,10 +5829,10 @@
             ],
             "description": "Categorized online resources and permanent QR code quick-access hub for KoAkademy schools, classes, and student portals.",
             "support": {
-                "source": "https://github.com/yukazakiri/koakademy-module-online-resources/tree/v1.3.0",
+                "source": "https://github.com/yukazakiri/koakademy-module-online-resources/tree/v1.4.0",
                 "issues": "https://github.com/yukazakiri/koakademy-module-online-resources/issues"
             },
-            "time": "2026-11-25T03:13:44+00:00"
+            "time": "2026-12-19T13:33:12+00:00"
         },
         {
             "name": "koakademy/student-medical-records",

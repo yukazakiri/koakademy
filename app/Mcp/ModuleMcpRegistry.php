@@ -22,12 +22,15 @@ use InvalidArgumentException;
 use Laravel\Mcp\Server\Contracts\HasUriTemplate;
 use Laravel\Mcp\Server\Prompt;
 use Laravel\Mcp\Server\Resource as McpResource;
+use Laravel\Mcp\Server\Skills\DirectorySkill;
 use Laravel\Mcp\Server\Tool;
 use ReflectionClass;
 use Throwable;
 
 final class ModuleMcpRegistry
 {
+    private ?InstalledModule $dispatchedOwner = null;
+
     public function __construct(
         private readonly ModuleManifestRepository $manifests,
         private readonly ModuleAccessService $access,
@@ -35,6 +38,19 @@ final class ModuleMcpRegistry
         private readonly CapabilityAccessService $capabilityAccess,
         private readonly TenantContext $tenantContext,
     ) {}
+
+    public function recordDispatchedOwner(?InstalledModule $module): void
+    {
+        $this->dispatchedOwner = $module;
+    }
+
+    public function consumeDispatchedOwner(): ?InstalledModule
+    {
+        $owner = $this->dispatchedOwner;
+        $this->dispatchedOwner = null;
+
+        return $owner;
+    }
 
     public function isExcluded(InstalledModule $module): bool
     {
@@ -86,9 +102,9 @@ final class ModuleMcpRegistry
             return false;
         }
 
-        $default = array_key_exists('enabled_by_default', $module->manifest->mcp)
-            ? $module->manifest->mcp['enabled_by_default']
-            : $this->isFirstParty($module);
+        $default = $this->isFirstParty($module)
+            ? (bool) ($module->manifest->mcp['enabled_by_default'] ?? true)
+            : false;
 
         return $this->settings->isModuleMcpEnabled($module->manifest->name, $default);
     }
@@ -352,6 +368,8 @@ final class ModuleMcpRegistry
             $seenPrompts[$prompt->name()] = 'core';
         }
 
+        $seenSkills = [];
+
         foreach ($installed as $module) {
             if ($this->isExcluded($module)) {
                 continue;
@@ -420,7 +438,18 @@ final class ModuleMcpRegistry
                 }
             }
 
-            $this->resolveSkillDirectories($module, $errors);
+            foreach ($this->resolveSkillDirectories($module, $errors) as $skillDir) {
+                $uri = $this->skillUriForDirectory($skillDir);
+                if ($uri === null) {
+                    continue;
+                }
+
+                if (isset($seenSkills[$uri])) {
+                    $errors[] = "{$moduleName}: MCP skill [{$uri}] collides with [{$seenSkills[$uri]}].";
+                } else {
+                    $seenSkills[$uri] = $moduleName;
+                }
+            }
         }
 
         return $errors;
@@ -488,6 +517,7 @@ final class ModuleMcpRegistry
         $resources = [];
         $prompts = [];
         $skills = [];
+        $seenSkills = [];
 
         foreach ($this->activeModules() as $module) {
             $prefix = $this->modulePrefix($module);
@@ -579,6 +609,17 @@ final class ModuleMcpRegistry
 
             $skillErrors = [];
             foreach ($this->resolveSkillDirectories($module, $skillErrors) as $skillDir) {
+                $uri = $this->skillUriForDirectory($skillDir);
+                if ($uri !== null && isset($seenSkills[$uri])) {
+                    $skillErrors[] = "{$moduleName}: MCP skill [{$uri}] collides with [{$seenSkills[$uri]}].";
+
+                    continue;
+                }
+
+                if ($uri !== null) {
+                    $seenSkills[$uri] = $moduleName;
+                }
+
                 $skills[] = $skillDir;
             }
             if ($skillErrors !== []) {
@@ -724,7 +765,9 @@ final class ModuleMcpRegistry
             }
 
             if (is_file($candidate.DIRECTORY_SEPARATOR.'SKILL.md')) {
-                $resolvedSkills[] = $candidate;
+                if ($this->validateSkillDirectory($module, $candidate, $errors)) {
+                    $resolvedSkills[] = $candidate;
+                }
 
                 continue;
             }
@@ -737,8 +780,10 @@ final class ModuleMcpRegistry
                     && str_starts_with($realSubDir, $moduleRoot.DIRECTORY_SEPARATOR)
                     && is_file($realSubDir.DIRECTORY_SEPARATOR.'SKILL.md')
                 ) {
-                    $resolvedSkills[] = $realSubDir;
                     $foundSubSkill = true;
+                    if ($this->validateSkillDirectory($module, $realSubDir, $errors)) {
+                        $resolvedSkills[] = $realSubDir;
+                    }
                 }
             }
 
@@ -748,6 +793,41 @@ final class ModuleMcpRegistry
         }
 
         return array_values(array_unique($resolvedSkills));
+    }
+
+    /**
+     * @param  list<string>  $errors
+     */
+    private function validateSkillDirectory(InstalledModule $module, string $directory, array &$errors): bool
+    {
+        if (! class_exists(DirectorySkill::class)) {
+            return true;
+        }
+
+        try {
+            $skill = new DirectorySkill($directory);
+            $skill->files();
+            $skill->uri();
+
+            return true;
+        } catch (Throwable $exception) {
+            $errors[] = "{$module->manifest->name}: Invalid MCP skill directory [{$directory}]: {$exception->getMessage()}";
+
+            return false;
+        }
+    }
+
+    private function skillUriForDirectory(string $directory): ?string
+    {
+        if (! class_exists(DirectorySkill::class)) {
+            return null;
+        }
+
+        try {
+            return (new DirectorySkill($directory))->uri();
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**
@@ -811,7 +891,7 @@ final class ModuleMcpRegistry
     {
         $container = Container::getInstance();
 
-        foreach ($this->manifests->installed() as $module) {
+        foreach ($this->orderedCandidateModules() as $module) {
             foreach ($this->discoverModuleClasses($module, 'tools', 'app/Mcp/Tools', Tool::class) as $toolClass) {
                 try {
                     /** @var Tool $tool */
@@ -832,7 +912,7 @@ final class ModuleMcpRegistry
     {
         $container = Container::getInstance();
 
-        foreach ($this->manifests->installed() as $module) {
+        foreach ($this->orderedCandidateModules() as $module) {
             foreach ($this->discoverModuleClasses($module, 'prompts', 'app/Mcp/Prompts', Prompt::class) as $promptClass) {
                 try {
                     /** @var Prompt $prompt */
@@ -853,7 +933,7 @@ final class ModuleMcpRegistry
     {
         $container = Container::getInstance();
 
-        foreach ($this->manifests->installed() as $module) {
+        foreach ($this->orderedCandidateModules() as $module) {
             foreach ($this->discoverModuleClasses($module, 'resources', 'app/Mcp/Resources', McpResource::class) as $resourceClass) {
                 try {
                     /** @var McpResource $resource */
@@ -868,6 +948,29 @@ final class ModuleMcpRegistry
         }
 
         return null;
+    }
+
+    /**
+     * @return list<InstalledModule>
+     */
+    private function orderedCandidateModules(): array
+    {
+        $active = $this->activeModules();
+        $seen = [];
+        $ordered = [];
+
+        foreach ($active as $module) {
+            $seen[$module->manifest->name] = true;
+            $ordered[] = $module;
+        }
+
+        foreach ($this->manifests->installed() as $module) {
+            if (! isset($seen[$module->manifest->name])) {
+                $ordered[] = $module;
+            }
+        }
+
+        return $ordered;
     }
 
     private function resourceMatchesUri(McpResource $resource, string $uri): bool

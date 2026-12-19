@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Models\GeneralSetting;
 use App\Models\User;
 use App\Models\UserSetting;
+use App\Modules\ModuleManifestRepository;
 use App\Support\ScheduleDelivery;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
@@ -1084,6 +1085,10 @@ final class GeneralSettingsService
             return [];
         }
 
+        $manifests = app()->bound(ModuleManifestRepository::class)
+            ? app(ModuleManifestRepository::class)
+            : null;
+
         $sanitized = [];
 
         foreach ($modules as $moduleName => $enabled) {
@@ -1091,7 +1096,16 @@ final class GeneralSettingsService
                 continue;
             }
 
-            $sanitized[mb_trim($moduleName)] = (bool) $enabled;
+            $trimmed = mb_trim($moduleName);
+            $canonical = $manifests?->find($trimmed)?->manifest->name ?? $trimmed;
+
+            foreach (array_keys($sanitized) as $existingKey) {
+                if (strcasecmp($existingKey, $canonical) === 0 && $existingKey !== $canonical) {
+                    unset($sanitized[$existingKey]);
+                }
+            }
+
+            $sanitized[$canonical] = (bool) $enabled;
         }
 
         return $sanitized;

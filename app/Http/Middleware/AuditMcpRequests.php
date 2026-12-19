@@ -144,11 +144,12 @@ final class AuditMcpRequests
 
         $rpcMethod = is_string($payload['method'] ?? null) ? Str::limit($payload['method'], 128, '') : null;
         $params = is_array($payload['params'] ?? null) ? $payload['params'] : [];
-        $toolName = match ($rpcMethod) {
-            'tools/call', 'prompts/get' => is_string($params['name'] ?? null) ? Str::limit($params['name'], 128, '') : null,
-            'resources/read' => is_string($params['uri'] ?? null) ? Str::limit($params['uri'], 128, '') : null,
+        $rawIdentifier = match ($rpcMethod) {
+            'tools/call', 'prompts/get' => is_string($params['name'] ?? null) ? $params['name'] : null,
+            'resources/read' => is_string($params['uri'] ?? null) ? $params['uri'] : null,
             default => null,
         };
+        $toolName = $rawIdentifier !== null ? Str::limit($rawIdentifier, 128, '') : null;
 
         $registry = app(ModuleMcpRegistry::class);
         $rawArgs = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
@@ -157,9 +158,11 @@ final class AuditMcpRequests
 
         /** @var array<string, mixed> $typedArgs */
         $typedArgs = $rawArgs;
-        $moduleName = $rpcMethod !== null && $toolName !== null
-            ? $registry->ownerForPrimitive($rpcMethod, $toolName, $typedArgs)?->manifest->name
-            : null;
+        $dispatchedOwner = $registry->consumeDispatchedOwner();
+        $moduleName = $dispatchedOwner?->manifest->name
+            ?? ($rpcMethod !== null && $rawIdentifier !== null
+                ? $registry->ownerForPrimitive($rpcMethod, $rawIdentifier, $typedArgs)?->manifest->name
+                : null);
 
         [$authGuard, $tokenOrClientId] = $this->resolveAuthMetadata($user);
         $httpStatus = $response->getStatusCode();

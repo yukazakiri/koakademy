@@ -88,7 +88,7 @@ Extensions can optionally expose Model Context Protocol (MCP) primitives by decl
 ```json
 {
   "mcp": {
-    "enabled_by_default": true,
+    "enabled_by_default": false,
     "prefix": "school-notes",
     "tools": [],
     "resources": [],
@@ -107,7 +107,7 @@ Extensions can optionally expose Model Context Protocol (MCP) primitives by decl
   - Names and URIs must not collide with core `KoAkademyServer` primitives or sibling modules.
   - `mcp.skills` paths must be relative to the module root (no `..`, leading `/`, `\`, or drive letters) and resolve inside the module directory.
 - **Authorization and tenancy:** Use `App\Mcp\Concerns\AuthorizesModuleMcpRequests` (`canRegisterForModuleAdmin`, `canRegisterForModuleFaculty`, `canRegisterForModuleStudent`, `requireModuleCapability`) and optional `#[RequiresCapability('...')]` attributes. All module tools are grouped under `KoAkademyServer`'s `ToolSearch` (`search_tools` / `execute_tools`) and protected fail-closed by `EnforcesModuleMcpAccess` across `tools/call`, `resources/read`, and `prompts/get`.
-- **Defaults and exclusions:** First-party `koakademy/*` modules default MCP on unless overridden by `enabled_by_default` or admin `mcp_modules` settings; third-party modules default off until explicitly enabled by an administrator. `StudentMedicalRecords` is permanently excluded via `config('api.mcp.excluded_modules')`.
+- **Defaults and exclusions:** First-party `koakademy/*` modules default MCP on unless overridden by `enabled_by_default` or admin `mcp_modules` settings; third-party modules always default off (ignoring `enabled_by_default`) until explicitly enabled by an administrator via `mcp_modules`. `StudentMedicalRecords` is permanently excluded via `config('api.mcp.excluded_modules')`.
 - **Reference tool:** See `extensions/starter/app/Mcp/Tools/SchoolNotesListTool.php` for a complete school-scoped, read-only reference tool.
 
 Composer declares PSR-4 mappings and Laravel provider discovery. For the starter contract, extend `App\Modules\ExtensionServiceProvider` and implement `moduleName()`. Put that provider under `app/Providers`; the base provider loads its package routes, views, and migrations. Add package-specific boot configuration in the protected `bootExtension()` hook. Registration is independent of enabled state, so cached routes remain predictable. `ensure.module` guards access on each request.

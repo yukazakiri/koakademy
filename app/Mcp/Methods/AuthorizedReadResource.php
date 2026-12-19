@@ -6,6 +6,7 @@ namespace App\Mcp\Methods;
 
 use App\Mcp\Concerns\EnforcesModuleMcpAccess;
 use App\Mcp\ModuleMcpRegistry;
+use App\Modules\ModuleAccessService;
 use Generator;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
@@ -20,6 +21,7 @@ use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Contracts\HasUriTemplate;
 use Laravel\Mcp\Server\Methods\ReadResource;
 use Laravel\Mcp\Server\Resource as McpResource;
+use Laravel\Mcp\Server\ResourceInvoker;
 use Laravel\Mcp\Server\ServerContext;
 use Laravel\Mcp\Transport\JsonRpcRequest;
 use Laravel\Mcp\Transport\JsonRpcResponse;
@@ -44,6 +46,7 @@ final class AuthorizedReadResource extends ReadResource
         $rawUri = $request->get('uri');
         $uri = is_string($rawUri) ? $rawUri : null;
         $hiddenByRegistration = false;
+        $foundViaInstalledFallback = false;
 
         try {
             $resource = $this->resolveResource($uri, $context);
@@ -56,8 +59,12 @@ final class AuthorizedReadResource extends ReadResource
                 );
             }
 
-            $resource = $this->findConfiguredResource($context, $uri)
-                ?? Container::getInstance()->make(ModuleMcpRegistry::class)->findInstalledResourceByUri($uri);
+            $resource = $this->findConfiguredResource($context, $uri);
+
+            if (! $resource instanceof McpResource) {
+                $resource = Container::getInstance()->make(ModuleMcpRegistry::class)->findInstalledResourceByUri($uri);
+                $foundViaInstalledFallback = $resource instanceof McpResource;
+            }
 
             if (! $resource instanceof McpResource) {
                 throw new JsonRpcException(
@@ -72,6 +79,10 @@ final class AuthorizedReadResource extends ReadResource
         }
 
         $resolvedUri = (string) $uri;
+        $container = Container::getInstance();
+        $container->make(ModuleMcpRegistry::class)->recordDispatchedOwner(
+            $container->make(ModuleAccessService::class)->owningClass($resource::class),
+        );
 
         try {
             $this->enforceModuleAccess($resource);
@@ -83,12 +94,20 @@ final class AuthorizedReadResource extends ReadResource
             );
         }
 
+        if ($foundViaInstalledFallback) {
+            throw new JsonRpcException(
+                'You are not authorized to access this resource.',
+                ErrorCode::INVALID_PARAMS->value,
+                $request->id,
+            );
+        }
+
         if ($hiddenByRegistration || ! $resource->eligibleForRegistration()) {
             return $this->invokeHiddenResourceFailClosed($resource, $resolvedUri, $request);
         }
 
         /** @var array<int, Response|ResponseFactory|string>|iterable<Response|ResponseFactory|string>|Response|ResponseFactory|string $response */
-        $response = $this->callHandler(fn (): mixed => $this->invokeResource($resource, $resolvedUri), $request);
+        $response = $this->callHandler(fn (): mixed => (new ResourceInvoker)->invoke($resource, $resolvedUri), $request);
 
         return ! $response instanceof Response && ! $response instanceof ResponseFactory && is_iterable($response)
             ? $this->toJsonRpcStreamedResponse($request, $response, $this->serializable($resource, $resolvedUri))
@@ -110,7 +129,7 @@ final class AuthorizedReadResource extends ReadResource
         }
 
         try {
-            $this->invokeResource($resource, $uri);
+            (new ResourceInvoker)->invoke($resource, $uri);
         } catch (Throwable $exception) {
             if ($exception instanceof AuthenticationException || $exception instanceof AuthorizationException) {
                 throw new JsonRpcException(

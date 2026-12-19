@@ -6,12 +6,10 @@ namespace App\Mcp\Methods;
 
 use App\Mcp\Concerns\EnforcesModuleMcpAccess;
 use App\Mcp\ModuleMcpRegistry;
+use App\Modules\ModuleAccessService;
 use Generator;
 use Illuminate\Auth\Access\AuthorizationException;
-use Illuminate\Auth\AuthenticationException;
 use Illuminate\Container\Container;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use Laravel\Mcp\Enums\ErrorCode;
 use Laravel\Mcp\Exceptions\JsonRpcException;
@@ -23,7 +21,6 @@ use Laravel\Mcp\Server\ServerContext;
 use Laravel\Mcp\Transport\JsonRpcRequest;
 use Laravel\Mcp\Transport\JsonRpcResponse;
 use ReflectionProperty;
-use Throwable;
 
 final class AuthorizedGetPrompt extends GetPrompt
 {
@@ -69,6 +66,11 @@ final class AuthorizedGetPrompt extends GetPrompt
             $hiddenByRegistration = true;
         }
 
+        $container = Container::getInstance();
+        $container->make(ModuleMcpRegistry::class)->recordDispatchedOwner(
+            $container->make(ModuleAccessService::class)->owningClass($prompt::class),
+        );
+
         try {
             $this->enforceModuleAccess($prompt);
         } catch (AuthorizationException $exception) {
@@ -80,7 +82,11 @@ final class AuthorizedGetPrompt extends GetPrompt
         }
 
         if ($hiddenByRegistration || ! $prompt->eligibleForRegistration()) {
-            return $this->invokeHiddenPromptFailClosed($prompt, $request);
+            throw new JsonRpcException(
+                'You are not authorized to access this prompt.',
+                ErrorCode::INVALID_PARAMS->value,
+                $request->id,
+            );
         }
 
         // @phpstan-ignore-next-line
@@ -90,59 +96,6 @@ final class AuthorizedGetPrompt extends GetPrompt
         return ! $response instanceof Response && ! $response instanceof ResponseFactory && is_iterable($response)
             ? $this->toJsonRpcStreamedResponse($request, $response, $this->serializable($prompt))
             : $this->toJsonRpcResponse($request, $response, $this->serializable($prompt));
-    }
-
-    /**
-     * @throws JsonRpcException
-     */
-    private function invokeHiddenPromptFailClosed(Prompt $prompt, JsonRpcRequest $request): JsonRpcResponse
-    {
-        $startedTransaction = false;
-
-        try {
-            DB::beginTransaction();
-            $startedTransaction = true;
-        } catch (Throwable) {
-            // Proceeding without a savepoint when no database connection is configured.
-        }
-
-        try {
-            // @phpstan-ignore-next-line
-            Container::getInstance()->call([$prompt, 'handle']);
-        } catch (AuthenticationException|AuthorizationException $exception) {
-            throw new JsonRpcException(
-                $exception->getMessage(),
-                ErrorCode::INVALID_PARAMS->value,
-                $request->id,
-            );
-        } catch (Throwable) {
-            throw new JsonRpcException(
-                'You are not authorized to access this prompt.',
-                ErrorCode::INVALID_PARAMS->value,
-                $request->id,
-            );
-        } finally {
-            if ($startedTransaction) {
-                try {
-                    if (DB::transactionLevel() > 0) {
-                        DB::rollBack();
-                    }
-                } catch (Throwable) {
-                    // Best-effort rollback of the isolation savepoint.
-                }
-            }
-        }
-
-        Log::warning('mcp.hidden_prompt_missing_handle_guard', [
-            'prompt' => $prompt->name(),
-            'class' => $prompt::class,
-        ]);
-
-        throw new JsonRpcException(
-            'You are not authorized to access this prompt.',
-            ErrorCode::INVALID_PARAMS->value,
-            $request->id,
-        );
     }
 
     private function findConfiguredPrompt(ServerContext $context, string $name): ?Prompt

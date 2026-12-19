@@ -6,6 +6,7 @@ namespace App\Mcp\Methods;
 
 use App\Mcp\Concerns\EnforcesModuleMcpAccess;
 use App\Mcp\ModuleMcpRegistry;
+use App\Modules\ModuleAccessService;
 use Generator;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
@@ -60,6 +61,7 @@ final class AuthorizedCallTool extends CallTool
             ->first(fn (Tool $candidate): bool => $candidate->name() === $toolName);
 
         $wasHiddenByRegistration = false;
+        $foundViaInstalledFallback = false;
 
         if (! $tool instanceof Tool) {
             $tool = $this->findConfiguredTool($context, $toolName);
@@ -68,7 +70,8 @@ final class AuthorizedCallTool extends CallTool
                 $wasHiddenByRegistration = ! $tool->eligibleForRegistration();
             } else {
                 $tool = Container::getInstance()->make(ModuleMcpRegistry::class)->findInstalledToolByName($toolName);
-                $wasHiddenByRegistration = $tool instanceof Tool;
+                $foundViaInstalledFallback = $tool instanceof Tool;
+                $wasHiddenByRegistration = $foundViaInstalledFallback;
             }
         }
 
@@ -78,6 +81,13 @@ final class AuthorizedCallTool extends CallTool
                 -32602,
                 $request->id,
             );
+        }
+
+        $container = Container::getInstance();
+        $registry = $container->make(ModuleMcpRegistry::class);
+        $access = $container->make(ModuleAccessService::class);
+        if (! $tool instanceof ExecuteTools) {
+            $registry->recordDispatchedOwner($access->owningClass($tool::class));
         }
 
         try {
@@ -91,6 +101,16 @@ final class AuthorizedCallTool extends CallTool
                 $request->id,
                 [
                     'content' => [['type' => 'text', 'text' => $exception->getMessage()]],
+                    'isError' => true,
+                ],
+            );
+        }
+
+        if ($foundViaInstalledFallback) {
+            return JsonRpcResponse::result(
+                $request->id,
+                [
+                    'content' => [['type' => 'text', 'text' => 'You are not authorized to access this tool.']],
                     'isError' => true,
                 ],
             );
@@ -122,7 +142,10 @@ final class AuthorizedCallTool extends CallTool
             return;
         }
 
-        $registry = Container::getInstance()->make(ModuleMcpRegistry::class);
+        $container = Container::getInstance();
+        $registry = $container->make(ModuleMcpRegistry::class);
+        $access = $container->make(ModuleAccessService::class);
+        $matchedOwners = [];
 
         foreach ($calls as $call) {
             if (! is_array($call) || ! is_string($call['name'] ?? null) || $call['name'] === '') {
@@ -130,18 +153,35 @@ final class AuthorizedCallTool extends CallTool
             }
 
             $targetName = $call['name'];
-            $targetTool = $this->findConfiguredTool($context, $targetName)
-                ?? $registry->findInstalledToolByName($targetName);
+            $targetTool = $this->findConfiguredTool($context, $targetName);
+            $targetFromFallback = false;
+
+            if (! $targetTool instanceof Tool) {
+                $targetTool = $registry->findInstalledToolByName($targetName);
+                $targetFromFallback = $targetTool instanceof Tool;
+            }
 
             if (! $targetTool instanceof Tool) {
                 continue;
             }
 
+            $owner = $access->owningClass($targetTool::class);
+            if ($owner !== null) {
+                $matchedOwners[$owner->manifest->name] = $owner;
+            }
+
             $this->enforceModuleAccess($targetTool);
 
-            if (! $targetTool->eligibleForRegistration()) {
+            if ($targetFromFallback || ! $targetTool->eligibleForRegistration()) {
+                if (count($matchedOwners) === 1) {
+                    $registry->recordDispatchedOwner(reset($matchedOwners));
+                }
                 throw new AuthorizationException('You are not authorized to access this tool.');
             }
+        }
+
+        if (count($matchedOwners) === 1) {
+            $registry->recordDispatchedOwner(reset($matchedOwners));
         }
     }
 

@@ -368,9 +368,19 @@ it('hides disabled or mcp-disabled or excluded module tools and rejects direct a
     $settings = app(GeneralSettingsService::class);
     $settings->setModuleMcpEnabled('SchoolNotes', false);
 
-    // Updating unrelated API config preserves mcp_modules toggles when omitted
+    // Updating unrelated API config preserves mcp_modules toggles when omitted, and bulk updates normalize case duplicates
     $updated = $settings->updateApiManagementConfig(['mcp_enabled' => true]);
     expect($updated['mcp_modules']['SchoolNotes'] ?? null)->toBeFalse();
+
+    $normalized = $settings->updateApiManagementConfig([
+        'mcp_modules' => [
+            'schoolnotes' => true,
+            'SchoolNotes' => false,
+        ],
+    ]);
+    expect($normalized['mcp_modules'])->toHaveKey('SchoolNotes')
+        ->and($normalized['mcp_modules'])->not->toHaveKey('schoolnotes')
+        ->and($normalized['mcp_modules']['SchoolNotes'])->toBeFalse();
 
     expect(app(ModuleMcpRegistry::class)->tools())->not->toContain(SchoolNotesListTool::class);
 
@@ -427,17 +437,13 @@ it('hides disabled or mcp-disabled or excluded module tools and rejects direct a
         ->assertHasErrors(['excluded from MCP']);
 });
 
-it('defaults third-party community modules off for MCP until explicitly opted in', function (): void {
+it('defaults third-party community modules off for MCP even when enabled_by_default is true until explicitly opted in', function (): void {
     $fixture = createTempMcpExtension([
         'composer_package' => 'community/notes-addon',
         'mcp' => [
-            'enabled_by_default' => null,
+            'enabled_by_default' => true,
         ],
     ]);
-    // Remove enabled_by_default key so third-party default-off policy applies
-    $manifest = json_decode(File::get($fixture['module_dir'].'/module.json'), true, 512, JSON_THROW_ON_ERROR);
-    unset($manifest['mcp']['enabled_by_default']);
-    File::put($fixture['module_dir'].'/module.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
 
     $this->tempScanDirs[] = $fixture['scan_dir'];
 
@@ -716,8 +722,14 @@ use Laravel\\Mcp\\Server\\Prompt;
 final class HiddenAdminPrompt extends Prompt
 {
     use AuthorizesModuleMcpRequests;
+    public static int \$handleCalls = 0;
     public function shouldRegister(): bool { return false; }
-    public function handle(Request \$request): array { return [Response::text('MUST-NOT-LEAK-PROMPT')]; }
+    public function handle(Request \$request): array
+    {
+        self::\$handleCalls++;
+
+        return [Response::text('MUST-NOT-LEAK-PROMPT')];
+    }
 }
 PHP);
 
@@ -812,7 +824,9 @@ PHP);
             'params' => ['name' => $fixture['prefix'].'-hidden-prompt'],
         ])
         ->assertStatus(400);
-    expect((string) $hiddenPrompt->json('error.message'))->toContain('not authorized');
+    $hiddenPromptClass = $fixture['namespace'].'\\Mcp\\Prompts\\HiddenAdminPrompt';
+    expect((string) $hiddenPrompt->json('error.message'))->toContain('not authorized')
+        ->and($hiddenPromptClass::$handleCalls)->toBe(0);
 
     // Disabled module blocks resource & prompt via EnforcesModuleMcpAccess and still records module_name
     app(ModuleStateRepository::class)->setEnabled($fixture['module_name'], false);
@@ -886,4 +900,51 @@ PHP);
         ->toContain('must start with [module://'.$fixture['alias'].'/]');
 
     $this->artisan('modules:validate', ['--all' => true])->assertFailed();
+});
+
+it('detects invalid skill frontmatter and duplicate skill URIs across modules during validation', function (): void {
+    $fixtureA = createTempMcpExtension();
+    $fixtureB = createTempMcpExtension();
+    $this->tempScanDirs[] = $fixtureA['scan_dir'];
+    $this->tempScanDirs[] = $fixtureB['scan_dir'];
+
+    // Shared skill name across two modules -> collides on skill://shared-onboarding/SKILL.md
+    File::ensureDirectoryExists($fixtureA['module_dir'].'/resources/mcp/skills/shared-onboarding');
+    File::put($fixtureA['module_dir'].'/resources/mcp/skills/shared-onboarding/SKILL.md', <<<'MD'
+---
+name: shared-onboarding
+description: Module A onboarding skill.
+---
+
+# Onboarding A
+MD);
+
+    File::ensureDirectoryExists($fixtureB['module_dir'].'/resources/mcp/skills/shared-onboarding');
+    File::put($fixtureB['module_dir'].'/resources/mcp/skills/shared-onboarding/SKILL.md', <<<'MD'
+---
+name: shared-onboarding
+description: Module B onboarding skill.
+---
+
+# Onboarding B
+MD);
+
+    // Plain markdown SKILL.md without required YAML frontmatter
+    File::ensureDirectoryExists($fixtureA['module_dir'].'/resources/mcp/skills/plain-markdown');
+    File::put($fixtureA['module_dir'].'/resources/mcp/skills/plain-markdown/SKILL.md', "# Plain Markdown Only\n");
+
+    resetMcpDiscoveryContainers($fixtureA['scan_dir']);
+    resetMcpDiscoveryContainers($fixtureB['scan_dir']);
+
+    $errors = app(ModuleMcpRegistry::class)->validateModules(
+        app(ModuleManifestRepository::class)->installed(),
+        KoAkademyServer::coreTools(),
+        KoAkademyServer::coreResources(),
+        KoAkademyServer::corePrompts(),
+    );
+
+    expect(implode("\n", $errors))
+        ->toContain('Invalid MCP skill directory')
+        ->toContain('skill://shared-onboarding/SKILL.md')
+        ->toContain('collides with');
 });

@@ -2,9 +2,9 @@
 
 # 🎓 KoAkademy
 
-**School management that institutions can own — and developers can help shape.**
+**Test your enrollment rules before they reach students.**
 
-An open-source, self-hosted platform for enrollment, academics, finance, and day-to-day school operations. Built with real school workflows in mind, starting in the Philippines.
+KoAkademy is an open-source, self-hosted student information system for colleges and universities. It brings enrollment, classes, grades, and tuition into one application, starting with Philippine higher-education workflows.
 
 [Explore the project](#what-is-koakademy) · [Run it locally](#try-koakademy-locally) · [View the architecture](#under-the-hood) · [Contribute](#join-the-community)
 
@@ -19,8 +19,8 @@ An open-source, self-hosted platform for enrollment, academics, finance, and day
 
 </div>
 
-> [!CAUTION]
-> **Beta / not production-ready.** KoAkademy is evolving and has [open security, data-integrity, and performance audit findings](https://github.com/yukazakiri/koakademy/issues/440). **Do not expose it to the public internet with real student, staff, health, or financial records until those issues have been resolved and the deployment has been independently reviewed.** Explore with synthetic data in an isolated development or staging environment. See [current limitations](#status-and-limitations) and [security guidance](SECURITY.md).
+> [!WARNING]
+> **Beta. Use at your own risk.** KoAkademy is available to install and try. Start with test data, and review the [known audit findings](https://github.com/yukazakiri/koakademy/issues/440) before using it with real records. If something breaks or a workflow doesn’t fit your school, [open an issue](https://github.com/yukazakiri/koakademy/issues). For security concerns, follow [SECURITY.md](SECURITY.md).
 
 ## What is KoAkademy?
 
@@ -31,6 +31,19 @@ KoAkademy brings essential school workflows into one self-hosted Laravel applica
 **Why build it?** The project began in 2023 as a college feasibility project in the Philippines. Its first version used vanilla PHP; it was rebuilt with Laravel in 2024. Experience with actual school operations shaped the workflows you see here — especially enrollment, registrar processes, and billing.
 
 This is not a claim that one system already fits every institution. It is an invitation to **build more accessible, adaptable school software together**.
+
+### What to try first
+
+- **Simulate an enrollment rule change.** Use [Enrollment Blueprints](docs/src/content/docs/enrollment-policies/overview.mdx) to draft and simulate eligibility, documents, fees, and approval steps before activation. An in-progress enrollment keeps the policy version it started with.
+- **Connect an AI client without giving it unrestricted access.** The [MCP server](docs/src/content/docs/api/mcp.mdx) exposes tools according to the caller’s role and permissions. High-impact changes require a preview and explicit confirmation.
+
+### Roadmap: an agentic SIS
+
+We’re starting with a Registrar Agent for questions like “Which returning students are stuck in enrollment, and what can we do next?” The goal is to pinpoint the missing document, prerequisite, or approval, show the rule or record behind each finding, and prepare follow-up tasks for staff to review before anything is written.
+
+The companion **Enrollment Change Lab** would run the same saved test cases against the current and proposed rules, then show which eligibility, fee, or approval outcomes would change. Developers could reuse those scenarios in CI. KoAkademy’s rules would still determine outcomes, and authorized staff would decide what to approve or publish.
+
+The Registrar Agent and Change Lab are planned. You can try Enrollment Blueprints and role-scoped MCP today.
 
 ### What you can explore
 
@@ -116,7 +129,7 @@ KoAkademy aims to give institutions control of their deployment, database, backu
 
 The documented Linux installer provisions a **single-node Docker Swarm** setup with Caddy HTTPS, a private application service, PostgreSQL, Redis, and Gotenberg. Manual Docker Compose deployment is also documented.
 
-**For now, use an isolated staging environment only.** Review [installation instructions](docs/src/content/docs/self-hosting/installation.mdx), [deployment and backup guidance](docs/src/content/docs/self-hosting/deployment.mdx), and the [latest release artifacts](https://github.com/yukazakiri/koakademy/releases) before attempting an installation. Installer scripts require elevated host privileges: inspect any downloaded script before running it.
+**Start with an isolated staging environment and test data.** Before a live rollout, review the known risks, have the deployment independently reviewed, and test backup restoration. Review [installation instructions](docs/src/content/docs/self-hosting/installation.mdx), [deployment and backup guidance](docs/src/content/docs/self-hosting/deployment.mdx), and the [latest release artifacts](https://github.com/yukazakiri/koakademy/releases) before attempting an installation. Installer scripts require elevated host privileges: inspect any downloaded script before running it.
 
 ## Status and limitations
 
@@ -125,7 +138,7 @@ We would rather be transparent about what's unfinished than surprise a school or
 | Limitation | What it means today |
 | --- | --- |
 | **Beta quality and breaking changes** | Workflows, data models, and integrations can change. Upgrades require staging tests and backups; pre-v2 compatibility is not guaranteed. |
-| **Unresolved audit findings** | [Tracked security, database, and performance issues](https://github.com/yukazakiri/koakademy/issues/440) include potentially serious risks around access control, data exposure, financial records, and migrations. **Not suitable for real institutional data in its current state.** |
+| **Unresolved audit findings** | [Tracked security, database, and performance issues](https://github.com/yukazakiri/koakademy/issues/440) include potentially serious risks around access control, data exposure, financial records, and migrations. Have your deployment independently reviewed before using it with real institutional data. |
 | **Philippine-first workflows** | Enrollment, grading, finance, and registrar conventions were designed around Philippine institutions. Other countries and school systems will likely need changes. |
 | **Limited regulatory providers** | CHED E-Form B/C is the built-in reporting provider; other jurisdictions need their own adapters. |
 | **Small, evolving public API** | Only [documented endpoints](docs/src/content/docs/api/api-overview.mdx) are part of the beta contract. A general student CRUD API is not guaranteed. |

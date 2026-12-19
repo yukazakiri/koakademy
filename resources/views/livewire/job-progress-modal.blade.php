@@ -1,4 +1,7 @@
-<div @if($isOpen && $progress['percentage'] < 100 && ! $progress['failed']) wire:poll.3s="refreshProgress" @endif>
+<div>
+    @if($isOpen && $progress['percentage'] < 100 && ! $progress['failed'])
+        <div wire:key="job-progress-poll-{{ $jobId }}" wire:poll.3s="refreshProgress" class="hidden" aria-hidden="true"></div>
+    @endif
     <!-- Progress Modal -->
     <x-filament::modal
         id="job-progress-modal"

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Exceptions\WaitlistAssignmentBlocked;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentClassWaitlist;
@@ -13,7 +14,6 @@ use App\Models\SubjectEnrollment;
 use App\Models\User;
 use Closure;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
@@ -183,7 +183,8 @@ final readonly class EnrollmentWaitlistService
                         'status' => $w->status,
                         'notes' => $w->notes,
                         'fifo_override_reason' => $w->fifo_override_reason,
-                        'fifo_overridden_by' => $w->fifoOverriddenBy?->name,
+                        'fifo_overridden_by' => $w->fifoOverriddenBy?->name
+                            ?? ($w->fifo_overridden_by !== null ? sprintf('User #%d', $w->fifo_overridden_by) : null),
                         'fifo_overridden_at' => $w->fifo_overridden_at?->toIso8601String(),
                         'preferred_class_id' => $w->preferred_class_id,
                         'preferred_section' => $w->preferredClass?->section,
@@ -241,13 +242,14 @@ final readonly class EnrollmentWaitlistService
 
             $subjectEnrollment = SubjectEnrollment::query()->findOrFail($subjectEnrollment->id);
             $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
+            $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year);
 
             // Positions are monotonic per subject/term across every status,
             // so a cancellation or promotion never frees a historical
             // position for a later arrival to reuse.
             $nextPosition = ((int) EnrollmentClassWaitlist::query()
                 ->where('subject_id', $subjectEnrollment->subject_id)
-                ->where('school_year', $subjectEnrollment->school_year)
+                ->where('school_year', $schoolYear)
                 ->where('semester', $subjectEnrollment->semester)
                 ->max('position')) + 1;
 
@@ -257,7 +259,7 @@ final readonly class EnrollmentWaitlistService
                 'subject_enrollment_id' => $subjectEnrollment->id,
                 'subject_id' => $subjectEnrollment->subject_id,
                 'preferred_class_id' => $preferredClassId,
-                'school_year' => $subjectEnrollment->school_year,
+                'school_year' => $schoolYear,
                 'semester' => $subjectEnrollment->semester,
                 'position' => $nextPosition,
                 'status' => EnrollmentClassWaitlist::StatusWaiting,
@@ -285,6 +287,8 @@ final readonly class EnrollmentWaitlistService
                 $subjectEnrollment->enrollment_id,
                 $actor,
                 $fifoOverrideReason,
+                schoolYear: (string) $subjectEnrollment->school_year,
+                semester: (int) $subjectEnrollment->semester,
             );
 
             /** @var Classes $lockedClass */
@@ -293,6 +297,15 @@ final readonly class EnrollmentWaitlistService
                 ->whereKey($class->id)
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            $subject = $subjectEnrollment->subject;
+            $courseId = $subjectEnrollment->studentEnrollment?->course_id ?? $subjectEnrollment->student?->course_id;
+            if (! $subject instanceof Subject
+                || GeneralSettingsService::normalizeSchoolYear((string) $lockedClass->school_year) !== GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year)
+                || (int) $lockedClass->semester !== (int) $subjectEnrollment->semester
+                || $this->matchingClassesForSubject(collect([$lockedClass]), $subject, $courseId)->isEmpty()) {
+                throw new RuntimeException('The selected class no longer matches this subject, program, and term.');
+            }
 
             $enrolledCount = ClassEnrollment::query()
                 ->where('class_id', $lockedClass->id)
@@ -352,6 +365,8 @@ final readonly class EnrollmentWaitlistService
                 EnrollmentClassWaitlist::query()
                     ->waiting()
                     ->where('subject_enrollment_id', $subjectEnrollment->id)
+                    ->where('school_year', GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year))
+                    ->where('semester', $subjectEnrollment->semester)
                     ->update([
                         'status' => EnrollmentClassWaitlist::StatusPromoted,
                         'promoted_by' => $actor->id,
@@ -465,6 +480,8 @@ final readonly class EnrollmentWaitlistService
         ?int $studentEnrollmentId,
         ?User $actor = null,
         ?string $fifoOverrideReason = null,
+        ?string $schoolYear = null,
+        ?int $semester = null,
     ): bool {
         if ($subjectId === null || $subjectId <= 0 || $studentEnrollmentId === null || ! Schema::hasTable('enrollment_class_waitlists')) {
             return false;
@@ -489,6 +506,8 @@ final readonly class EnrollmentWaitlistService
             ->waiting()
             ->where('student_enrollment_id', $studentEnrollmentId)
             ->where('subject_id', $subjectId)
+            ->when($schoolYear !== null, fn (Builder $query) => $query->where('school_year', GeneralSettingsService::normalizeSchoolYear($schoolYear)))
+            ->when($semester !== null, fn (Builder $query) => $query->where('semester', $semester))
             ->orderBy('school_year')
             ->orderBy('semester')
             ->orderBy('position')
@@ -496,14 +515,14 @@ final readonly class EnrollmentWaitlistService
             ->get();
 
         foreach ($entries as $entry) {
-            $blockingEntry = $this->earlierEligibleEntries($entry)->first();
+            $blockingEntry = $this->firstEarlierEligibleEntry($entry);
 
             if (! $blockingEntry instanceof EnrollmentClassWaitlist) {
                 continue;
             }
 
             if ($reason === null) {
-                throw new RuntimeException(sprintf(
+                throw new WaitlistAssignmentBlocked(sprintf(
                     'Waitlist entry #%d for %s is ahead of this student for %s. Promote it first or provide an authorized FIFO override reason.',
                     $blockingEntry->position,
                     $blockingEntry->student?->full_name ?? 'another student',
@@ -519,6 +538,50 @@ final readonly class EnrollmentWaitlistService
         }
 
         return $entries->isNotEmpty();
+    }
+
+    /**
+     * Scope an enrollment edit's assignment checks to its destination term.
+     * If the term changes, cancel obsolete waiting entries in the same
+     * transaction, after acquiring subject locks in deterministic order.
+     *
+     * @param  list<int>  $assignedSubjectIds
+     */
+    public function prepareEnrollmentEditQueues(StudentEnrollment $enrollment, array $assignedSubjectIds, int $semester): void
+    {
+        if (! Schema::hasTable('enrollment_class_waitlists')) {
+            return;
+        }
+
+        $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year);
+        $previousEntries = EnrollmentClassWaitlist::query()
+            ->waiting()
+            ->where('student_enrollment_id', $enrollment->id)
+            ->where('school_year', $schoolYear)
+            ->where('semester', $enrollment->semester);
+
+        $termChanges = (int) $enrollment->semester !== $semester;
+        $subjectIds = collect($assignedSubjectIds);
+        if ($termChanges) {
+            $subjectIds = $subjectIds->merge($previousEntries->pluck('subject_id'));
+        }
+
+        foreach ($subjectIds->map(intval(...))->unique()->sort() as $subjectId) {
+            $this->lockQueueScope($subjectId);
+        }
+
+        foreach ($assignedSubjectIds as $subjectId) {
+            $this->assertWaitlistAssignmentAllowed(
+                $subjectId,
+                $enrollment->id,
+                schoolYear: $schoolYear,
+                semester: $semester,
+            );
+        }
+
+        if ($termChanges) {
+            $previousEntries->update(['status' => EnrollmentClassWaitlist::StatusCancelled]);
+        }
     }
 
     /**
@@ -573,10 +636,24 @@ final readonly class EnrollmentWaitlistService
         }
 
         $candidates = $query->orderBy('id')->get();
+        $waiting = Schema::hasTable('enrollment_class_waitlists')
+            ? EnrollmentClassWaitlist::query()->waiting()
+                ->where('school_year', $resolvedYear)
+                ->where('semester', $resolvedSemester)
+                ->get(['subject_enrollment_id', 'subject_id', 'position'])
+                ->keyBy('subject_enrollment_id')
+            : collect();
+        $candidates = $candidates->sortBy(static function (SubjectEnrollment $candidate) use ($waiting): array {
+            $entry = $waiting->get($candidate->id);
+
+            return [$entry === null ? 1 : 0, (int) $candidate->subject_id, (int) ($entry?->position ?? 0), $candidate->id];
+        });
 
         $assignedCount = 0;
         $waitlistedCount = 0;
         $skippedCount = 0;
+        $alreadyWaitingCount = 0;
+        $databaseError = false;
 
         foreach ($candidates as $se) {
             if (($se->class_id !== null && $activePairs->has($se->student_id.':'.$se->class_id)) || ! $se->subject instanceof Subject) {
@@ -611,7 +688,10 @@ final readonly class EnrollmentWaitlistService
                     $assigned = true;
                     break;
                 } catch (QueryException $exception) {
-                    throw $exception;
+                    report($exception);
+                    $databaseError = true;
+
+                    break 2;
                 } catch (RuntimeException) {
                     continue;
                 }
@@ -625,10 +705,17 @@ final readonly class EnrollmentWaitlistService
                 $preferred = $matching->first();
 
                 try {
-                    $this->addToWaitlist($se, $actor, $preferred?->id, 'Auto-waitlisted: all open sections reached capacity or conflicted.');
-                    $waitlistedCount++;
+                    $entry = $this->addToWaitlist($se, $actor, $preferred?->id, 'Auto-waitlisted: all open sections reached capacity or conflicted.');
+                    if ($entry->wasRecentlyCreated) {
+                        $waitlistedCount++;
+                    } else {
+                        $alreadyWaitingCount++;
+                    }
                 } catch (QueryException $exception) {
-                    throw $exception;
+                    report($exception);
+                    $databaseError = true;
+
+                    break;
                 } catch (RuntimeException) {
                     // A concurrent assignment or status change made this
                     // subject enrollment ineligible between the batch read and
@@ -644,6 +731,8 @@ final readonly class EnrollmentWaitlistService
             'assigned_count' => $assignedCount,
             'waitlisted_count' => $waitlistedCount,
             'skipped_count' => $skippedCount,
+            'already_waiting_count' => $alreadyWaitingCount,
+            'database_error' => $databaseError,
         ];
     }
 
@@ -686,15 +775,22 @@ final readonly class EnrollmentWaitlistService
 
     private function hasActiveClassEnrollment(SubjectEnrollment $subjectEnrollment): bool
     {
-        if ($subjectEnrollment->class_id === null) {
-            return false;
+        $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year);
+        $compactSchoolYear = str_replace(' ', '', $schoolYear);
+        $rosterClasses = Classes::query()
+            ->whereRaw("REPLACE(school_year, ' ', '') = ?", [$compactSchoolYear])
+            ->where('semester', $subjectEnrollment->semester)
+            ->whereHas('class_enrollments', fn (Builder $query) => $query
+                ->where('student_id', $subjectEnrollment->student_id)
+                ->where('status', true))
+            ->get();
+
+        if ($subjectEnrollment->class_id !== null && $rosterClasses->contains('id', $subjectEnrollment->class_id)) {
+            return true;
         }
 
-        return ClassEnrollment::query()
-            ->where('student_id', $subjectEnrollment->student_id)
-            ->where('class_id', $subjectEnrollment->class_id)
-            ->where('status', true)
-            ->exists();
+        return $subjectEnrollment->subject instanceof Subject
+            && $this->matchingClassesForSubject($rosterClasses, $subjectEnrollment->subject, null)->isNotEmpty();
     }
 
     /**
@@ -702,9 +798,8 @@ final readonly class EnrollmentWaitlistService
      * seat. Cancelled, promoted, abandoned, deleted and already-assigned
      * entries do not block FIFO promotion.
      *
-     * @return Collection<int, EnrollmentClassWaitlist>
      */
-    private function earlierEligibleEntries(EnrollmentClassWaitlist $entry): Collection
+    private function firstEarlierEligibleEntry(EnrollmentClassWaitlist $entry): ?EnrollmentClassWaitlist
     {
         return EnrollmentClassWaitlist::query()
             ->waiting()
@@ -728,22 +823,14 @@ final readonly class EnrollmentWaitlistService
                                 $outcomes->whereNull('terminal_outcome')
                                     ->orWhereNotIn('terminal_outcome', StudentDirectoryQuery::ABANDONED_TERMINAL_OUTCOMES);
                             });
-                    })
-                    ->where(function (Builder $classCheck): void {
-                        $classCheck->whereNull('subject_enrollments.class_id')
-                            ->orWhereNotExists(function (QueryBuilder $exists): void {
-                                $exists->selectRaw('1')
-                                    ->from('class_enrollments')
-                                    ->whereColumn('class_enrollments.student_id', 'subject_enrollments.student_id')
-                                    ->whereColumn('class_enrollments.class_id', 'subject_enrollments.class_id')
-                                    ->where('class_enrollments.status', true)
-                                    ->whereNull('class_enrollments.deleted_at');
-                            });
                     });
             })
+            ->with('subjectEnrollment.subject')
             ->orderBy('position')
             ->orderBy('id')
-            ->get();
+            ->lazy()
+            ->first(fn (EnrollmentClassWaitlist $candidate): bool => $candidate->subjectEnrollment instanceof SubjectEnrollment
+                && ! $this->hasActiveClassEnrollment($candidate->subjectEnrollment));
     }
 
     private function normalizeReason(?string $reason): ?string

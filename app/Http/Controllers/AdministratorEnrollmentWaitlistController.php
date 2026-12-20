@@ -178,14 +178,17 @@ final class AdministratorEnrollmentWaitlistController extends Controller
             waitlistWhenFull: (bool) ($validated['waitlist_when_full'] ?? true),
         );
 
-        return back()->with('flash', [
-            'success' => sprintf(
-                'Auto-assign finished: %d assigned to open sections, %d added to waitlist%s.',
-                $summary['assigned_count'],
-                $summary['waitlisted_count'],
-                $summary['skipped_count'] > 0 ? sprintf(', %d skipped (no classes offered)', $summary['skipped_count']) : '',
-            ),
-        ]);
+        $message = sprintf(
+            '%d assigned to open sections, %d added to waitlist, %d already waiting, %d skipped.',
+            $summary['assigned_count'],
+            $summary['waitlisted_count'],
+            $summary['already_waiting_count'],
+            $summary['skipped_count'],
+        );
+
+        return back()->with('flash', $summary['database_error']
+            ? ['error' => 'Auto-assign stopped after a database error. Changes already saved: '.$message]
+            : ['success' => 'Auto-assign finished: '.$message]);
     }
 
     private function canManageWaitlists(User $user): bool

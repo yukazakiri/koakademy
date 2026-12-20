@@ -11,6 +11,7 @@ use App\Enums\ScholarshipType;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Exceptions\FinancialAuditLockException;
+use App\Exceptions\WaitlistAssignmentBlocked;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\HasAcademicPeriodScope;
 use App\Services\GeneralSettingsService;
@@ -36,7 +37,6 @@ use Laravel\Scout\Searchable;
 use Override;
 use Overtrue\LaravelVersionable\Versionable;
 use Overtrue\LaravelVersionable\VersionStrategy;
-use RuntimeException;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -982,7 +982,7 @@ final class Student extends Model implements RecordsActivity
                             );
 
                             if ($hasWaitingEntry) {
-                                throw new RuntimeException('Use the waitlist promotion action to assign this student.');
+                                throw new WaitlistAssignmentBlocked('Use the waitlist promotion action to assign this student.');
                             }
 
                             app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
@@ -1011,6 +1011,10 @@ final class Student extends Model implements RecordsActivity
                         );
                         $enrolled = true;
                         break;
+                    } catch (WaitlistAssignmentBlocked $exception) {
+                        $errors[] = $subject->code.': '.$exception->getMessage();
+
+                        continue 2;
                     } catch (Exception $e) {
                         $errorMessage =
                             sprintf('Failed to enroll in %s Section %s: ', $subject->code, $availableClass->section).

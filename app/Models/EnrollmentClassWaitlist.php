@@ -143,7 +143,7 @@ final class EnrollmentClassWaitlist extends Model
     /** @return BelongsTo<User, $this> */
     public function fifoOverriddenBy(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'fifo_overridden_by');
+        return $this->belongsTo(User::class, 'fifo_overridden_by')->withTrashed();
     }
 
     /**

@@ -457,12 +457,14 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
         return response()->json([
             'message' => sprintf(
-                'Auto-assign completed: %d assigned, %d waitlisted.',
-                (int) ($summary['assigned_count'] ?? 0),
-                (int) ($summary['waitlisted_count'] ?? 0),
+                $summary['database_error']
+                    ? 'Auto-assign stopped after a database error. Changes already saved: %d assigned, %d added to waitlist.'
+                    : 'Auto-assign completed: %d assigned, %d added to waitlist.',
+                $summary['assigned_count'],
+                $summary['waitlisted_count'],
             ),
             'data' => $summary,
-        ]);
+        ], $summary['database_error'] ? 500 : 200);
     }
 
     public function waitlistsAssign(Request $request, SubjectEnrollment $subjectEnrollment): JsonResponse

@@ -32,26 +32,28 @@ return new class extends Migration
             return;
         }
 
-        if (! Schema::hasColumn('enrollment_class_waitlists', 'fifo_override_reason')) {
-            Schema::table('enrollment_class_waitlists', function (Blueprint $table): void {
-                $table->text('fifo_override_reason')->nullable()->after('notes');
-                $table->unsignedBigInteger('fifo_overridden_by')->nullable()->after('fifo_override_reason');
-                $table->timestamp('fifo_overridden_at')->nullable()->after('fifo_overridden_by');
-            });
-        }
+        DB::transaction(function (): void {
+            if (! Schema::hasColumn('enrollment_class_waitlists', 'fifo_override_reason')) {
+                Schema::table('enrollment_class_waitlists', function (Blueprint $table): void {
+                    $table->text('fifo_override_reason')->nullable()->after('notes');
+                    $table->unsignedBigInteger('fifo_overridden_by')->nullable()->after('fifo_override_reason');
+                    $table->timestamp('fifo_overridden_at')->nullable()->after('fifo_overridden_by');
+                });
+            }
 
-        $this->normalizeWaitingQueue();
+            $this->normalizeWaitingQueue();
 
-        if (! Schema::hasIndex('enrollment_class_waitlists', 'waitlists_scope_position_idx')) {
-            Schema::table('enrollment_class_waitlists', function (Blueprint $table): void {
-                $table->index(
-                    ['subject_id', 'school_year', 'semester', 'position'],
-                    'waitlists_scope_position_idx',
-                );
-            });
-        }
+            if (! Schema::hasIndex('enrollment_class_waitlists', 'waitlists_scope_position_idx')) {
+                Schema::table('enrollment_class_waitlists', function (Blueprint $table): void {
+                    $table->index(
+                        ['subject_id', 'school_year', 'semester', 'position'],
+                        'waitlists_scope_position_idx',
+                    );
+                });
+            }
 
-        $this->createPartialUniqueIndexes();
+            $this->createPartialUniqueIndexes();
+        });
     }
 
     public function down(): void
@@ -105,7 +107,37 @@ return new class extends Migration
                 'semester',
                 'position',
                 'notes',
+                'created_at',
             ]);
+
+        // On a mixed-format scope, positions from the old split queues are
+        // not comparable. Merge arrivals by creation time and use ID to break ties.
+        $mixedScopes = [];
+        foreach ($rows as $row) {
+            $scope = $this->canonicalScope($row);
+            $mixedScopes[$scope][(string) $row->school_year] = true;
+        }
+        $rows = $rows->sort(function (object $left, object $right) use ($mixedScopes): int {
+            $scope = $this->canonicalScope($left);
+            $otherScope = $this->canonicalScope($right);
+            if ($scope !== $otherScope) {
+                return $scope <=> $otherScope;
+            }
+
+            if (count($mixedScopes[$scope]) > 1) {
+                return [$left->created_at, $left->id] <=> [$right->created_at, $right->id];
+            }
+
+            return [$left->position, $left->id] <=> [$right->position, $right->id];
+        });
+
+        $years = DB::table('enrollment_class_waitlists')->distinct()->pluck('school_year');
+        foreach ($years as $year) {
+            $canonical = $this->canonicalYear((string) $year);
+            if ($canonical !== $year) {
+                DB::table('enrollment_class_waitlists')->where('school_year', $year)->update(['school_year' => $canonical]);
+            }
+        }
 
         $keptEnrollmentIds = [];
         $positionsByScope = [];
@@ -129,11 +161,7 @@ return new class extends Migration
             }
 
             $keptEnrollmentIds[$enrollmentKey] = true;
-            $scopeKey = implode('|', [
-                (string) $row->subject_id,
-                (string) $row->school_year,
-                (string) $row->semester,
-            ]);
+            $scopeKey = $this->canonicalScope($row);
             $positionsByScope[$scopeKey][] = $row;
         }
 
@@ -141,7 +169,7 @@ return new class extends Migration
             $first = $scopeRows[0];
             $reserved = DB::table('enrollment_class_waitlists')
                 ->where('subject_id', $first->subject_id)
-                ->where('school_year', $first->school_year)
+                ->where('school_year', $this->canonicalYear((string) $first->school_year))
                 ->where('semester', $first->semester)
                 ->where('status', '!=', 'waiting')
                 ->pluck('position')
@@ -169,6 +197,16 @@ return new class extends Migration
                 $previousPosition = $position;
             }
         }
+    }
+
+    private function canonicalScope(object $row): string
+    {
+        return implode('|', [$row->subject_id, $this->canonicalYear((string) $row->school_year), $row->semester]);
+    }
+
+    private function canonicalYear(string $year): string
+    {
+        return preg_replace('/^(\d{4}) *- *(\d{4})$/D', '$1 - $2', $year) ?? $year;
     }
 
     private function createPartialUniqueIndexes(): void

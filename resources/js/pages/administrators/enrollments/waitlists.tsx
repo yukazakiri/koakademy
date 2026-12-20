@@ -255,7 +255,11 @@ export default function AdministratorEnrollmentWaitlistsPage({
             },
             {
                 preserveScroll: true,
-                onSuccess: () => {
+                onSuccess: (page) => {
+                    if ((page.props.flash as { error?: string } | undefined)?.error) {
+                        return;
+                    }
+
                     setOverrideEntry(null);
                     setOverrideReason("");
                 },

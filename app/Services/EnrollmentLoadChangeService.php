@@ -231,7 +231,8 @@ final readonly class EnrollmentLoadChangeService
                 ->with(['course', 'studentTuition', 'additionalFees', 'subjectsEnrolled.subject'])
                 ->findOrFail($change->student_enrollment_id);
 
-            if ($change->added_class_id && $change->added_subject_id) {
+            if ($change->added_class_id && $change->added_subject_id
+                && in_array($change->change_type, [EnrollmentLoadChange::TypeAdd, EnrollmentLoadChange::TypeSwap], true)) {
                 app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
                     $change->added_subject_id,
                     $enrollment->id,

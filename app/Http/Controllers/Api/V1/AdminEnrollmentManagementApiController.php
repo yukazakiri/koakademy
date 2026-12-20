@@ -1414,9 +1414,11 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $subjectIds = collect($validated['subjects'])
                     ->filter(fn (array $subject): bool => ! empty($subject['class_id']))
                     ->pluck('subject_id')->map(fn (mixed $id): int => (int) $id)->unique()->sort()->values();
-                foreach ($subjectIds as $subjectId) {
-                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed($subjectId, $enrollment->id);
-                }
+                app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
+                    $enrollment,
+                    $subjectIds->all(),
+                    $targetSemester,
+                );
 
                 $existingSubjects = $enrollment->subjectsEnrolled()->with(['subject', 'class'])->get()->keyBy('subject_id');
                 $incomingSubjectIds = collect($validated['subjects'])->pluck('subject_id')->map(static fn (mixed $v): int => (int) $v)->all();
@@ -1659,6 +1661,8 @@ final class AdminEnrollmentManagementApiController extends Controller
                         EnrollmentClassWaitlist::query()
                             ->where('student_enrollment_id', $enrollment->id)
                             ->where('subject_id', $subjectId)
+                            ->where('school_year', GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year))
+                            ->where('semester', $targetSemester)
                             ->where('status', EnrollmentClassWaitlist::StatusWaiting)
                             ->update([
                                 'status' => EnrollmentClassWaitlist::StatusPromoted,

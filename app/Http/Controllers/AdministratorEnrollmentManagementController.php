@@ -2481,26 +2481,41 @@ final class AdministratorEnrollmentManagementController extends Controller
                     throw new RuntimeException('Enrollment has no associated student record.');
                 }
 
-                $classSubjectIds = collect(is_array($class->subject_ids) ? $class->subject_ids : [])
-                    ->map(fn ($id): int => (int) $id)
-                    ->filter()
-                    ->all();
-                $classSubjectCodes = collect(explode(',', (string) $class->subject_code))
-                    ->map(fn ($code): string => mb_strtolower(mb_trim($code)))
-                    ->filter()
-                    ->all();
+                $subjectIdentity = static fn (Classes $section): array => [
+                    collect((array) $section->subject_ids)->map(intval(...))->filter()->unique()->sort()->values()->all(),
+                    collect(explode(',', (string) $section->subject_code))
+                        ->map(fn (string $code): string => mb_strtolower(mb_trim($code)))
+                        ->filter()->unique()->sort()->values()->all(),
+                    GeneralSettingsService::normalizeSchoolYear((string) $section->school_year),
+                    (int) $section->semester,
+                ];
+                [$classSubjectIds, $classSubjectCodes, $classYear, $classSemester] = $observedIdentity = $subjectIdentity($class);
 
                 $enrollment->loadMissing('subjectsEnrolled.subject');
-                $matchingSubjects = $enrollment->subjectsEnrolled->filter(function (SubjectEnrollment $se) use ($classSubjectIds, $classSubjectCodes): bool {
+                $matchingSubjects = $enrollment->subjectsEnrolled->filter(function (SubjectEnrollment $se) use ($classSubjectIds, $classSubjectCodes, $classYear, $classSemester): bool {
+                    if (GeneralSettingsService::normalizeSchoolYear((string) $se->school_year) !== $classYear
+                        || (int) $se->semester !== $classSemester) {
+                        return false;
+                    }
+
                     return ($se->subject_id !== null && in_array((int) $se->subject_id, $classSubjectIds, true))
                         || ($se->subject?->code !== null && in_array(mb_strtolower(mb_trim((string) $se->subject->code)), $classSubjectCodes, true));
                 });
 
                 foreach ($matchingSubjects->pluck('subject_id')->filter()->unique()->sort()->values() as $subjectId) {
-                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed((int) $subjectId, $enrollment->id);
+                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                        (int) $subjectId,
+                        $enrollment->id,
+                        schoolYear: $classYear,
+                        semester: $classSemester,
+                    );
                 }
 
                 $class = Classes::query()->whereKey($class->id)->lockForUpdate()->firstOrFail();
+
+                if ($subjectIdentity($class) !== $observedIdentity) {
+                    throw new RuntimeException('The class subjects or term changed. Refresh and try again.');
+                }
 
                 $alreadyActive = ClassEnrollment::query()
                     ->where('class_id', $class->id)
@@ -2552,6 +2567,8 @@ final class AdministratorEnrollmentManagementController extends Controller
 
                     EnrollmentClassWaitlist::query()
                         ->where('student_enrollment_id', $enrollment->id)
+                        ->where('school_year', $classYear)
+                        ->where('semester', $classSemester)
                         ->where(function ($query) use ($se): void {
                             $query->where('subject_enrollment_id', $se->id)
                                 ->orWhere('subject_id', $se->subject_id);
@@ -3204,9 +3221,11 @@ final class AdministratorEnrollmentManagementController extends Controller
                 $subjectIds = collect($validated['subjects'])
                     ->filter(fn (array $subject): bool => ! empty($subject['class_id']))
                     ->pluck('subject_id')->map(fn (mixed $id): int => (int) $id)->unique()->sort()->values();
-                foreach ($subjectIds as $subjectId) {
-                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed($subjectId, $enrollment->id);
-                }
+                app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
+                    $enrollment,
+                    $subjectIds->all(),
+                    (int) $validated['semester'],
+                );
 
                 $this->ensureClassCapacityForSubjects(
                     $validated['subjects'],
@@ -3408,6 +3427,8 @@ final class AdministratorEnrollmentManagementController extends Controller
                             EnrollmentClassWaitlist::query()
                                 ->where('student_enrollment_id', $enrollment->id)
                                 ->where('subject_id', $subjectId)
+                                ->where('school_year', GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year))
+                                ->where('semester', (int) $validated['semester'])
                                 ->where('status', 'waiting')
                                 ->update([
                                     'status' => 'promoted',

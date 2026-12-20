@@ -443,3 +443,151 @@ it('records an authorized override through the web endpoint and rejects unauthor
         ->and($second->fifo_overridden_by)->toBe($cashier->id)
         ->and($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
 });
+
+it('puts equivalent school year spellings in the same queue', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $subjectEnrollment = $scenario['entries'][1]['subject_enrollment'];
+    $subjectEnrollment->forceFill(['school_year' => '2025-2026'])->saveQuietly();
+    $second = $service->addToWaitlist($subjectEnrollment, $scenario['admin']);
+
+    expect($first->school_year)->toBe('2025 - 2026')
+        ->and($second->school_year)->toBe($first->school_year)
+        ->and($second->position)->toBe(2);
+});
+
+it('does not queue a subject already present on the active class roster', function (): void {
+    $scenario = makeWaitlistScenario();
+    $row = $scenario['entries'][0]['subject_enrollment'];
+    ClassEnrollment::query()->create([
+        'student_id' => $row->student_id,
+        'class_id' => $scenario['class']->id,
+        'status' => true,
+    ]);
+
+    expect($row->fresh()->class_id)->toBeNull();
+    expect(fn () => app(EnrollmentWaitlistService::class)->addToWaitlist($row, $scenario['admin']))
+        ->toThrow(RuntimeException::class, 'already has an active class section');
+});
+
+it('assigns waiting batch candidates by queue position rather than enrollment ID', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+
+    $summary = $service->bulkAutoAssign(
+        $scenario['admin'],
+        [(int) $first->subject_enrollment_id, (int) $second->subject_enrollment_id],
+        false,
+        '2025 - 2026',
+        1,
+    );
+
+    expect($summary['assigned_count'])->toBe(2)
+        ->and($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusPromoted)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusPromoted);
+});
+
+it('reports an existing queue entry without adding it again', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    $summary = $service->bulkAutoAssign($scenario['admin'], [(int) $second->subject_enrollment_id], true, '2025 - 2026', 1);
+
+    expect($summary['assigned_count'])->toBe(0)
+        ->and($summary['waitlisted_count'])->toBe(0)
+        ->and($summary['already_waiting_count'])->toBe(1);
+});
+
+it('checks the destination term and cancels the prior term queue entry on an enrollment edit', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $enrollment = $scenario['entries'][1]['enrollment'];
+
+    DB::transaction(fn () => $service->prepareEnrollmentEditQueues($enrollment, [(int) $scenario['subject']->id], 2));
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusCancelled);
+});
+
+it('rolls back a failed SQLite queue migration before positions can change', function (): void {
+    if (DB::getDriverName() !== 'sqlite') {
+        $this->markTestSkipped('SQLite migration transaction regression.');
+    }
+
+    $scenario = makeWaitlistScenario(3);
+    $service = app(EnrollmentWaitlistService::class);
+    $rows = collect($scenario['entries'])
+        ->map(fn (array $entry): EnrollmentClassWaitlist => $service->addToWaitlist($entry['subject_enrollment'], $scenario['admin']));
+    $migration = require database_path('migrations/2026_12_16_000001_enforce_fifo_waitlist_queue_integrity.php');
+    $migration->down();
+
+    DB::table('enrollment_class_waitlists')->whereIn('id', $rows->pluck('id'))->update(['position' => 1]);
+    DB::unprepared(sprintf(
+        "CREATE TRIGGER waitlist_test_fail BEFORE UPDATE OF position ON enrollment_class_waitlists
+         WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'synthetic migration error'); END",
+        $rows[2]->id,
+    ));
+
+    try {
+        expect(fn () => $migration->up())->toThrow(\Illuminate\Database\QueryException::class, 'synthetic migration error');
+        expect($rows->map(fn (EnrollmentClassWaitlist $row): int => $row->fresh()->position)->all())->toBe([1, 1, 1]);
+    } finally {
+        DB::unprepared('DROP TRIGGER IF EXISTS waitlist_test_fail');
+        $migration->up();
+    }
+});
+
+it('reconciles old split-year queues in arrival order before indexing', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $migration = require database_path('migrations/2026_12_16_000001_enforce_fifo_waitlist_queue_integrity.php');
+
+    $migration->down();
+    DB::table('enrollment_class_waitlists')->where('id', $first->id)->update(['created_at' => now()->subMinute()]);
+    DB::table('enrollment_class_waitlists')->where('id', $second->id)->update([
+        'school_year' => '2025-2026',
+        'position' => 1,
+        'created_at' => now(),
+    ]);
+    $migration->up();
+
+    expect($first->fresh()->position)->toBe(1)
+        ->and($second->fresh()->school_year)->toBe('2025 - 2026')
+        ->and($second->fresh()->position)->toBe(2);
+});
+
+it('ignores a prior entry whose student already has the active subject roster seat', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    ClassEnrollment::query()->create([
+        'student_id' => $first->student_id,
+        'class_id' => $scenario['class']->id,
+        'status' => true,
+    ]);
+
+    $updated = $service->promoteWaitlist($second, $scenario['admin'], (int) $scenario['class']->id);
+
+    expect($updated->status)->toBe(EnrollmentClassWaitlist::StatusPromoted);
+});
+
+it('rejects promotion into a class that no longer matches the requested subject', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $entry = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $scenario['class']->forceFill(['subject_code' => 'DIFFERENT-SUBJECT', 'subject_ids' => []])->saveQuietly();
+
+    expect(fn () => $service->promoteWaitlist($entry, $scenario['admin'], (int) $scenario['class']->id))
+        ->toThrow(RuntimeException::class, 'no longer matches')
+        ->and($entry->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+});

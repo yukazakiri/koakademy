@@ -25,7 +25,7 @@ it('recomputes continuing enrollment tuition fees server-side and ignores client
     $course = Course::factory()->create([
         'lec_per_unit' => 500,
         'lab_per_unit' => 1000,
-        'miscelaneous' => 3500,
+        'miscelaneous' => 125.75,
     ]);
 
     $student = Student::factory()->create([
@@ -63,6 +63,8 @@ it('recomputes continuing enrollment tuition fees server-side and ignores client
 
     $response->assertRedirect(route('enrollment.create'));
     $response->assertSessionHas('flash.success');
+    $response->assertSessionHas('flash.tuition.miscellaneous', 125.75);
+    $response->assertSessionHas('flash.tuition.overall', 3125.75);
 
     $enrollment = StudentEnrollment::query()
         ->withoutSchoolScope()
@@ -80,7 +82,9 @@ it('recomputes continuing enrollment tuition fees server-side and ignores client
     $tuition = $enrollment->studentTuition;
     expect($tuition)->not->toBeNull()
         ->and((float) $tuition->total_lectures)->toBe(2000.0)
-        ->and((float) $tuition->total_laboratory)->toBe(1000.0);
+        ->and((float) $tuition->total_laboratory)->toBe(1000.0)
+        ->and((float) $tuition->total_miscelaneous_fees)->toBe(125.75)
+        ->and((float) $tuition->overall_tuition)->toBe(3125.75);
 });
 
 it('rejects subjects belonging to a different course on continuing enrollment', function (): void {

@@ -750,13 +750,13 @@ it('keeps normalized billing behavior pinned after a newer policy version is pub
         ->and((float) $second->studentTuition->overall_tuition - (float) $first->studentTuition->overall_tuition)->toBe(8000.0);
 });
 
-it('pins resolved course rates and miscellaneous fees before a delayed tuition action', function (): void {
+it('pins resolved course rates and miscellaneous fees before a delayed tuition action', function (string $miscellaneousFee, int|float $expectedFee, float $expectedTotal): void {
     $school = School::factory()->create();
     $course = App\Models\Course::factory()->create([
         'school_id' => $school->id,
         'lec_per_unit' => 300,
         'lab_per_unit' => 200,
-        'miscelaneous' => 3500,
+        'miscelaneous' => $miscellaneousFee,
     ]);
     $student = Student::factory()->create(['school_id' => $school->id, 'course_id' => $course->id, 'academic_year' => 1]);
     $subject = Subject::factory()->create([
@@ -784,9 +784,14 @@ it('pins resolved course rates and miscellaneous fees before a delayed tuition a
 
     expect(data_get($enrollment->policySnapshot->configuration, 'billing.configuration.course_lecture_rate_per_unit'))->toBe(300)
         ->and(data_get($enrollment->policySnapshot->configuration, 'billing.configuration.course_laboratory_rate_per_unit'))->toBe(200)
-        ->and(data_get($enrollment->policySnapshot->configuration, 'billing.configuration.course_miscellaneous_fee'))->toBe(3500)
-        ->and((float) $enrollment->refresh()->studentTuition->overall_tuition)->toBe(4900.0);
-});
+        ->and(data_get($enrollment->policySnapshot->configuration, 'billing.configuration.course_miscellaneous_fee'))->toBe($expectedFee)
+        ->and((float) $enrollment->refresh()->studentTuition->total_miscelaneous_fees)->toBe((float) $expectedFee)
+        ->and((float) $enrollment->studentTuition->overall_tuition)->toBe($expectedTotal);
+})->with([
+    'zero' => ['0', 0, 1400.0],
+    'fractional' => ['125.75', 125.75, 1525.75],
+    'whole' => ['3500', 3500, 4900.0],
+]);
 
 it('enforces payment gates, attributes the actor, and reverses only enrollment-scoped payments', function (): void {
     $school = School::factory()->create();

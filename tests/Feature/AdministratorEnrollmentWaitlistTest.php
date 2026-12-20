@@ -77,6 +77,8 @@ it('auto-assigns open class seats and waitlists overflow students when sections 
     // Run one-click auto-assign: 1st student gets the 1 open seat, 2nd is waitlisted!
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'scope' => 'term',
             'confirm_entire_term' => true,
             'waitlist_when_full' => true,
@@ -197,7 +199,7 @@ it('filters unassigned subject enrollments in the query beyond the first 400 row
         );
 
     $this->actingAs($admin)
-        ->get(portalUrlForAdministrators('/administrators/enrollments/waitlists?per_page=2&unassigned_page=2'))
+        ->get(portalUrlForAdministrators('/administrators/enrollments/waitlists?per_page=2&unassigned_page=99'))
         ->assertSuccessful()
         ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
             ->component('administrators/enrollments/waitlists', false)
@@ -206,6 +208,59 @@ it('filters unassigned subject enrollments in the query beyond the first 400 row
             ->where('unassigned_pagination.current_page', 2)
             ->where('unassigned.0.subject_enrollment_id', $expectedIds[2])
             ->has('unassigned', 1)
+        );
+});
+
+it('keeps prior-term roster links out of current-term assignment and counts only visible student programs', function (): void {
+    $admin = User::factory()->create(['role' => UserRole::Admin]);
+    $oldCourse = Course::factory()->create(['code' => 'BSIT']);
+    $openCourse = Course::factory()->create(['code' => 'BSCS']);
+    $subject = Subject::factory()->create(['course_id' => $oldCourse->id, 'code' => 'IT101']);
+    $student = Student::factory()->create(['course_id' => $oldCourse->id]);
+    $enrollment = StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => null,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+    ]);
+    $movedSection = Classes::factory()->create([
+        'subject_code' => 'IT101',
+        'subject_ids' => [$subject->id],
+        'school_year' => '2025 - 2026',
+        'semester' => 2,
+    ]);
+    $openSection = Classes::factory()->create([
+        'subject_code' => 'IT101',
+        'subject_ids' => [$subject->id],
+        'course_codes' => [$openCourse->id],
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'maximum_slots' => 20,
+    ]);
+    ClassEnrollment::factory()->create([
+        'class_id' => $movedSection->id,
+        'student_id' => $student->id,
+        'status' => true,
+    ]);
+    $subjectEnrollment = SubjectEnrollment::query()->create([
+        'enrollment_id' => $enrollment->id,
+        'student_id' => $student->id,
+        'subject_id' => $subject->id,
+        'class_id' => $movedSection->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'academic_year' => 1,
+    ]);
+    DB::table('students')->where('id', $student->id)->update(['deleted_at' => now()]);
+
+    $this->actingAs($admin)
+        ->get(portalUrlForAdministrators('/administrators/enrollments/waitlists'))
+        ->assertSuccessful()
+        ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
+            ->where('unassigned.0.subject_enrollment_id', $subjectEnrollment->id)
+            ->where('unassigned.0.open_classes.0.id', $openSection->id)
+            ->where('stats.unassigned_count', 1)
+            ->where('stats.auto_assignable_count', 1)
         );
 });
 
@@ -278,7 +333,7 @@ it('paginates the full waitlist queue beyond 250 entries with accurate status co
         );
 
     $this->actingAs($admin)
-        ->get(portalUrlForAdministrators('/administrators/enrollments/waitlists?per_page=25&waitlist_page=11'))
+        ->get(portalUrlForAdministrators('/administrators/enrollments/waitlists?per_page=25&waitlist_page=99'))
         ->assertSuccessful()
         ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
             ->component('administrators/enrollments/waitlists', false)
@@ -453,6 +508,8 @@ it('requires explicit confirmation before auto-assigning the entire term', funct
 
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'waitlist_when_full' => true,
         ])
         ->assertRedirect();
@@ -461,6 +518,8 @@ it('requires explicit confirmation before auto-assigning the entire term', funct
 
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'scope' => 'filtered',
             'waitlist_when_full' => true,
         ])
@@ -470,6 +529,8 @@ it('requires explicit confirmation before auto-assigning the entire term', funct
 
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'scope' => 'term',
             'confirm_entire_term' => true,
             'waitlist_when_full' => true,
@@ -531,6 +592,28 @@ it('scopes bulk auto-assign to the active search or program filter', function ()
 
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 2,
+            'scope' => 'filtered',
+            'search' => 'Alice',
+        ])
+        ->assertSessionHasErrors('school_year');
+
+    expect(ClassEnrollment::query()->whereIn('class_id', [$classA->id, $classB->id])->exists())->toBeFalse();
+
+    $this->actingAs($admin)
+        ->get(portalUrlForAdministrators('/administrators/enrollments/waitlists?'.http_build_query(['search' => 'IT_01'])))
+        ->assertSuccessful()
+        ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
+            ->has('unassigned', 0)
+            ->where('stats.unassigned_count', 0)
+            ->where('unassigned_pagination.total', 0)
+        );
+
+    $this->actingAs($admin)
+        ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'scope' => 'filtered',
             'search' => 'Alice',
             'waitlist_when_full' => false,
@@ -545,6 +628,8 @@ it('scopes bulk auto-assign to the active search or program filter', function ()
 
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'scope' => 'filtered',
             'course_id' => $courseA->id,
             'waitlist_when_full' => false,
@@ -594,6 +679,8 @@ it('scopes bulk auto-assign to selected subject enrollments', function (): void 
 
     $this->actingAs($admin)
         ->post(portalUrlForAdministrators('/administrators/enrollments/waitlists/auto-assign'), [
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
             'scope' => 'selected',
             'subject_enrollment_ids' => [$subjectEnrollments[0]->id],
             'waitlist_when_full' => false,

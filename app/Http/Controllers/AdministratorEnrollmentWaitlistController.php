@@ -169,6 +169,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
 
         $validated = $request->validate([
+            'school_year' => ['nullable', 'required_with:semester', 'string', 'max:32'],
+            'semester' => ['nullable', 'required_with:school_year', 'integer', 'in:1,2,3'],
             'scope' => ['nullable', Rule::in(['filtered', 'selected', 'term'])],
             'subject_enrollment_ids' => ['nullable', 'array'],
             'subject_enrollment_ids.*' => ['integer', 'exists:subject_enrollments,id'],
@@ -215,10 +217,20 @@ final class AdministratorEnrollmentWaitlistController extends Controller
             ]);
         }
 
+        if (! isset($validated['school_year'], $validated['semester'])) {
+            throw ValidationException::withMessages([
+                'school_year' => 'Refresh the waitlist and confirm the enrollment term before auto-assigning.',
+            ]);
+        }
+
+        $term = $this->waitlistService->checkedBulkTerm((string) $validated['school_year'], (int) $validated['semester']);
+
         $summary = $this->waitlistService->bulkAutoAssign(
             actor: $actor,
             subjectEnrollmentIds: $scope === 'selected' ? $ids : null,
             waitlistWhenFull: (bool) ($validated['waitlist_when_full'] ?? true),
+            schoolYear: $term['school_year'],
+            semester: $term['semester'],
             search: $scope === 'filtered' ? $search : null,
             courseId: $scope === 'filtered' ? $courseId : null,
         );

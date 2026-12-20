@@ -178,6 +178,18 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
         ->postJson('/api/v1/admin/enrollments/waitlists/auto-assign', [
             'scope' => 'term',
             'confirm_entire_term' => true,
+            'school_year' => '2025-2026',
+            'semester' => 2,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('school_year');
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson('/api/v1/admin/enrollments/waitlists/auto-assign', [
+            'scope' => 'term',
+            'confirm_entire_term' => true,
+            'school_year' => '2025-2026',
+            'semester' => 1,
         ])
         ->assertSuccessful()
         ->assertJsonPath('data.assigned_count', 1);

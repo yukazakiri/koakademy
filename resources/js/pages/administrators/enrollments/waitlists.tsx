@@ -179,9 +179,11 @@ export default function AdministratorEnrollmentWaitlistsPage({
     const [pickedClassByRow, setPickedClassByRow] = useState<Record<number, string>>({});
     const [pickedPromoteClass, setPickedPromoteClass] = useState<Record<number, string>>({});
     const [busyKey, setBusyKey] = useState<string | null>(null);
-    const [selectedIds, setSelectedIds] = useState<number[]>([]);
+    const [selection, setSelectedIds] = useState<number[]>([]);
     const [confirmTermOpen, setConfirmTermOpen] = useState(false);
 
+    const visibleIds = new Set(unassigned.map((item) => item.subject_enrollment_id));
+    const selectedIds = selection.filter((id) => visibleIds.has(id));
     const activeSearch = (filters.search || "").trim();
     const activeCourseId = filters.course_id && filters.course_id !== "all" ? filters.course_id : null;
     const hasActiveFilters = activeSearch !== "" || activeCourseId !== null;
@@ -196,6 +198,14 @@ export default function AdministratorEnrollmentWaitlistsPage({
     useEffect(() => {
         setSelectedIds([]);
     }, [filters.search, filters.course_id, unassigned_pagination.current_page]);
+
+    useEffect(() => {
+        const ids = new Set(unassigned.map((item) => item.subject_enrollment_id));
+        setSelectedIds((current) => {
+            const retained = current.filter((id) => ids.has(id));
+            return retained.length === current.length ? current : retained;
+        });
+    }, [unassigned]);
 
     const navigate = (overrides: { unassigned_page?: number; waitlist_page?: number }) => {
         router.get(
@@ -229,6 +239,8 @@ export default function AdministratorEnrollmentWaitlistsPage({
         setAutoAssignBusy(true);
         const payload: Record<string, string | number | boolean | number[]> = {
             scope: bulkScope,
+            school_year: term.school_year,
+            semester: term.semester,
             waitlist_when_full: waitlistWhenFull,
         };
 
@@ -362,8 +374,8 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                 {bulkScope === "selected"
                                     ? `Auto-assign selected (${selectedIds.length})`
                                     : bulkScope === "filtered"
-                                      ? `Auto-assign filtered (${stats.auto_assignable_count})`
-                                      : `Auto-assign entire term (${stats.auto_assignable_count})`}
+                                      ? `Auto-assign filtered (${stats.unassigned_count})`
+                                      : `Auto-assign entire term (${stats.unassigned_count})`}
                             </Button>
                             <span className="text-muted-foreground text-[11px]">
                                 Scope:{" "}

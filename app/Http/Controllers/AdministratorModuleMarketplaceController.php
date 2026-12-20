@@ -16,6 +16,8 @@ use App\Modules\ModuleManifestRepository;
 use App\Modules\ModulePermissionService;
 use App\Modules\ModuleStateRepository;
 use App\Modules\RegistryClient;
+use App\Modules\Runtime\ExtensionInstallerService;
+use App\Modules\Runtime\RuntimeExtensionStore;
 use App\Services\Ai\AiEndpointGuard;
 use App\Services\ModuleAdminNavigationService;
 use App\Services\TenantContext;
@@ -41,6 +43,8 @@ final class AdministratorModuleMarketplaceController extends Controller
         private readonly RepositoryInterface $modules,
         private readonly ModuleAdminNavigationService $moduleAdminNavigation,
         private readonly ModulePermissionService $modulePermissions,
+        private readonly RuntimeExtensionStore $runtimeStore,
+        private readonly ExtensionInstallerService $installer,
     ) {}
 
     public function index(Request $request, EnterpriseMarketplaceService $enterprise, TenantContext $tenants): Response
@@ -67,6 +71,7 @@ final class AdministratorModuleMarketplaceController extends Controller
             'marketplace' => [
                 'enabled' => (bool) config('modules-marketplace.enabled', false),
                 'instant_activation' => true,
+                'runtime_install_enabled' => $this->installer->isEnabled(),
                 'deploy_webhook_configured' => is_string(config('modules-marketplace.deploy_webhook_url'))
                     && mb_trim((string) config('modules-marketplace.deploy_webhook_url')) !== '',
                 'registry_url' => config('modules-marketplace.registry_url'),
@@ -84,6 +89,98 @@ final class AdministratorModuleMarketplaceController extends Controller
     public function disable(string $module): RedirectResponse
     {
         return $this->setStatus($module, false);
+    }
+
+    public function install(Request $request, string $module): RedirectResponse
+    {
+        $this->administrator();
+        abort_unless($this->installer->isEnabled(), 404);
+
+        $validated = $request->validate([
+            'version' => ['nullable', 'string', 'regex:/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/'],
+        ]);
+
+        try {
+            $result = $this->installer->install(
+                identifier: $module,
+                targetVersion: is_string($validated['version'] ?? null) ? $validated['version'] : null,
+                enableAfterInstall: true,
+            );
+        } catch (Throwable $exception) {
+            throw ValidationException::withMessages([
+                'module' => $exception->getMessage(),
+            ]);
+        }
+
+        return back()->with('flash', [
+            'type' => 'success',
+            'message' => $result->message,
+        ]);
+    }
+
+    public function update(Request $request, string $module): RedirectResponse
+    {
+        $this->administrator();
+        abort_unless($this->installer->isEnabled(), 404);
+
+        $validated = $request->validate([
+            'version' => ['nullable', 'string', 'regex:/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/'],
+        ]);
+
+        try {
+            $result = $this->installer->install(
+                identifier: $module,
+                targetVersion: is_string($validated['version'] ?? null) ? $validated['version'] : null,
+                enableAfterInstall: false,
+            );
+        } catch (Throwable $exception) {
+            throw ValidationException::withMessages([
+                'module' => $exception->getMessage(),
+            ]);
+        }
+
+        return back()->with('flash', [
+            'type' => 'success',
+            'message' => $result->message,
+        ]);
+    }
+
+    public function rollback(string $module): RedirectResponse
+    {
+        $this->administrator();
+        abort_unless($this->installer->isEnabled(), 404);
+
+        try {
+            $result = $this->installer->rollback($module);
+        } catch (Throwable $exception) {
+            throw ValidationException::withMessages([
+                'module' => $exception->getMessage(),
+            ]);
+        }
+
+        return back()->with('flash', [
+            'type' => 'success',
+            'message' => $result->message,
+        ]);
+    }
+
+    public function uninstall(string $module): RedirectResponse
+    {
+        $this->administrator();
+        abort_unless($this->installer->isEnabled(), 404);
+
+        try {
+            $result = $this->installer->uninstall($module);
+        } catch (Throwable $exception) {
+            throw ValidationException::withMessages([
+                'module' => $exception->getMessage(),
+            ]);
+        }
+
+        return back()->with('flash', [
+            'type' => 'success',
+            'message' => $result->message,
+        ]);
     }
 
     public function acknowledgeRestart(): RedirectResponse
@@ -258,18 +355,36 @@ final class AdministratorModuleMarketplaceController extends Controller
      */
     private function serializeModule(ModuleManifest $manifest, ?RegistryEntry $entry): array
     {
-        $installedManifest = $this->manifests->find($manifest->name);
+        $installedRecord = $this->manifests->installedModule($manifest->name);
+        $installedManifest = $installedRecord?->manifest;
         $installedModule = $this->modules->find($manifest->name);
+        $runtimeRecord = $this->runtimeStore->find($manifest->name);
+        $isInstalled = $installedRecord !== null || $installedModule instanceof Module;
+        $isEnabled = $isInstalled && ($installedModule instanceof Module
+            ? $installedModule->isEnabled()
+            : $this->states->isEnabled($manifest->name));
         $activationManifest = $installedManifest ?? $manifest;
         $compatibility = $this->compatibility->check($activationManifest);
         $catalogCompatibility = $this->compatibility->check($manifest);
-        $activationErrors = $this->activationErrors($activationManifest, $installedModule);
+        $activationErrors = $this->activationErrors($activationManifest, $isInstalled, $isEnabled);
         $latestRelease = $entry?->latestRelease();
-        $restartRequired = $installedModule instanceof Module && $this->states->restartRequired($manifest->name);
-        $status = ! ($installedModule instanceof Module)
+        $restartRequired = $isInstalled && $this->states->restartRequired($manifest->name);
+        $status = ! $isInstalled
             ? 'not_installed'
-            : ($restartRequired ? 'restart_required' : ($installedModule->isEnabled() ? 'enabled' : 'disabled'));
-        $installationSource = $this->installationSource($installedModule);
+            : ($restartRequired ? 'restart_required' : ($isEnabled ? 'enabled' : 'disabled'));
+        $installationSource = $installedRecord !== null
+            ? $installedRecord->source
+            : $this->installationSource($installedModule);
+        $updateAvailable = $installedManifest !== null
+            && $latestRelease !== null
+            && version_compare($latestRelease->version, $installedManifest->version, '>');
+        $runtimeEnabled = $this->installer->isEnabled();
+        $canRollback = $runtimeEnabled
+            && $runtimeRecord !== null
+            && $this->runtimeStore->canRollback($runtimeRecord);
+        $rollbackVersion = $runtimeRecord !== null
+            ? ($runtimeRecord->previousVersion ?? $runtimeRecord->bundledVersion)
+            : null;
 
         return [
             'name' => $manifest->name,
@@ -282,19 +397,23 @@ final class AdministratorModuleMarketplaceController extends Controller
             'composer_package' => $manifest->composerPackage,
             'repository' => $entry?->repository ?? $manifest->repository,
             'homepage' => $entry?->homepage ?? $manifest->homepage,
-            'installed' => $installedModule instanceof Module,
-            'enabled' => $installedModule?->isEnabled() ?? false,
+            'installed' => $isInstalled,
+            'enabled' => $isEnabled,
             'status' => $status,
             'restart_required' => $restartRequired,
-            'update_available' => $installedManifest !== null
-                && $latestRelease !== null
-                && version_compare($latestRelease->version, $installedManifest->version, '>'),
+            'update_available' => $updateAvailable,
             'installation_source' => $installationSource,
             'update_command' => $this->updateCommand($manifest, $latestRelease, $installationSource),
             'compatible' => $compatibility->isCompatible() && $activationErrors === [],
             'compatibility_errors' => [...$compatibility->errors, ...$activationErrors],
             'update_compatible' => $catalogCompatibility->isCompatible(),
             'update_compatibility_errors' => $catalogCompatibility->errors,
+            'can_install' => ! $isInstalled && $runtimeEnabled && $entry !== null && $catalogCompatibility->isCompatible(),
+            'can_update' => $updateAvailable && $runtimeEnabled && $entry !== null && $catalogCompatibility->isCompatible(),
+            'can_rollback' => $canRollback,
+            'rollback_version' => $rollbackVersion,
+            'can_uninstall' => $runtimeEnabled && $runtimeRecord !== null,
+            'is_runtime_overlay' => $runtimeRecord !== null && $runtimeRecord->bundledVersion !== null,
             'asset_url' => $latestRelease?->assetUrl,
             'released_at' => $latestRelease?->releasedAt,
         ];
@@ -326,13 +445,19 @@ final class AdministratorModuleMarketplaceController extends Controller
         $this->administrator();
         abort_unless((bool) config('modules-marketplace.enabled', false), 404);
 
+        $installedRecord = $this->manifests->installedModule($moduleName);
         $module = $this->modules->find($moduleName);
-        abort_unless($module instanceof Module, 404);
+        abort_unless($installedRecord !== null || $module instanceof Module, 404);
 
-        $manifest = $this->manifests->find($module->getName());
+        $canonicalName = $installedRecord?->manifest->name ?? $module->getName();
+        $manifest = $installedRecord?->manifest ?? $this->manifests->find($canonicalName);
         abort_unless($manifest instanceof ModuleManifest, 404);
 
-        $activationErrors = [...$this->compatibility->check($manifest)->errors, ...$this->activationErrors($manifest, $module)];
+        $currentlyEnabled = $module instanceof Module
+            ? $module->isEnabled()
+            : $this->states->isEnabled($canonicalName);
+
+        $activationErrors = [...$this->compatibility->check($manifest)->errors, ...$this->activationErrors($manifest, true, $currentlyEnabled)];
 
         if ($enabled && $activationErrors !== []) {
             throw ValidationException::withMessages(['module' => $activationErrors]);
@@ -358,9 +483,17 @@ final class AdministratorModuleMarketplaceController extends Controller
 
         if ($enabled) {
             $this->modulePermissions->sync();
-            $module->enable();
+            if ($module instanceof Module) {
+                $module->enable();
+            } else {
+                $this->states->setEnabled($canonicalName, true);
+            }
         } else {
-            $module->disable();
+            if ($module instanceof Module) {
+                $module->disable();
+            } else {
+                $this->states->setEnabled($canonicalName, false);
+            }
         }
 
         $this->moduleAdminNavigation->forgetCache();
@@ -370,8 +503,8 @@ final class AdministratorModuleMarketplaceController extends Controller
         }
 
         $message = $enabled
-            ? "Module [{$module->getName()}] is now enabled and active immediately."
-            : "Module [{$module->getName()}] has been disabled immediately.";
+            ? "Module [{$canonicalName}] is now enabled and active immediately."
+            : "Module [{$canonicalName}] has been disabled immediately.";
 
         return back()->with('flash', [
             'type' => 'success',
@@ -382,19 +515,19 @@ final class AdministratorModuleMarketplaceController extends Controller
     /**
      * @return list<string>
      */
-    private function activationErrors(ModuleManifest $manifest, ?Module $module): array
+    private function activationErrors(ModuleManifest $manifest, bool $isInstalled, bool $isEnabled): array
     {
-        if (! $module instanceof Module || ! $module->isDisabled()) {
+        if (! $isInstalled || $isEnabled) {
             return [];
         }
 
         $errors = [];
 
         foreach (array_keys($manifest->requires['modules'] ?? []) as $requiredModule) {
-            $dependency = $this->modules->find($requiredModule);
+            $dependency = $this->manifests->installedModule($requiredModule);
 
-            if ($dependency instanceof Module && $dependency->isDisabled()) {
-                $errors[] = "Enable module [{$dependency->getName()}] first.";
+            if ($dependency !== null && ! $this->states->isEnabled($dependency->manifest->name)) {
+                $errors[] = "Enable module [{$dependency->manifest->name}] first.";
             }
         }
 

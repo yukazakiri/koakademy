@@ -12,9 +12,11 @@ is retained as a legacy Composer index for older installations; new public
 installs use Packagist. Newly signed catalogs bind the index; historical
 signatures may predate that binding.
 
-The Marketplace is a catalog and module-status interface. It is not a live
-package installer. Composer and the application image remain the code delivery
-boundary.
+The Marketplace serves both as the signed module catalog and — when
+`MODULE_RUNTIME_INSTALL_ENABLED=true` (the default) — as a **one-click signed
+runtime extension installer** for self-hosters. Operators who prefer strict
+immutable/GitOps images can set `MODULE_RUNTIME_INSTALL_ENABLED=false` to keep
+Composer and container image builds as the sole code delivery boundary.
 
 If you are creating a new module from the beginning, follow the complete
 [Create a Module guide](/koakademy/maintainers/create-module/). This page
@@ -44,7 +46,35 @@ image.
 
 See [Module ownership and migration](/koakademy/maintainers/module-ownership/) for the existing domain packages and the safe replacement of a bundled copy.
 
-## Install a standalone module
+## One-click signed runtime installation (Self-hosters)
+
+When `MODULE_MARKETPLACE_ENABLED=true` and `MODULE_RUNTIME_INSTALL_ENABLED=true`
+(the defaults), super administrators can **Install**, **Update**, **Roll back**,
+and **Uninstall** verified extensions directly from **Administrators → Marketplace**
+(or via `php artisan modules:install`, `modules:rollback`, and `modules:uninstall`):
+
+1. **Ed25519 + SHA-256 verification:** Only releases listed in the Ed25519-signed
+   `registry.json` catalog are eligible. Each archive download follows at most 3
+   validated HTTPS hops (allowlisted hosts, public-only resolved IPs pinned via
+   `CURLOPT_RESOLVE`, proxies disabled, streaming byte cap) and must match the
+   signed SHA-256 checksum via `hash_equals()`.
+2. **Safe extraction & pre-flight checks:** `SafeZipExtractor` rejects ZipSlip
+   traversals, absolute paths, symlinks, special files, entry-count overflows,
+   and zip bombs before verifying `module.json` identity/version, `CompatibilityChecker`,
+   declared providers, and `composer.json` PHP/extension/library dependencies.
+3. **Persistent runtime storage & zero-loss rollback:** Active extensions are
+   promoted atomically into `storage/app/extensions/active/<slug>/` (which lives
+   on KoAkademy's persistent `/app/storage` volume across Docker upgrades) while
+   keeping the previous version under `storage/app/extensions/backups/<slug>/<version>/`.
+   `RuntimeExtensionBootstrapper` prepends a PSR-4 autoloader right after
+   `LoadConfiguration` so runtime updates cleanly supersede older bundled `vendor/`
+   copies. Module migrations and permissions run automatically, Octane/FrankenPHP
+   reloads gracefully (`octane:reload`), and uninstalling never drops database tables.
+4. **Static / ESM assets:** Runtime extensions that ship pre-built frontend assets
+   under `dist/` are served at `/extensions/{slug}/{version}/{asset}` with strict
+   path containment, availability checks, and immutable cache headers.
+
+## Install a standalone module (Composer / custom image)
 
 Once a public package and its desired release are available on Packagist,
 require it from the KoAkademy application repository:
@@ -215,6 +245,8 @@ MODULE_ACTIVATOR=database
 # Swarm templates default to false until `koakademy update` finishes rolling every replica.
 # Standalone single-container Docker deployments default this to true in `docker/start-container`.
 MODULE_AUTO_ACKNOWLEDGE_RESTART=false
+# Signed one-click runtime extension installer (set false for strict immutable images)
+MODULE_RUNTIME_INSTALL_ENABLED=true
 # Optional one-click HTTPS redeploy webhook (Dokploy, Coolify, Portainer, etc.)
 MODULE_DEPLOY_WEBHOOK_URL=
 MODULE_DEPLOY_WEBHOOK_TOKEN=

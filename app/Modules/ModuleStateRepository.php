@@ -103,6 +103,61 @@ final class ModuleStateRepository
         ]);
     }
 
+    public function recordRuntimeInstallation(
+        string $moduleName,
+        ?string $composerPackage,
+        ?string $version,
+        ?string $previousVersion,
+        ?string $installationSource,
+        bool $enabled,
+        bool $restartRequired = false,
+    ): void {
+        $this->loadStatuses();
+        $this->statuses[$moduleName] = $enabled;
+
+        if ($this->databaseIsAvailable()) {
+            $now = now();
+            $actorId = Auth::id();
+            $actorId = is_int($actorId) ? $actorId : (is_numeric($actorId) ? (int) $actorId : null);
+
+            $row = [
+                'module_name' => $moduleName,
+                'composer_package' => $composerPackage,
+                'installed_version' => $version,
+                'enabled' => $enabled,
+                'restart_required' => $restartRequired,
+                'changed_by' => $actorId,
+                'enabled_at' => $enabled ? $now : null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+
+            $updateColumns = [
+                'composer_package',
+                'installed_version',
+                'enabled',
+                'restart_required',
+                'changed_by',
+                'enabled_at',
+                'updated_at',
+            ];
+
+            if (Schema::hasColumn($this->tableName(), 'installation_source')) {
+                $row['installation_source'] = $installationSource;
+                $updateColumns[] = 'installation_source';
+            }
+
+            if (Schema::hasColumn($this->tableName(), 'previous_version')) {
+                $row['previous_version'] = $previousVersion;
+                $updateColumns[] = 'previous_version';
+            }
+
+            DB::table($this->tableName())->upsert([$row], ['module_name'], $updateColumns);
+        }
+
+        $this->mirrorLegacyStatuses($moduleName, $enabled);
+    }
+
     /**
      * @param  list<ModuleManifest>  $manifests
      */

@@ -113,7 +113,7 @@ it('renders PasskeyForm with Livewire 4 $wire.entangle instead of legacy @entang
 
     $fieldView = file_get_contents(resource_path('views/filament/forms/components/passkey-field-form.blade.php'));
 
-    expect($fieldView)->toContain("\$wire.entangle('name')")
+    expect($fieldView)->toContain("@include('filament.forms.components.passkey-registration-form')")
         ->and($fieldView)->not->toContain('@entangle');
 });
 

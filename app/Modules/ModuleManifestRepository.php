@@ -6,19 +6,26 @@ namespace App\Modules;
 
 use App\Modules\Contracts\InstalledModule;
 use App\Modules\Contracts\ModuleManifest;
+use App\Modules\Runtime\RuntimeExtensionStore;
 
 final class ModuleManifestRepository
 {
     private readonly InstalledModuleCatalog $catalog;
 
+    private readonly ?RuntimeExtensionStore $runtimeStore;
+
     public function __construct(
         private readonly ModuleStateRepository $states,
         private readonly ?string $modulesPath = null,
         ?InstalledModuleCatalog $catalog = null,
+        ?RuntimeExtensionStore $runtimeStore = null,
     ) {
         $this->catalog = $modulesPath !== null
             ? new InstalledModuleCatalog
             : ($catalog ?? app(InstalledModuleCatalog::class));
+        $this->runtimeStore = $modulesPath !== null
+            ? null
+            : ($runtimeStore ?? (app()->bound(RuntimeExtensionStore::class) ? app(RuntimeExtensionStore::class) : new RuntimeExtensionStore));
     }
 
     /**
@@ -34,12 +41,12 @@ final class ModuleManifestRepository
      */
     public function installed(): array
     {
-        return $this->catalog->installed($this->manifestDirectories());
+        return $this->catalog->installed($this->manifestDirectories(), $this->runtimeDirectories());
     }
 
     public function installedModule(string $identifier): ?InstalledModule
     {
-        return $this->catalog->findByIdentifier($this->manifestDirectories(), $identifier);
+        return $this->catalog->findByIdentifier($this->manifestDirectories(), $identifier, $this->runtimeDirectories());
     }
 
     public function owningFile(string $file): ?InstalledModule
@@ -48,6 +55,7 @@ final class ModuleManifestRepository
             $this->manifestDirectories(),
             $file,
             allowCoreFastPath: $this->modulesPath === null,
+            runtimeDirectories: $this->runtimeDirectories(),
         );
     }
 
@@ -91,15 +99,44 @@ final class ModuleManifestRepository
         }
 
         $directories = [config()->string('modules.paths.modules', base_path('Modules'))];
+        $runtimeActiveRoot = $this->runtimeStore !== null
+            ? mb_rtrim(str_replace('\\', '/', $this->runtimeStore->activeRoot()), '/')
+            : null;
 
         if ((bool) config('modules.scan.enabled', false)) {
             foreach (config()->array('modules.scan.paths', []) as $path) {
-                if (is_string($path) && $path !== '') {
-                    $directories[] = $path;
+                if (! is_string($path) || $path === '') {
+                    continue;
                 }
+
+                // Runtime extensions are overlaid separately via runtimeDirectories()
+                // so they intentionally supersede older bundled vendor/ copies without
+                // weakening duplicate-identity checks between Modules/ and vendor/.
+                $normalized = mb_rtrim(str_replace('\\', '/', $path), '/');
+                if ($runtimeActiveRoot !== null && strcasecmp($normalized, $runtimeActiveRoot) === 0) {
+                    continue;
+                }
+
+                $directories[] = $path;
             }
         }
 
-        return $directories;
+        return array_values(array_unique($directories));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function runtimeDirectories(): array
+    {
+        if (
+            $this->runtimeStore === null
+            || ! (bool) config('modules-marketplace.enabled', false)
+            || ! (bool) config('modules-marketplace.runtime_install.enabled', true)
+        ) {
+            return [];
+        }
+
+        return $this->runtimeStore->activeDirectories();
     }
 }

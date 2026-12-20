@@ -25,7 +25,19 @@ final class InstalledModule
         public readonly ModuleManifest $manifest,
         public readonly string $path,
         public readonly ?string $discoveryPath = null,
+        public readonly string $source = 'source',
+        public readonly ?string $bundledVersion = null,
     ) {}
+
+    public function isRuntime(): bool
+    {
+        return $this->source === 'runtime';
+    }
+
+    public function isComposer(): bool
+    {
+        return $this->source === 'composer';
+    }
 
     public function containsFile(string $file): bool
     {

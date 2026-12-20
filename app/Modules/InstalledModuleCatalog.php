@@ -37,20 +37,22 @@ final class InstalledModuleCatalog
 
     /**
      * @param  list<string>  $directories
+     * @param  list<string>  $runtimeDirectories
      * @return list<InstalledModule>
      */
-    public function installed(array $directories): array
+    public function installed(array $directories, array $runtimeDirectories = []): array
     {
-        $cacheKey = $this->cacheKey($directories);
+        $cacheKey = $this->cacheKey($directories, $runtimeDirectories);
 
         if (isset($this->installedByKey[$cacheKey])) {
             return $this->installedByKey[$cacheKey];
         }
 
-        $manifests = [];
+        $manifestsByPath = [];
         $manifestPaths = [];
         $identities = [];
         $byIdentifier = [];
+        $vendorPrefix = mb_rtrim(str_replace('\\', '/', realpath(base_path('vendor')) ?: base_path('vendor')), '/').'/';
 
         foreach ($directories as $path) {
             $path = mb_rtrim($path, DIRECTORY_SEPARATOR);
@@ -66,7 +68,12 @@ final class InstalledModuleCatalog
         foreach ($manifestPaths as $manifestPath) {
             $manifest = $this->read($manifestPath);
             $path = dirname(realpath($manifestPath) ?: $manifestPath);
-            $installedModule = new InstalledModule($manifest, $path, dirname($manifestPath));
+            $normalizedPath = str_replace('\\', '/', $path);
+            $source = str_starts_with(
+                DIRECTORY_SEPARATOR === '\\' ? mb_strtolower($normalizedPath) : $normalizedPath,
+                DIRECTORY_SEPARATOR === '\\' ? mb_strtolower($vendorPrefix) : $vendorPrefix,
+            ) ? 'composer' : 'source';
+            $installedModule = new InstalledModule($manifest, $path, dirname($manifestPath), $source);
 
             foreach (array_filter([$manifest->name, $manifest->alias, $manifest->composerPackage]) as $identifier) {
                 $key = mb_strtolower($identifier);
@@ -77,9 +84,59 @@ final class InstalledModuleCatalog
                 $byIdentifier[$key] = $installedModule;
             }
 
-            $manifests[] = $installedModule;
+            $manifestsByPath[$path] = $installedModule;
         }
 
+        // Overlay runtime-installed extensions with explicit precedence so a
+        // runtime update cleanly supersedes an older bundled vendor/ copy while
+        // still rejecting duplicate identities among runtime extensions.
+        $runtimeIdentities = [];
+
+        foreach ($runtimeDirectories as $runtimeDir) {
+            $runtimeDir = mb_rtrim($runtimeDir, '\\/');
+            $manifestPath = $runtimeDir.DIRECTORY_SEPARATOR.'module.json';
+            if (! is_file($manifestPath)) {
+                continue;
+            }
+
+            $manifest = $this->read($manifestPath);
+            $path = dirname(realpath($manifestPath) ?: $manifestPath);
+            $superseded = null;
+
+            foreach (array_filter([$manifest->name, $manifest->alias, $manifest->composerPackage]) as $identifier) {
+                $key = mb_strtolower($identifier);
+                if (isset($runtimeIdentities[$key]) && $runtimeIdentities[$key] !== $path) {
+                    throw new InvalidArgumentException("Duplicate runtime module identity [{$identifier}] in [{$runtimeIdentities[$key]}] and [{$path}].");
+                }
+                $runtimeIdentities[$key] = $path;
+                if ($superseded === null && isset($byIdentifier[$key])) {
+                    $superseded = $byIdentifier[$key];
+                }
+            }
+
+            if ($superseded !== null) {
+                unset($manifestsByPath[$superseded->path]);
+                foreach (array_filter([$superseded->manifest->name, $superseded->manifest->alias, $superseded->manifest->composerPackage]) as $oldId) {
+                    unset($byIdentifier[mb_strtolower($oldId)]);
+                }
+            }
+
+            $installedModule = new InstalledModule(
+                manifest: $manifest,
+                path: $path,
+                discoveryPath: dirname($manifestPath),
+                source: 'runtime',
+                bundledVersion: $superseded?->manifest->version,
+            );
+
+            foreach (array_filter([$manifest->name, $manifest->alias, $manifest->composerPackage]) as $identifier) {
+                $byIdentifier[mb_strtolower($identifier)] = $installedModule;
+            }
+
+            $manifestsByPath[$path] = $installedModule;
+        }
+
+        $manifests = array_values($manifestsByPath);
         usort($manifests, static fn (InstalledModule $first, InstalledModule $second): int => strcasecmp($first->manifest->name, $second->manifest->name));
 
         $this->installedByKey[$cacheKey] = $manifests;
@@ -91,21 +148,23 @@ final class InstalledModuleCatalog
 
     /**
      * @param  list<string>  $directories
+     * @param  list<string>  $runtimeDirectories
      */
-    public function findByIdentifier(array $directories, string $identifier): ?InstalledModule
+    public function findByIdentifier(array $directories, string $identifier, array $runtimeDirectories = []): ?InstalledModule
     {
-        $cacheKey = $this->cacheKey($directories);
-        $this->installed($directories);
+        $cacheKey = $this->cacheKey($directories, $runtimeDirectories);
+        $this->installed($directories, $runtimeDirectories);
 
         return $this->byIdentifierByKey[$cacheKey][mb_strtolower($identifier)] ?? null;
     }
 
     /**
      * @param  list<string>  $directories
+     * @param  list<string>  $runtimeDirectories
      */
-    public function owningFile(array $directories, string $file, bool $allowCoreFastPath = true): ?InstalledModule
+    public function owningFile(array $directories, string $file, bool $allowCoreFastPath = true, array $runtimeDirectories = []): ?InstalledModule
     {
-        $cacheKey = $this->cacheKey($directories);
+        $cacheKey = $this->cacheKey($directories, $runtimeDirectories);
 
         if (isset($this->owningFilesByKey[$cacheKey]) && array_key_exists($file, $this->owningFilesByKey[$cacheKey])) {
             return $this->owningFilesByKey[$cacheKey][$file];
@@ -117,7 +176,7 @@ final class InstalledModuleCatalog
             return $this->owningFilesByKey[$cacheKey][$file] = null;
         }
 
-        foreach ($this->installed($directories) as $module) {
+        foreach ($this->installed($directories, $runtimeDirectories) as $module) {
             if ($module->containsFile($realFile)) {
                 return $this->owningFilesByKey[$cacheKey][$file] = $module;
             }
@@ -170,10 +229,11 @@ final class InstalledModuleCatalog
 
     /**
      * @param  list<string>  $directories
+     * @param  list<string>  $runtimeDirectories
      */
-    private function cacheKey(array $directories): string
+    private function cacheKey(array $directories, array $runtimeDirectories = []): string
     {
-        return implode("\0", $directories);
+        return implode("\0", $directories)."\1".implode("\0", $runtimeDirectories);
     }
 
     /**

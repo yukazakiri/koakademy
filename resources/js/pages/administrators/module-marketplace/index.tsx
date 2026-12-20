@@ -45,16 +45,23 @@ interface MarketplaceProps {
     modules: MarketplaceModule[];
 }
 
+interface FlashMessage {
+    type?: "success" | "error";
+    message: string;
+}
+
 interface Props {
     user: User;
+    flash?: FlashMessage | null;
     marketplace: MarketplaceProps;
     enterprise: EnterpriseMarketplace;
 }
 
-export default function ModuleMarketplacePage({ user, marketplace, enterprise }: Props) {
+export default function ModuleMarketplacePage({ user, flash, marketplace, enterprise }: Props) {
     const [processingModule, setProcessingModule] = useState<string | null>(null);
     const [acknowledgingRestart, setAcknowledgingRestart] = useState(false);
     const [triggeringDeploy, setTriggeringDeploy] = useState(false);
+    const [actionError, setActionError] = useState<string | null>(null);
     const [selectedUpdate, setSelectedUpdate] = useState<MarketplaceModule | null>(null);
     const [copiedUpdateCommand, setCopiedUpdateCommand] = useState(false);
     const restartRequiredModules = marketplace.modules.filter((module) => module.restart_required);
@@ -88,12 +95,17 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
     function changeStatus(module: MarketplaceModule): void {
         const nextEnabled = !module.enabled;
         setProcessingModule(module.name);
+        setActionError(null);
 
         router.post(
             (nextEnabled ? enable : disable).url(module.name),
             {},
             {
                 preserveScroll: true,
+                onError: (errors) => {
+                    const first = Object.values(errors)[0];
+                    setActionError(typeof first === "string" ? first : "Unable to update module status.");
+                },
                 onFinish: () => setProcessingModule(null),
             },
         );
@@ -101,12 +113,17 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
 
     function handleAcknowledgeRestart(): void {
         setAcknowledgingRestart(true);
+        setActionError(null);
 
         router.post(
             acknowledgeRestart.url(),
             {},
             {
                 preserveScroll: true,
+                onError: (errors) => {
+                    const first = Object.values(errors)[0];
+                    setActionError(typeof first === "string" ? first : "Unable to clear pending restart status.");
+                },
                 onFinish: () => setAcknowledgingRestart(false),
             },
         );
@@ -114,12 +131,17 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
 
     function handleTriggerDeploy(): void {
         setTriggeringDeploy(true);
+        setActionError(null);
 
         router.post(
             triggerDeploy.url(),
             {},
             {
                 preserveScroll: true,
+                onError: (errors) => {
+                    const first = Object.values(errors)[0];
+                    setActionError(typeof first === "string" ? first : "Unable to trigger the configured deploy webhook.");
+                },
                 onFinish: () => setTriggeringDeploy(false),
             },
         );
@@ -173,6 +195,25 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                 </header>
 
                 <EnterpriseLicensePanel enterprise={enterprise} />
+
+                {actionError && (
+                    <div className="border-destructive/30 bg-destructive/10 text-destructive rounded-xl border px-4 py-3 text-sm" role="alert">
+                        {actionError}
+                    </div>
+                )}
+
+                {flash?.message && (
+                    <div
+                        className={
+                            flash.type === "error"
+                                ? "border-destructive/30 bg-destructive/10 text-destructive rounded-xl border px-4 py-3 text-sm"
+                                : "rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200"
+                        }
+                        role={flash.type === "error" ? "alert" : "status"}
+                    >
+                        {flash.message}
+                    </div>
+                )}
 
                 {marketplace.registry_error && (
                     <div className="border-destructive/30 bg-destructive/10 text-destructive rounded-xl border px-4 py-3 text-sm" role="alert">
@@ -315,7 +356,7 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                                 </Button>
                                             ) : (
                                                 <span className="text-muted-foreground inline-flex items-center gap-1 text-xs">
-                                                    <PackageCheck className="size-3.5" /> Bundled in image
+                                                    <PackageCheck className="size-3.5" /> Add with Composer, then rebuild
                                                 </span>
                                             )}
                                         </div>
@@ -363,12 +404,25 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                             <div className="space-y-5">
                                 {!selectedUpdate.update_compatible && (
                                     <div role="alert" className="text-destructive text-sm">
-                                        This release needs a newer KoAkademy version:
+                                        This release has unmet requirements:
                                         <ul className="list-disc pl-5">
                                             {selectedUpdate.update_compatibility_errors.map((error) => (
                                                 <li key={error}>{error}</li>
                                             ))}
                                         </ul>
+                                    </div>
+                                )}
+
+                                {(actionError || flash?.message) && (
+                                    <div
+                                        role={actionError || flash?.type === "error" ? "alert" : "status"}
+                                        className={
+                                            actionError || flash?.type === "error"
+                                                ? "border-destructive/30 bg-destructive/10 text-destructive rounded-lg border px-3 py-2 text-xs"
+                                                : "rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200"
+                                        }
+                                    >
+                                        {actionError ?? flash?.message}
                                     </div>
                                 )}
 

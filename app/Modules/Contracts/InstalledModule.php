@@ -105,21 +105,28 @@ final class InstalledModule
             return null;
         }
 
+        $match = null;
+
         foreach ($this->psr4Roots() as $entry) {
-            if ($targetDirectory === $entry['root']) {
-                return mb_rtrim($entry['namespace'], '\\');
+            $matches = $targetDirectory === $entry['root']
+                || str_starts_with($targetDirectory, $entry['root'].DIRECTORY_SEPARATOR);
+
+            if ($matches && ($match === null || mb_strlen($entry['root']) > mb_strlen($match['root']))) {
+                $match = $entry;
             }
-
-            if (! str_starts_with($targetDirectory, $entry['root'].DIRECTORY_SEPARATOR)) {
-                continue;
-            }
-
-            $relative = mb_substr($targetDirectory, mb_strlen($entry['root']) + 1);
-
-            return mb_rtrim($entry['namespace'], '\\').'\\'.str_replace(['/', '\\'], '\\', $relative);
         }
 
-        return null;
+        if ($match === null) {
+            return null;
+        }
+
+        if ($targetDirectory === $match['root']) {
+            return mb_rtrim($match['namespace'], '\\');
+        }
+
+        $relative = mb_substr($targetDirectory, mb_strlen($match['root']) + 1);
+
+        return mb_rtrim($match['namespace'], '\\').'\\'.str_replace(['/', '\\'], '\\', $relative);
     }
 
     /**

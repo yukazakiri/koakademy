@@ -61,11 +61,12 @@ appropriate. The six migrated packages temporarily use direct Git fallbacks unti
 Commit `composer.json` and `composer.lock`, then build the normal KoAkademy
 image. Run migrations and `php artisan modules:sync-permissions` in the release container,
 validate with `php artisan modules:validate --all`, clear/rebuild application caches, and roll the Swarm
-service. Once the package is in the image, a super administrator can open
-**Administrators → Marketplace** and enable or disable it with **instant
-activation** (zero restart required): module providers, Filament resources/pages/widgets,
-global search, Livewire actions, routes, queued jobs, and MCP tools are gated dynamically
-per request from `module_installations`, and module permissions are synced immediately.
+service. Once the package is in the image, installed module service providers register
+at worker boot (including providers for disabled modules), while a super administrator can
+open **Administrators → Marketplace** and enable or disable the module with **instant
+activation** (zero restart required): supported routes, Filament resources/pages/widgets,
+global search, Livewire actions, queued jobs, and MCP tools check availability dynamically
+per request from `module_installations`, and module permissions are synced before activation.
 
 At container startup, `modules:sync-statuses` records installed package metadata without
 overwriting existing administrator choices. On single-container Docker installs,
@@ -211,8 +212,10 @@ MODULE_REGISTRY_REQUIRE_SIGNATURE=true
 MODULE_REGISTRY_URL=https://yukazakiri.github.io/koakademy-modules/registry.json
 MODULE_SCAN_VENDOR=true
 MODULE_ACTIVATOR=database
-MODULE_AUTO_ACKNOWLEDGE_RESTART=true
-# Optional one-click redeploy webhook (Dokploy, Coolify, Portainer, etc.)
+# Swarm templates default to false until `koakademy update` finishes rolling every replica.
+# Standalone single-container Docker deployments default this to true in `docker/start-container`.
+MODULE_AUTO_ACKNOWLEDGE_RESTART=false
+# Optional one-click HTTPS redeploy webhook (Dokploy, Coolify, Portainer, etc.)
 MODULE_DEPLOY_WEBHOOK_URL=
 MODULE_DEPLOY_WEBHOOK_TOKEN=
 MODULE_DEPLOY_WEBHOOK_METHOD=POST

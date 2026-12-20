@@ -37,19 +37,30 @@ final class DiscoveredModulesPlugin extends ModulesPlugin
                 continue;
             }
 
+            $discovered = false;
+
             foreach ($module->classesIn('app/Filament', 'Plugin.php') as $class) {
                 if (
-                    is_subclass_of($class, Plugin::class)
-                    && in_array(ModuleFilamentPlugin::class, class_uses_recursive($class), true)
+                    ! is_subclass_of($class, Plugin::class)
+                    || ! in_array(ModuleFilamentPlugin::class, class_uses_recursive($class), true)
                 ) {
-                    // Coolsam's ModuleFilamentPlugin::register() returns early when a module is
-                    // disabled at worker boot. Register its Filament components anyway so enabling
-                    // the module at runtime activates routes, navigation, and widgets immediately
-                    // with zero worker restart; ModuleAwareNavigationManager, EnsureModuleEnabled,
-                    // ModuleAvailabilityHook, Dashboard, and ModuleAwareGlobalSearchProvider gate
-                    // every surface dynamically per request.
+                    continue;
+                }
+
+                // Coolsam's ModuleFilamentPlugin::register() returns early when a module is
+                // disabled at worker boot. Discover components once per module and run each
+                // plugin's afterRegister() hook so enabling the module at runtime activates
+                // routes, navigation, and widgets immediately with zero worker restart;
+                // ModuleAwareNavigationManager, EnsureModuleEnabled, ModuleAvailabilityHook,
+                // Dashboard, and ModuleAwareGlobalSearchProvider gate every surface dynamically.
+                if (! $discovered) {
                     $this->discoverModuleFilamentComponents($panel, $module);
-                    break;
+                    $discovered = true;
+                }
+
+                $plugin = $class::make();
+                if (method_exists($plugin, 'afterRegister')) {
+                    $plugin->afterRegister($panel);
                 }
             }
         }

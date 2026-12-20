@@ -161,9 +161,32 @@ it('triggers an SSRF-safe deploy webhook and rejects private webhook destination
         ->assertRedirect()
         ->assertSessionHasErrors('deploy');
 
+    // AI_ALLOWED_PRIVATE_HOSTS must never allow plaintext HTTP or private IPs
+    // for deployment credentials.
+    $this->travel(65)->seconds();
+    config([
+        'ai.security.allowed_private_hosts' => ['127.0.0.1'],
+        'modules-marketplace.deploy_webhook_url' => 'http://127.0.0.1:3000/api/deploy',
+    ]);
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasErrors('deploy');
+
+    config([
+        'modules-marketplace.deploy_webhook_url' => 'https://127.0.0.1:3000/api/deploy',
+    ]);
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasErrors('deploy');
+
     // Two rapid attempts hit the route's throttle:2,1 guard; advance past the window
     // before verifying an allowed public HTTPS webhook.
     $this->travel(65)->seconds();
+    config(['ai.security.allowed_private_hosts' => []]);
 
     Illuminate\Support\Facades\Http::fake([
         'https://1.1.1.1/hooks/koakademy' => Illuminate\Support\Facades\Http::response(['ok' => true], 200),

@@ -28,6 +28,7 @@ use Inertia\Inertia;
 use Inertia\Response;
 use Nwidart\Modules\Contracts\RepositoryInterface;
 use Nwidart\Modules\Module;
+use RuntimeException;
 use Throwable;
 
 final class AdministratorModuleMarketplaceController extends Controller
@@ -61,6 +62,7 @@ final class AdministratorModuleMarketplaceController extends Controller
 
         return Inertia::render('administrators/module-marketplace/index', [
             'user' => $this->userPayload($user),
+            'flash' => session('flash'),
             'enterprise' => $enterprise->summary($user, $tenants->getCurrentSchool()),
             'marketplace' => [
                 'enabled' => (bool) config('modules-marketplace.enabled', false),
@@ -118,6 +120,15 @@ final class AdministratorModuleMarketplaceController extends Controller
 
         $url = mb_trim($rawUrl);
 
+        // Enforce HTTPS independently of AiEndpointGuard's AI_ALLOWED_PRIVATE_HOSTS
+        // allowlist so deployment credentials are never transmitted in cleartext
+        // or routed to private/internal hosts intended only for local AI services.
+        if (! str_starts_with(mb_strtolower($url), 'https://')) {
+            throw ValidationException::withMessages([
+                'deploy' => 'The deploy webhook URL must use HTTPS.',
+            ]);
+        }
+
         try {
             $addresses = $endpointGuard->validatedAddresses($url);
         } catch (Throwable $exception) {
@@ -126,27 +137,48 @@ final class AdministratorModuleMarketplaceController extends Controller
             ]);
         }
 
+        if ($addresses === []) {
+            throw ValidationException::withMessages([
+                'deploy' => 'The deploy webhook host could not be resolved.',
+            ]);
+        }
+
+        foreach ($addresses as $address) {
+            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw ValidationException::withMessages([
+                    'deploy' => 'The deploy webhook URL must resolve only to public network addresses.',
+                ]);
+            }
+        }
+
         $method = mb_strtoupper((string) config('modules-marketplace.deploy_webhook_method', 'POST'));
         if (! in_array($method, ['GET', 'POST'], true)) {
             $method = 'POST';
         }
 
         $token = config('modules-marketplace.deploy_webhook_token');
+        $parts = parse_url($url);
+        $host = is_array($parts) ? mb_trim((string) ($parts['host'] ?? ''), '[]') : '';
+        $safeHost = $host !== '' ? $host : 'configured-host';
 
         try {
             $request = Http::connectTimeout(5)
                 ->timeout(15)
-                ->withoutRedirecting();
+                ->withoutRedirecting()
+                ->withOptions([
+                    'proxy' => '',
+                    'allow_redirects' => false,
+                ]);
 
-            $parts = parse_url($url);
-            $host = is_array($parts) ? mb_trim((string) ($parts['host'] ?? ''), '[]') : '';
-            if ($host !== '' && $addresses !== [] && filter_var($host, FILTER_VALIDATE_IP) === false) {
-                $scheme = mb_strtolower((string) ($parts['scheme'] ?? 'https'));
-                $port = (int) ($parts['port'] ?? ($scheme === 'http' ? 80 : 443));
-                $pinned = str_contains($addresses[0], ':') ? "[{$addresses[0]}]" : $addresses[0];
+            if ($host !== '' && filter_var($host, FILTER_VALIDATE_IP) === false) {
+                $port = (int) ($parts['port'] ?? 443);
+                $formatted = array_map(
+                    static fn (string $address): string => str_contains($address, ':') ? "[{$address}]" : $address,
+                    $addresses,
+                );
                 $request = $request->withOptions([
                     'curl' => [
-                        CURLOPT_RESOLVE => ["{$host}:{$port}:{$pinned}"],
+                        CURLOPT_RESOLVE => ["{$host}:{$port}:".implode(',', $formatted)],
                     ],
                 ]);
             }
@@ -168,8 +200,10 @@ final class AdministratorModuleMarketplaceController extends Controller
                     'message' => "Deploy webhook returned HTTP {$response->status()}. Check your hosting panel logs.",
                 ]);
             }
-        } catch (Throwable $exception) {
-            report($exception);
+        } catch (Throwable) {
+            // Do not pass the raw HTTP client exception to report() because Guzzle
+            // embeds the full request URL (including secret path/query tokens).
+            report(new RuntimeException("Deploy webhook request to [{$safeHost}] failed."));
 
             return back()->with('flash', [
                 'type' => 'error',
@@ -323,8 +357,8 @@ final class AdministratorModuleMarketplaceController extends Controller
         }
 
         if ($enabled) {
-            $module->enable();
             $this->modulePermissions->sync();
+            $module->enable();
         } else {
             $module->disable();
         }

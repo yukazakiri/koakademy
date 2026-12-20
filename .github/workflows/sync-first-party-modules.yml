@@ -96,8 +96,8 @@ jobs:
             --force-with-lease
 
           summary="$(composer show 'koakademy/*' --no-ansi || true)"
-          body="$(printf '%s\n\n```text\n%s\n```\n' \
-            'Automated sync of first-party `koakademy/*` Composer packages so the `:edge` image includes the latest published module releases.' \
+          body="$(printf '%s\n\n~~~text\n%s\n~~~\n' \
+            "Automated sync of first-party \`koakademy/*\` Composer packages so the \`:edge\` image includes the latest published module releases." \
             "${summary}")"
 
           if existing_pr="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number')" && [ -n "${existing_pr}" ]; then

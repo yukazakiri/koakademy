@@ -61,15 +61,20 @@ appropriate. The six migrated packages temporarily use direct Git fallbacks unti
 Commit `composer.json` and `composer.lock`, then build the normal KoAkademy
 image. Run migrations and `php artisan modules:sync-permissions` in the release container,
 validate with `php artisan modules:validate --all`, clear/rebuild application caches, and roll the Swarm
-service. Only after the package is in the image should a super administrator
-open **Administrators → Marketplace** and enable it. The enable/disable
-decision is stored in `module_installations`, and the application shows a
-restart-required notice until the workers have been rolled. At container
-startup, `modules:sync-statuses` records installed package metadata without
-overwriting existing administrator choices or clearing restart markers. After
-every application replica has been updated and verified healthy, acknowledge
-the completed rollout explicitly with
-`php artisan modules:sync-statuses --acknowledge-restart`.
+service. Once the package is in the image, installed module service providers register
+at worker boot (including providers for disabled modules), while a super administrator can
+open **Administrators → Marketplace** and enable or disable the module with **instant
+activation** (zero restart required): supported routes, Filament resources/pages/widgets,
+global search, Livewire actions, queued jobs, and MCP tools check availability dynamically
+per request from `module_installations`, and module permissions are synced before activation.
+
+At container startup, `modules:sync-statuses` records installed package metadata without
+overwriting existing administrator choices. On single-container Docker installs,
+`MODULE_AUTO_ACKNOWLEDGE_RESTART=true` (the default) clears any legacy `restart_required`
+markers automatically on boot; Swarm stacks default `MODULE_AUTO_ACKNOWLEDGE_RESTART=false`
+and acknowledge the rollout after `scripts/koakademy update` finishes rolling every replica
+(`php artisan modules:sync-statuses --acknowledge-restart`), or an administrator can click
+**Mark restart complete** in the Marketplace banner.
 
 The current Forms package supports authenticated, guest-identifier, anonymous,
 and record-bound invitation forms, protected submissions, reusable templates,
@@ -169,8 +174,20 @@ For a future Announcement release:
 5. Run `php artisan migrate --force` when required, clear/rebuild caches, and
    roll every Swarm replica.
 6. Enable the installed version in **Administrators → Marketplace** if its
-   persistent status is disabled, then roll the application workers when the
-   Marketplace reports that a restart is required.
+   persistent status is disabled — activation takes effect immediately with no
+   container restart required.
+
+For first-party `koakademy/*` packages, `.github/workflows/sync-first-party-modules.yml`
+can also open an automated sync PR on `chore/sync-first-party-modules` (daily or on
+`workflow_dispatch` / `first-party-module-released` dispatch) so `:edge` images stay up
+to date with minimal manual Composer work.
+
+Self-hosters using Dokploy, Coolify, Portainer, or another platform that exposes an HTTPS
+redeploy webhook can configure `MODULE_DEPLOY_WEBHOOK_URL` (plus optional
+`MODULE_DEPLOY_WEBHOOK_TOKEN` and `MODULE_DEPLOY_WEBHOOK_METHOD`) to get a one-click
+**Pull latest & redeploy** button directly in **Administrators → Marketplace**. The
+endpoint is restricted to super administrators, rate-limited, and validated through
+`AiEndpointGuard` to block SSRF against private/loopback networks.
 
 Existing deployments stay on the old module version until the application
 lockfile and image are updated. Marketplace refreshes do not perform these
@@ -195,6 +212,13 @@ MODULE_REGISTRY_REQUIRE_SIGNATURE=true
 MODULE_REGISTRY_URL=https://yukazakiri.github.io/koakademy-modules/registry.json
 MODULE_SCAN_VENDOR=true
 MODULE_ACTIVATOR=database
+# Swarm templates default to false until `koakademy update` finishes rolling every replica.
+# Standalone single-container Docker deployments default this to true in `docker/start-container`.
+MODULE_AUTO_ACKNOWLEDGE_RESTART=false
+# Optional one-click HTTPS redeploy webhook (Dokploy, Coolify, Portainer, etc.)
+MODULE_DEPLOY_WEBHOOK_URL=
+MODULE_DEPLOY_WEBHOOK_TOKEN=
+MODULE_DEPLOY_WEBHOOK_METHOD=POST
 ```
 
 The registry public key must match the catalog trust root. If Marketplace

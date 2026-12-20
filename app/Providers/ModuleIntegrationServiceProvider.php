@@ -29,9 +29,6 @@ final class ModuleIntegrationServiceProvider extends ServiceProvider
         $installed = $this->app->make(ModuleManifestRepository::class)->installed();
         Livewire::componentHook(ModuleAvailabilityHook::class);
         foreach ($installed as $module) {
-            if (! $this->app->make(ModuleAccessService::class)->isAvailable($module->manifest->name)) {
-                continue;
-            }
             foreach ($module->classesIn('app/Providers/Filament') as $class) {
                 if (is_subclass_of($class, \Filament\PanelProvider::class)) {
                     $this->app->register($class);

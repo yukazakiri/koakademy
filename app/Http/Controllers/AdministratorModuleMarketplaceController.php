@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enterprise\EnterpriseMarketplaceService;
+use App\Mcp\ModuleMcpRegistry;
 use App\Models\User;
 use App\Modules\CompatibilityChecker;
 use App\Modules\Contracts\ModuleManifest;
@@ -12,18 +13,22 @@ use App\Modules\Contracts\ModuleRelease;
 use App\Modules\Contracts\RegistryEntry;
 use App\Modules\Exceptions\ModuleRegistryException;
 use App\Modules\ModuleManifestRepository;
+use App\Modules\ModulePermissionService;
 use App\Modules\ModuleStateRepository;
 use App\Modules\RegistryClient;
+use App\Services\Ai\AiEndpointGuard;
 use App\Services\ModuleAdminNavigationService;
 use App\Services\TenantContext;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 use Nwidart\Modules\Contracts\RepositoryInterface;
 use Nwidart\Modules\Module;
+use RuntimeException;
 use Throwable;
 
 final class AdministratorModuleMarketplaceController extends Controller
@@ -35,6 +40,7 @@ final class AdministratorModuleMarketplaceController extends Controller
         private readonly ModuleStateRepository $states,
         private readonly RepositoryInterface $modules,
         private readonly ModuleAdminNavigationService $moduleAdminNavigation,
+        private readonly ModulePermissionService $modulePermissions,
     ) {}
 
     public function index(Request $request, EnterpriseMarketplaceService $enterprise, TenantContext $tenants): Response
@@ -56,9 +62,13 @@ final class AdministratorModuleMarketplaceController extends Controller
 
         return Inertia::render('administrators/module-marketplace/index', [
             'user' => $this->userPayload($user),
+            'flash' => session('flash'),
             'enterprise' => $enterprise->summary($user, $tenants->getCurrentSchool()),
             'marketplace' => [
                 'enabled' => (bool) config('modules-marketplace.enabled', false),
+                'instant_activation' => true,
+                'deploy_webhook_configured' => is_string(config('modules-marketplace.deploy_webhook_url'))
+                    && mb_trim((string) config('modules-marketplace.deploy_webhook_url')) !== '',
                 'registry_url' => config('modules-marketplace.registry_url'),
                 'registry_error' => $registryError,
                 'modules' => $this->modulePayload($registryEntries),
@@ -74,6 +84,137 @@ final class AdministratorModuleMarketplaceController extends Controller
     public function disable(string $module): RedirectResponse
     {
         return $this->setStatus($module, false);
+    }
+
+    public function acknowledgeRestart(): RedirectResponse
+    {
+        $this->administrator();
+        abort_unless((bool) config('modules-marketplace.enabled', false), 404);
+
+        $cleared = $this->states->acknowledgeRestart();
+        $this->moduleAdminNavigation->forgetCache();
+
+        if (app()->bound(ModuleMcpRegistry::class)) {
+            app()->forgetInstance(ModuleMcpRegistry::class);
+        }
+
+        return back()->with('flash', [
+            'type' => 'success',
+            'message' => $cleared > 0
+                ? "Cleared pending restart status for {$cleared} module(s)."
+                : 'All module statuses are already up to date.',
+        ]);
+    }
+
+    public function triggerDeploy(AiEndpointGuard $endpointGuard): RedirectResponse
+    {
+        $this->administrator();
+        abort_unless((bool) config('modules-marketplace.enabled', false), 404);
+
+        $rawUrl = config('modules-marketplace.deploy_webhook_url');
+        if (! is_string($rawUrl) || mb_trim($rawUrl) === '') {
+            throw ValidationException::withMessages([
+                'deploy' => 'No platform deploy webhook URL is configured.',
+            ]);
+        }
+
+        $url = mb_trim($rawUrl);
+
+        // Enforce HTTPS independently of AiEndpointGuard's AI_ALLOWED_PRIVATE_HOSTS
+        // allowlist so deployment credentials are never transmitted in cleartext
+        // or routed to private/internal hosts intended only for local AI services.
+        if (! str_starts_with(mb_strtolower($url), 'https://')) {
+            throw ValidationException::withMessages([
+                'deploy' => 'The deploy webhook URL must use HTTPS.',
+            ]);
+        }
+
+        try {
+            $addresses = $endpointGuard->validatedAddresses($url);
+        } catch (Throwable $exception) {
+            throw ValidationException::withMessages([
+                'deploy' => $exception->getMessage(),
+            ]);
+        }
+
+        if ($addresses === []) {
+            throw ValidationException::withMessages([
+                'deploy' => 'The deploy webhook host could not be resolved.',
+            ]);
+        }
+
+        foreach ($addresses as $address) {
+            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                throw ValidationException::withMessages([
+                    'deploy' => 'The deploy webhook URL must resolve only to public network addresses.',
+                ]);
+            }
+        }
+
+        $method = mb_strtoupper((string) config('modules-marketplace.deploy_webhook_method', 'POST'));
+        if (! in_array($method, ['GET', 'POST'], true)) {
+            $method = 'POST';
+        }
+
+        $token = config('modules-marketplace.deploy_webhook_token');
+        $parts = parse_url($url);
+        $host = is_array($parts) ? mb_trim((string) ($parts['host'] ?? ''), '[]') : '';
+        $safeHost = $host !== '' ? $host : 'configured-host';
+
+        try {
+            $request = Http::connectTimeout(5)
+                ->timeout(15)
+                ->withoutRedirecting()
+                ->withOptions([
+                    'proxy' => '',
+                    'allow_redirects' => false,
+                ]);
+
+            if ($host !== '' && filter_var($host, FILTER_VALIDATE_IP) === false) {
+                $port = (int) ($parts['port'] ?? 443);
+                $formatted = array_map(
+                    static fn (string $address): string => str_contains($address, ':') ? "[{$address}]" : $address,
+                    $addresses,
+                );
+                $request = $request->withOptions([
+                    'curl' => [
+                        CURLOPT_RESOLVE => ["{$host}:{$port}:".implode(',', $formatted)],
+                    ],
+                ]);
+            }
+
+            if (is_string($token) && mb_trim($token) !== '') {
+                $request = $request->withToken(mb_trim($token));
+            }
+
+            $response = $method === 'GET'
+                ? $request->get($url)
+                : $request->post($url, [
+                    'source' => 'koakademy-marketplace',
+                    'triggered_at' => now()->toIso8601String(),
+                ]);
+
+            if (! $response->successful()) {
+                return back()->with('flash', [
+                    'type' => 'error',
+                    'message' => "Deploy webhook returned HTTP {$response->status()}. Check your hosting panel logs.",
+                ]);
+            }
+        } catch (Throwable) {
+            // Do not pass the raw HTTP client exception to report() because Guzzle
+            // embeds the full request URL (including secret path/query tokens).
+            report(new RuntimeException("Deploy webhook request to [{$safeHost}] failed."));
+
+            return back()->with('flash', [
+                'type' => 'error',
+                'message' => 'Could not reach the configured deploy webhook. Verify your server network and webhook URL.',
+            ]);
+        }
+
+        return back()->with('flash', [
+            'type' => 'success',
+            'message' => 'Platform update triggered. Your hosting platform is pulling the latest KoAkademy image and rolling out the update.',
+        ]);
     }
 
     /**
@@ -216,6 +357,7 @@ final class AdministratorModuleMarketplaceController extends Controller
         }
 
         if ($enabled) {
+            $this->modulePermissions->sync();
             $module->enable();
         } else {
             $module->disable();
@@ -223,11 +365,17 @@ final class AdministratorModuleMarketplaceController extends Controller
 
         $this->moduleAdminNavigation->forgetCache();
 
-        $status = $enabled ? 'enabled' : 'disabled';
+        if (app()->bound(ModuleMcpRegistry::class)) {
+            app()->forgetInstance(ModuleMcpRegistry::class);
+        }
+
+        $message = $enabled
+            ? "Module [{$module->getName()}] is now enabled and active immediately."
+            : "Module [{$module->getName()}] has been disabled immediately.";
 
         return back()->with('flash', [
             'type' => 'success',
-            'message' => "Module [{$module->getName()}] has been {$status}. Restart or redeploy the application so every worker loads the new module state.",
+            'message' => $message,
         ]);
     }
 

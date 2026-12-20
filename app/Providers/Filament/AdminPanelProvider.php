@@ -9,14 +9,18 @@ use AlizHarb\ActivityLog\ActivityLogPlugin;
 use App\Enums\UserRole;
 use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
 use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
+use App\Filament\GlobalSearch\ModuleAwareGlobalSearchProvider;
 use App\Filament\Pages\Backups;
+use App\Filament\Pages\Dashboard;
 use App\Filament\Pages\GeneralSettings;
 use App\Filament\Plugins\DiscoveredModulesPlugin;
 use App\Filament\Plugins\PennantManagerPlugin;
+use App\Http\Middleware\EnsureModuleEnabled;
 use App\Http\Middleware\EnsureUserAccountAccess;
 use App\Http\Middleware\ResetFeatureAccessState;
 use App\Http\Middleware\SetApiTenantContext;
 use App\Http\Middleware\SetTenantContext;
+use App\Modules\ModuleAccessService;
 use App\Services\AnalyticsSettingsService;
 use App\Settings\SiteSettings;
 use Awcodes\Gravatar\GravatarPlugin;
@@ -31,7 +35,6 @@ use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
 use Filament\Navigation\NavigationGroup;
 use Filament\Navigation\NavigationItem;
-use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
@@ -171,12 +174,14 @@ final class AdminPanelProvider extends PanelProvider
 
         $panel->renderHook(
             'panels::content.start',
-            fn (): View|Factory => view('filament.components.global-announcement-banner', [
-                'announcements' => app(AnnouncementDataService::class)->getSharedBannerAnnouncements(
-                    user: Auth::user(),
-                    location: 'admin_layout',
-                ),
-            ])
+            fn (): View|Factory|HtmlString => app(ModuleAccessService::class)->isAvailable('Announcement')
+                ? view('filament.components.global-announcement-banner', [
+                    'announcements' => app(AnnouncementDataService::class)->getSharedBannerAnnouncements(
+                        user: Auth::user(),
+                        location: 'admin_layout',
+                    ),
+                ])
+                : new HtmlString('')
         );
 
         $adminHost = (string) config('app.admin_host');
@@ -307,6 +312,7 @@ final class AdminPanelProvider extends PanelProvider
             ])
             ->middleware([
                 ResetFeatureAccessState::class,
+                EnsureModuleEnabled::class,
                 EncryptCookies::class,
                 AddQueuedCookiesToResponse::class,
                 StartSession::class,
@@ -341,7 +347,7 @@ final class AdminPanelProvider extends PanelProvider
             ])
             ->defaultAvatarProvider(GravatarProvider::class)
             ->maxContentWidth(Width::Full)
-            ->globalSearch(true)
+            ->globalSearch(ModuleAwareGlobalSearchProvider::class)
             ->globalSearchKeyBindings(['command+l', 'ctrl+l'])
             ->globalSearchFieldSuffix(fn (): ?string => match (Platform::detect()) {
                 Platform::Windows, Platform::Linux => 'CTRL+L',

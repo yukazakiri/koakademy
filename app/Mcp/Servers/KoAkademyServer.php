@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Mcp\Servers;
 
 use App\Mcp\Methods\AuthorizedCallTool;
+use App\Mcp\Methods\AuthorizedGetPrompt;
+use App\Mcp\Methods\AuthorizedReadResource;
+use App\Mcp\ModuleMcpRegistry;
 use App\Mcp\Prompts\Admin\ChedDataQualityAuditPrompt;
 use App\Mcp\Prompts\Admin\FinancialReconciliationPrompt;
 use App\Mcp\Prompts\Admin\GradeReleaseReadinessAuditPrompt;
@@ -104,6 +107,9 @@ use Laravel\Mcp\Server;
 use Laravel\Mcp\Server\Attributes\Instructions;
 use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Attributes\Version;
+use Laravel\Mcp\Server\ServerContext;
+use Laravel\Mcp\Server\Tools\ToolSearch;
+use ReflectionClass;
 
 #[Name('KoAkademy')]
 #[Version('2.0.0')]
@@ -119,11 +125,11 @@ use Laravel\Mcp\Server\Attributes\Version;
     MARKDOWN)]
 final class KoAkademyServer extends Server
 {
-    public int $maxPaginationLength = 100;
+    public int $maxPaginationLength = 250;
 
-    public int $defaultPaginationLength = 100;
+    public int $defaultPaginationLength = 250;
 
-    /** @var array<int, class-string<Server\Tool>> */
+    /** @var array<int|string, Server\Tool|class-string<Server\Tool>|array<int, Server\Tool|class-string<Server\Tool>>> */
     protected array $tools = [
         // Core & Shared Context
         GetMyContextTool::class,
@@ -245,8 +251,80 @@ final class KoAkademyServer extends Server
         StudentAcademicAdvisorPrompt::class,
     ];
 
+    /**
+     * @return list<class-string<Server\Tool>>
+     */
+    public static function coreTools(): array
+    {
+        $tools = (new ReflectionClass(self::class))->getDefaultProperties()['tools'] ?? [];
+
+        return array_values(array_filter(
+            is_array($tools) ? $tools : [],
+            static fn (mixed $tool): bool => is_string($tool) && is_subclass_of($tool, Server\Tool::class),
+        ));
+    }
+
+    /**
+     * @return list<class-string<Server\Resource>>
+     */
+    public static function coreResources(): array
+    {
+        $resources = (new ReflectionClass(self::class))->getDefaultProperties()['resources'] ?? [];
+
+        return array_values(array_filter(
+            is_array($resources) ? $resources : [],
+            static fn (mixed $resource): bool => is_string($resource) && is_subclass_of($resource, Server\Resource::class),
+        ));
+    }
+
+    /**
+     * @return list<class-string<Server\Prompt>>
+     */
+    public static function corePrompts(): array
+    {
+        $prompts = (new ReflectionClass(self::class))->getDefaultProperties()['prompts'] ?? [];
+
+        return array_values(array_filter(
+            is_array($prompts) ? $prompts : [],
+            static fn (mixed $prompt): bool => is_string($prompt) && is_subclass_of($prompt, Server\Prompt::class),
+        ));
+    }
+
+    public function createContext(): ServerContext
+    {
+        $context = parent::createContext();
+        $moduleInstructions = app(ModuleMcpRegistry::class)->activeInstructions();
+
+        if ($moduleInstructions !== []) {
+            $context->instructions = mb_trim($context->instructions)."\n\n## Active Module Extensions\n".implode("\n", $moduleInstructions);
+        }
+
+        return $context;
+    }
+
     protected function boot(): void
     {
         $this->addMethod('tools/call', AuthorizedCallTool::class);
+        $this->addMethod('resources/read', AuthorizedReadResource::class);
+        $this->addMethod('prompts/get', AuthorizedGetPrompt::class);
+
+        $registry = app(ModuleMcpRegistry::class);
+
+        $moduleTools = $registry->tools();
+        if ($moduleTools !== []) {
+            $this->tools[ToolSearch::class] = $moduleTools;
+        }
+
+        foreach ($registry->resources() as $resource) {
+            $this->resources[] = $resource;
+        }
+
+        foreach ($registry->prompts() as $prompt) {
+            $this->prompts[] = $prompt;
+        }
+
+        foreach ($registry->skills() as $skillPath) {
+            $this->skills[] = $skillPath;
+        }
     }
 }

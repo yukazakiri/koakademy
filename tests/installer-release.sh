@@ -163,8 +163,9 @@ if [[ "$channel" == stable ]]; then
     export KOAKADEMY_INSTALLER_TEST_IMAGE="ghcr.io/yukazakiri/koakademy:sha-1111111111111111111111111111111111111111"
     bash "$state_directory/runtime/bin/koakademy" update --stable
     unset KOAKADEMY_INSTALLER_TEST_IMAGE
-    grep -Fq 'MODULE_REGISTRY_PUBLIC_KEY=1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU' \
+    grep -Fq 'MODULE_REGISTRY_PUBLIC_KEY=iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc' \
         "$state_directory/runtime/runtime.env"
+    grep -Fq 'modules:sync-statuses --acknowledge-restart' "$state_directory/docker.log"
 
     # A resumed install must adopt the image the current operator resolves
     # instead of redeploying the stale recorded reference.
@@ -198,6 +199,7 @@ else
     grep -Fq "RELEASE_TAG=edge-$new_source_sha" "$state_directory/runtime/runtime.env"
     grep -Fq 'service update --force' "$state_directory/docker.log"
     grep -Fq 'pull ghcr.io/yukazakiri/koakademy:edge-frankenphp' "$state_directory/docker.log"
+    grep -Fq 'modules:sync-statuses --acknowledge-restart' "$state_directory/docker.log"
     source_sha="$new_source_sha"
 
     # Re-running edge update with no new commit must be a clean no-op.

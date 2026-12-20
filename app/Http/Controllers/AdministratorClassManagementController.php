@@ -148,7 +148,12 @@ final class AdministratorClassManagementController extends Controller
             ])
             ->all();
 
+        $viewer = $request->user();
+        $canViewWaitlist = $viewer instanceof User
+            && $viewer->can('viewWaitlist', StudentEnrollment::class);
+
         $classesResolver = function () use (
+            $canViewWaitlist,
             $filters,
             $courseCodeById,
             $sort,
@@ -177,7 +182,7 @@ final class AdministratorClassManagementController extends Controller
 
             return [
                 'data' => $paginator->getCollection()
-                    ->map(function (Classes $class) use ($courseCodeById, $filamentClassIndexUrl, $summaries): array {
+                    ->map(function (Classes $class) use ($canViewWaitlist, $courseCodeById, $filamentClassIndexUrl, $summaries): array {
                         $subject = $class->subjects->first();
 
                         if (! $subject) {
@@ -216,7 +221,7 @@ final class AdministratorClassManagementController extends Controller
                             'room_capacity' => $summary['room_capacity'] ?? $class->Room?->capacity,
                             'schedules' => $summary['schedules'] ?? [],
                             'schedule_health' => $summary['schedule_health'] ?? null,
-                            'waitlist_count' => $summary['waitlist_count'] ?? 0,
+                            'waitlist_count' => $canViewWaitlist ? ($summary['waitlist_count'] ?? 0) : 0,
                             'schedule_revision' => $summary['schedule_revision'] ?? '',
                             'students_count' => (int) ($class->class_enrollments_count ?? 0),
                             'maximum_slots' => (int) ($class->maximum_slots ?? 0),

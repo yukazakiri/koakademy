@@ -6,33 +6,27 @@ namespace App\Modules;
 
 use App\Modules\Contracts\InstalledModule;
 use App\Modules\Contracts\ModuleManifest;
-use InvalidArgumentException;
-use JsonException;
-use RuntimeException;
+use App\Modules\Runtime\RuntimeExtensionStore;
 
 final class ModuleManifestRepository
 {
-    private ?string $cachedInstalledKey = null;
+    private readonly InstalledModuleCatalog $catalog;
 
-    /**
-     * @var list<InstalledModule>|null
-     */
-    private ?array $cachedInstalled = null;
-
-    /**
-     * @var array<string, InstalledModule>
-     */
-    private array $cachedByIdentifier = [];
-
-    /**
-     * @var array<string, ?InstalledModule>
-     */
-    private array $cachedOwningFiles = [];
+    private readonly ?RuntimeExtensionStore $runtimeStore;
 
     public function __construct(
         private readonly ModuleStateRepository $states,
         private readonly ?string $modulesPath = null,
-    ) {}
+        ?InstalledModuleCatalog $catalog = null,
+        ?RuntimeExtensionStore $runtimeStore = null,
+    ) {
+        $this->catalog = $modulesPath !== null
+            ? new InstalledModuleCatalog
+            : ($catalog ?? app(InstalledModuleCatalog::class));
+        $this->runtimeStore = $modulesPath !== null
+            ? null
+            : ($runtimeStore ?? (app()->bound(RuntimeExtensionStore::class) ? app(RuntimeExtensionStore::class) : new RuntimeExtensionStore));
+    }
 
     /**
      * @return list<ModuleManifest>
@@ -47,94 +41,22 @@ final class ModuleManifestRepository
      */
     public function installed(): array
     {
-        $directories = $this->manifestDirectories();
-        $cacheKey = implode("\0", $directories);
-
-        if ($this->cachedInstalledKey === $cacheKey && $this->cachedInstalled !== null) {
-            return $this->cachedInstalled;
-        }
-
-        $manifests = [];
-        $manifestPaths = [];
-        $identities = [];
-        $byIdentifier = [];
-
-        foreach ($directories as $path) {
-            $path = mb_rtrim($path, DIRECTORY_SEPARATOR);
-            $manifestPattern = str_contains($path, '*')
-                ? $path.DIRECTORY_SEPARATOR.'module.json'
-                : $path.DIRECTORY_SEPARATOR.'*'.DIRECTORY_SEPARATOR.'module.json';
-
-            foreach (glob($manifestPattern) ?: [] as $manifestPath) {
-                $manifestPaths[realpath($manifestPath) ?: $manifestPath] = $manifestPath;
-            }
-        }
-
-        foreach ($manifestPaths as $manifestPath) {
-            $manifest = $this->read($manifestPath);
-            $path = dirname(realpath($manifestPath) ?: $manifestPath);
-            $installedModule = new InstalledModule($manifest, $path, dirname($manifestPath));
-
-            foreach (array_filter([$manifest->name, $manifest->alias, $manifest->composerPackage]) as $identifier) {
-                $key = mb_strtolower($identifier);
-                if (isset($identities[$key]) && $identities[$key] !== $path) {
-                    throw new InvalidArgumentException("Duplicate module identity [{$identifier}] in [{$identities[$key]}] and [{$path}]. Remove the duplicate before deployment.");
-                }
-                $identities[$key] = $path;
-                $byIdentifier[$key] = $installedModule;
-            }
-
-            $manifests[] = $installedModule;
-        }
-
-        usort($manifests, static fn (InstalledModule $first, InstalledModule $second): int => strcasecmp($first->manifest->name, $second->manifest->name));
-
-        $this->cachedInstalledKey = $cacheKey;
-        $this->cachedInstalled = $manifests;
-        $this->cachedByIdentifier = $byIdentifier;
-        $this->cachedOwningFiles = [];
-
-        return $manifests;
+        return $this->catalog->installed($this->manifestDirectories(), $this->runtimeDirectories());
     }
 
     public function installedModule(string $identifier): ?InstalledModule
     {
-        $this->installed();
-
-        return $this->cachedByIdentifier[mb_strtolower($identifier)] ?? null;
+        return $this->catalog->findByIdentifier($this->manifestDirectories(), $identifier, $this->runtimeDirectories());
     }
 
     public function owningFile(string $file): ?InstalledModule
     {
-        if (array_key_exists($file, $this->cachedOwningFiles)) {
-            return $this->cachedOwningFiles[$file];
-        }
-
-        $realFile = realpath($file) ?: $file;
-
-        if ($this->isCoreApplicationFile($realFile)) {
-            return $this->cachedOwningFiles[$file] = null;
-        }
-
-        $installed = $this->installed();
-
-        foreach ($installed as $module) {
-            if ($module->containsFile($realFile)) {
-                return $this->cachedOwningFiles[$file] = $module;
-            }
-        }
-
-        // Laravel may auto-discover a package even when module scanning is off.
-        // Recognize its ownership so availability fails closed in that case.
-        $directory = dirname($realFile);
-        while ($directory !== dirname($directory)) {
-            if (is_file($directory.'/module.json')) {
-                return $this->cachedOwningFiles[$file] = new InstalledModule($this->read($directory.'/module.json'), $directory);
-            }
-            $directory = dirname($directory);
-        }
-
-        return $this->cachedOwningFiles[$file] = null;
+        return $this->catalog->owningFile(
+            $this->manifestDirectories(),
+            $file,
+            allowCoreFastPath: $this->modulesPath === null,
+            runtimeDirectories: $this->runtimeDirectories(),
+        );
     }
 
     public function find(string $identifier): ?ModuleManifest
@@ -162,37 +84,9 @@ final class ModuleManifestRepository
         ));
     }
 
-    private function isCoreApplicationFile(string $realFile): bool
+    public function forgetCache(): void
     {
-        if ($this->modulesPath !== null) {
-            return false;
-        }
-
-        $appRoot = realpath(app_path()) ?: app_path();
-        $normalizedAppRoot = str_replace('\\', '/', mb_rtrim($appRoot, '\\/')).'/';
-        $normalizedFile = str_replace('\\', '/', $realFile);
-
-        if (DIRECTORY_SEPARATOR === '\\') {
-            $normalizedAppRoot = mb_strtolower($normalizedAppRoot);
-            $normalizedFile = mb_strtolower($normalizedFile);
-        }
-
-        if (! str_starts_with($normalizedFile, $normalizedAppRoot)) {
-            return false;
-        }
-
-        foreach ($this->manifestDirectories() as $directory) {
-            $normalizedDir = str_replace('\\', '/', mb_rtrim($directory, '\\/'));
-            if (DIRECTORY_SEPARATOR === '\\') {
-                $normalizedDir = mb_strtolower($normalizedDir);
-            }
-
-            if (str_starts_with($normalizedDir.'/', $normalizedAppRoot)) {
-                return false;
-            }
-        }
-
-        return true;
+        $this->catalog->forget();
     }
 
     /**
@@ -205,40 +99,44 @@ final class ModuleManifestRepository
         }
 
         $directories = [config()->string('modules.paths.modules', base_path('Modules'))];
+        $runtimeActiveRoot = $this->runtimeStore !== null
+            ? mb_rtrim(str_replace('\\', '/', $this->runtimeStore->activeRoot()), '/')
+            : null;
 
         if ((bool) config('modules.scan.enabled', false)) {
             foreach (config()->array('modules.scan.paths', []) as $path) {
-                if (is_string($path) && $path !== '') {
-                    $directories[] = $path;
+                if (! is_string($path) || $path === '') {
+                    continue;
                 }
+
+                // Runtime extensions are overlaid separately via runtimeDirectories()
+                // so they intentionally supersede older bundled vendor/ copies without
+                // weakening duplicate-identity checks between Modules/ and vendor/.
+                $normalized = mb_rtrim(str_replace('\\', '/', $path), '/');
+                if ($runtimeActiveRoot !== null && strcasecmp($normalized, $runtimeActiveRoot) === 0) {
+                    continue;
+                }
+
+                $directories[] = $path;
             }
         }
 
-        return $directories;
+        return array_values(array_unique($directories));
     }
 
-    private function read(string $path): ModuleManifest
+    /**
+     * @return list<string>
+     */
+    private function runtimeDirectories(): array
     {
-        $contents = file_get_contents($path);
-
-        if ($contents === false) {
-            throw new RuntimeException("Unable to read module manifest [{$path}].");
+        if (
+            $this->runtimeStore === null
+            || ! (bool) config('modules-marketplace.enabled', false)
+            || ! (bool) config('modules-marketplace.runtime_install.enabled', true)
+        ) {
+            return [];
         }
 
-        try {
-            $data = json_decode($contents, true, 512, JSON_THROW_ON_ERROR);
-        } catch (JsonException $exception) {
-            throw new InvalidArgumentException("Module manifest [{$path}] contains invalid JSON.", previous: $exception);
-        }
-
-        if (! is_array($data)) {
-            throw new InvalidArgumentException("Module manifest [{$path}] must contain a JSON object.");
-        }
-
-        try {
-            return ModuleManifest::fromArray($data);
-        } catch (InvalidArgumentException $exception) {
-            throw new InvalidArgumentException("Invalid module manifest [{$path}]: {$exception->getMessage()}", previous: $exception);
-        }
+        return $this->runtimeStore->activeDirectories();
     }
 }

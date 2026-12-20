@@ -46,7 +46,7 @@
                         class="w-full text-sm rounded-lg border-gray-300 dark:border-gray-700 dark:bg-gray-800 dark:text-white shadow-xs focus:border-primary-500 focus:ring-primary-500"
                     >
                         @foreach ($this->getAvailableAgents() as $agentKey => $agentLabel)
-                            <option value="{{ $agentKey }}">{{ $agentLabel }}</option>
+                            <option wire:key="ai-agent-{{ $agentKey }}" value="{{ $agentKey }}">{{ $agentLabel }}</option>
                         @endforeach
                     </select>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -80,7 +80,7 @@
                         type="button"
                         wire:click="askAgent"
                         wire:loading.attr="disabled"
-                        class="inline-flex items-center gap-2 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors disabled:opacity-50"
+                        class="inline-flex items-center gap-2 px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors disabled:opacity-50 data-loading:opacity-50"
                     >
                         <span wire:loading.remove wire:target="askAgent">Execute Agent Prompt</span>
                         <span wire:loading wire:target="askAgent" class="inline-flex items-center gap-1.5">

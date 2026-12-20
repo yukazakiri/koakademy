@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Models\GeneralSetting;
 use App\Models\User;
 use App\Models\UserSetting;
+use App\Modules\ModuleManifestRepository;
 use App\Support\ScheduleDelivery;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
@@ -715,7 +716,8 @@ final class GeneralSettingsService
      *     public_settings_fields: list<string>,
      *     mcp_enabled: bool,
      *     mcp_write_enabled: bool,
-     *     mcp_student_self_service_enabled: bool
+     *     mcp_student_self_service_enabled: bool,
+     *     mcp_modules: array<string, bool>
      * }
      */
     public function getApiManagementConfig(): array
@@ -733,6 +735,7 @@ final class GeneralSettingsService
             'mcp_enabled' => (bool) config('api.mcp.enabled', true),
             'mcp_write_enabled' => true,
             'mcp_student_self_service_enabled' => (bool) config('api.mcp.student_self_service_enabled', false),
+            'mcp_modules' => [],
         ], is_array($savedConfig) ? $savedConfig : []);
 
         $config['public_api_enabled'] = (bool) ($config['public_api_enabled'] ?? true);
@@ -741,6 +744,7 @@ final class GeneralSettingsService
         $config['mcp_enabled'] = (bool) ($config['mcp_enabled'] ?? config('api.mcp.enabled', true));
         $config['mcp_write_enabled'] = (bool) ($config['mcp_write_enabled'] ?? true);
         $config['mcp_student_self_service_enabled'] = (bool) ($config['mcp_student_self_service_enabled'] ?? config('api.mcp.student_self_service_enabled', false));
+        $config['mcp_modules'] = $this->sanitizeMcpModules($config['mcp_modules'] ?? []);
 
         return $config;
     }
@@ -753,7 +757,8 @@ final class GeneralSettingsService
      *     public_settings_fields: list<string>,
      *     mcp_enabled: bool,
      *     mcp_write_enabled: bool,
-     *     mcp_student_self_service_enabled: bool
+     *     mcp_student_self_service_enabled: bool,
+     *     mcp_modules: array<string, bool>
      * }
      */
     public function updateApiManagementConfig(array $attributes): array
@@ -781,6 +786,9 @@ final class GeneralSettingsService
             'mcp_student_self_service_enabled' => array_key_exists('mcp_student_self_service_enabled', $attributes)
                 ? (bool) $attributes['mcp_student_self_service_enabled']
                 : (bool) ($existing['mcp_student_self_service_enabled'] ?? false),
+            'mcp_modules' => array_key_exists('mcp_modules', $attributes)
+                ? $this->sanitizeMcpModules($attributes['mcp_modules'])
+                : $existing['mcp_modules'],
         ];
 
         $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
@@ -880,6 +888,54 @@ final class GeneralSettingsService
         }
 
         return (bool) ($this->getApiManagementConfig()['mcp_student_self_service_enabled'] ?? false);
+    }
+
+    public function isModuleMcpEnabled(string $moduleName, bool $default = true): bool
+    {
+        if (! $this->isMcpEnabled() || ! (bool) config('api.mcp.modules_enabled', true)) {
+            return false;
+        }
+
+        $modules = $this->getApiManagementConfig()['mcp_modules'];
+
+        if (array_key_exists($moduleName, $modules)) {
+            return $modules[$moduleName];
+        }
+
+        foreach ($modules as $configuredName => $enabled) {
+            if (strcasecmp($configuredName, $moduleName) === 0) {
+                return $enabled;
+            }
+        }
+
+        return $default;
+    }
+
+    public function setModuleMcpEnabled(string $moduleName, bool $enabled): void
+    {
+        $settings = $this->getGlobalSettingsModel();
+
+        if (! $settings instanceof GeneralSetting) {
+            $settings = GeneralSetting::firstOrCreateGlobal();
+
+            $this->generalSetting = $settings;
+        }
+
+        $existing = $this->getApiManagementConfig();
+        $modules = $existing['mcp_modules'];
+
+        foreach (array_keys($modules) as $configuredName) {
+            if (strcasecmp($configuredName, $moduleName) === 0 && $configuredName !== $moduleName) {
+                unset($modules[$configuredName]);
+            }
+        }
+
+        $modules[$moduleName] = $enabled;
+
+        $this->updateApiManagementConfig([
+            ...$existing,
+            'mcp_modules' => $modules,
+        ]);
     }
 
     /**
@@ -1018,5 +1074,40 @@ final class GeneralSettingsService
         ));
 
         return array_values(array_unique($sanitizedFields));
+    }
+
+    /**
+     * @return array<string, bool>
+     */
+    private function sanitizeMcpModules(mixed $modules): array
+    {
+        if (! is_array($modules)) {
+            return [];
+        }
+
+        $manifests = app()->bound(ModuleManifestRepository::class)
+            ? app(ModuleManifestRepository::class)
+            : null;
+
+        $sanitized = [];
+
+        foreach ($modules as $moduleName => $enabled) {
+            if (! is_string($moduleName) || mb_trim($moduleName) === '') {
+                continue;
+            }
+
+            $trimmed = mb_trim($moduleName);
+            $canonical = $manifests?->find($trimmed)?->manifest->name ?? $trimmed;
+
+            foreach (array_keys($sanitized) as $existingKey) {
+                if (strcasecmp($existingKey, $canonical) === 0 && $existingKey !== $canonical) {
+                    unset($sanitized[$existingKey]);
+                }
+            }
+
+            $sanitized[$canonical] = (bool) $enabled;
+        }
+
+        return $sanitized;
     }
 }

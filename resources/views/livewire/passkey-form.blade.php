@@ -5,57 +5,13 @@
         </div>
 
         <div class="mt-4">
-            <form
-                id="passkeyForm"
-                x-data="{
-                    name: @entangle('name'),
-                    async register() {
-                        if (! this.name?.trim()) {
-                            return
-                        }
-
-                        try {
-                            await window.FilamentPasskeys.register(this.name)
-                            await $wire.passkeyCreated()
-                        } catch (error) {
-                            if (error?.name === 'PasskeyExistsError') {
-                                await $wire.passkeyAlreadyExists()
-
-                                return
-                            }
-
-                            throw error
-                        }
-                    },
-                }"
-                x-on:submit.prevent="register"
-                class="flex items-start gap-3"
-            >
-                <div class="flex-1">
-                    <x-filament::input.wrapper prefix="{{ __('filament-passkeys::passkeys.name') }}" :valid="! $errors->has('name')">
-                        <x-filament::input
-                            type="text"
-                            x-model="name"
-                            autocomplete="off"
-                            placeholder="{{ __('filament-passkeys::passkeys.name_placeholder') }}"
-                        />
-                    </x-filament::input.wrapper>
-
-                    @error('name')
-                        <p class="fi-fo-field-wrp-error-message">{{ $message }}</p>
-                    @enderror
-                </div>
-
-                <x-filament::button type="submit" size="sm">
-                    {{ __('filament-passkeys::passkeys.create') }}
-                </x-filament::button>
-            </form>
+            @include('filament.forms.components.passkey-registration-form')
         </div>
 
         @if($passkeys->isNotEmpty())
             <div class="fi-in-entry mt-4">
                 @foreach($passkeys as $passkey)
-                    <div class="fi-sc fi-inline fi-sc-has-gap mb-3">
+                    <div wire:key="passkey-{{ $passkey->id }}" class="fi-sc fi-inline fi-sc-has-gap mb-3">
                         <div>
                             <x-filament::icon
                                 icon="heroicon-o-key"

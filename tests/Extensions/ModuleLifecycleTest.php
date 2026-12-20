@@ -72,15 +72,85 @@ it('resolves package navigation from its actual path and filters cached routes a
     expect(collect($service->getRoutes())->where('module', 'SchoolNotes'))->toBeEmpty();
 });
 
-it('registers a package Filament plugin using its PSR-4 namespace', function (): void {
-    $panel = Panel::make()->id('extension-contract-test');
-    DiscoveredModulesPlugin::make()->register($panel);
+it('registers installed module Filament plugins at boot and gates navigation dynamically with zero restart', function (): void {
+    // Even if modules (including Coolsam ModuleFilamentPlugin packages) are disabled
+    // when the worker boots, their Filament plugins, resources, and pages are registered
+    // once so enabling them later needs zero worker restart.
+    $states = app(ModuleStateRepository::class);
+    $states->setEnabled('SchoolNotes', false);
+    $states->setEnabled('Announcement', false);
+    $states->setEnabled('Cashier', false);
 
-    expect($panel->hasPlugin('school-notes-starter'))->toBeTrue();
-    app(ModuleStateRepository::class)->setEnabled('SchoolNotes', false);
-    $disabledPanel = Panel::make()->id('disabled-extension-contract-test');
-    DiscoveredModulesPlugin::make()->register($disabledPanel);
-    expect($disabledPanel->hasPlugin('school-notes-starter'))->toBeFalse();
+    $freshPanel = Panel::make()->id('zero-restart-extension-test')->path('zero-restart-extension-test');
+    DiscoveredModulesPlugin::make()->register($freshPanel);
+
+    expect($freshPanel->hasPlugin('school-notes-starter'))->toBeTrue()
+        ->and($freshPanel->hasPlugin('announcement'))->toBeTrue()
+        ->and($freshPanel->hasPlugin('cashier'))->toBeTrue()
+        ->and($freshPanel->getResources())->toContain(Modules\Announcement\Filament\Resources\Announcements\AnnouncementResource::class)
+        ->and($freshPanel->getPages())->toContain(Modules\Cashier\Filament\Pages\Cashier::class);
+
+    // Register routes for the discovered panel components once, simulating worker boot
+    // while both modules are disabled.
+    $isolatedPanel = Panel::make()
+        ->id('zero-restart-nav-test')
+        ->path('zero-restart-nav-test')
+        ->resources([Modules\Announcement\Filament\Resources\Announcements\AnnouncementResource::class])
+        ->pages([Modules\Cashier\Filament\Pages\Cashier::class]);
+
+    Illuminate\Support\Facades\Route::name('filament.zero-restart-nav-test.')
+        ->prefix('zero-restart-nav-test')
+        ->group(function () use ($isolatedPanel): void {
+            Modules\Announcement\Filament\Resources\Announcements\AnnouncementResource::registerRoutes($isolatedPanel);
+            Modules\Cashier\Filament\Pages\Cashier::registerRoutes($isolatedPanel);
+        });
+    app('router')->getRoutes()->refreshNameLookups();
+
+    // ModuleAwareNavigationManager hides resources/pages for disabled modules and reveals
+    // them immediately upon re-enabling without re-registering the panel.
+    $admin = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    $admin->assignRole(UserRole::SuperAdmin->value);
+    $this->actingAs($admin);
+
+    $previousPanel = Filament\Facades\Filament::getCurrentPanel();
+    Filament\Facades\Filament::setCurrentPanel($isolatedPanel);
+
+    try {
+        app()->forgetScopedInstances();
+        $navWhenDisabled = collect($isolatedPanel->getNavigation())
+            ->flatMap(fn ($group) => $group->getItems())
+            ->map(fn ($item) => $item->getLabel())
+            ->all();
+
+        expect($navWhenDisabled)->not->toContain('Announcements')
+            ->and($navWhenDisabled)->not->toContain('Cashier');
+
+        $states->setEnabled('Announcement', true);
+        $states->setEnabled('Cashier', true);
+        app()->forgetScopedInstances();
+
+        $navWhenEnabled = collect($isolatedPanel->getNavigation())
+            ->flatMap(fn ($group) => $group->getItems())
+            ->map(fn ($item) => $item->getLabel())
+            ->all();
+
+        expect($navWhenEnabled)->toContain('Announcements')
+            ->and($navWhenEnabled)->toContain('Cashier');
+    } finally {
+        if ($previousPanel !== null) {
+            Filament\Facades\Filament::setCurrentPanel($previousPanel);
+        }
+    }
+});
+
+it('keeps InstalledModuleCatalog warm across Octane scopes while reloading ModuleStateRepository', function (): void {
+    $catalogBefore = app(App\Modules\InstalledModuleCatalog::class);
+    $statesBefore = app(ModuleStateRepository::class);
+
+    app()->forgetScopedInstances();
+
+    expect(app(App\Modules\InstalledModuleCatalog::class))->toBe($catalogBefore)
+        ->and(app(ModuleStateRepository::class))->not->toBe($statesBefore);
 });
 
 it('blocks a disabled legacy Composer package on direct admin routes', function (): void {

@@ -14,6 +14,7 @@ use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\Scheduling\SchedulingService;
 use Inertia\Testing\AssertableInertia;
 use Spatie\Permission\Models\Permission;
 
@@ -263,6 +264,7 @@ it('redacts class workspace and dossier waitlist data without enrollment view ac
     $this->actingAs($withoutEnrollmentAccess)
         ->getJson(route('administrators.classes.workspace.parallel-sections', $fixture['class']))
         ->assertOk()
+        ->assertJsonPath('can_manage_waitlist', false)
         ->assertJsonCount(0, 'waitlist');
 
     $this->actingAs($withoutEnrollmentAccess)
@@ -303,11 +305,73 @@ it('redacts class workspace and dossier waitlist data without enrollment view ac
     $viewOnlyClassManager->givePermissionTo(['ViewAny:Classes', 'Update:Classes', 'View:StudentEnrollment']);
 
     $this->actingAs($viewOnlyClassManager)
+        ->getJson(route('administrators.classes.workspace.parallel-sections', $fixture['class']))
+        ->assertOk()
+        ->assertJsonCount(1, 'waitlist')
+        ->assertJsonPath('can_manage_waitlist', false);
+
+    $this->actingAs($viewOnlyClassManager)
         ->postJson(route('administrators.classes.workspace.waitlist.promote', $fixture['class']), [
             'waitlist_id' => $fixture['waitlist']->id,
         ])
         ->assertForbidden();
 });
+
+it('offers waitlist promotions only to class managers with waitlist management access', function (): void {
+    $fixture = makeWaitlistAccessFixture();
+
+    $admin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => $fixture['school']->id,
+    ]);
+
+    $this->actingAs($admin)
+        ->getJson(route('administrators.classes.workspace.parallel-sections', $fixture['class']))
+        ->assertOk()
+        ->assertJsonPath('can_manage_waitlist', true)
+        ->assertJsonCount(1, 'waitlist');
+});
+
+it('redacts waitlist counts on the class list and both schedule-summary responses', function (bool $canViewWaitlist): void {
+    $fixture = makeWaitlistAccessFixture();
+    $class = $fixture['class'];
+    $expectedCount = $canViewWaitlist ? 1 : 0;
+
+    foreach (['ViewAny:Classes', 'Update:Classes', 'View:StudentEnrollment'] as $permission) {
+        Permission::firstOrCreate(['name' => $permission, 'guard_name' => 'web']);
+    }
+
+    $viewer = User::factory()->create([
+        'role' => UserRole::StudentAffairsOfficer,
+        'school_id' => $fixture['school']->id,
+    ]);
+    $viewer->givePermissionTo(['ViewAny:Classes', 'Update:Classes']);
+
+    if ($canViewWaitlist) {
+        $viewer->givePermissionTo('View:StudentEnrollment');
+    }
+
+    $this->actingAs($viewer)
+        ->get(route('administrators.classes.index', ['search' => $class->subject_code]))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
+            ->component('administrators/classes/index', false)
+            ->where('classes.data.0.id', $class->id)
+            ->where('classes.data.0.waitlist_count', $expectedCount),
+        );
+
+    $this->getJson(route('administrators.classes.workspace.show', $class))
+        ->assertOk()
+        ->assertJsonPath('schedule_summary.waitlist_count', $expectedCount);
+
+    $this->patchJson(route('administrators.classes.workspace.schedule.update', $class), [
+        'schedules' => [],
+        'schedule_revision' => app(SchedulingService::class)->revision($class),
+        'schedule_status' => 'draft',
+        'notify_enrolled' => false,
+    ])->assertOk()
+        ->assertJsonPath('schedule_summary.waitlist_count', $expectedCount);
+})->with([false, true]);
 
 /**
  * @return array{

@@ -4,28 +4,82 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Data\Enrollment\CompiledEnrollmentPolicy;
+use App\Data\Enrollment\EnrollmentContext;
+use App\Enrollment\EnrollmentPolicyCompiler;
+use App\Enrollment\EnrollmentPolicyResolver;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
+use App\Models\Course;
+use App\Models\EnrollmentPolicySnapshot;
+use App\Models\EnrollmentPolicyVersion;
+use App\Models\EnrollmentRequirement;
+use App\Models\EnrollmentWorkflowEvent;
+use App\Models\School;
+use App\Models\Scopes\SchoolScope;
 use App\Models\Student;
+use App\Models\StudentDocumentRecord;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTransaction;
 use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
+use BackedEnum;
+use Carbon\CarbonInterface;
+use DateTimeInterface;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Spatie\Activitylog\Models\Activity;
+use Throwable;
 
 final class StudentInvestigationService
 {
+    /** @var list<string> */
+    private const array UnitLimitHandlers = [
+        'academics.maximum_assigned_units',
+        'eligibility.unit_limit',
+    ];
+
+    /** @var list<string> */
+    private const array PositiveWorkflowOverloadEvents = [
+        'unit_overload_approved',
+        'overload_approved',
+        'unit_limit_overridden',
+        'unit_overload_override',
+        'dean_overload_approved',
+        'overload_permit_approved',
+        'overload_permit_verified',
+        'overload_permit_waived',
+    ];
+
+    /** @var list<string> */
+    private const array PositiveActivityOverloadEvents = [
+        'unit_overload_approved',
+        'unit_limit_overridden',
+        'unit_overload_override',
+        'dean_overload_approved',
+        'overload_permit_approved',
+        'overload_permit_verified',
+        'overload_permit_waived',
+    ];
+
+    private EnrollmentPolicyResolver $policyResolver;
+
     public function __construct(
         private ?EnrollmentBillingService $billingService = null,
         private ?GeneralSettingsService $settingsService = null,
         private ?StudentChecklistService $checklistService = null,
         private ?GradingSystemService $gradingSystem = null,
+        ?EnrollmentPolicyResolver $policyResolver = null,
     ) {
         $this->billingService ??= app(EnrollmentBillingService::class);
         $this->settingsService ??= app(GeneralSettingsService::class);
         $this->checklistService ??= app(StudentChecklistService::class);
         $this->gradingSystem ??= app(GradingSystemService::class);
+        $this->policyResolver = $policyResolver ?? app(EnrollmentPolicyResolver::class);
     }
 
     /**
@@ -36,11 +90,24 @@ final class StudentInvestigationService
     public function investigateEnrollment(Student $student, ?string $schoolYear = null, ?int $semester = null): array
     {
         $findings = [];
+        $unitLoads = [];
+
+        $studentSchoolId = $this->readNullableInt($student, 'school_id');
 
         $enrollmentsQuery = StudentEnrollment::withTrashed()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->with('policySnapshot')
+            ->when(
+                $studentSchoolId !== null,
+                fn ($query) => $query->where(
+                    fn ($sq) => $sq->where('school_id', $studentSchoolId)->orWhereNull('school_id'),
+                ),
+            )
             ->where(function ($q) use ($student): void {
-                $q->where('student_id', (string) $student->id)
-                    ->orWhere('student_id', (string) $student->student_id);
+                $q->where('student_id', (string) $student->id);
+                if (filled($student->student_id)) {
+                    $q->orWhere('student_id', (string) $student->student_id);
+                }
             });
 
         if (filled($schoolYear)) {
@@ -57,8 +124,26 @@ final class StudentInvestigationService
 
         // 1. Check for student-level status mismatches
         if (in_array($student->status, ['dropped', 'cancelled', 'withdrawn', 'on_leave'], true)) {
-            $activeSubjectCount = SubjectEnrollment::query()->where('student_id', $student->id)->count();
-            $activeClassCount = ClassEnrollment::query()->where('student_id', $student->id)->count();
+            $activeSubjectCount = SubjectEnrollment::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->when(
+                    $studentSchoolId !== null,
+                    fn ($query) => $query->where(
+                        fn ($sq) => $sq->where('school_id', $studentSchoolId)->orWhereNull('school_id'),
+                    ),
+                )
+                ->where('student_id', $student->id)
+                ->count();
+            $activeClassCount = ClassEnrollment::query()
+                ->withoutGlobalScope(SchoolScope::class)
+                ->when(
+                    $studentSchoolId !== null,
+                    fn ($query) => $query->where(
+                        fn ($sq) => $sq->where('school_id', $studentSchoolId)->orWhereNull('school_id'),
+                    ),
+                )
+                ->where('student_id', $student->id)
+                ->count();
             if ($activeSubjectCount > 0 || $activeClassCount > 0) {
                 $findings[] = [
                     'category' => 'status_mismatch',
@@ -79,8 +164,13 @@ final class StudentInvestigationService
         // 2. Analyze each enrollment record
         foreach ($enrollments as $enrollment) {
             $subjects = SubjectEnrollment::query()
+                ->withoutGlobalScope(SchoolScope::class)
                 ->where('enrollment_id', $enrollment->id)
-                ->with(['subject', 'class.schedules'])
+                ->with([
+                    'subject' => fn ($q) => $q->withoutGlobalScope(SchoolScope::class),
+                    'class' => fn ($q) => $q->withoutGlobalScope(SchoolScope::class),
+                    'class.schedules',
+                ])
                 ->get();
 
             // A. Check for soft-deleted enrollment with active subjects
@@ -109,22 +199,13 @@ final class StudentInvestigationService
                 ];
             }
 
-            // C. Check total unit load
-            $totalUnits = 0;
-            foreach ($subjects as $se) {
-                $subjUnits = $se->subject?->units ?? 0;
-                $totalUnits += (int) $subjUnits;
-            }
-            if ($totalUnits > 26 && ! $enrollment->trashed()) {
-                $findings[] = [
-                    'category' => 'unit_overload',
-                    'severity' => 'warning',
-                    'record_type' => 'student_enrollment',
-                    'record_id' => $enrollment->id,
-                    'issue' => "Total enrolled units ({$totalUnits} units) exceed standard maximum term load (26 units).",
-                    'evidence' => ['enrolled_units' => $totalUnits, 'threshold' => 26],
-                    'suggested_action' => 'Verify dean overload permit or adjust subject enrollments.',
-                ];
+            // C. Policy-driven unit load calculation and overload audit
+            if (! $enrollment->trashed()) {
+                $unitLoadAudit = $this->auditEnrollmentUnitLoad($enrollment, $student, $school, $subjects);
+                $unitLoads[] = $unitLoadAudit['summary'];
+                if ($unitLoadAudit['finding'] !== null) {
+                    $findings[] = $unitLoadAudit['finding'];
+                }
             }
 
             // D. Check for duplicate subjects within same enrollment
@@ -161,6 +242,13 @@ final class StudentInvestigationService
 
                         if ($prereqCode !== 'NONE' && $prereqCode !== 'N/A' && $prereqCode !== '') {
                             $prereqPassed = SubjectEnrollment::query()
+                                ->withoutGlobalScope(SchoolScope::class)
+                                ->when(
+                                    $studentSchoolId !== null,
+                                    fn ($query) => $query->where(
+                                        fn ($sq) => $sq->where('school_id', $studentSchoolId)->orWhereNull('school_id'),
+                                    ),
+                                )
                                 ->where('student_id', $student->id)
                                 ->where('id', '!=', $se->id)
                                 ->where(function ($q) use ($isNumericId, $prereqItem, $prereqCode): void {
@@ -168,7 +256,7 @@ final class StudentInvestigationService
                                         $q->where('subject_id', (int) $prereqItem)
                                             ->orWhere('credited_subject_id', (int) $prereqItem);
                                     } else {
-                                        $q->whereHas('subject', fn ($subQuery) => $subQuery->where('code', $prereqCode))
+                                        $q->whereHas('subject', fn ($subQuery) => $subQuery->withoutGlobalScope(SchoolScope::class)->where('code', $prereqCode))
                                             ->orWhere('external_subject_code', $prereqCode);
                                     }
                                 })
@@ -227,6 +315,13 @@ final class StudentInvestigationService
 
         // 3. Check for orphaned subject enrollments (subject enrollment exists without student_enrollment)
         $orphanedSubjects = SubjectEnrollment::query()
+            ->withoutGlobalScope(SchoolScope::class)
+            ->when(
+                $studentSchoolId !== null,
+                fn ($query) => $query->where(
+                    fn ($sq) => $sq->where('school_id', $studentSchoolId)->orWhereNull('school_id'),
+                ),
+            )
             ->where('student_id', $student->id)
             ->where(function ($q): void {
                 $q->whereNull('enrollment_id')
@@ -276,6 +371,17 @@ final class StudentInvestigationService
         $criticalCount = count(array_filter($findings, fn ($f) => $f['severity'] === 'critical'));
         $warningCount = count(array_filter($findings, fn ($f) => $f['severity'] === 'warning'));
 
+        $programCode = 'N/A';
+        $studentCourse = $student->relationLoaded('Course') ? $student->getRelationValue('Course') : null;
+        if ($studentCourse instanceof Course && filled($studentCourse->code)) {
+            $programCode = (string) $studentCourse->code;
+        } elseif ($student->course_id !== null) {
+            $resolvedCode = Course::withoutSchoolScope()->whereKey($student->course_id)->value('code');
+            if (is_string($resolvedCode) && $resolvedCode !== '') {
+                $programCode = $resolvedCode;
+            }
+        }
+
         return [
             'investigation_type' => 'enrollment_records_audit',
             'student' => [
@@ -283,7 +389,7 @@ final class StudentInvestigationService
                 'student_number' => (string) $student->student_id,
                 'name' => $student->full_name,
                 'status' => $student->status,
-                'program' => $student->Course?->code ?? 'N/A',
+                'program' => $programCode,
             ],
             'scope' => [
                 'school_year' => $schoolYear ?: 'All periods',
@@ -294,6 +400,7 @@ final class StudentInvestigationService
             'critical_issues' => $criticalCount,
             'warnings' => $warningCount,
             'status' => count($findings) === 0 ? 'clean' : ($criticalCount > 0 ? 'critical_attention_required' : 'warnings_found'),
+            'unit_loads' => $unitLoads,
             'findings' => $findings,
             'summary' => count($findings) === 0
                 ? 'No enrollment discrepancies or policy violations found.'
@@ -618,5 +725,1047 @@ final class StudentInvestigationService
         }
 
         return $start1 < $end2 && $start2 < $end1;
+    }
+
+    /**
+     * @param  Collection<int, SubjectEnrollment>  $subjects
+     * @return array{summary: array<string, mixed>, finding: array<string, mixed>|null}
+     */
+    private function auditEnrollmentUnitLoad(
+        StudentEnrollment $enrollment,
+        Student $student,
+        ?School $school,
+        Collection $subjects,
+    ): array {
+        $policyResolution = $this->resolveUnitLimitPolicyForEnrollment($enrollment, $student, $school);
+        $unitCalculation = $this->calculateEnrollmentUnitLoad($subjects);
+
+        $enrolledUnits = $unitCalculation['enrolled_units'];
+        $missingUnitData = array_merge($policyResolution['missing_unit_data'], $unitCalculation['missing_unit_data']);
+
+        $effectiveSchoolId = $this->resolveEffectiveSchoolId($enrollment, $student, $school);
+        $approvalCheck = $this->detectUnitOverloadApprovals($enrollment, $student, $effectiveSchoolId);
+        $overloadApprovals = $approvalCheck['overload_approvals'];
+        $pendingOverloadRequirements = $approvalCheck['pending_overload_requirements'];
+
+        $threshold = $policyResolution['threshold'];
+        $ruleEnabled = $policyResolution['rule_enabled'];
+        $ruleKey = $policyResolution['rule_key'];
+        $ruleHandler = $policyResolution['rule_handler'];
+        $policySource = $policyResolution['policy_source'];
+        $policyLabel = $this->formatPolicySourceLabel($policySource);
+
+        $finding = null;
+        $overloadApproved = $overloadApprovals !== [];
+
+        if ($threshold === null) {
+            $status = 'no_rule_resolved';
+            if ($ruleEnabled) {
+                $explanation = sprintf(
+                    'Enrolled load is %s units across %d subject(s) under %s, but the configured maximum-units rule threshold is missing or invalid; no unit-overload violation asserted.',
+                    $this->formatUnits($enrolledUnits),
+                    $subjects->count(),
+                    $policyLabel,
+                );
+            } elseif ($policySource['resolution_mode'] === 'none') {
+                $explanation = sprintf(
+                    'Enrolled load is %s units across %d subject(s). No published, enabled enrollment policy could be resolved for this enrollment; no unit-overload violation asserted.',
+                    $this->formatUnits($enrolledUnits),
+                    $subjects->count(),
+                );
+            } else {
+                $explanation = sprintf(
+                    'Enrolled load is %s units across %d subject(s) under %s, which has no enabled maximum-units rule; no unit-overload violation asserted.',
+                    $this->formatUnits($enrolledUnits),
+                    $subjects->count(),
+                    $policyLabel,
+                );
+            }
+            if ($missingUnitData !== []) {
+                $explanation .= ' Some unit data was missing or fell back to alternative fields (see missing_unit_data).';
+            }
+        } else {
+            $roundedThreshold = round($threshold, 2);
+            if ($enrolledUnits > $roundedThreshold) {
+                if ($overloadApprovals !== []) {
+                    $status = 'overload_approved';
+                    $overloadApproved = true;
+                    $explanation = sprintf(
+                        'Enrolled load (%s units across %d subject(s)) exceeds the configured maximum of %s units under %s, with recorded unit-overload approval or rule override.',
+                        $this->formatUnits($enrolledUnits),
+                        $subjects->count(),
+                        $this->formatUnits($roundedThreshold),
+                        $policyLabel,
+                    );
+                    if ($missingUnitData !== []) {
+                        $explanation .= ' Some unit data was missing or fell back to alternative fields (see missing_unit_data).';
+                    }
+                } else {
+                    $status = 'overload_violation';
+                    $overloadApproved = false;
+                    $issue = sprintf(
+                        'Enrolled load (%s units) exceeds the configured maximum of %s units under %s (rule: %s). No recorded unit-overload approval or rule override was found.',
+                        $this->formatUnits($enrolledUnits),
+                        $this->formatUnits($roundedThreshold),
+                        $policyLabel,
+                        $ruleHandler ?? 'unknown',
+                    );
+                    if ($pendingOverloadRequirements !== []) {
+                        $issue .= ' Pending overload requirement(s) remain unverified.';
+                    }
+                    if ($missingUnitData !== []) {
+                        $issue .= ' Some unit data was missing or fell back to alternative fields (see missing_unit_data).';
+                    }
+                    $explanation = $issue;
+
+                    $suggestedAction = "Review the enrolled subjects against {$policyLabel}, record or verify an authorized unit-overload approval or rule override";
+                    if ($pendingOverloadRequirements !== []) {
+                        $suggestedAction .= ' (including pending overload requirement verification)';
+                    }
+                    if ($missingUnitData !== []) {
+                        $suggestedAction .= ' and resolve missing subject unit data';
+                    }
+                    $suggestedAction .= ', or adjust subject enrollments; no formal overload decision is recorded on this enrollment.';
+
+                    $finding = [
+                        'category' => 'unit_overload',
+                        'severity' => 'warning',
+                        'record_type' => 'student_enrollment',
+                        'record_id' => $enrollment->id,
+                        'issue' => $issue,
+                        'evidence' => [
+                            'enrolled_units' => $enrolledUnits,
+                            'threshold' => $roundedThreshold,
+                            'excess_units' => round($enrolledUnits - $roundedThreshold, 2),
+                            'school_year' => $enrollment->school_year,
+                            'semester' => $enrollment->semester,
+                            'policy_source' => $policySource,
+                            'overload_approval_checked' => true,
+                            'overload_approved' => false,
+                            'overload_approvals' => [],
+                            'pending_overload_requirements' => $pendingOverloadRequirements,
+                            'missing_unit_data' => $missingUnitData,
+                        ],
+                        'suggested_action' => $suggestedAction,
+                    ];
+                }
+            } else {
+                $status = 'within_limit';
+                $explanation = sprintf(
+                    'Enrolled load (%s units across %d subject(s)) is within the configured maximum of %s units under %s.',
+                    $this->formatUnits($enrolledUnits),
+                    $subjects->count(),
+                    $this->formatUnits($roundedThreshold),
+                    $policyLabel,
+                );
+                if ($missingUnitData !== []) {
+                    $explanation .= ' Some unit data was missing or fell back to alternative fields (see missing_unit_data).';
+                }
+            }
+        }
+
+        return [
+            'summary' => [
+                'enrollment_id' => $enrollment->id,
+                'school_year' => $enrollment->school_year,
+                'semester' => $enrollment->semester,
+                'enrolled_units' => $enrolledUnits,
+                'subject_count' => $subjects->count(),
+                'threshold' => $threshold !== null ? round($threshold, 2) : null,
+                'rule_enabled' => $ruleEnabled,
+                'rule_key' => $ruleKey,
+                'rule_handler' => $ruleHandler,
+                'policy_source' => $policySource,
+                'status' => $status,
+                'overload_approval_checked' => true,
+                'overload_approved' => $overloadApproved,
+                'overload_approvals' => $overloadApprovals,
+                'pending_overload_requirements' => $pendingOverloadRequirements,
+                'missing_unit_data' => $missingUnitData,
+                'explanation' => $explanation,
+            ],
+            'finding' => $finding,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     threshold: ?float,
+     *     rule_enabled: bool,
+     *     rule_key: ?string,
+     *     rule_handler: ?string,
+     *     missing_unit_data: list<array<string, mixed>>,
+     *     policy_source: array<string, mixed>
+     * }
+     */
+    private function resolveUnitLimitPolicyForEnrollment(
+        StudentEnrollment $enrollment,
+        Student $student,
+        ?School $school,
+    ): array {
+        $snapshot = $enrollment->policySnapshot;
+        if ($snapshot instanceof EnrollmentPolicySnapshot && is_array($snapshot->getAttribute('configuration'))) {
+            return $this->resolveFromPinnedSnapshot($snapshot);
+        }
+
+        $effectiveSchoolId = $this->resolveEffectiveSchoolId($enrollment, $student, $school);
+        $rawStudentType = $student->getAttribute('student_type');
+        $studentType = $rawStudentType instanceof BackedEnum
+            ? (string) $rawStudentType->value
+            : (is_string($rawStudentType) ? $rawStudentType : null);
+
+        $courseId = $this->readNullableInt($enrollment, 'course_id')
+            ?? $this->readNullableInt($student, 'course_id');
+
+        $yearLevel = $this->readNullableInt($enrollment, 'academic_year')
+            ?? $this->readNullableInt($student, 'academic_year');
+
+        $context = new EnrollmentContext(
+            schoolId: $effectiveSchoolId,
+            studentType: $studentType,
+            courseId: $courseId,
+            schoolYear: $enrollment->school_year,
+            semester: $this->readNullableInt($enrollment, 'semester'),
+            yearLevel: $yearLevel,
+            channel: (string) ($enrollment->submission_channel ?: 'administrator'),
+            enrollment: $enrollment,
+            student: $student,
+        );
+
+        try {
+            $compiled = $this->policyResolver->resolve($context);
+        } catch (ValidationException) {
+            return $this->noResolvedPolicyResult();
+        }
+
+        $compiled = $this->filterPublishedPolicyLayers($compiled);
+        if (! $compiled instanceof CompiledEnrollmentPolicy) {
+            return $this->noResolvedPolicyResult();
+        }
+
+        $extracted = $this->extractMaxUnitsRule($compiled->configuration);
+        $winningRuleKey = $extracted['rule_key'];
+
+        $sourceMeta = [];
+        if ($winningRuleKey !== null && isset($compiled->sourceMap["rules.{$winningRuleKey}"])) {
+            $sourceMeta = $compiled->sourceMap["rules.{$winningRuleKey}"];
+        } elseif ($compiled->sourceLayers !== []) {
+            $sourceMeta = $compiled->sourceLayers[array_key_last($compiled->sourceLayers)];
+        }
+
+        $sourceVersionIds = array_values($compiled->sourceVersionIds);
+
+        return [
+            'threshold' => $extracted['threshold'],
+            'rule_enabled' => $extracted['rule_enabled'],
+            'rule_key' => $extracted['rule_key'],
+            'rule_handler' => $extracted['rule_handler'],
+            'missing_unit_data' => $extracted['missing_unit_data'],
+            'policy_source' => [
+                'resolution_mode' => 'effective_policy',
+                'snapshot_id' => null,
+                'checksum' => $compiled->checksum,
+                'policy_id' => isset($sourceMeta['policy_id']) && is_numeric($sourceMeta['policy_id']) ? (int) $sourceMeta['policy_id'] : null,
+                'policy_name' => is_string($sourceMeta['policy_name'] ?? null) ? $sourceMeta['policy_name'] : null,
+                'version_id' => isset($sourceMeta['version_id']) && is_numeric($sourceMeta['version_id']) ? (int) $sourceMeta['version_id'] : null,
+                'version' => isset($sourceMeta['version']) && is_numeric($sourceMeta['version']) ? (int) $sourceMeta['version'] : null,
+                'source_version_ids' => $sourceVersionIds,
+                'rule_key' => $extracted['rule_key'],
+                'rule_handler' => $extracted['rule_handler'],
+                'scope' => $this->normalizeScopeMap($sourceMeta['scope'] ?? []),
+            ],
+        ];
+    }
+
+    /**
+     * @return array{
+     *     threshold: ?float,
+     *     rule_enabled: bool,
+     *     rule_key: ?string,
+     *     rule_handler: ?string,
+     *     missing_unit_data: list<array<string, mixed>>,
+     *     policy_source: array<string, mixed>
+     * }
+     */
+    private function resolveFromPinnedSnapshot(EnrollmentPolicySnapshot $snapshot): array
+    {
+        $configuration = $this->normalizeConfiguration($snapshot->getAttribute('configuration'));
+        $extracted = $this->extractMaxUnitsRule($configuration);
+
+        $rawSourceIds = $snapshot->getAttribute('source_version_ids');
+        $sourceVersionIds = [];
+        if (is_array($rawSourceIds)) {
+            foreach ($rawSourceIds as $id) {
+                if (is_numeric($id)) {
+                    $sourceVersionIds[] = (int) $id;
+                }
+            }
+        }
+
+        $attributedVersion = null;
+        if ($sourceVersionIds !== []) {
+            $versionsById = EnrollmentPolicyVersion::query()
+                ->with(['policy.school', 'policy.course' => fn ($q) => $q->withoutGlobalScope(SchoolScope::class)])
+                ->whereIn('id', $sourceVersionIds)
+                ->get()
+                ->keyBy('id');
+
+            $winningRuleKey = $extracted['rule_key'];
+            $reversedIds = array_reverse($sourceVersionIds);
+
+            if ($winningRuleKey !== null) {
+                foreach ($reversedIds as $versionId) {
+                    $candidate = $versionsById->get($versionId);
+                    if (! $candidate instanceof EnrollmentPolicyVersion) {
+                        continue;
+                    }
+                    $rawVersionConfig = $candidate->getAttribute('configuration');
+                    $versionConfig = is_array($rawVersionConfig) ? $rawVersionConfig : [];
+                    $versionRules = is_array($versionConfig['rules'] ?? null) ? $versionConfig['rules'] : [];
+                    foreach ($versionRules as $versionRule) {
+                        if (
+                            is_array($versionRule)
+                            && ($versionRule['key'] ?? null) === $winningRuleKey
+                            && ! $this->isRuleDisabled($versionRule)
+                        ) {
+                            $attributedVersion = $candidate;
+                            break 2;
+                        }
+                    }
+                }
+            }
+
+            if (! $attributedVersion instanceof EnrollmentPolicyVersion) {
+                foreach ($reversedIds as $versionId) {
+                    $candidate = $versionsById->get($versionId);
+                    if ($candidate instanceof EnrollmentPolicyVersion) {
+                        $attributedVersion = $candidate;
+                        break;
+                    }
+                }
+            }
+        }
+
+        $policy = $attributedVersion?->getRelationValue('policy');
+        $hasPolicy = $policy instanceof \App\Models\EnrollmentPolicy;
+
+        return [
+            'threshold' => $extracted['threshold'],
+            'rule_enabled' => $extracted['rule_enabled'],
+            'rule_key' => $extracted['rule_key'],
+            'rule_handler' => $extracted['rule_handler'],
+            'missing_unit_data' => $extracted['missing_unit_data'],
+            'policy_source' => [
+                'resolution_mode' => 'pinned_snapshot',
+                'snapshot_id' => (int) $snapshot->id,
+                'checksum' => (string) $snapshot->checksum,
+                'policy_id' => $hasPolicy ? (int) $policy->id : null,
+                'policy_name' => $hasPolicy ? $policy->name : null,
+                'version_id' => $attributedVersion !== null ? (int) $attributedVersion->id : null,
+                'version' => $attributedVersion !== null ? (int) $attributedVersion->version : null,
+                'source_version_ids' => $sourceVersionIds,
+                'rule_key' => $extracted['rule_key'],
+                'rule_handler' => $extracted['rule_handler'],
+                'scope' => $hasPolicy ? $policy->scopeLabels() : [],
+            ],
+        ];
+    }
+
+    private function filterPublishedPolicyLayers(CompiledEnrollmentPolicy $compiled): ?CompiledEnrollmentPolicy
+    {
+        if ($compiled->sourceVersionIds === []) {
+            return null;
+        }
+
+        $versionsById = EnrollmentPolicyVersion::query()
+            ->with(['policy.school', 'policy.course' => fn ($q) => $q->withoutGlobalScope(SchoolScope::class)])
+            ->whereIn('id', $compiled->sourceVersionIds)
+            ->get()
+            ->keyBy('id');
+
+        $allPublished = true;
+        foreach ($compiled->sourceVersionIds as $versionId) {
+            $version = $versionsById->get($versionId);
+            if (! $version instanceof EnrollmentPolicyVersion || $version->state !== EnrollmentPolicyVersion::Published) {
+                $allPublished = false;
+                break;
+            }
+        }
+
+        if ($allPublished) {
+            return $compiled;
+        }
+
+        $publishedLayers = [];
+        foreach ($compiled->sourceLayers as $layer) {
+            $layerVersionId = isset($layer['version_id']) && is_numeric($layer['version_id'])
+                ? (int) $layer['version_id']
+                : null;
+            if ($layerVersionId === null) {
+                continue;
+            }
+
+            $version = $versionsById->get($layerVersionId);
+            if (! $version instanceof EnrollmentPolicyVersion || $version->state !== EnrollmentPolicyVersion::Published) {
+                continue;
+            }
+
+            $policy = $version->getRelationValue('policy');
+            $hasPolicy = $policy instanceof \App\Models\EnrollmentPolicy;
+            $rawVersionConfig = $version->getAttribute('configuration');
+
+            $layerPayload = [
+                'version_id' => (int) $version->id,
+                'version' => (int) $version->version,
+                'scope' => $hasPolicy
+                    ? $policy->scopeLabels()
+                    : $this->normalizeScopeMap($layer['scope'] ?? []),
+                'configuration' => $this->normalizeConfiguration($rawVersionConfig),
+            ];
+
+            $policyId = $hasPolicy
+                ? (int) $policy->id
+                : (isset($layer['policy_id']) && is_numeric($layer['policy_id']) ? (int) $layer['policy_id'] : null);
+            if ($policyId !== null) {
+                $layerPayload['policy_id'] = $policyId;
+            }
+
+            $policyName = $hasPolicy
+                ? $policy->name
+                : (is_string($layer['policy_name'] ?? null) ? $layer['policy_name'] : null);
+            if ($policyName !== null) {
+                $layerPayload['policy_name'] = $policyName;
+            }
+
+            $publishedLayers[] = $layerPayload;
+        }
+
+        if ($publishedLayers === []) {
+            return null;
+        }
+
+        try {
+            return app(EnrollmentPolicyCompiler::class)->compile($publishedLayers);
+        } catch (ValidationException) {
+            return null;
+        }
+    }
+
+    /**
+     * @return array{
+     *     threshold: ?float,
+     *     rule_enabled: bool,
+     *     rule_key: ?string,
+     *     rule_handler: ?string,
+     *     missing_unit_data: list<array<string, mixed>>,
+     *     policy_source: array<string, mixed>
+     * }
+     */
+    private function noResolvedPolicyResult(): array
+    {
+        return [
+            'threshold' => null,
+            'rule_enabled' => false,
+            'rule_key' => null,
+            'rule_handler' => null,
+            'missing_unit_data' => [],
+            'policy_source' => [
+                'resolution_mode' => 'none',
+                'snapshot_id' => null,
+                'checksum' => null,
+                'policy_id' => null,
+                'policy_name' => null,
+                'version_id' => null,
+                'version' => null,
+                'source_version_ids' => [],
+                'rule_key' => null,
+                'rule_handler' => null,
+                'scope' => [],
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $configuration
+     * @return array{
+     *     threshold: ?float,
+     *     rule_enabled: bool,
+     *     rule_key: ?string,
+     *     rule_handler: ?string,
+     *     missing_unit_data: list<array<string, mixed>>
+     * }
+     */
+    private function extractMaxUnitsRule(array $configuration): array
+    {
+        $rules = is_array($configuration['rules'] ?? null) ? $configuration['rules'] : [];
+
+        $bestThreshold = null;
+        $bestRuleKey = null;
+        $bestRuleHandler = null;
+        $firstUnresolvedKey = null;
+        $firstUnresolvedHandler = null;
+        $anyEnabledRule = false;
+        $missingUnitData = [];
+
+        foreach ($rules as $rule) {
+            if (! is_array($rule) || $this->isRuleDisabled($rule)) {
+                continue;
+            }
+
+            $handler = $rule['handler'] ?? null;
+            if (! is_string($handler) || ! in_array($handler, self::UnitLimitHandlers, true)) {
+                continue;
+            }
+
+            $anyEnabledRule = true;
+            $ruleKey = is_string($rule['key'] ?? null) ? $rule['key'] : null;
+            $ruleConfig = is_array($rule['configuration'] ?? null) ? $rule['configuration'] : [];
+
+            $rawThreshold = null;
+            if ($handler === 'academics.maximum_assigned_units') {
+                $rawThreshold = $ruleConfig['maximum'] ?? null;
+            } else {
+                if (array_key_exists('maximum', $ruleConfig) && $ruleConfig['maximum'] !== null) {
+                    $rawThreshold = $ruleConfig['maximum'];
+                } elseif (array_key_exists('max_units', $ruleConfig) && $ruleConfig['max_units'] !== null) {
+                    $rawThreshold = $ruleConfig['max_units'];
+                } else {
+                    $rawThreshold = 24;
+                }
+            }
+
+            $isValid = is_numeric($rawThreshold)
+                && is_finite((float) $rawThreshold)
+                && (float) $rawThreshold >= 0.0;
+
+            if (! $isValid) {
+                $missingUnitData[] = [
+                    'reason' => 'missing_rule_threshold',
+                    'rule_key' => $ruleKey,
+                    'rule_handler' => $handler,
+                    'detail' => "Enabled unit-limit rule [{$handler}] is missing a valid non-negative numeric threshold.",
+                ];
+                if ($firstUnresolvedHandler === null) {
+                    $firstUnresolvedKey = $ruleKey;
+                    $firstUnresolvedHandler = $handler;
+                }
+
+                continue;
+            }
+
+            $candidateThreshold = round((float) $rawThreshold, 2);
+
+            if ($bestThreshold === null || $candidateThreshold < $bestThreshold) {
+                $bestThreshold = $candidateThreshold;
+                $bestRuleKey = $ruleKey;
+                $bestRuleHandler = $handler;
+            } elseif ($candidateThreshold === $bestThreshold) {
+                if (
+                    $handler === 'academics.maximum_assigned_units'
+                    || $bestRuleHandler !== 'academics.maximum_assigned_units'
+                ) {
+                    $bestThreshold = $candidateThreshold;
+                    $bestRuleKey = $ruleKey;
+                    $bestRuleHandler = $handler;
+                }
+            }
+        }
+
+        if ($bestThreshold === null) {
+            return [
+                'threshold' => null,
+                'rule_enabled' => $anyEnabledRule,
+                'rule_key' => $firstUnresolvedKey,
+                'rule_handler' => $firstUnresolvedHandler,
+                'missing_unit_data' => $missingUnitData,
+            ];
+        }
+
+        return [
+            'threshold' => $bestThreshold,
+            'rule_enabled' => true,
+            'rule_key' => $bestRuleKey,
+            'rule_handler' => $bestRuleHandler,
+            'missing_unit_data' => $missingUnitData,
+        ];
+    }
+
+    /** @param array<array-key, mixed> $rule */
+    private function isRuleDisabled(array $rule): bool
+    {
+        if (! array_key_exists('enabled', $rule)) {
+            return false;
+        }
+
+        $enabled = $rule['enabled'];
+
+        return $enabled === false
+            || $enabled === 0
+            || $enabled === '0'
+            || (is_string($enabled) && mb_strtolower(mb_trim($enabled)) === 'false');
+    }
+
+    /**
+     * @param  Collection<int, SubjectEnrollment>  $subjects
+     * @return array{enrolled_units: float, missing_unit_data: list<array<string, mixed>>}
+     */
+    private function calculateEnrollmentUnitLoad(Collection $subjects): array
+    {
+        $totalUnits = 0.0;
+        $missingUnitData = [];
+
+        foreach ($subjects as $se) {
+            if ($se->subject instanceof Subject) {
+                $lec = $this->readNumericUnit($se->subject, 'lecture');
+                $lab = $this->readNumericUnit($se->subject, 'laboratory');
+
+                if ($lec !== null || $lab !== null) {
+                    $rowUnits = max(0.0, (float) ($lec ?? 0.0)) + max(0.0, (float) ($lab ?? 0.0));
+                } else {
+                    $subjUnits = $this->readNumericUnit($se->subject, 'units');
+                    if ($subjUnits !== null) {
+                        $rowUnits = max(0.0, $subjUnits);
+                    } else {
+                        $rowUnits = 0.0;
+                        $missingUnitData[] = [
+                            'subject_enrollment_id' => $se->id,
+                            'subject_id' => $se->subject_id,
+                            'subject_code' => $se->subject->code,
+                            'reason' => 'missing_subject_units',
+                            'detail' => "Subject #{$se->subject->id} ({$se->subject->code}) has no lecture, laboratory, or total units defined.",
+                        ];
+                    }
+                }
+            } else {
+                if ($se->subject_id !== null) {
+                    $missingUnitData[] = [
+                        'subject_enrollment_id' => $se->id,
+                        'subject_id' => $se->subject_id,
+                        'subject_code' => $se->external_subject_code,
+                        'reason' => 'missing_subject_record',
+                        'detail' => "Linked curriculum Subject #{$se->subject_id} could not be found.",
+                    ];
+                } else {
+                    $missingUnitData[] = [
+                        'subject_enrollment_id' => $se->id,
+                        'subject_id' => null,
+                        'subject_code' => $se->external_subject_code,
+                        'reason' => 'unlinked_external_subject',
+                        'detail' => 'Subject enrollment is not linked to a curriculum Subject record.',
+                    ];
+                }
+
+                $ext = $this->readNumericUnit($se, 'external_subject_units');
+                if ($ext !== null) {
+                    $rowUnits = max(0.0, $ext);
+                } else {
+                    $eLec = $this->readNumericUnit($se, 'enrolled_lecture_units');
+                    $eLab = $this->readNumericUnit($se, 'enrolled_laboratory_units');
+                    if ($eLec !== null || $eLab !== null) {
+                        $rowUnits = max(0.0, (float) ($eLec ?? 0.0)) + max(0.0, (float) ($eLab ?? 0.0));
+                        if ($rowUnits === 0.0) {
+                            $missingUnitData[] = [
+                                'subject_enrollment_id' => $se->id,
+                                'subject_id' => $se->subject_id,
+                                'subject_code' => $se->external_subject_code,
+                                'reason' => 'missing_unit_values',
+                                'detail' => "Subject enrollment #{$se->id} has zero fallback unit values and no curriculum subject units.",
+                            ];
+                        }
+                    } else {
+                        $rowUnits = 0.0;
+                        $missingUnitData[] = [
+                            'subject_enrollment_id' => $se->id,
+                            'subject_id' => $se->subject_id,
+                            'subject_code' => $se->external_subject_code,
+                            'reason' => 'missing_unit_values',
+                            'detail' => "Subject enrollment #{$se->id} has no unit values defined.",
+                        ];
+                    }
+                }
+            }
+
+            $totalUnits += $rowUnits;
+        }
+
+        return [
+            'enrolled_units' => round($totalUnits, 2),
+            'missing_unit_data' => $missingUnitData,
+        ];
+    }
+
+    private function readNumericUnit(Model $model, string $column): ?float
+    {
+        $raw = $model->getRawOriginal($column);
+        if (is_numeric($raw) && is_finite((float) $raw)) {
+            return (float) $raw;
+        }
+
+        $attr = $model->getAttribute($column);
+        if (is_numeric($attr) && is_finite((float) $attr)) {
+            return (float) $attr;
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{
+     *     overload_approvals: list<array<string, mixed>>,
+     *     pending_overload_requirements: list<array<string, mixed>>
+     * }
+     */
+    private function detectUnitOverloadApprovals(
+        StudentEnrollment $enrollment,
+        Student $student,
+        ?int $effectiveSchoolId,
+    ): array {
+        $overloadApprovals = [];
+        $pendingOverloadRequirements = [];
+
+        // 1. EnrollmentRequirement
+        $requirements = $enrollment->relationLoaded('requirements')
+            ? $enrollment->requirements
+            : $enrollment->requirements()->get();
+
+        foreach ($requirements as $requirement) {
+            $key = (string) ($requirement->requirement_key ?? '');
+            $label = (string) ($requirement->label ?? '');
+            $combined = mb_trim("{$key} {$label}");
+
+            if ($this->isClassCapacityOverloadTerm($combined)) {
+                continue;
+            }
+
+            if (! $this->isUnitOverloadTerm($combined)) {
+                continue;
+            }
+
+            $status = mb_strtolower((string) $requirement->status);
+            if (
+                in_array($status, [EnrollmentRequirement::Verified, EnrollmentRequirement::Waived], true)
+                && ! $this->hasNegativeOrPendingOutcome($key)
+            ) {
+                $overloadApprovals[] = [
+                    'source' => 'enrollment_requirement',
+                    'record_id' => $requirement->id,
+                    'requirement_key' => $requirement->requirement_key,
+                    'label' => $requirement->label,
+                    'status' => $requirement->status,
+                    'actor_id' => $requirement->waived_by ?? $requirement->verified_by,
+                    'timestamp' => $this->formatTimestamp($requirement->waived_at ?? $requirement->verified_at ?? $requirement->updated_at),
+                    'reason' => $requirement->waiver_reason,
+                ];
+            } else {
+                $pendingOverloadRequirements[] = [
+                    'requirement_id' => $requirement->id,
+                    'requirement_key' => $requirement->requirement_key,
+                    'label' => $requirement->label,
+                    'status' => $requirement->status,
+                ];
+            }
+        }
+
+        // 2. EnrollmentWorkflowEvent
+        $workflowEvents = $enrollment->relationLoaded('workflowEvents')
+            ? $enrollment->workflowEvents
+            : $enrollment->workflowEvents()->get();
+
+        foreach ($workflowEvents as $event) {
+            $eventType = mb_strtolower(mb_trim((string) $event->event_type));
+            if (in_array($eventType, ['transition_failed', 'migration_warning'], true)) {
+                continue;
+            }
+
+            if ($this->isClassCapacityOverloadTerm($eventType) || $this->hasNegativeOrPendingOutcome($eventType)) {
+                continue;
+            }
+
+            $rawResult = $event->getAttribute('result');
+            $result = is_array($rawResult) ? $rawResult : [];
+            $resultStatus = is_string($result['status'] ?? null) ? $result['status'] : '';
+            if ($resultStatus !== '' && $this->hasNegativeOrPendingOutcome($resultStatus)) {
+                continue;
+            }
+
+            if (
+                in_array($eventType, self::PositiveWorkflowOverloadEvents, true)
+                || $this->hasOverloadApprovalInPayload($result)
+            ) {
+                $overloadApprovals[] = [
+                    'source' => 'workflow_event',
+                    'record_id' => $event->id,
+                    'event_type' => $event->event_type,
+                    'actor_id' => $event->actor_id,
+                    'reason' => $event->reason,
+                    'timestamp' => $this->formatTimestamp($event->created_at),
+                ];
+            }
+        }
+
+        // 3. Spatie Activity Log
+        if (class_exists(Activity::class)) {
+            try {
+                $activityTable = (new Activity)->getTable();
+                if (Schema::hasTable($activityTable)) {
+                    $activities = Activity::query()
+                        ->where('subject_type', $enrollment->getMorphClass())
+                        ->where('subject_id', $enrollment->id)
+                        ->get();
+
+                    foreach ($activities as $activity) {
+                        $eventName = mb_strtolower(mb_trim((string) ($activity->event ?? '')));
+                        if ($this->isClassCapacityOverloadTerm($eventName) || $this->hasNegativeOrPendingOutcome($eventName)) {
+                            continue;
+                        }
+
+                        $rawProperties = $activity->getAttribute('properties');
+                        $properties = $rawProperties instanceof Collection
+                            ? $rawProperties->toArray()
+                            : (is_array($rawProperties) ? $rawProperties : []);
+
+                        $propStatus = is_string($properties['status'] ?? null) ? $properties['status'] : '';
+                        if ($propStatus !== '' && $this->hasNegativeOrPendingOutcome($propStatus)) {
+                            continue;
+                        }
+
+                        if (
+                            in_array($eventName, self::PositiveActivityOverloadEvents, true)
+                            || $this->hasOverloadApprovalInPayload($properties)
+                        ) {
+                            $overloadApprovals[] = [
+                                'source' => 'activity_log',
+                                'record_id' => $activity->id,
+                                'event' => $activity->event,
+                                'causer_id' => $activity->causer_id,
+                                'description' => $activity->description,
+                                'timestamp' => $this->formatTimestamp($activity->created_at),
+                            ];
+                        }
+                    }
+                }
+            } catch (Throwable) {
+                // Activity log table unavailable in minimal test environments.
+            }
+        }
+
+        // 4. StudentDocumentRecord
+        try {
+            if (Schema::hasTable('student_document_records')) {
+                $documents = StudentDocumentRecord::withoutSchoolScope()
+                    ->where('student_id', $student->id)
+                    ->when(
+                        $effectiveSchoolId !== null,
+                        fn ($query) => $query->where(
+                            fn ($q) => $q->where('school_id', $effectiveSchoolId)->orWhereNull('school_id'),
+                        ),
+                    )
+                    ->whereIn('status', StudentDocumentRecord::COMPLIANT_STATUSES)
+                    ->get();
+
+                foreach ($documents as $document) {
+                    $docKey = (string) $document->document_key;
+                    if (
+                        $this->isClassCapacityOverloadTerm($docKey)
+                        || $this->hasNegativeOrPendingOutcome($docKey)
+                        || ! $this->isUnitOverloadTerm($docKey)
+                    ) {
+                        continue;
+                    }
+
+                    $overloadApprovals[] = [
+                        'source' => 'student_document_record',
+                        'record_id' => $document->id,
+                        'document_key' => $document->document_key,
+                        'status' => $document->status,
+                        'verified_by' => $document->verified_by,
+                        'timestamp' => $this->formatTimestamp($document->verified_at ?? $document->updated_at),
+                    ];
+                }
+            }
+        } catch (Throwable) {
+            // Document records table unavailable in minimal test environments.
+        }
+
+        return [
+            'overload_approvals' => $overloadApprovals,
+            'pending_overload_requirements' => $pendingOverloadRequirements,
+        ];
+    }
+
+    /** @param array<array-key, mixed> $payload */
+    private function hasOverloadApprovalInPayload(array $payload): bool
+    {
+        foreach (['override_unit_overload', 'unit_overload_approved', 'overload_approved', 'dean_overload_approved'] as $flagKey) {
+            if ($this->isTruthyApprovalFlag($payload[$flagKey] ?? null)) {
+                return true;
+            }
+        }
+
+        $matchingOverrideTargets = [
+            'unit_overload',
+            'academics.maximum_assigned_units',
+            'eligibility.unit_limit',
+        ];
+
+        foreach (['applied_overrides', 'overrides'] as $overridesKey) {
+            $overrides = $payload[$overridesKey] ?? null;
+            if (! is_array($overrides)) {
+                continue;
+            }
+
+            foreach ($overrides as $key => $value) {
+                if (is_string($value) && in_array($value, $matchingOverrideTargets, true)) {
+                    return true;
+                }
+
+                if (is_string($key) && in_array($key, $matchingOverrideTargets, true) && $this->isTruthyApprovalFlag($value)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function isTruthyApprovalFlag(mixed $value): bool
+    {
+        return $value === true
+            || $value === 1
+            || $value === '1'
+            || (is_string($value) && mb_strtolower(mb_trim($value)) === 'true');
+    }
+
+    private function isClassCapacityOverloadTerm(string $text): bool
+    {
+        $normalized = str_replace(['_', '-'], ' ', $text);
+
+        return preg_match('/\b(class\s+overload|seat\s+overload|capacity\s+overload|section\s+overload|force\s+overload)\b/i', $normalized) === 1
+            || preg_match('/(class_overload|seat_overload|capacity_overload|section_overload|force_overload)/i', $text) === 1;
+    }
+
+    private function isUnitOverloadTerm(string $text): bool
+    {
+        $normalized = str_replace(['_', '-'], ' ', $text);
+
+        return preg_match('/(unit_overload|overload_permit|dean_overload|dean_permit|unit_limit_waiver|unit_limit_override|\boverload\b)/i', $text) === 1
+            || preg_match('/\b(unit\s+overload|overload\s+permit|dean\s+overload|dean\s+permit|unit\s+limit\s+waiver|unit\s+limit\s+override|overload)\b/i', $normalized) === 1;
+    }
+
+    private function hasNegativeOrPendingOutcome(string $text): bool
+    {
+        $normalized = str_replace(['_', '-'], ' ', $text);
+
+        return preg_match('/\b(denied|rejected|reverted|revoked|cancelled|canceled|requested|pending|exceeded|failed|blocked|violation)\b/i', $normalized) === 1;
+    }
+
+    private function readNullableInt(Model $model, string $column): ?int
+    {
+        $value = $model->getAttribute($column);
+
+        return is_numeric($value) ? (int) $value : null;
+    }
+
+    private function formatTimestamp(mixed $value): ?string
+    {
+        if ($value instanceof CarbonInterface) {
+            return $value->toIso8601String();
+        }
+
+        if ($value instanceof DateTimeInterface) {
+            return $value->format(DateTimeInterface::ATOM);
+        }
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    private function resolveEffectiveSchoolId(StudentEnrollment $enrollment, Student $student, ?School $school): ?int
+    {
+        if ($enrollment->school_id !== null) {
+            return (int) $enrollment->school_id;
+        }
+
+        if ($student->school_id !== null) {
+            return (int) $student->school_id;
+        }
+
+        return $school instanceof School ? (int) $school->id : null;
+    }
+
+    /** @return array<string, mixed> */
+    private function normalizeConfiguration(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($raw as $k => $v) {
+            if (is_string($k)) {
+                $normalized[$k] = $v;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /** @return array<string, string> */
+    private function normalizeScopeMap(mixed $rawScope): array
+    {
+        if (! is_array($rawScope)) {
+            return [];
+        }
+
+        $normalized = [];
+        foreach ($rawScope as $k => $v) {
+            if (is_string($k) && is_scalar($v)) {
+                $normalized[$k] = (string) $v;
+            }
+        }
+
+        return $normalized;
+    }
+
+    /** @param array<string, mixed> $policySource */
+    private function formatPolicySourceLabel(array $policySource): string
+    {
+        $mode = $policySource['resolution_mode'] ?? 'none';
+        $policyName = is_string($policySource['policy_name'] ?? null) ? $policySource['policy_name'] : null;
+        $version = isset($policySource['version']) && is_numeric($policySource['version']) ? (int) $policySource['version'] : null;
+
+        if ($mode === 'pinned_snapshot') {
+            $snapshotId = isset($policySource['snapshot_id']) && is_numeric($policySource['snapshot_id'])
+                ? (int) $policySource['snapshot_id']
+                : null;
+            $label = $snapshotId !== null ? "pinned policy snapshot #{$snapshotId}" : 'pinned policy snapshot';
+            if ($policyName !== null) {
+                $label .= " ({$policyName}".($version !== null ? " v{$version}" : '').')';
+            }
+
+            return $label;
+        }
+
+        if ($mode === 'effective_policy') {
+            $label = 'effective enrollment policy';
+            if ($policyName !== null) {
+                $label .= " '{$policyName}'";
+            }
+            if ($version !== null) {
+                $label .= " (v{$version})";
+            }
+
+            return $label;
+        }
+
+        return 'no active enrollment policy';
+    }
+
+    private function formatUnits(float $units): string
+    {
+        $rounded = round($units, 2);
+
+        return floor($rounded) === $rounded
+            ? (string) (int) $rounded
+            : mb_rtrim(mb_rtrim(number_format($rounded, 2, '.', ''), '0'), '.');
     }
 }

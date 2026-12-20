@@ -536,7 +536,7 @@ it('rolls back a failed SQLite queue migration before positions can change', fun
     ));
 
     try {
-        expect(fn () => $migration->up())->toThrow(\Illuminate\Database\QueryException::class, 'synthetic migration error');
+        expect(fn () => $migration->up())->toThrow(Illuminate\Database\QueryException::class, 'synthetic migration error');
         expect($rows->map(fn (EnrollmentClassWaitlist $row): int => $row->fresh()->position)->all())->toBe([1, 1, 1]);
     } finally {
         DB::unprepared('DROP TRIGGER IF EXISTS waitlist_test_fail');

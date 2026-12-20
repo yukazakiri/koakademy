@@ -797,7 +797,6 @@ final readonly class EnrollmentWaitlistService
      * Waiting entries ahead of the given entry that are still able to take a
      * seat. Cancelled, promoted, abandoned, deleted and already-assigned
      * entries do not block FIFO promotion.
-     *
      */
     private function firstEarlierEligibleEntry(EnrollmentClassWaitlist $entry): ?EnrollmentClassWaitlist
     {

@@ -31,13 +31,12 @@ trait EnforcesModuleMcpAccess
         }
 
         $access = app(ModuleAccessService::class);
-        $module = $access->owningClass($class);
+        $registry = app(ModuleMcpRegistry::class);
+        $module = $access->owningClass($class) ?? $registry->owningModuleForClass($class);
 
         if (! $module instanceof InstalledModule) {
             return;
         }
-
-        $registry = app(ModuleMcpRegistry::class);
 
         if ($registry->isExcluded($module)) {
             throw new AuthorizationException('You are not authorized: module is excluded from MCP.');

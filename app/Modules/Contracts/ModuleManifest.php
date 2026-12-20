@@ -18,6 +18,7 @@ final readonly class ModuleManifest
      * @param  array{
      *     enabled_by_default?: bool,
      *     prefix?: string,
+     *     contributor?: string,
      *     tools?: list<string>,
      *     resources?: list<string>,
      *     prompts?: list<string>,
@@ -237,6 +238,7 @@ final readonly class ModuleManifest
      * @return array{
      *     enabled_by_default?: bool,
      *     prefix?: string,
+     *     contributor?: string,
      *     tools?: list<string>,
      *     resources?: list<string>,
      *     prompts?: list<string>,
@@ -258,6 +260,7 @@ final readonly class ModuleManifest
         $allowedKeys = [
             'enabled_by_default',
             'prefix',
+            'contributor',
             'tools',
             'resources',
             'prompts',
@@ -288,6 +291,14 @@ final readonly class ModuleManifest
                 throw new InvalidArgumentException('Module manifest field [mcp.prefix] must match /^[a-z0-9][a-z0-9-]*$/.');
             }
             $parsed['prefix'] = mb_trim($prefix);
+        }
+
+        if (array_key_exists('contributor', $rawMcp)) {
+            $contributor = $rawMcp['contributor'];
+            if (! is_string($contributor) || mb_trim($contributor) === '') {
+                throw new InvalidArgumentException('Module manifest field [mcp.contributor] must be a non-empty class name string.');
+            }
+            $parsed['contributor'] = mb_trim($contributor);
         }
 
         foreach (['tools', 'resources', 'prompts', 'redact_keys'] as $listKey) {

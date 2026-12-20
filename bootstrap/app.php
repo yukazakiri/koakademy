@@ -78,6 +78,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
             HandleInertiaRequests::class,
             App\Http\Middleware\OnlineUserTrackingMiddleware::class,
             SetTenantContext::class,
+            App\Http\Middleware\UseConfiguredAdminPasskeyOrigin::class,
+            App\Http\Middleware\RequireOwnPasskeyEnrollmentConfirmation::class,
             SecurityHeaders::class,
         ]);
 

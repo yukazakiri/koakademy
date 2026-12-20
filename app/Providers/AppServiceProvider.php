@@ -13,6 +13,7 @@ use App\Filament\Plugins\Widgets\PennantFeatureAdoptionWidget;
 use App\Http\Controllers\ApproveMcpAuthorizationController;
 use App\Http\Controllers\McpAuthorizationController;
 use App\Http\Middleware\EnsureMcpOAuthEnabled;
+use App\Http\Middleware\RequireOwnPasskeyEnrollmentConfirmation;
 use App\Mcp\McpOAuth;
 use App\Mcp\OAuth\CoordinatedAuthCodeGrant;
 use App\Mcp\OAuth\CoordinatedRefreshTokenGrant;
@@ -75,6 +76,8 @@ use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use RuntimeException;
+use STS\FilamentImpersonate\Events\EnterImpersonation;
+use STS\FilamentImpersonate\Events\LeaveImpersonation;
 use Throwable;
 
 final class AppServiceProvider extends ServiceProvider
@@ -351,6 +354,12 @@ final class AppServiceProvider extends ServiceProvider
 
         Passkeys::useUserModel(User::class);
         Passkeys::usePasskeyModel(Passkey::class);
+
+        Event::listen([EnterImpersonation::class, LeaveImpersonation::class], static function (): void {
+            if (request()->hasSession()) {
+                RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(request()->session());
+            }
+        });
 
         if (app()->environment('production') && HostingSecurity::usesHttps((string) config('app.url'))) {
             URL::forceScheme('https');

@@ -326,6 +326,30 @@ Prompts provide structured, preview-first multi-step instructions tailored to ea
 
 ---
 
+## Dynamic Extension Module MCP Capabilities
+
+Installed and enabled extension modules dynamically register their own role-scoped tools, `module://` resources, prompts, skills, and instructions into both `KoAkademyServer` (grouped under `ToolSearch` so tool lists stay concise) and KoAkademy's built-in AI agents (`discover-module-capabilities`, `execute-module-mcp-tool`, `read-module-mcp-resource`). Call `get-my-context-tool` to inspect the caller's live `active_modules` list.
+
+| Module | Prefix | Personas | Tools, Resources, Prompts & Skills | Security & Tenancy Safeguards |
+| --- | --- | --- | --- | --- |
+| **OnlineResources** | `online-resources-` | Admin, Faculty, Student | 6 tools (`browse`, `list-hubs`, `export-qr`, `manage-category`, `manage-link`, `manage-class-links`), `module://online-resources/hub-directory`, `online-resources-curate-hub-prompt`, curation skill | Strict school/class ownership, safe `http`/`https` URL validation, `#[ReadOnlyActions(['list'])]` |
+| **Announcement** | `announcement-` | Admin, Faculty, Student | `announcement-list-active-tool`, `announcement-manage-tool`, `module://announcement/active-feed`, `announcement-draft-circular-prompt`, communications skill | Explicit `school_id` + audience-role filtering, preview-before-publish (`confirm=true`), safe link validation |
+| **LibrarySystem** | `library-` | Admin/Librarian, Faculty, Student | 7 tools (`search-catalog`, `my-account`, `circulation-overview`, `manage-catalog`, `circulation-desk`, `manage-holds`, `reading-lists-and-research`), `module://library-system/catalog-summary`, 2 prompts, library operations skill | School-verified patron lookup, self-scoped student/faculty accounts & holds (opt-in `mcp:student-action` for student writes), private file paths omitted |
+| **Forms** | `forms-` | Admin, Student | 5 tools (`catalog`, `manage-lifecycle`, `responses-analytics`, `workflow-actions`, `my-invitations`), `module://forms/overview`, `forms-campaign-assistant-prompt`, forms workflow skill | Strict `tenant_key` isolation, `FormsAuthorization`, anonymous-identity protection, `is_sensitive` field masking, token redaction |
+| **Inventory** | `inventory-` | Admin / IT | 4 tools (`search-catalog`, `alerts-and-ledger`, `manage-stock`, `manage-borrowings`), `module://inventory/status`, `inventory-audit-prompt`, inventory skill | `school_id` isolation; `wifi_ssid`, `wifi_password`, `login_username`, `login_password`, and `ip_address` permanently omitted and redacted |
+| **NotificationCenter** | `notifications-` | Admin | `notifications-list-templates-tool`, `notifications-broadcast-tool`, `module://notification-center/templates`, `notifications-broadcast-campaign-prompt`, broadcasts skill | Mandatory `preview` before `send` (`confirm=true`), strict in-school `school_id` recipient resolution, recipient cap, safe action URLs |
+| **EnterpriseReporting** | `enterprise-reporting-` | Licensed Multi-School Admin | `enterprise-reporting-summary-tool`, `module://enterprise-reporting/licensed-schools`, `enterprise-reporting-executive-brief-prompt`, enterprise reporting skill | Gated by `#[RequiresCapability('enterprise.consolidated-reports')]` and per-school license verification |
+
+:::caution[Excluded & Core-Covered Modules]
+- **StudentMedicalRecords** is **permanently excluded** from MCP (`config('api.mcp.excluded_modules')`) to protect clinical PHI (diagnoses, prescriptions, vitals, and confidential clinic notes).
+- **Cashier** is covered directly by core finance MCP tools (`get-finance-analytics-report-tool`, `investigate-student-finances-tool`, `get-statement-of-account-tool`).
+- **HrManagement** remains disabled from MCP until multi-school tenancy and host adapters are finalized.
+:::
+
+For building, scaffolding (`php artisan make:module-mcp`), inspecting (`php artisan modules:mcp-inspect --all`), and testing custom module MCP extensions, see [Create a Module](/koakademy/maintainers/create-module/).
+
+---
+
 ## Client Configuration Guides
 
 ### 1. OpenCode

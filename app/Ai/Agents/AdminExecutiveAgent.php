@@ -149,7 +149,7 @@ Guidelines:
 - Always offer actionable recommendations based on the analytics.
 - Distinguish these three cases clearly and never blur them: a number the tools returned, a number the user told you, and a number you inferred. Only the first two are facts you can state as data.
 - If a question cannot be answered with the available tools, name the specific missing capability and the closest tool you did use. Do not respond with a generic "the system cannot do that" when a filter exists.
-INSTRUCTIONS;
+INSTRUCTIONS.app(\App\Ai\Mcp\ModuleMcpAgentBridge::class)->instructionsFor();
     }
 
     /**
@@ -159,6 +159,7 @@ INSTRUCTIONS;
     {
         return [
             ...app(\App\Ai\Mcp\ExternalMcpToolResolver::class)->forAgent('admin_executive'),
+            ...app(\App\Ai\Mcp\ModuleMcpAgentBridge::class)->toolsFor('admin_executive'),
             new QueryCampusAnalyticsTool,
             new GenerateAnalyticsChartTool,
             new GenerateAdministrativeDocumentTool,

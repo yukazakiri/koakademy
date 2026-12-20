@@ -621,6 +621,11 @@ Route::middleware(['auth', 'administrators.only'])
             Route::put('/enterprise/schools/{school}/capabilities/{capability}', [App\Http\Controllers\AdministratorSchoolCapabilityController::class, 'update'])
                 ->name('enterprise.capabilities.update');
         }
+        Route::post('/module-marketplace/acknowledge-restart', [AdministratorModuleMarketplaceController::class, 'acknowledgeRestart'])
+            ->name('module-marketplace.acknowledge-restart');
+        Route::post('/module-marketplace/trigger-deploy', [AdministratorModuleMarketplaceController::class, 'triggerDeploy'])
+            ->middleware('throttle:2,1')
+            ->name('module-marketplace.trigger-deploy');
         Route::post('/module-marketplace/{module}/enable', [AdministratorModuleMarketplaceController::class, 'enable'])
             ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
             ->name('module-marketplace.enable');

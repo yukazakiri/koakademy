@@ -96,6 +96,33 @@ final class InstalledModule
     }
 
     /**
+     * Resolve the PSR-4 namespace corresponding to a directory inside this module.
+     */
+    public function namespaceForDirectory(string $directory): ?string
+    {
+        $targetDirectory = realpath($this->path.DIRECTORY_SEPARATOR.str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $directory));
+        if ($targetDirectory === false || ! is_dir($targetDirectory)) {
+            return null;
+        }
+
+        foreach ($this->psr4Roots() as $entry) {
+            if ($targetDirectory === $entry['root']) {
+                return mb_rtrim($entry['namespace'], '\\');
+            }
+
+            if (! str_starts_with($targetDirectory, $entry['root'].DIRECTORY_SEPARATOR)) {
+                continue;
+            }
+
+            $relative = mb_substr($targetDirectory, mb_strlen($entry['root']) + 1);
+
+            return mb_rtrim($entry['namespace'], '\\').'\\'.str_replace(['/', '\\'], '\\', $relative);
+        }
+
+        return null;
+    }
+
+    /**
      * @return list<array{namespace: string, root: string}>
      */
     private function psr4Roots(): array

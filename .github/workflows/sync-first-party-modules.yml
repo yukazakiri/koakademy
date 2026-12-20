@@ -1,0 +1,113 @@
+name: Sync First-Party Modules
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  repository_dispatch:
+    types:
+      - first-party-module-released
+
+permissions: {}
+
+concurrency:
+  group: sync-first-party-modules
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Update first-party Composer modules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Check out master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+
+      - name: Set up PHP 8.5
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.5.12"
+          extensions: mbstring, bcmath, pcntl, intl, gd, zip, sqlite3, ffi, posix
+          ini-values: memory_limit=1G, opcache.enable_cli=1
+          coverage: none
+
+      - name: Update first-party koakademy/* packages
+        run: |
+          composer update "koakademy/*" \
+            --with-dependencies \
+            --no-interaction \
+            --no-progress
+
+      - name: Check for lockfile updates
+        id: diff
+        run: |
+          if git diff --quiet composer.json composer.lock; then
+            printf 'changed=false\n' >> "${GITHUB_OUTPUT}"
+          else
+            printf 'changed=true\n' >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Validate updated extensions
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          APP_ENV: testing
+          APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ":memory:"
+          CACHE_STORE: array
+          SESSION_DRIVER: array
+          QUEUE_CONNECTION: sync
+          MAIL_MAILER: array
+          PULSE_ENABLED: "false"
+          TELESCOPE_ENABLED: "false"
+          NIGHTWATCH_ENABLED: "false"
+        run: |
+          php artisan modules:validate --all --no-interaction
+          composer audit --locked --abandoned=report
+
+      - name: Push sync branch and open pull request
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: chore/sync-first-party-modules
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "${BRANCH}"
+          git add composer.json composer.lock
+          git commit -m "chore(modules): sync first-party koakademy packages"
+
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=${auth_header}" \
+            fetch "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" || true
+
+          git -c "http.https://github.com/.extraheader=${auth_header}" \
+            push "https://github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/${BRANCH}" \
+            --force-with-lease
+
+          summary="$(composer show 'koakademy/*' --no-ansi || true)"
+          body="Automated sync of first-party \`koakademy/*\` Composer packages so the \`:edge\` image includes the latest published module releases.
+
+\`\`\`text
+${summary}
+\`\`\`"
+
+          if existing_pr="$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number')" && [ -n "${existing_pr}" ]; then
+            gh pr edit "${existing_pr}" --body "${body}"
+          else
+            gh pr create \
+              --base master \
+              --head "${BRANCH}" \
+              --title "chore(modules): sync first-party koakademy packages" \
+              --body "${body}"
+          fi

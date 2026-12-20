@@ -8,6 +8,7 @@ use App\Contracts\AssessmentFormPdfRenderer;
 use App\Contracts\GoogleIdTokenVerifier as GoogleIdTokenVerifierContract;
 use App\Enums\UserRole;
 use App\Filament\Handlers\ExportFailureHandler;
+use App\Filament\Navigation\ModuleAwareNavigationManager;
 use App\Filament\Plugins\Widgets\PennantFeatureAdoptionWidget;
 use App\Http\Controllers\ApproveMcpAuthorizationController;
 use App\Http\Controllers\McpAuthorizationController;
@@ -19,6 +20,7 @@ use App\Models\Passkey;
 use App\Models\StudentTransaction;
 use App\Models\User;
 use App\Modules\CompatibilityChecker;
+use App\Modules\InstalledModuleCatalog;
 use App\Modules\ModuleManifestRepository;
 use App\Modules\ModuleStateRepository;
 use App\Modules\RegistryClient;
@@ -36,6 +38,7 @@ use App\Support\Octane\DisconnectSqliteConnections;
 use App\Support\RuntimeSecurity;
 use DateInterval;
 use Filament\Facades\Filament;
+use Filament\Navigation\NavigationManager;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Auth\StatefulGuard;
 use Illuminate\Database\Eloquent\Model;
@@ -88,14 +91,18 @@ final class AppServiceProvider extends ServiceProvider
         $this->app->scoped(\App\Services\GradeReleaseService::class);
         $this->app->singleton(DisconnectSqliteConnections::class);
         $this->app->singleton(ExportFailureHandler::class);
+        $this->app->singleton(InstalledModuleCatalog::class);
         $this->app->scoped(ModuleManifestRepository::class);
         $this->app->scoped(ModuleStateRepository::class);
+        $this->app->scoped(NavigationManager::class, static fn (): NavigationManager => new ModuleAwareNavigationManager);
         $this->app->singleton(RegistryClient::class);
         $this->app->singleton(VersionConstraint::class);
         $this->app->scoped(CompatibilityChecker::class);
         $this->app->scoped(\App\Enterprise\CapabilityRegistry::class);
         $this->app->scoped(\App\Enterprise\CapabilityAccessService::class);
         $this->app->scoped(\App\Enterprise\EntitlementService::class);
+
+        $this->registerInstalledModuleProviders();
 
         $this->app->resolving(Migrator::class, function (Migrator $migrator): void {
             $migrationPath = (string) config('modules.paths.generator.migration.path');
@@ -593,6 +600,38 @@ final class AppServiceProvider extends ServiceProvider
             app(\App\Services\Ai\AiSettingsService::class)->applyRuntimeConfig();
         } catch (Throwable $e) {
             Log::debug('Skipping AI settings sync', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Register all installed module service providers once at boot so toggling
+     * module status in the database takes effect immediately with zero restart.
+     * Runtime access is enforced by EnsureModuleEnabled, ModuleAvailabilityHook,
+     * ModuleAwareNavigationManager, ModuleCallQueuedHandler, and ModuleMcpRegistry.
+     */
+    private function registerInstalledModuleProviders(): void
+    {
+        try {
+            $manifests = $this->app->make(ModuleManifestRepository::class)->all();
+        } catch (Throwable $exception) {
+            Log::warning('Skipping installed module provider registration during bootstrap.', [
+                'message' => $exception->getMessage(),
+            ]);
+
+            return;
+        }
+
+        foreach ($manifests as $manifest) {
+            foreach ($manifest->providers as $providerClass) {
+                if (
+                    is_string($providerClass)
+                    && class_exists($providerClass)
+                    && is_subclass_of($providerClass, ServiceProvider::class)
+                    && $this->app->getProvider($providerClass) === null
+                ) {
+                    $this->app->register($providerClass);
+                }
+            }
         }
     }
 

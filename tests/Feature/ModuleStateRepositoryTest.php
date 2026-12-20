@@ -59,8 +59,13 @@ it('persists activation changes in the database and legacy file', function (): v
 
         expect($states->isEnabled('Forms'))->toBeTrue()
             ->and((bool) DB::table('module_installations')->where('module_name', 'Forms')->value('enabled'))->toBeTrue()
-            ->and((bool) DB::table('module_installations')->where('module_name', 'Forms')->value('restart_required'))->toBeTrue()
+            ->and((bool) DB::table('module_installations')->where('module_name', 'Forms')->value('restart_required'))->toBeFalse()
             ->and(json_decode(File::get($statusesPath), true, 512, JSON_THROW_ON_ERROR)['Forms'])->toBeTrue();
+
+        $states->setEnabled('Forms', false, restartRequired: true);
+        expect((bool) DB::table('module_installations')->where('module_name', 'Forms')->value('restart_required'))->toBeTrue()
+            ->and($states->acknowledgeRestart('Forms'))->toBe(1)
+            ->and((bool) DB::table('module_installations')->where('module_name', 'Forms')->value('restart_required'))->toBeFalse();
     } finally {
         File::delete($statusesPath);
     }

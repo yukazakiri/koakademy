@@ -55,7 +55,7 @@ final class ModuleStateRepository
             ->value('restart_required');
     }
 
-    public function setEnabled(string $moduleName, bool $enabled): void
+    public function setEnabled(string $moduleName, bool $enabled, bool $restartRequired = false): void
     {
         $this->loadStatuses();
         $this->statuses[$moduleName] = $enabled;
@@ -68,7 +68,7 @@ final class ModuleStateRepository
             DB::table($this->tableName())->upsert([[
                 'module_name' => $moduleName,
                 'enabled' => $enabled,
-                'restart_required' => true,
+                'restart_required' => $restartRequired,
                 'changed_by' => $actorId,
                 'enabled_at' => $enabled ? $now : null,
                 'created_at' => $now,
@@ -82,7 +82,25 @@ final class ModuleStateRepository
             ]);
         }
 
-        $this->writeLegacyStatuses($moduleName, $enabled);
+        $this->mirrorLegacyStatuses($moduleName, $enabled);
+    }
+
+    public function acknowledgeRestart(?string $moduleName = null): int
+    {
+        if (! $this->databaseIsAvailable()) {
+            return 0;
+        }
+
+        $query = DB::table($this->tableName())->where('restart_required', true);
+
+        if ($moduleName !== null && $moduleName !== '') {
+            $query->where('module_name', $moduleName);
+        }
+
+        return $query->update([
+            'restart_required' => false,
+            'updated_at' => now(),
+        ]);
     }
 
     /**
@@ -224,6 +242,27 @@ final class ModuleStateRepository
         }
 
         $this->loaded = true;
+    }
+
+    private function mirrorLegacyStatuses(string $moduleName, bool $enabled): void
+    {
+        if (config('modules.activator', 'database') !== 'database' || ! $this->databaseIsAvailable()) {
+            $this->writeLegacyStatuses($moduleName, $enabled);
+
+            return;
+        }
+
+        try {
+            $this->writeLegacyStatuses($moduleName, $enabled);
+        } catch (Throwable $exception) {
+            // In immutable containers where only the database is writable,
+            // module_installations is authoritative; never fail a toggle on
+            // an optional legacy status file mirror.
+            Log::debug('Skipping legacy module status file mirror after database update.', [
+                'module' => $moduleName,
+                'message' => $exception->getMessage(),
+            ]);
+        }
     }
 
     private function writeLegacyStatuses(string $moduleName, bool $enabled): void

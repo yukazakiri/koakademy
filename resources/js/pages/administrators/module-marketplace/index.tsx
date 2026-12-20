@@ -4,10 +4,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { disable, enable } from "@/routes/administrators/module-marketplace";
+import { acknowledgeRestart, disable, enable, triggerDeploy } from "@/routes/administrators/module-marketplace";
 import type { User } from "@/types/user";
 import { Head, router } from "@inertiajs/react";
-import { Check, CheckCircle2, Copy, ExternalLink, PackageCheck, PackageOpen, Power, RefreshCw, XCircle } from "lucide-react";
+import { Check, CheckCircle2, Copy, ExternalLink, PackageCheck, PackageOpen, Power, RefreshCw, Rocket, XCircle, Zap } from "lucide-react";
 import { useState } from "react";
 
 interface MarketplaceModule {
@@ -38,6 +38,8 @@ interface MarketplaceModule {
 
 interface MarketplaceProps {
     enabled: boolean;
+    instant_activation?: boolean;
+    deploy_webhook_configured?: boolean;
     registry_url: string | null;
     registry_error: string | null;
     modules: MarketplaceModule[];
@@ -51,9 +53,12 @@ interface Props {
 
 export default function ModuleMarketplacePage({ user, marketplace, enterprise }: Props) {
     const [processingModule, setProcessingModule] = useState<string | null>(null);
+    const [acknowledgingRestart, setAcknowledgingRestart] = useState(false);
+    const [triggeringDeploy, setTriggeringDeploy] = useState(false);
     const [selectedUpdate, setSelectedUpdate] = useState<MarketplaceModule | null>(null);
     const [copiedUpdateCommand, setCopiedUpdateCommand] = useState(false);
     const restartRequiredModules = marketplace.modules.filter((module) => module.restart_required);
+    const availableUpdatesCount = marketplace.modules.filter((module) => module.update_available).length;
 
     function openUpdateDialog(module: MarketplaceModule): void {
         setSelectedUpdate(module);
@@ -94,6 +99,32 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
         );
     }
 
+    function handleAcknowledgeRestart(): void {
+        setAcknowledgingRestart(true);
+
+        router.post(
+            acknowledgeRestart.url(),
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => setAcknowledgingRestart(false),
+            },
+        );
+    }
+
+    function handleTriggerDeploy(): void {
+        setTriggeringDeploy(true);
+
+        router.post(
+            triggerDeploy.url(),
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => setTriggeringDeploy(false),
+            },
+        );
+    }
+
     return (
         <AdminLayout user={user} title="Extensions & licenses">
             <Head title="Extensions & licenses" />
@@ -108,13 +139,30 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                             <p className="text-muted-foreground mt-5 text-xs font-semibold tracking-[0.1em] uppercase">Platform extensions</p>
                             <h1 className="text-foreground mt-2 text-3xl font-semibold tracking-[-0.035em] sm:text-4xl">Extensions & licenses</h1>
                             <p className="text-muted-foreground mt-3 max-w-2xl text-sm leading-6 sm:text-base">
-                                Manage your school’s purchased capabilities and review installed extensions.
+                                Enable or disable installed extensions instantly without restarting, manage school licenses, and check for newer
+                                releases.
                             </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                             <Badge variant={marketplace.enabled ? "default" : "outline"} className="w-fit">
                                 {marketplace.enabled ? "Marketplace enabled" : "Marketplace disabled"}
                             </Badge>
+                            {marketplace.instant_activation && (
+                                <Badge variant="secondary" className="w-fit gap-1">
+                                    <Zap className="size-3 text-emerald-600" aria-hidden="true" /> Instant activation
+                                </Badge>
+                            )}
+                            {marketplace.deploy_webhook_configured && (
+                                <Button
+                                    variant={availableUpdatesCount > 0 ? "default" : "outline"}
+                                    size="sm"
+                                    disabled={triggeringDeploy || !marketplace.enabled}
+                                    onClick={handleTriggerDeploy}
+                                >
+                                    {triggeringDeploy ? <RefreshCw className="size-3.5 animate-spin" /> : <Rocket className="size-3.5" />}
+                                    Pull latest &amp; redeploy
+                                </Button>
+                            )}
                             {marketplace.registry_url && (
                                 <Button variant="outline" size="sm" nativeButton={false} render={<a href="?refresh=1" />}>
                                     <RefreshCw className="size-3.5" /> Refresh catalog
@@ -134,27 +182,34 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
 
                 {restartRequiredModules.length > 0 && (
                     <div
-                        className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200"
+                        className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between dark:text-amber-200"
                         role="status"
                     >
-                        Restart or redeploy the application to apply changes to: {restartRequiredModules.map((module) => module.name).join(", ")}.
+                        <span>
+                            Pending restart marker recorded for: {restartRequiredModules.map((module) => module.name).join(", ")}. If you already
+                            restarted or redeployed KoAkademy, mark it complete below.
+                        </span>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="shrink-0"
+                            disabled={acknowledgingRestart || !marketplace.enabled}
+                            onClick={handleAcknowledgeRestart}
+                        >
+                            {acknowledgingRestart ? <RefreshCw className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                            Mark restart complete
+                        </Button>
                     </div>
                 )}
-
-                <div className="border-border/70 bg-muted/30 text-muted-foreground rounded-xl border px-4 py-3 text-sm leading-6">
-                    New Composer packages are installed during an image build. The marketplace does not run Composer in a live container, so a package
-                    marked as not installed needs a new image before it can be enabled here. After changing a module state, restart or redeploy the
-                    application so every long-running worker loads the new providers and routes.
-                </div>
 
                 {marketplace.modules.length > 0 ? (
                     <section aria-label="Available modules" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                         {marketplace.modules.map((module) => {
                             const isProcessing = processingModule === module.name;
                             const statusLabel = {
-                                not_installed: "Not installed",
+                                not_installed: "Available in catalog",
                                 disabled: "Disabled",
-                                enabled: "Enabled",
+                                enabled: "Active",
                                 restart_required: "Restart required",
                             }[module.status];
 
@@ -165,7 +220,7 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                             <div>
                                                 <CardTitle className="flex items-center gap-2">
                                                     {module.name}
-                                                    {module.enabled && <CheckCircle2 className="size-4 text-emerald-600" aria-label="Enabled" />}
+                                                    {module.enabled && <CheckCircle2 className="size-4 text-emerald-600" aria-label="Active" />}
                                                 </CardTitle>
                                                 <CardDescription className="mt-1">{module.composer_package ?? module.alias}</CardDescription>
                                             </div>
@@ -205,7 +260,9 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                             </div>
                                             {module.update_available && (
                                                 <div className="col-span-2">
-                                                    <span className="text-amber-700 dark:text-amber-300">Update available in the catalog.</span>
+                                                    <span className="text-amber-700 dark:text-amber-300">
+                                                        Version {module.version} is available in the catalog.
+                                                    </span>
                                                 </div>
                                             )}
                                         </dl>
@@ -258,7 +315,7 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                                 </Button>
                                             ) : (
                                                 <span className="text-muted-foreground inline-flex items-center gap-1 text-xs">
-                                                    <PackageCheck className="size-3.5" /> Add with Composer, then rebuild
+                                                    <PackageCheck className="size-3.5" /> Bundled in image
                                                 </span>
                                             )}
                                         </div>
@@ -297,8 +354,8 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                 {selectedUpdate ? `Update ${selectedUpdate.name} to ${selectedUpdate.version}` : "Update module"}
                             </DialogTitle>
                             <DialogDescription>
-                                Module code is delivered through the application image. This action prepares the update; it does not change the
-                                running container.
+                                Bundled extensions ship inside the KoAkademy container image. Pulling the latest release updates the extension and
+                                keeps assets and migrations in sync.
                             </DialogDescription>
                         </DialogHeader>
 
@@ -306,7 +363,7 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                             <div className="space-y-5">
                                 {!selectedUpdate.update_compatible && (
                                     <div role="alert" className="text-destructive text-sm">
-                                        This release needs a different application environment:
+                                        This release needs a newer KoAkademy version:
                                         <ul className="list-disc pl-5">
                                             {selectedUpdate.update_compatibility_errors.map((error) => (
                                                 <li key={error}>{error}</li>
@@ -314,10 +371,40 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                         </ul>
                                     </div>
                                 )}
-                                {selectedUpdate.installation_source === "composer" && selectedUpdate.update_command ? (
-                                    <div className="space-y-2">
-                                        <p className="text-sm font-medium">Run this in the KoAkademy application repository:</p>
-                                        <div className="bg-muted flex items-start gap-2 rounded-lg border p-3">
+
+                                {marketplace.deploy_webhook_configured ? (
+                                    <div className="border-border bg-muted/40 flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+                                        <div className="text-sm">
+                                            <p className="font-medium">One-click platform update is ready</p>
+                                            <p className="text-muted-foreground mt-0.5 text-xs">
+                                                Triggers your configured deploy webhook to pull the latest image and roll out automatically.
+                                            </p>
+                                        </div>
+                                        <Button size="sm" disabled={triggeringDeploy} onClick={handleTriggerDeploy} className="shrink-0">
+                                            {triggeringDeploy ? <RefreshCw className="size-3.5 animate-spin" /> : <Rocket className="size-3.5" />}
+                                            Pull &amp; redeploy
+                                        </Button>
+                                    </div>
+                                ) : (
+                                    <div className="border-border bg-muted/40 space-y-2 rounded-lg border p-4 text-sm leading-6">
+                                        <p className="font-medium">How to apply this update on self-hosted Docker:</p>
+                                        <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-xs">
+                                            <li>
+                                                <strong>Dokploy / Coolify / Portainer:</strong> Click <em>Redeploy</em> (with pull latest image
+                                                enabled), or configure <code>MODULE_DEPLOY_WEBHOOK_URL</code> for one-click updates here.
+                                            </li>
+                                            <li>
+                                                <strong>KoAkademy CLI (Swarm):</strong> Run <code>koakademy update</code> (or{" "}
+                                                <code>koakademy update --channel edge</code>).
+                                            </li>
+                                        </ul>
+                                    </div>
+                                )}
+
+                                {selectedUpdate.installation_source === "composer" && selectedUpdate.update_command && (
+                                    <details className="border-border rounded-lg border p-3 text-xs">
+                                        <summary className="cursor-pointer font-medium">Custom image / developer Composer command</summary>
+                                        <div className="bg-muted mt-3 flex items-start gap-2 rounded-lg border p-3">
                                             <code className="min-w-0 flex-1 text-xs leading-5 break-all">{selectedUpdate.update_command}</code>
                                             <Button
                                                 variant="outline"
@@ -330,27 +417,8 @@ export default function ModuleMarketplacePage({ user, marketplace, enterprise }:
                                                 {copiedUpdateCommand ? "Copied" : "Copy"}
                                             </Button>
                                         </div>
-                                    </div>
-                                ) : (
-                                    <div className="border-border bg-muted/40 space-y-2 rounded-lg border p-4 text-sm leading-6">
-                                        <p className="font-medium">This is a source-tree module.</p>
-                                        <p>
-                                            Update <code>Modules/{selectedUpdate.name}</code> in the KoAkademy repository, or migrate it to its
-                                            standalone Composer package before rebuilding the application image. The catalog release cannot update
-                                            source files in a running container.
-                                        </p>
-                                    </div>
+                                    </details>
                                 )}
-
-                                <ol className="text-muted-foreground list-decimal space-y-2 pl-5 text-sm leading-6">
-                                    <li>Update the source or run the Composer command, then commit the dependency lockfile.</li>
-                                    <li>Build and publish a new KoAkademy image.</li>
-                                    <li>Redeploy every HTTP, queue, and scheduler replica.</li>
-                                    <li>
-                                        After every replica is healthy, acknowledge the rollout with{" "}
-                                        <code>php artisan modules:sync-statuses --acknowledge-restart</code>.
-                                    </li>
-                                </ol>
                             </div>
                         )}
 

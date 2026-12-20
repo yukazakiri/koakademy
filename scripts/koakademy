@@ -1163,6 +1163,7 @@ perform_update() {
     if [[ "$wait_ready" == true ]]; then
         wait_for_service "${STACK_NAME}_app" "$image"
         verify_https
+        run_app_job "koakademy-sync-modules-$(date +%s)" "$image" php artisan modules:sync-statuses --acknowledge-restart --no-interaction >/dev/null 2>&1 || true
     else
         info "Skipping readiness waits (--no-wait): the app warms up in the background."
     fi

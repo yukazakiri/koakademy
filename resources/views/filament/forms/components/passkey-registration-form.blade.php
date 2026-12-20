@@ -7,7 +7,9 @@
         error: '',
         pending: false,
         async register() {
-            if (this.pending || ! this.name?.trim() || ! this.$refs.password.value) {
+            const name = this.name?.trim()
+
+            if (this.pending || ! name || ! this.$refs.password.value) {
                 return
             }
 
@@ -40,7 +42,7 @@
                     return
                 }
 
-                await window.FilamentPasskeys.register(this.name)
+                await window.FilamentPasskeys.register(name)
                 await $wire.passkeyCreated()
             } catch (error) {
                 if (error?.name === 'PasskeyExistsError') {

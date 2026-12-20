@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\UserRole;
+use App\Http\Middleware\RequireOwnPasskeyEnrollmentConfirmation;
 use App\Http\Requests\Administrators\StoreUserRequest;
 use App\Http\Requests\Administrators\UpdateUserRequest;
 use App\Models\Department;
@@ -305,6 +306,7 @@ final class AdministratorUserManagementController extends Controller
         session()->put('impersonator_id', $currentUser->id);
 
         Auth::login($user);
+        RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(session());
 
         if ($user->isStudentRole()) {
             return redirect()->route('student.dashboard');
@@ -326,6 +328,7 @@ final class AdministratorUserManagementController extends Controller
             $original = User::findOrFail($impersonatorId);
             app(UserSecurityActivityService::class)->record(Auth::user(), 'impersonation_stopped', 'success', $original);
             Auth::loginUsingId($impersonatorId);
+            RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(session());
             session()->forget('impersonator_id');
 
             return redirect()->route('administrators.users.index')

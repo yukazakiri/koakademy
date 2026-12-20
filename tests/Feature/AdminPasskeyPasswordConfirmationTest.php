@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Enums\UserRole;
+use App\Http\Middleware\RequireOwnPasskeyEnrollmentConfirmation;
 use App\Models\User;
 
 it('rejects requests without an authenticated administrator panel user', function (): void {
@@ -15,7 +16,7 @@ it('rejects requests without an authenticated administrator panel user', functio
     $this->actingAs($user, 'web')
         ->postJson($url, ['password' => 'password'])
         ->assertForbidden()
-        ->assertSessionMissing('auth.password_confirmed_at');
+        ->assertSessionMissing(RequireOwnPasskeyEnrollmentConfirmation::SESSION_KEY);
 });
 
 it('only unlocks passkey registration after confirming the current password', function (): void {
@@ -29,15 +30,18 @@ it('only unlocks passkey registration after confirming the current password', fu
     $this->postJson($url, ['password' => 'wrong password'])
         ->assertUnprocessable()
         ->assertJsonValidationErrors('password')
-        ->assertSessionMissing('auth.password_confirmed_at');
+        ->assertSessionMissing(RequireOwnPasskeyEnrollmentConfirmation::SESSION_KEY);
 
     $this->getJson('/user/passkeys/options')->assertStatus(423);
 
     $this->postJson($url, ['password' => 'password'])
         ->assertNoContent()
-        ->assertSessionHas('auth.password_confirmed_at');
+        ->assertSessionHas(RequireOwnPasskeyEnrollmentConfirmation::SESSION_KEY)
+        ->assertSessionMissing('auth.password_confirmed_at');
 
-    $this->getJson('/user/passkeys/options')->assertOk();
+    $this->getJson('/user/passkeys/options')
+        ->assertOk()
+        ->assertSessionMissing('auth.password_confirmed_at');
 });
 
 it('rate limits password confirmation attempts', function (): void {
@@ -51,7 +55,7 @@ it('rate limits password confirmation attempts', function (): void {
 
     $this->postJson($url, ['password' => 'password'])
         ->assertTooManyRequests()
-        ->assertSessionMissing('auth.password_confirmed_at');
+        ->assertSessionMissing(RequireOwnPasskeyEnrollmentConfirmation::SESSION_KEY);
 });
 
 it('gives the configured admin host a usable RP without changing the portal RP', function (
@@ -86,8 +90,10 @@ it('gives the configured admin host a usable RP without changing the portal RP',
         ->getJson('https://admin.koakademy.test/user/passkeys/options')
         ->assertStatus(423);
 
-    $this->withSession(['auth.password_confirmed_at' => now()->unix()])
-        ->getJson('https://admin.koakademy.test/user/passkeys/options')
+    $this->postJson('https://admin.koakademy.test/admin/passkeys/confirm-password', ['password' => 'password'])
+        ->assertNoContent();
+
+    $this->getJson('https://admin.koakademy.test/user/passkeys/options')
         ->assertOk()
         ->assertJsonPath('options.rp.id', $expectedAdminRp);
 
@@ -97,3 +103,43 @@ it('gives the configured admin host a usable RP without changing the portal RP',
     'portal sibling RP' => ['portal.koakademy.test', 'admin.koakademy.test'],
     'shared parent RP' => ['koakademy.test', 'koakademy.test'],
 ]);
+
+it('does not allow passkey enrollment while impersonating', function (string $impersonationKey): void {
+    $user = User::factory()->create(['role' => UserRole::Admin]);
+
+    $this->actingAs($user, 'web')
+        ->withSession([$impersonationKey => $user->getKey()])
+        ->postJson(route('admin.passkeys.confirm-password'), ['password' => 'password'])
+        ->assertForbidden()
+        ->assertSessionMissing(RequireOwnPasskeyEnrollmentConfirmation::SESSION_KEY);
+
+    $this->getJson('/user/passkeys/options')->assertForbidden();
+    $this->postJson('/user/passkeys')->assertForbidden();
+})->with(['impersonator_id', 'impersonated_by']);
+
+it('rejects an expired confirmation', function (): void {
+    $user = User::factory()->create(['role' => UserRole::Admin]);
+
+    $this->actingAs($user, 'web')
+        ->postJson(route('admin.passkeys.confirm-password'), ['password' => 'password'])
+        ->assertNoContent();
+
+    $this->travel(6)->minutes();
+
+    $this->getJson('/user/passkeys/options')->assertStatus(423);
+});
+
+it('requires an account-specific confirmation for passkey enrollment', function (): void {
+    $user = User::factory()->create(['role' => UserRole::Admin]);
+    $differentUser = User::factory()->create(['role' => UserRole::Admin]);
+
+    $this->actingAs($user, 'web')
+        ->withSession(['auth.password_confirmed_at' => now()->unix()])
+        ->getJson('/user/passkeys/options')
+        ->assertStatus(423);
+
+    $this->withSession([RequireOwnPasskeyEnrollmentConfirmation::SESSION_KEY => [
+        'user_id' => (string) $differentUser->getAuthIdentifier(),
+        'confirmed_at' => now()->unix(),
+    ]])->getJson('/user/passkeys/options')->assertStatus(423);
+});

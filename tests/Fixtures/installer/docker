@@ -135,7 +135,7 @@ case "$command_name" in
             ps)
                 name="$1"
                 exists services "$name" || exit 1
-                if [[ "$name" == koakademy-migrate-* || "$name" == koakademy-scout-* || "$name" == koakademy-setup-* ]]; then
+                if [[ "$name" == koakademy-migrate-* || "$name" == koakademy-scout-* || "$name" == koakademy-setup-* || "$name" == koakademy-sync-modules-* ]]; then
                     printf 'Complete\n'
                 else
                     printf 'Running\n'

@@ -73,7 +73,7 @@ it('exposes only enrollment definitions with catalog copy, actual capabilities a
                 ->where('email_template_editor.definitions.2.capabilities', ['headline' => false, 'button_label' => false, 'button_url' => false, 'sections' => false])
                 ->where('email_template_editor.definitions.3.capabilities', ['headline' => true, 'button_label' => true, 'button_url' => true, 'sections' => true])
                 ->where('email_template_editor.definitions.0.defaults.headline', 'Application Status Update')
-                ->where('email_template_editor.definitions.1.defaults.headline', 'Enrollment Verified')
+                ->where('email_template_editor.definitions.1.defaults.headline', 'Academic Clearance Approved')
                 ->where('email_template_editor.definitions.2.defaults.headline', 'Welcome to Preview Academy!')
                 ->where('email_template_editor.definitions.2.defaults.button_label', 'Access Student Portal')
                 ->where('email_template_editor.sample_tokens.student_name', 'Santos, Maria')
@@ -126,7 +126,7 @@ it('renders real enrollment mail with interpolated escaped copy and no delivery 
     } else {
         expect($html)->toContain('Approved Subjects', 'SAMPLE-CS101', 'Sample Introduction to Computing', 'Financial Summary', '15,000.00', '3,000.00');
         if ($notification === 'academic_verified') {
-            expect($html)->toContain('Enrollment Verified')->not->toContain('/student/preview', 'Edited &lt;img');
+            expect($html)->toContain('Academic Clearance Approved')->not->toContain('/student/preview', 'Edited &lt;img');
         } else {
             expect($html)->toContain('Application Details', 'Preview Review Pending', 'Preview Review Stage', '/student/preview');
             expect(html_entity_decode(strip_tags($html)))->toContain('<img src=x onerror=alert(2)> headline');

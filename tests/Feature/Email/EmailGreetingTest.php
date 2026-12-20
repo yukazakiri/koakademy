@@ -177,3 +177,46 @@ it('interpolates the intro without repeating the student name', function (): voi
         expect(mb_substr_count($intro, 'Dana Reyes'))->toBeLessThanOrEqual(1, "{$key} names the student more than once in the greeting");
     }
 });
+
+it('renders the academic clearance notice with the correct payment instructions', function (?string $downpayment, ?string $paid, ?string $expectedDue): void {
+    $enrollment = new App\Models\StudentEnrollment;
+    $enrollment->setRawAttributes(['current_step_key' => 'academic_verified']);
+    $enrollment->setRelation('student', null);
+    $enrollment->setRelation('Course', null);
+    $enrollment->setRelation('SubjectsEnrolled', collect());
+
+    $tuition = null;
+    if ($downpayment !== null || $paid !== null) {
+        $tuition = new App\Models\StudentTuition;
+        $tuition->setRawAttributes([
+            'overall_tuition' => '15000.00',
+            'downpayment' => $downpayment,
+            'paid' => $paid,
+        ]);
+    }
+    $enrollment->setRelation('studentTuition', $tuition);
+
+    $mail = (new StudentEnrolledVerified($enrollment))->toMail(new AnonymousNotifiable);
+    $html = (string) $mail->render();
+
+    expect($mail->subject)->toContain('Academic Clearance Approved')
+        ->and($html)->toContain('Academic Clearance Approved', 'It is not confirmation of final enrollment.', 'Visit Student Portal')
+        ->not->toContain('Enrollment Verified');
+
+    if ($expectedDue === null) {
+        expect($html)->not->toContain('Cashier', 'Downpayment Due:', 'No downpayment is due')
+            ->toContain('any payment details');
+    } elseif ($expectedDue === '0.00') {
+        expect($html)->not->toContain('Cashier')
+            ->toContain('₱0.00', 'No downpayment is due at this step.');
+    } else {
+        expect($html)->toContain('Cashier', "₱{$expectedDue}", 'remaining downpayment');
+    }
+})->with([
+    'assessed downpayment' => ['1500.00', '0.00', '1,500.00'],
+    'partial payment' => ['1500.00', '1000.25', '499.75'],
+    'fully paid' => ['1500.00', '1500.00', '0.00'],
+    'zero assessment' => ['0.00', '0.00', '0.00'],
+    'no tuition record' => [null, null, null],
+    'no assessed downpayment' => [null, '0.00', null],
+]);

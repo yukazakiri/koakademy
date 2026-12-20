@@ -4,16 +4,17 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Enums\UserRole;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\EnrollmentClassWaitlist;
+use App\Models\StudentEnrollment;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentWaitlistService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
 use RuntimeException;
@@ -30,6 +31,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         if (! $user instanceof User) {
             return redirect('/login');
         }
+
+        Gate::authorize('viewWaitlist', StudentEnrollment::class);
 
         $search = mb_trim((string) $request->query('search', ''));
         $courseId = $request->filled('course_id') && $request->query('course_id') !== 'all'
@@ -65,7 +68,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'subject_enrollment_id' => ['required', 'integer', 'exists:subject_enrollments,id'],
@@ -94,7 +98,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function assign(Request $request, SubjectEnrollment $subjectEnrollment): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'class_id' => ['required', 'integer', 'exists:classes,id'],
@@ -122,7 +127,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function promote(Request $request, EnrollmentClassWaitlist $waitlist): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'class_id' => ['nullable', 'integer', 'exists:classes,id'],
@@ -154,7 +160,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function destroy(EnrollmentClassWaitlist $waitlist): RedirectResponse
     {
         $actor = Auth::user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $this->waitlistService->cancelWaitlist($waitlist);
 
@@ -164,7 +171,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function autoAssign(Request $request): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'subject_enrollment_ids' => ['nullable', 'array'],
@@ -189,27 +197,5 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         return back()->with('flash', $summary['database_error']
             ? ['error' => 'Auto-assign stopped after a database error. Changes already saved: '.$message]
             : ['success' => 'Auto-assign finished: '.$message]);
-    }
-
-    private function canManageWaitlists(User $user): bool
-    {
-        if ($user->can('Update:StudentEnrollment') || $user->hasRole('super_admin')) {
-            return true;
-        }
-
-        return in_array($user->role, [
-            UserRole::Developer,
-            UserRole::SuperAdmin,
-            UserRole::Admin,
-            UserRole::Registrar,
-            UserRole::AssistantRegistrar,
-            UserRole::Dean,
-            UserRole::AssociateDean,
-            UserRole::DepartmentHead,
-            UserRole::ProgramChair,
-            UserRole::Cashier,
-            UserRole::AccountingOfficer,
-            UserRole::BursarOfficer,
-        ], true);
     }
 }

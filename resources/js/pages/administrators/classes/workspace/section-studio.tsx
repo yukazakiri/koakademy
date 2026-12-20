@@ -728,9 +728,11 @@ export function SectionRebalancerStudio({
         }
     }, [stagedMoves, effectiveAnchorId, inspectedStudentMeta?.studentId, loadWorkspace, onMutated]);
 
+    const canPromoteWaitlist = canUpdate && workspace?.can_manage_waitlist === true;
+
     const handlePromoteSingleWaitlist = React.useCallback(
         async (entry: ParallelWaitlistEntry, targetSection: ParallelSectionItem) => {
-            if (!effectiveAnchorId) return;
+            if (!canPromoteWaitlist || !effectiveAnchorId) return;
             setPromotingWaitlistIds((prev) => ({ ...prev, [entry.id]: true }));
             try {
                 const res = await postPromoteWaitlist(targetSection.id, { waitlist_id: entry.id });
@@ -747,7 +749,7 @@ export function SectionRebalancerStudio({
                 });
             }
         },
-        [effectiveAnchorId, inspectedStudentMeta?.studentId, loadWorkspace, onMutated],
+        [canPromoteWaitlist, effectiveAnchorId, inspectedStudentMeta?.studentId, loadWorkspace, onMutated],
     );
 
     const autoPromotablePlan = React.useMemo(() => {
@@ -785,7 +787,7 @@ export function SectionRebalancerStudio({
     }, [workspace]);
 
     const handleBatchAutoPromote = React.useCallback(async () => {
-        if (!autoPromotablePlan.length || !effectiveAnchorId) return;
+        if (!canPromoteWaitlist || !autoPromotablePlan.length || !effectiveAnchorId) return;
         setBatchPromoting(true);
 
         const bySection = new Map<number, number[]>();
@@ -820,7 +822,7 @@ export function SectionRebalancerStudio({
         } else {
             toast.error("No waitlisted students could be promoted.");
         }
-    }, [autoPromotablePlan, effectiveAnchorId, inspectedStudentMeta?.studentId, loadWorkspace, onMutated]);
+    }, [autoPromotablePlan, canPromoteWaitlist, effectiveAnchorId, inspectedStudentMeta?.studentId, loadWorkspace, onMutated]);
 
     const handleEnrollCandidate = React.useCallback(
         async (candidate: StudentSearchCandidate) => {
@@ -1451,7 +1453,7 @@ export function SectionRebalancerStudio({
                                                             </div>
 
                                                             {/* 1-click promote actions */}
-                                                            {canUpdate && clearSections.length > 0 ? (
+                                                            {canPromoteWaitlist && clearSections.length > 0 ? (
                                                                 <div className="mt-2 flex flex-wrap gap-1.5 border-t pt-2">
                                                                     {clearSections.map((targetSec) => (
                                                                         <Button
@@ -1489,7 +1491,7 @@ export function SectionRebalancerStudio({
                                             type="button"
                                             size="sm"
                                             className="w-full gap-1.5 text-xs"
-                                            disabled={!canUpdate || autoPromotablePlan.length === 0 || batchPromoting}
+                                            disabled={!canPromoteWaitlist || autoPromotablePlan.length === 0 || batchPromoting}
                                             onClick={() => void handleBatchAutoPromote()}
                                         >
                                             {batchPromoting ? (

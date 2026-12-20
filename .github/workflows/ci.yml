@@ -195,6 +195,7 @@ jobs:
         run: |
           npm run test:email-canvas
           npm run test:enrollment-workflow
+          node --test tests/Unit/enrollment-currency.test.mjs
           npm run test:grade-status-labels
           node --test tests/Unit/module-page-registry.test.mjs
           node --test tests/Unit/scheduling-readiness.test.mjs

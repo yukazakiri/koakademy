@@ -58,6 +58,7 @@ final class QueryAuditLogsTool extends Tool
         $validated = $request->validate([
             'source' => ['nullable', 'string', 'in:mcp,activity,both'],
             'tool_name' => ['nullable', 'string', 'max:120'],
+            'module' => ['nullable', 'string', 'max:100'],
             'outcome' => ['nullable', 'string', 'in:ok,success,error,denied'],
             'actor_user_id' => ['nullable', 'integer', 'min:1'],
             'log_name' => ['nullable', 'string', 'max:80'],
@@ -82,6 +83,9 @@ final class QueryAuditLogsTool extends Tool
             if (filled($validated['tool_name'] ?? null)) {
                 $mcpQuery->where('tool_name', (string) $validated['tool_name']);
             }
+            if (filled($validated['module'] ?? null) && Schema::hasColumn('mcp_audit_logs', 'module_name')) {
+                $mcpQuery->where('module_name', (string) $validated['module']);
+            }
             if (filled($validated['outcome'] ?? null)) {
                 $statusFilter = $validated['outcome'] === 'success' ? 'ok' : (string) $validated['outcome'];
                 $mcpQuery->where('status', $statusFilter);
@@ -100,6 +104,7 @@ final class QueryAuditLogsTool extends Tool
                     'token_or_client_id' => $log->token_or_client_id,
                     'rpc_method' => $log->rpc_method,
                     'tool_name' => $log->tool_name,
+                    'module_name' => $log->module_name,
                     'status' => $log->status,
                     'http_status' => $log->http_status,
                     'duration_ms' => $log->duration_ms,
@@ -155,6 +160,7 @@ final class QueryAuditLogsTool extends Tool
         return [
             'source' => $schema->string()->enum(['mcp', 'activity', 'both'])->description('Which audit trail to query. Defaults to both.'),
             'tool_name' => $schema->string()->max(120)->description('Filter MCP audit logs by tool name.'),
+            'module' => $schema->string()->max(100)->description('Filter MCP audit logs by owning extension module name.'),
             'outcome' => $schema->string()->enum(['ok', 'success', 'error', 'denied'])->description('Filter MCP audit logs by status (ok/success, error, or denied).'),
             'actor_user_id' => $schema->integer()->min(1)->description('Filter by acting user ID within the active school.'),
             'log_name' => $schema->string()->max(80)->description('Filter Spatie activity logs by log_name.'),

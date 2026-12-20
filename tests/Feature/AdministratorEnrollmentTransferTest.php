@@ -84,7 +84,7 @@ it('executes a tracked block section transfer across matched subjects and logs h
 it('executes a tracked program shift crediting overlapping subjects and reconciling tuition delta', function (): void {
     $admin = User::factory()->create(['role' => UserRole::Admin]);
     $bsit = Course::factory()->create(['code' => 'BSIT', 'lec_per_unit' => 500, 'lab_per_unit' => 600, 'miscelaneous' => 1000]);
-    $bscs = Course::factory()->create(['code' => 'BSCS', 'lec_per_unit' => 600, 'lab_per_unit' => 700, 'miscelaneous' => 1500]);
+    $bscs = Course::factory()->create(['code' => 'BSCS', 'lec_per_unit' => 600, 'lab_per_unit' => 700, 'miscelaneous' => 1500.75]);
 
     // Overlapping GE subject + BSIT-only subject + BSCS-only subject
     $geIt = Subject::factory()->create(['course_id' => $bsit->id, 'code' => 'GE101', 'title' => 'Purposive Communication', 'academic_year' => 1, 'semester' => 1, 'lecture' => 3, 'laboratory' => 0]);
@@ -156,8 +156,9 @@ it('executes a tracked program shift crediting overlapping subjects and reconcil
     expect(SubjectEnrollment::query()->where('enrollment_id', $enrollment->id)->where('subject_id', $csOnly->id)->exists())->toBeTrue();
     expect(SubjectEnrollment::query()->where('enrollment_id', $enrollment->id)->where('subject_id', $itOnly->id)->exists())->toBeFalse();
 
-    // New tuition: 6 lec units * 600 = 3600 + 1500 misc = 5100; 1000 already paid => 4100 balance!
+    // 6 lecture units * 600 + 1500.75 miscellaneous; 1000 already paid.
     $tuition->refresh();
-    expect((float) $tuition->overall_tuition)->toBe(5100.0);
-    expect((float) $tuition->total_balance)->toBe(4100.0);
+    expect((float) $tuition->total_miscelaneous_fees)->toBe(1500.75);
+    expect((float) $tuition->overall_tuition)->toBe(5100.75);
+    expect((float) $tuition->total_balance)->toBe(4100.75);
 });

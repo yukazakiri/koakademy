@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Modules\Exceptions\ModuleRegistryException;
 use App\Modules\RegistryClient;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 function moduleRegistryTestUrl(string $case): string
 {
@@ -174,6 +175,8 @@ it('does not remap the retired official key for non-official registry URLs', fun
 });
 
 it('verifies the official registry signed with the rotated key even when an older deployment still configures the retired default key', function (): void {
+    Log::spy();
+
     $officialUrl = 'https://yukazakiri.github.io/koakademy-modules/registry.json';
     $payload = [
         'schema' => 1,
@@ -192,6 +195,85 @@ it('verifies the official registry signed with the rotated key even when an olde
     Http::fake([$officialUrl => Http::response($payload)]);
 
     // Still strictly enforces Ed25519 verification against the current official key.
+    expect(fn (): array => app(RegistryClient::class)->all(forceRefresh: true))
+        ->toThrow(ModuleRegistryException::class, 'could not be verified');
+
+    Log::shouldHaveReceived('warning')
+        ->once()
+        ->with('modules.retired_registry_public_key_used', Mockery::type('array'));
+});
+
+it('validates packages_sha256 format when present in the registry catalog', function (): void {
+    $validUrl = moduleRegistryTestUrl('valid-packages-sha256');
+    $validPayload = unsignedModuleRegistryPayload();
+    $validPayload['packages_sha256'] = str_repeat('b', 64);
+
+    config(['modules-marketplace.registry_url' => $validUrl]);
+    Http::fake([$validUrl => Http::response($validPayload)]);
+
+    expect(app(RegistryClient::class)->all(forceRefresh: true))->toHaveCount(1);
+    Http::assertSentCount(1);
+
+    $invalidUrl = moduleRegistryTestUrl('invalid-packages-sha256');
+    $invalidPayload = unsignedModuleRegistryPayload();
+    $invalidPayload['packages_sha256'] = 'NOT-A-VALID-SHA256';
+
+    config(['modules-marketplace.registry_url' => $invalidUrl]);
+    Http::fake([$invalidUrl => Http::response($invalidPayload)]);
+
+    expect(fn (): array => app(RegistryClient::class)->all(forceRefresh: true))
+        ->toThrow(ModuleRegistryException::class, 'packages_sha256');
+});
+
+it('verifies a signature when associative keys were reordered relative to a recursively ksort-ed payload', function (): void {
+    $keyPair = sodium_crypto_sign_keypair();
+    $publicKey = sodium_crypto_sign_publickey($keyPair);
+    $secretKey = sodium_crypto_sign_secretkey($keyPair);
+    $url = moduleRegistryTestUrl('ksort-fallback');
+
+    $payload = unsignedModuleRegistryPayload();
+    $sortKeys = static function (array $data) use (&$sortKeys): array {
+        if (array_is_list($data)) {
+            return array_map(static fn (mixed $item): mixed => is_array($item) ? $sortKeys($item) : $item, $data);
+        }
+
+        ksort($data);
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = $sortKeys($value);
+            }
+        }
+
+        return $data;
+    };
+
+    $sortedCanonical = json_encode(
+        $sortKeys($payload),
+        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR,
+    );
+
+    // Deliver the payload in its original unsorted insertion order, signed with sorted canonical JSON.
+    $payload['signature'] = [
+        'algorithm' => 'ed25519',
+        'value' => mb_rtrim(strtr(base64_encode(sodium_crypto_sign_detached($sortedCanonical, $secretKey)), '+/', '-_'), '='),
+    ];
+
+    config([
+        'modules-marketplace.registry_url' => $url,
+        'modules-marketplace.require_signature' => true,
+        'modules-marketplace.public_key' => mb_rtrim(strtr(base64_encode($publicKey), '+/', '-_'), '='),
+    ]);
+    Http::fake([$url => Http::response($payload)]);
+
+    expect(app(RegistryClient::class)->all(forceRefresh: true))->toHaveCount(1);
+
+    // Tampered payload still fails both primary and ksort-ed verification.
+    $tamperedUrl = moduleRegistryTestUrl('ksort-tampered');
+    $tampered = $payload;
+    $tampered['modules'][0]['author'] = 'Tampered Author';
+    config(['modules-marketplace.registry_url' => $tamperedUrl]);
+    Http::fake([$tamperedUrl => Http::response($tampered)]);
+
     expect(fn (): array => app(RegistryClient::class)->all(forceRefresh: true))
         ->toThrow(ModuleRegistryException::class, 'could not be verified');
 });

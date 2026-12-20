@@ -29,6 +29,7 @@ use App\Models\Schedule;
 use App\Models\ShsStrand;
 use App\Models\ShsTrack;
 use App\Models\StrandSubject;
+use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
@@ -147,7 +148,12 @@ final class AdministratorClassManagementController extends Controller
             ])
             ->all();
 
+        $viewer = $request->user();
+        $canViewWaitlist = $viewer instanceof User
+            && $viewer->can('viewWaitlist', StudentEnrollment::class);
+
         $classesResolver = function () use (
+            $canViewWaitlist,
             $filters,
             $courseCodeById,
             $sort,
@@ -176,7 +182,7 @@ final class AdministratorClassManagementController extends Controller
 
             return [
                 'data' => $paginator->getCollection()
-                    ->map(function (Classes $class) use ($courseCodeById, $filamentClassIndexUrl, $summaries): array {
+                    ->map(function (Classes $class) use ($canViewWaitlist, $courseCodeById, $filamentClassIndexUrl, $summaries): array {
                         $subject = $class->subjects->first();
 
                         if (! $subject) {
@@ -215,7 +221,7 @@ final class AdministratorClassManagementController extends Controller
                             'room_capacity' => $summary['room_capacity'] ?? $class->Room?->capacity,
                             'schedules' => $summary['schedules'] ?? [],
                             'schedule_health' => $summary['schedule_health'] ?? null,
-                            'waitlist_count' => $summary['waitlist_count'] ?? 0,
+                            'waitlist_count' => $canViewWaitlist ? ($summary['waitlist_count'] ?? 0) : 0,
                             'schedule_revision' => $summary['schedule_revision'] ?? '',
                             'students_count' => (int) ($class->class_enrollments_count ?? 0),
                             'maximum_slots' => (int) ($class->maximum_slots ?? 0),
@@ -1007,7 +1013,7 @@ final class AdministratorClassManagementController extends Controller
 
         // Map student IDs to their StudentEnrollment IDs for the current semester/school year
         $studentIds = $allClassEnrollments->pluck('student_id')->filter()->unique();
-        $studentEnrollmentIds = \App\Models\StudentEnrollment::query()
+        $studentEnrollmentIds = StudentEnrollment::query()
             ->whereIn('student_id', $studentIds)
             ->where('semester', $class->semester)
             ->when($schoolYearVariants !== [], fn (Builder $q) => $q->whereIn('school_year', $schoolYearVariants))
@@ -1172,12 +1178,17 @@ final class AdministratorClassManagementController extends Controller
             'notify_students_on_schedule_changes' => (bool) ($settings['notify_students_on_schedule_changes'] ?? true),
         ];
 
+        $viewer = $request->user();
+        $canViewWaitlist = $viewer instanceof User
+            && $viewer->can('viewWaitlist', StudentEnrollment::class);
+
         $dossier = $this->buildDossierProps(
             $class,
             $activeEnrollments,
             $scheduleWorkspace,
             $impact,
             $schoolYearVariants,
+            $canViewWaitlist,
         );
 
         return Inertia::render('administrators/classes/show', [
@@ -1532,7 +1543,7 @@ final class AdministratorClassManagementController extends Controller
 
         // Resolve StudentEnrollment IDs for all students in both classes
         $allStudentIds = array_unique(array_merge($studentIdsA, $studentIdsB));
-        $studentEnrollmentIds = \App\Models\StudentEnrollment::whereIn('student_id', $allStudentIds)
+        $studentEnrollmentIds = StudentEnrollment::whereIn('student_id', $allStudentIds)
             ->where('semester', $classA->semester)
             ->where('school_year', $classA->school_year)
             ->pluck('id', 'student_id');
@@ -2269,6 +2280,7 @@ final class AdministratorClassManagementController extends Controller
         ClassScheduleWorkspaceService $scheduleWorkspace,
         array $impact,
         array $schoolYearVariants,
+        bool $canViewWaitlist = false,
     ): array {
         $siblingSections = $this->buildSiblingSections($class, includeSelf: true);
         $siblingIds = array_values(array_unique(array_merge([(int) $class->id], array_column($siblingSections, 'id'))));
@@ -2283,7 +2295,7 @@ final class AdministratorClassManagementController extends Controller
 
         // Active waitlist entries + per-sibling compatibility
         $dossierWaitlist = [];
-        if (Schema::hasTable('enrollment_class_waitlists')) {
+        if ($canViewWaitlist && Schema::hasTable('enrollment_class_waitlists')) {
             $hasWaitingEntries = EnrollmentClassWaitlist::query()
                 ->waiting()
                 ->where('semester', $class->semester)

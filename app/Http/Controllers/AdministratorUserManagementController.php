@@ -306,7 +306,7 @@ final class AdministratorUserManagementController extends Controller
         session()->put('impersonator_id', $currentUser->id);
 
         Auth::login($user);
-        RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(session());
+        RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(request()->session());
 
         if ($user->isStudentRole()) {
             return redirect()->route('student.dashboard');
@@ -328,7 +328,7 @@ final class AdministratorUserManagementController extends Controller
             $original = User::findOrFail($impersonatorId);
             app(UserSecurityActivityService::class)->record(Auth::user(), 'impersonation_stopped', 'success', $original);
             Auth::loginUsingId($impersonatorId);
-            RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(session());
+            RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(request()->session());
             session()->forget('impersonator_id');
 
             return redirect()->route('administrators.users.index')

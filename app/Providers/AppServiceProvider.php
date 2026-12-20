@@ -356,7 +356,9 @@ final class AppServiceProvider extends ServiceProvider
         Passkeys::usePasskeyModel(Passkey::class);
 
         Event::listen([EnterImpersonation::class, LeaveImpersonation::class], static function (): void {
-            RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(session());
+            if (request()->hasSession()) {
+                RequireOwnPasskeyEnrollmentConfirmation::clearStepUp(request()->session());
+            }
         });
 
         if (app()->environment('production') && HostingSecurity::usesHttps((string) config('app.url'))) {

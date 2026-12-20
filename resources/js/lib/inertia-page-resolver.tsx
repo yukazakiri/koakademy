@@ -48,9 +48,37 @@ function wrapResolvedPage(original: ResolvedComponent): ResolvedComponent {
     return Page;
 }
 
+declare global {
+    interface Window {
+        __koakademyRuntimeExtensions?: Record<string, string>;
+    }
+}
+
+async function resolveRuntimeExtensionPage(name: string): Promise<InertiaPageModule | null> {
+    if (typeof window === "undefined") {
+        return null;
+    }
+
+    const entryUrl = window.__koakademyRuntimeExtensions?.[name];
+    if (typeof entryUrl !== "string" || !entryUrl.startsWith("/extensions/")) {
+        return null;
+    }
+
+    return (await import(/* @vite-ignore */ entryUrl)) as InertiaPageModule;
+}
+
 export async function resolveInertiaPage(name: string, appPages: InertiaPageModules, modulePages: InertiaPageModules): Promise<ResolvedComponent> {
     const modulePagePath = Object.keys(modulePages).find((path) => path.endsWith(`/resources/assets/js/Pages/${name}.tsx`));
-    const pageModule = modulePagePath ? await modulePages[modulePagePath]() : await resolvePageComponent(`./pages/${name}.tsx`, appPages);
+    if (modulePagePath) {
+        return wrapResolvedPage((await modulePages[modulePagePath]()).default);
+    }
+
+    const runtimeModule = await resolveRuntimeExtensionPage(name);
+    if (runtimeModule?.default) {
+        return wrapResolvedPage(runtimeModule.default);
+    }
+
+    const pageModule = await resolvePageComponent(`./pages/${name}.tsx`, appPages);
 
     return wrapResolvedPage(pageModule.default);
 }

@@ -273,6 +273,13 @@ RUN php -r 'require "vendor/autoload.php"; class_exists(\League\Flysystem\AwsS3V
 # stage carries a different PHP patch release than the application requires.
 RUN php docker/trim-google-api-services.php verify app Modules
 
+# Composer's scripts are disabled in the vendor build. Publish Filament's
+# browser assets now, using the runtime PHP version, and fail the image build
+# if the admin password field's JavaScript was not packaged.
+RUN APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= PORTAL_HOST= ADMIN_HOST= \
+    CACHE_STORE=array SESSION_DRIVER=array php artisan filament:assets --no-interaction \
+    && test -s public/js/filament/forms/components/text-input/password-reveal.js
+
 # Set ownership
 RUN chown -R ${USER}:${USER} ${ROOT}/storage ${ROOT}/bootstrap/cache ${ROOT}/.config ${ROOT}/.data /tmp/nginx \
     && chmod -R 777 /tmp/opcache-file-cache

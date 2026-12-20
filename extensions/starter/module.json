@@ -16,5 +16,11 @@
         "filament": "^5.0"
     },
     "permissions": ["school-notes.view", "school-notes.create"],
-    "providers": ["Koakademy\\SchoolNotes\\Providers\\SchoolNotesServiceProvider"]
+    "providers": ["Koakademy\\SchoolNotes\\Providers\\SchoolNotesServiceProvider"],
+    "mcp": {
+        "enabled_by_default": true,
+        "prefix": "school-notes",
+        "redact_keys": ["note_secret"],
+        "instructions": "Use school-notes-* tools to inspect school-scoped notes when SchoolNotes is enabled."
+    }
 }

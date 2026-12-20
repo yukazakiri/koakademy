@@ -55,7 +55,7 @@ final readonly class EnrollmentEmailTemplatePreviewService
                     'subject' => $default['subject'],
                     'custom_body' => $default['intro'],
                     'headline' => match ($key) {
-                        'academic_verified' => 'Enrollment Verified',
+                        'academic_verified' => 'Academic Clearance Approved',
                         'assessment' => 'Welcome to '.$organizationName.'!',
                         default => 'Application Status Update',
                     },

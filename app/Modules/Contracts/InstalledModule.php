@@ -25,7 +25,19 @@ final class InstalledModule
         public readonly ModuleManifest $manifest,
         public readonly string $path,
         public readonly ?string $discoveryPath = null,
+        public readonly string $source = 'source',
+        public readonly ?string $bundledVersion = null,
     ) {}
+
+    public function isRuntime(): bool
+    {
+        return $this->source === 'runtime';
+    }
+
+    public function isComposer(): bool
+    {
+        return $this->source === 'composer';
+    }
 
     public function containsFile(string $file): bool
     {
@@ -93,6 +105,40 @@ final class InstalledModule
         }
 
         return $this->classesCache[$cacheKey] = array_values(array_unique($classes));
+    }
+
+    /**
+     * Resolve the PSR-4 namespace corresponding to a directory inside this module.
+     */
+    public function namespaceForDirectory(string $directory): ?string
+    {
+        $targetDirectory = realpath($this->path.DIRECTORY_SEPARATOR.str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $directory));
+        if ($targetDirectory === false || ! is_dir($targetDirectory)) {
+            return null;
+        }
+
+        $match = null;
+
+        foreach ($this->psr4Roots() as $entry) {
+            $matches = $targetDirectory === $entry['root']
+                || str_starts_with($targetDirectory, $entry['root'].DIRECTORY_SEPARATOR);
+
+            if ($matches && ($match === null || mb_strlen($entry['root']) > mb_strlen($match['root']))) {
+                $match = $entry;
+            }
+        }
+
+        if ($match === null) {
+            return null;
+        }
+
+        if ($targetDirectory === $match['root']) {
+            return mb_rtrim($match['namespace'], '\\');
+        }
+
+        $relative = mb_substr($targetDirectory, mb_strlen($match['root']) + 1);
+
+        return mb_rtrim($match['namespace'], '\\').'\\'.str_replace(['/', '\\'], '\\', $relative);
     }
 
     /**

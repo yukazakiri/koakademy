@@ -378,7 +378,7 @@ MODULE_MARKETPLACE_ENABLED=true
 MODULE_REGISTRY_URL=https://yukazakiri.github.io/koakademy-modules/registry.json
 MODULE_REGISTRY_CACHE_TTL=3600
 MODULE_REGISTRY_REQUIRE_SIGNATURE=true
-MODULE_REGISTRY_PUBLIC_KEY=1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU
+MODULE_REGISTRY_PUBLIC_KEY=iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc
 MODULE_REGISTRY_PUBLIC_KEY_FILE=
 MODULE_STATUSES_FILE=/app/storage/app/modules_statuses.json
 MODULE_ACTIVATOR=database
@@ -1115,9 +1115,9 @@ perform_update() {
     if [[ -z "${KOAKADEMY_NETWORK:-}" ]]; then
         set_runtime KOAKADEMY_NETWORK "${STACK_NAME}_private"
     fi
-    if [[ "${MODULE_REGISTRY_PUBLIC_KEY:-}" == "gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs" ]] && \
+    if [[ "${MODULE_REGISTRY_PUBLIC_KEY:-}" == "gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs" || "${MODULE_REGISTRY_PUBLIC_KEY:-}" == "KCJJ_FC2iE_wABYvTlN9mAe-ShCj4bIN4CCcTqIKM8U" || "${MODULE_REGISTRY_PUBLIC_KEY:-}" == "1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU" ]] && \
        [[ -z "${MODULE_REGISTRY_URL:-}" || "${MODULE_REGISTRY_URL}" == "https://yukazakiri.github.io/koakademy-modules/registry.json" ]]; then
-        set_runtime MODULE_REGISTRY_PUBLIC_KEY "1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU"
+        set_runtime MODULE_REGISTRY_PUBLIC_KEY "iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc"
     fi
     ensure_overlay_network
     if [[ "$channel_explicit" != true ]]; then
@@ -1163,6 +1163,9 @@ perform_update() {
     if [[ "$wait_ready" == true ]]; then
         wait_for_service "${STACK_NAME}_app" "$image"
         verify_https
+        (
+            run_app_job "koakademy-sync-modules-$(date +%s)" "$image" php artisan modules:sync-statuses --acknowledge-restart --no-interaction
+        ) || warn "Could not automatically acknowledge module restart markers; run 'php artisan modules:sync-statuses --acknowledge-restart' manually if needed."
     else
         info "Skipping readiness waits (--no-wait): the app warms up in the background."
     fi

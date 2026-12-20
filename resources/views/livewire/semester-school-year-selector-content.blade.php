@@ -40,6 +40,7 @@
             {{-- Iterate over key-value pairs --}}
             @foreach ($availableSemesters as $semesterValue => $semesterLabel)
                 <x-filament::dropdown.list.item
+                    wire:key="semester-{{ $semesterValue }}"
                     {{-- Pass the integer value to the update method --}}
                     wire:click="updateSemester({{ $semesterValue }})"
                     :icon="$currentSemester === $semesterValue ? 'heroicon-m-check-circle' : 'heroicon-m-user'"
@@ -111,6 +112,7 @@
              {{-- Iterate over key-value pairs --}}
             @foreach ($availableSchoolYears as $yearValue => $yearLabel)
                  <x-filament::dropdown.list.item
+                     wire:key="school-year-{{ $yearValue }}"
                      {{-- Pass the integer start year value to the update method --}}
                     wire:click="updateSchoolYear({{ $yearValue }})"
                     :icon="$currentSchoolYearStart === $yearValue ? 'heroicon-m-check-circle' : 'heroicon-m-user'"

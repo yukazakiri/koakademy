@@ -621,12 +621,33 @@ Route::middleware(['auth', 'administrators.only'])
             Route::put('/enterprise/schools/{school}/capabilities/{capability}', [App\Http\Controllers\AdministratorSchoolCapabilityController::class, 'update'])
                 ->name('enterprise.capabilities.update');
         }
+        Route::post('/module-marketplace/acknowledge-restart', [AdministratorModuleMarketplaceController::class, 'acknowledgeRestart'])
+            ->name('module-marketplace.acknowledge-restart');
+        Route::post('/module-marketplace/trigger-deploy', [AdministratorModuleMarketplaceController::class, 'triggerDeploy'])
+            ->middleware('throttle:2,1')
+            ->name('module-marketplace.trigger-deploy');
         Route::post('/module-marketplace/{module}/enable', [AdministratorModuleMarketplaceController::class, 'enable'])
             ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
             ->name('module-marketplace.enable');
         Route::post('/module-marketplace/{module}/disable', [AdministratorModuleMarketplaceController::class, 'disable'])
             ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
             ->name('module-marketplace.disable');
+        Route::post('/module-marketplace/{module}/install', [AdministratorModuleMarketplaceController::class, 'install'])
+            ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
+            ->middleware('throttle:5,1')
+            ->name('module-marketplace.install');
+        Route::post('/module-marketplace/{module}/update', [AdministratorModuleMarketplaceController::class, 'update'])
+            ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
+            ->middleware('throttle:5,1')
+            ->name('module-marketplace.update');
+        Route::post('/module-marketplace/{module}/rollback', [AdministratorModuleMarketplaceController::class, 'rollback'])
+            ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
+            ->middleware('throttle:5,1')
+            ->name('module-marketplace.rollback');
+        Route::delete('/module-marketplace/{module}/uninstall', [AdministratorModuleMarketplaceController::class, 'uninstall'])
+            ->where('module', '[A-Za-z][A-Za-z0-9_-]*')
+            ->middleware('throttle:5,1')
+            ->name('module-marketplace.uninstall');
         Route::get('/system-management/school', [App\Http\Controllers\AdministratorSystemManagementController::class, 'school'])->name('system-management.school.index');
         Route::get('/system-management/enrollment-pipeline', [App\Http\Controllers\AdministratorSystemManagementController::class, 'enrollmentPipeline'])->name('system-management.enrollment-pipeline.index');
         Route::get('/system-management/seo', [App\Http\Controllers\AdministratorSystemManagementController::class, 'seo'])->name('system-management.seo.index');

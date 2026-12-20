@@ -11,9 +11,6 @@ use Filament\Actions\Contracts\HasActions;
 use Filament\Support\Contracts\TranslatableContentDriver;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
-// use Filament\Tables\Contracts\HasTable;
-// use Filament\Actions\Contracts\HasActions;
-// use Filament\Tables\Columns\Layout\Component;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
@@ -59,17 +56,10 @@ final class PaymentTransactionTable extends Component implements HasActions, Has
                 TextColumn::make('created_at')
                     ->label('Payment Date')
                     ->dateTime(),
-                // ... other columns
             ])
-            ->filters([
-                // ... table filters
-            ])
-            ->recordActions([
-                // ... table actions
-            ])
-            ->toolbarActions([
-                // ... table bulk actions
-            ]);
+            ->filters([])
+            ->recordActions([])
+            ->toolbarActions([]);
     }
 
     public function makeFilamentTranslatableContentDriver(): ?TranslatableContentDriver

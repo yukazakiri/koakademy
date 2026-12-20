@@ -8,7 +8,7 @@
                 </div>
             </x-slot>
 
-            <form wire:submit.prevent="activateScope" class="space-y-4">
+            <form wire:submit="activateScope" class="space-y-4">
                 {{ $this->form }}
 
                 <x-filament::button type="submit" color="primary" class="w-full">
@@ -40,7 +40,7 @@
                         </thead>
                         <tbody>
                             @foreach($activeScopes as $scope)
-                                <tr class="border-t border-gray-200 dark:border-gray-700">
+                                <tr wire:key="scope-{{ $scope['id'] }}" class="border-t border-gray-200 dark:border-gray-700">
                                     <td class="px-4 py-3 font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">
                                         {{ $scope['user_name'] }}
                                     </td>

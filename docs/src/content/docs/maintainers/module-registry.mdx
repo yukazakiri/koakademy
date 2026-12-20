@@ -12,9 +12,11 @@ is retained as a legacy Composer index for older installations; new public
 installs use Packagist. Newly signed catalogs bind the index; historical
 signatures may predate that binding.
 
-The Marketplace is a catalog and module-status interface. It is not a live
-package installer. Composer and the application image remain the code delivery
-boundary.
+The Marketplace serves both as the signed module catalog and — when
+`MODULE_RUNTIME_INSTALL_ENABLED=true` (the default) — as a **one-click signed
+runtime extension installer** for self-hosters. Operators who prefer strict
+immutable/GitOps images can set `MODULE_RUNTIME_INSTALL_ENABLED=false` to keep
+Composer and container image builds as the sole code delivery boundary.
 
 If you are creating a new module from the beginning, follow the complete
 [Create a Module guide](/koakademy/maintainers/create-module/). This page
@@ -44,7 +46,35 @@ image.
 
 See [Module ownership and migration](/koakademy/maintainers/module-ownership/) for the existing domain packages and the safe replacement of a bundled copy.
 
-## Install a standalone module
+## One-click signed runtime installation (Self-hosters)
+
+When `MODULE_MARKETPLACE_ENABLED=true` and `MODULE_RUNTIME_INSTALL_ENABLED=true`
+(the defaults), super administrators can **Install**, **Update**, **Roll back**,
+and **Uninstall** verified extensions directly from **Administrators → Marketplace**
+(or via `php artisan modules:install`, `modules:rollback`, and `modules:uninstall`):
+
+1. **Ed25519 + SHA-256 verification:** Only releases listed in the Ed25519-signed
+   `registry.json` catalog are eligible. Each archive download follows at most 3
+   validated HTTPS hops (allowlisted hosts, public-only resolved IPs pinned via
+   `CURLOPT_RESOLVE`, proxies disabled, streaming byte cap) and must match the
+   signed SHA-256 checksum via `hash_equals()`.
+2. **Safe extraction & pre-flight checks:** `SafeZipExtractor` rejects ZipSlip
+   traversals, absolute paths, symlinks, special files, entry-count overflows,
+   and zip bombs before verifying `module.json` identity/version, `CompatibilityChecker`,
+   declared providers, and `composer.json` PHP/extension/library dependencies.
+3. **Persistent runtime storage & zero-loss rollback:** Active extensions are
+   promoted atomically into `storage/app/extensions/active/<slug>/` (which lives
+   on KoAkademy's persistent `/app/storage` volume across Docker upgrades) while
+   keeping the previous version under `storage/app/extensions/backups/<slug>/<version>/`.
+   `RuntimeExtensionBootstrapper` prepends a PSR-4 autoloader right after
+   `LoadConfiguration` so runtime updates cleanly supersede older bundled `vendor/`
+   copies. Module migrations and permissions run automatically, Octane/FrankenPHP
+   reloads gracefully (`octane:reload`), and uninstalling never drops database tables.
+4. **Static / ESM assets:** Runtime extensions that ship pre-built frontend assets
+   under `dist/` are served at `/extensions/{slug}/{version}/{asset}` with strict
+   path containment, availability checks, and immutable cache headers.
+
+## Install a standalone module (Composer / custom image)
 
 Once a public package and its desired release are available on Packagist,
 require it from the KoAkademy application repository:
@@ -61,15 +91,20 @@ appropriate. The six migrated packages temporarily use direct Git fallbacks unti
 Commit `composer.json` and `composer.lock`, then build the normal KoAkademy
 image. Run migrations and `php artisan modules:sync-permissions` in the release container,
 validate with `php artisan modules:validate --all`, clear/rebuild application caches, and roll the Swarm
-service. Only after the package is in the image should a super administrator
-open **Administrators → Marketplace** and enable it. The enable/disable
-decision is stored in `module_installations`, and the application shows a
-restart-required notice until the workers have been rolled. At container
-startup, `modules:sync-statuses` records installed package metadata without
-overwriting existing administrator choices or clearing restart markers. After
-every application replica has been updated and verified healthy, acknowledge
-the completed rollout explicitly with
-`php artisan modules:sync-statuses --acknowledge-restart`.
+service. Once the package is in the image, installed module service providers register
+at worker boot (including providers for disabled modules), while a super administrator can
+open **Administrators → Marketplace** and enable or disable the module with **instant
+activation** (zero restart required): supported routes, Filament resources/pages/widgets,
+global search, Livewire actions, queued jobs, and MCP tools check availability dynamically
+per request from `module_installations`, and module permissions are synced before activation.
+
+At container startup, `modules:sync-statuses` records installed package metadata without
+overwriting existing administrator choices. On single-container Docker installs,
+`MODULE_AUTO_ACKNOWLEDGE_RESTART=true` (the default) clears any legacy `restart_required`
+markers automatically on boot; Swarm stacks default `MODULE_AUTO_ACKNOWLEDGE_RESTART=false`
+and acknowledge the rollout after `scripts/koakademy update` finishes rolling every replica
+(`php artisan modules:sync-statuses --acknowledge-restart`), or an administrator can click
+**Mark restart complete** in the Marketplace banner.
 
 The current Forms package supports authenticated, guest-identifier, anonymous,
 and record-bound invitation forms, protected submissions, reusable templates,
@@ -112,31 +147,32 @@ unusable after completion. The queue must be running for delivery.
 
 ### Contributor steps
 
-1. Maintain the extension in a public repository under a Composer vendor namespace you control. Match `composer.json`'s `name` to `module.json`'s `composer_package`, and supply license, support, tests, and compatibility details. The `koakademy` namespace requires its existing maintainer's authorization.
-2. Run `composer validate --strict`, package tests, and host integration checks. Tag the exact release `vX.Y.Z`, matching `module.json`'s version.
-3. [Submit the repository to Packagist](https://packagist.org/packages/submit), configure GitHub synchronization, and verify the package name, release, and source commit appear there.
-4. Open a PR to the [registry repository](https://github.com/yukazakiri/koakademy-modules) adding the repository to `modules.json`. Include the release, Packagist link, package/host CI evidence, migrations, permissions, compatibility, and rollback notes.
-5. Maintainers manually verify the Packagist release matches the reviewed tag and commit, then review the generated catalog and legacy index, validate both contracts, and sign with the existing key. The registry builder does not currently verify Packagist availability. Publishing to Packagist does not automatically approve a Marketplace listing.
+1. Maintain the extension in a public repository under a Composer vendor namespace you control. Match `composer.json`'s `name` to `module.json`'s `composer_package`, ensure module and host CI pass, and supply license, support, tests, and compatibility details. The `koakademy` namespace requires its existing maintainer's authorization.
+2. Tag the exact release `vX.Y.Z` matching `module.json`'s version, [submit the repository to Packagist](https://packagist.org/packages/submit) with GitHub synchronization, and verify that the package name, tag, and `source.reference` commit SHA appear on Packagist.
+3. Open a PR to the [registry repository](https://github.com/yukazakiri/koakademy-modules) adding your repository to `modules.json` (leave `registry.json` unsigned in git; do not create or commit signatures in PRs). Include the release, Packagist link, package/host CI evidence, migrations, permissions, compatibility, and rollback notes.
 
 Contributors must never create a competing signing key.
 
-The live registry and this host are separate repositories. Registry automation changes belong in the [registry repository](https://github.com/yukazakiri/koakademy-modules). Follow `integrations/module-registry/README.md` for the review and signing handoff; deploying the host alone does not change registry automation.
+The live registry and this host are separate repositories. Registry automation changes belong in the [registry repository](https://github.com/yukazakiri/koakademy-modules). Follow `integrations/module-registry/README.md` for the review handoff; deploying the host alone does not change registry automation.
 
-### Maintainer steps
+### Automated rebuilds & publish-time signing
 
-After reviewing the module and the generated diff, use the existing private
-registry key from protected storage:
+- **Unsigned source in git:** `modules.json`, unsigned `registry.json`, `packages.json`, and `registry-public-key.txt` are stored in git without committing `signature` or `packages_sha256`.
+- **Automated rebuild PRs (`rebuild.yml`):** Tagging `vX.Y.Z` (via `registry-dispatch.yml`) or running the scheduled rebuild creates an isolated per-module PR on branch `chore/registry-rebuild-<slug>`, verifies that the release and exact `source.reference` commit exist on Packagist (`https://packagist.org/packages/{pkg}.json`), and enables auto-merge only for first-party `yukazakiri/*` modules once both tag CI and Packagist checks pass. Third-party modules always wait for manual maintainer review.
+- **Publish-time signing (`pages.yml`):** On `master`, the `build` job runs inside the protected `registry-publish` GitHub Environment, signs `dist/registry.json` using `REGISTRY_SIGNING_PRIVATE_KEY` (binding `packages_sha256`), validates and verifies `dist/registry.json`, and publishes to GitHub Pages without committing the signature back to git.
+
+### Emergency local signing fallback
+
+Only when emergency out-of-band verification or local testing is required, maintainers can use `scripts/sign-registry.php` against an untracked output path (`dist/registry.json`) rather than committing signatures back to `master`:
 
 ```sh
 php scripts/validate-registry.php
 php /path/to/koakademy/scripts/validate-module-catalog.php registry.json
-php scripts/sign-registry.php registry.json /secure/registry-private.key registry.json
-php scripts/validate-registry.php
-php scripts/verify-registry.php
+php scripts/sign-registry.php registry.json /secure/registry-private.key dist/registry.json packages.json
+php scripts/validate-registry.php dist/registry.json packages.json
+php scripts/verify-registry.php dist/registry.json registry-public-key.txt packages.json
 ```
 
-Merge only after the signature verifies. Registry CI validates every change;
-the Pages workflow validates the signed files again before publishing them.
 Never generate a replacement key for an ordinary module update. Existing
 applications trust the current public key, so key rotation requires a separate
 migration of every `MODULE_REGISTRY_PUBLIC_KEY` secret.
@@ -168,8 +204,20 @@ For a future Announcement release:
 5. Run `php artisan migrate --force` when required, clear/rebuild caches, and
    roll every Swarm replica.
 6. Enable the installed version in **Administrators → Marketplace** if its
-   persistent status is disabled, then roll the application workers when the
-   Marketplace reports that a restart is required.
+   persistent status is disabled — activation takes effect immediately with no
+   container restart required.
+
+For first-party `koakademy/*` packages, `.github/workflows/sync-first-party-modules.yml`
+can also open an automated sync PR on `chore/sync-first-party-modules` (daily or on
+`workflow_dispatch` / `first-party-module-released` dispatch) so `:edge` images stay up
+to date with minimal manual Composer work.
+
+Self-hosters using Dokploy, Coolify, Portainer, or another platform that exposes an HTTPS
+redeploy webhook can configure `MODULE_DEPLOY_WEBHOOK_URL` (plus optional
+`MODULE_DEPLOY_WEBHOOK_TOKEN` and `MODULE_DEPLOY_WEBHOOK_METHOD`) to get a one-click
+**Pull latest & redeploy** button directly in **Administrators → Marketplace**. The
+endpoint is restricted to super administrators, rate-limited, and validated through
+`AiEndpointGuard` to block SSRF against private/loopback networks.
 
 Existing deployments stay on the old module version until the application
 lockfile and image are updated. Marketplace refreshes do not perform these
@@ -194,6 +242,15 @@ MODULE_REGISTRY_REQUIRE_SIGNATURE=true
 MODULE_REGISTRY_URL=https://yukazakiri.github.io/koakademy-modules/registry.json
 MODULE_SCAN_VENDOR=true
 MODULE_ACTIVATOR=database
+# Swarm templates default to false until `koakademy update` finishes rolling every replica.
+# Standalone single-container Docker deployments default this to true in `docker/start-container`.
+MODULE_AUTO_ACKNOWLEDGE_RESTART=false
+# Signed one-click runtime extension installer (set false for strict immutable images)
+MODULE_RUNTIME_INSTALL_ENABLED=true
+# Optional one-click HTTPS redeploy webhook (Dokploy, Coolify, Portainer, etc.)
+MODULE_DEPLOY_WEBHOOK_URL=
+MODULE_DEPLOY_WEBHOOK_TOKEN=
+MODULE_DEPLOY_WEBHOOK_METHOD=POST
 ```
 
 The registry public key must match the catalog trust root. If Marketplace

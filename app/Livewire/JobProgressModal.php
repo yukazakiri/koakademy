@@ -7,6 +7,7 @@ namespace App\Livewire;
 use Illuminate\Contracts\View\Factory;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Log;
+use Livewire\Attributes\Computed;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
@@ -87,7 +88,8 @@ final class JobProgressModal extends Component
         $this->loadProgress();
     }
 
-    public function getProgressColorProperty(): string
+    #[Computed]
+    public function progressColor(): string
     {
         if ($this->progress['failed']) {
             return 'danger';
@@ -104,7 +106,8 @@ final class JobProgressModal extends Component
         return 'primary';
     }
 
-    public function getProgressIconProperty(): string
+    #[Computed]
+    public function progressIcon(): string
     {
         if ($this->progress['failed']) {
             return 'heroicon-o-x-circle';

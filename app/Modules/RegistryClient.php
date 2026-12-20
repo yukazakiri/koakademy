@@ -8,6 +8,7 @@ use App\Modules\Contracts\RegistryEntry;
 use App\Modules\Exceptions\ModuleRegistryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use JsonException;
 
@@ -19,9 +20,10 @@ final class RegistryClient
     private const array RETIRED_OFFICIAL_PUBLIC_KEYS = [
         'gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs',
         'KCJJ_FC2iE_wABYvTlN9mAe-ShCj4bIN4CCcTqIKM8U',
+        '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU',
     ];
 
-    private const string CURRENT_OFFICIAL_PUBLIC_KEY = '1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU';
+    private const string CURRENT_OFFICIAL_PUBLIC_KEY = 'iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc';
 
     /**
      * @return list<RegistryEntry>
@@ -61,6 +63,13 @@ final class RegistryClient
 
             if (! is_array($payload)) {
                 throw new ModuleRegistryException('The module registry response must be a JSON object.');
+            }
+
+            if (array_key_exists('packages_sha256', $payload)) {
+                $packagesSha256 = $payload['packages_sha256'];
+                if (! is_string($packagesSha256) || preg_match('/^[a-f0-9]{64}$/D', $packagesSha256) !== 1) {
+                    throw new ModuleRegistryException('The module registry packages_sha256 value is invalid.');
+                }
             }
 
             $this->verifySignature($payload, $url);
@@ -122,6 +131,10 @@ final class RegistryClient
         $publicKey = mb_trim($publicKey);
 
         if ($registryUrl === self::OFFICIAL_REGISTRY_URL && in_array($publicKey, self::RETIRED_OFFICIAL_PUBLIC_KEYS, true)) {
+            Log::warning('modules.retired_registry_public_key_used', [
+                'registry_url' => $registryUrl,
+                'message' => 'Configured MODULE_REGISTRY_PUBLIC_KEY is retired; migrate to the current official public key.',
+            ]);
             $publicKey = self::CURRENT_OFFICIAL_PUBLIC_KEY;
         }
 
@@ -147,9 +160,44 @@ final class RegistryClient
             throw new ModuleRegistryException('The module registry payload could not be canonicalized.', previous: $exception);
         }
 
-        if (! sodium_crypto_sign_verify_detached($signatureBytes, $canonicalPayload, $publicKeyBytes)) {
+        if (sodium_crypto_sign_verify_detached($signatureBytes, $canonicalPayload, $publicKeyBytes)) {
+            return;
+        }
+
+        try {
+            $sortedPayload = $this->sortKeysRecursively($payload);
+            $sortedCanonicalPayload = json_encode($sortedPayload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new ModuleRegistryException('The module registry payload could not be canonicalized.', previous: $exception);
+        }
+
+        if (! sodium_crypto_sign_verify_detached($signatureBytes, $sortedCanonicalPayload, $publicKeyBytes)) {
             throw new ModuleRegistryException('The module registry signature could not be verified.');
         }
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $data
+     * @return array<array-key, mixed>
+     */
+    private function sortKeysRecursively(array $data): array
+    {
+        if (array_is_list($data)) {
+            return array_map(
+                fn (mixed $item): mixed => is_array($item) ? $this->sortKeysRecursively($item) : $item,
+                $data,
+            );
+        }
+
+        ksort($data);
+
+        foreach ($data as $key => $value) {
+            if (is_array($value)) {
+                $data[$key] = $this->sortKeysRecursively($value);
+            }
+        }
+
+        return $data;
     }
 
     private function decodeBase64Url(string $value): string|false

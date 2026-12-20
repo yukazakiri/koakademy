@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Mcp\ModuleMcpRegistry;
 use App\Modules\Livewire\ModuleAvailabilityHook;
 use App\Modules\ModuleAccessService;
 use App\Modules\ModuleManifestRepository;
@@ -18,6 +19,7 @@ final class ModuleIntegrationServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->scoped(ModuleAccessService::class);
+        $this->app->scoped(ModuleMcpRegistry::class);
         $this->app->bind(CallQueuedHandler::class, ModuleCallQueuedHandler::class);
     }
 
@@ -27,9 +29,6 @@ final class ModuleIntegrationServiceProvider extends ServiceProvider
         $installed = $this->app->make(ModuleManifestRepository::class)->installed();
         Livewire::componentHook(ModuleAvailabilityHook::class);
         foreach ($installed as $module) {
-            if (! $this->app->make(ModuleAccessService::class)->isAvailable($module->manifest->name)) {
-                continue;
-            }
             foreach ($module->classesIn('app/Providers/Filament') as $class) {
                 if (is_subclass_of($class, \Filament\PanelProvider::class)) {
                     $this->app->register($class);

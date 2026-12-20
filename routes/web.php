@@ -9,6 +9,7 @@ use App\Http\Controllers\DigitalIdCardController;
 use App\Http\Controllers\FinancialDocumentVerificationController;
 use App\Http\Controllers\MobileConnectController;
 use App\Http\Controllers\RegistrarDocumentVerificationController;
+use App\Http\Controllers\RuntimeExtensionAssetController;
 use App\Http\Controllers\StatementOfAccountVerificationController;
 use App\Models\Faculty;
 use Carbon\Carbon;
@@ -28,6 +29,19 @@ require __DIR__.'/web/admin.php';
 */
 Route::post('/passkeys/options', [App\Http\Controllers\PasskeyAuthController::class, 'generateAuthenticationOptions'])->middleware('throttle:passkey')->name('passkeys.login.options');
 Route::post('/passkeys/login', [App\Http\Controllers\PasskeyAuthController::class, 'verifyAuthentication'])->middleware('throttle:passkey')->name('passkeys.login.verify');
+
+/*
+|--------------------------------------------------------------------------
+| Runtime Extension Static & ESM Assets (Global)
+|--------------------------------------------------------------------------
+*/
+Route::get('/extensions/{slug}/{version}/{asset}', RuntimeExtensionAssetController::class)
+    ->where([
+        'slug' => '[a-z0-9-]+',
+        'version' => '[0-9A-Za-z.+-]+',
+        'asset' => '.+',
+    ])
+    ->name('extensions.asset');
 
 /*
 |--------------------------------------------------------------------------

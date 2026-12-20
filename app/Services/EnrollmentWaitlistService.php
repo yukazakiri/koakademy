@@ -536,20 +536,19 @@ final readonly class EnrollmentWaitlistService
      */
     private function applyUnassignedFilter(Builder $query): void
     {
-        $query->where(function (Builder $unassigned): void {
+        $activeRoster = ClassEnrollment::query()
+            ->selectRaw('1')
+            ->whereColumn('class_enrollments.class_id', 'subject_enrollments.class_id')
+            ->whereColumn('class_enrollments.student_id', 'subject_enrollments.student_id')
+            ->where('class_enrollments.status', true)
+            ->whereHas('class', static function (Builder $class): void {
+                $class->whereColumn('classes.school_year', 'subject_enrollments.school_year')
+                    ->whereColumn('classes.semester', 'subject_enrollments.semester');
+            });
+
+        $query->where(function (Builder $unassigned) use ($activeRoster): void {
             $unassigned->whereNull('subject_enrollments.class_id')
-                ->orWhereNotExists(function ($sub): void {
-                    $sub->selectRaw('1')
-                        ->from('class_enrollments as active_ce')
-                        ->join('classes as active_class', 'active_class.id', '=', 'active_ce.class_id')
-                        ->whereColumn('active_class.school_year', 'subject_enrollments.school_year')
-                        ->whereColumn('active_class.semester', 'subject_enrollments.semester')
-                        ->whereNull('active_class.deleted_at')
-                        ->whereColumn('active_ce.class_id', 'subject_enrollments.class_id')
-                        ->whereColumn('active_ce.student_id', 'subject_enrollments.student_id')
-                        ->where('active_ce.status', true)
-                        ->whereNull('active_ce.deleted_at');
-                });
+                ->orWhereNotExists($activeRoster->toBase());
         });
     }
 

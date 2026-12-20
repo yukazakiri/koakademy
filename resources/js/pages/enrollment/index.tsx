@@ -43,6 +43,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SignaturePad from "signature_pad";
 import { toast } from "sonner";
 import { z } from "zod";
+import { formatPhp } from "./format-php";
 
 type Department = {
     code: string;
@@ -1328,14 +1329,6 @@ export default function EnrollmentCreate({
         );
     };
 
-    const formatPhp = (amount: number) =>
-        new Intl.NumberFormat("en-PH", {
-            style: "currency",
-            currency: "PHP",
-            minimumFractionDigits: 0,
-            maximumFractionDigits: 0,
-        }).format(amount);
-
     const handlePrivacyContinue = () => {
         if (!data.consent) {
             toast.error("Please agree to the required Data Privacy Notice before continuing.");
@@ -2281,12 +2274,7 @@ export default function EnrollmentCreate({
                                                                 </p>
                                                             </div>
                                                             <div className="text-right font-mono text-xs whitespace-nowrap sm:text-sm">
-                                                                {new Intl.NumberFormat("en-PH", {
-                                                                    style: "currency",
-                                                                    currency: "PHP",
-                                                                    minimumFractionDigits: 0,
-                                                                    maximumFractionDigits: 0,
-                                                                }).format(s.lecture_fee + s.laboratory_fee)}
+                                                                {formatPhp(s.lecture_fee + s.laboratory_fee)}
                                                             </div>
                                                         </div>
                                                     ))}
@@ -2303,60 +2291,25 @@ export default function EnrollmentCreate({
                                                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 sm:gap-x-6">
                                                     <div className="flex justify-between">
                                                         <span className="text-muted-foreground">Lecture fees</span>
-                                                        <span className="font-mono">
-                                                            {new Intl.NumberFormat("en-PH", {
-                                                                style: "currency",
-                                                                currency: "PHP",
-                                                                minimumFractionDigits: 0,
-                                                                maximumFractionDigits: 0,
-                                                            }).format(successData.tuition.total_lectures)}
-                                                        </span>
+                                                        <span className="font-mono">{formatPhp(successData.tuition.total_lectures)}</span>
                                                     </div>
                                                     <div className="flex justify-between">
                                                         <span className="text-muted-foreground">Laboratory fees</span>
-                                                        <span className="font-mono">
-                                                            {new Intl.NumberFormat("en-PH", {
-                                                                style: "currency",
-                                                                currency: "PHP",
-                                                                minimumFractionDigits: 0,
-                                                                maximumFractionDigits: 0,
-                                                            }).format(successData.tuition.total_laboratory)}
-                                                        </span>
+                                                        <span className="font-mono">{formatPhp(successData.tuition.total_laboratory)}</span>
                                                     </div>
                                                     <div className="flex justify-between">
                                                         <span className="text-muted-foreground">Tuition subtotal</span>
-                                                        <span className="font-mono">
-                                                            {new Intl.NumberFormat("en-PH", {
-                                                                style: "currency",
-                                                                currency: "PHP",
-                                                                minimumFractionDigits: 0,
-                                                                maximumFractionDigits: 0,
-                                                            }).format(successData.tuition.total_tuition)}
-                                                        </span>
+                                                        <span className="font-mono">{formatPhp(successData.tuition.total_tuition)}</span>
                                                     </div>
                                                     <div className="flex justify-between">
                                                         <span className="text-muted-foreground">Miscellaneous</span>
-                                                        <span className="font-mono">
-                                                            {new Intl.NumberFormat("en-PH", {
-                                                                style: "currency",
-                                                                currency: "PHP",
-                                                                minimumFractionDigits: 0,
-                                                                maximumFractionDigits: 0,
-                                                            }).format(successData.tuition.miscellaneous)}
-                                                        </span>
+                                                        <span className="font-mono">{formatPhp(successData.tuition.miscellaneous)}</span>
                                                     </div>
                                                 </div>
                                                 <Separator className="my-1" />
                                                 <div className="text-foreground flex items-center justify-between pt-1 text-base font-bold">
                                                     <span>Estimated total</span>
-                                                    <span className="font-mono">
-                                                        {new Intl.NumberFormat("en-PH", {
-                                                            style: "currency",
-                                                            currency: "PHP",
-                                                            minimumFractionDigits: 0,
-                                                            maximumFractionDigits: 0,
-                                                        }).format(successData.tuition.overall)}
-                                                    </span>
+                                                    <span className="font-mono">{formatPhp(successData.tuition.overall)}</span>
                                                 </div>
                                                 <p className="text-muted-foreground text-xs">
                                                     Any discounts, downpayment, or additional fees will be applied by the registrar during final

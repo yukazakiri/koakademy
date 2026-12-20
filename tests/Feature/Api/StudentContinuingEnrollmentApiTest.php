@@ -154,9 +154,11 @@ function seedContinuingEnrollmentContext(array $settingOverrides = []): array
 
 it('returns filtered continuing enrollment options with prerequisites and open-class flags', function (): void {
     $ctx = seedContinuingEnrollmentContext();
+    $ctx['course']->update(['miscelaneous' => '125.75']);
     Sanctum::actingAs($ctx['user'], ['mobile:read']);
 
-    $response = $this->getJson('/api/v1/student/enrollment/options')->assertOk();
+    $response = $this->getJson('/api/v1/student/enrollment/options')->assertOk()
+        ->assertJsonPath('data.miscellaneous_fee', 125.75);
 
     $subjects = collect($response->json('data.subjects'));
     expect($response->json('data.can_submit'))->toBeTrue()
@@ -171,6 +173,7 @@ it('returns filtered continuing enrollment options with prerequisites and open-c
 
 it('submits continuing student re-enrollment, creates pending enrollment and transitions portal to in_progress', function (): void {
     $ctx = seedContinuingEnrollmentContext();
+    $ctx['course']->update(['miscelaneous' => '125.75']);
     Sanctum::actingAs($ctx['user'], ['mobile:read', 'mobile:write']);
 
     $submit = $this->postJson('/api/v1/student/enrollment/submit', [
@@ -190,7 +193,8 @@ it('submits continuing student re-enrollment, creates pending enrollment and tra
     expect($enrollment)->not->toBeNull()
         ->and($enrollment->subjectsEnrolled)->toHaveCount(1)
         ->and($enrollment->remarks)->toBe('Morning schedule preferred if available.')
-        ->and($enrollment->studentTuition)->not->toBeNull();
+        ->and($enrollment->studentTuition)->not->toBeNull()
+        ->and((float) $enrollment->studentTuition->total_miscelaneous_fees)->toBe(125.75);
 
     // Portal immediately reflects in_progress state
     $this->getJson('/api/v1/student/portal')

@@ -2517,6 +2517,11 @@ final class AdministratorEnrollmentManagementController extends Controller
                     throw new RuntimeException('The class subjects or term changed. Refresh and try again.');
                 }
 
+                if ($classYear !== GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year)
+                    || $classSemester !== (int) $enrollment->semester) {
+                    throw new RuntimeException('The class term does not match this enrollment term.');
+                }
+
                 $alreadyActive = ClassEnrollment::query()
                     ->where('class_id', $class->id)
                     ->where('student_id', $student->id)

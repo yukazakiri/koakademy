@@ -15,6 +15,7 @@ use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentWaitlistService;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Models\Permission;
@@ -536,7 +537,7 @@ it('rolls back a failed SQLite queue migration before positions can change', fun
     ));
 
     try {
-        expect(fn () => $migration->up())->toThrow(Illuminate\Database\QueryException::class, 'synthetic migration error');
+        expect(fn () => $migration->up())->toThrow(QueryException::class, 'synthetic migration error');
         expect($rows->map(fn (EnrollmentClassWaitlist $row): int => $row->fresh()->position)->all())->toBe([1, 1, 1]);
     } finally {
         DB::unprepared('DROP TRIGGER IF EXISTS waitlist_test_fail');
@@ -590,4 +591,81 @@ it('rejects promotion into a class that no longer matches the requested subject'
     expect(fn () => $service->promoteWaitlist($entry, $scenario['admin'], (int) $scenario['class']->id))
         ->toThrow(RuntimeException::class, 'no longer matches')
         ->and($entry->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+});
+
+it('implicitly selects a compact-year section for a canonical waitlist entry', function (): void {
+    $scenario = makeWaitlistScenario();
+    $scenario['class']->forceFill(['school_year' => '2025-2026'])->saveQuietly();
+    $service = app(EnrollmentWaitlistService::class);
+    $entry = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+
+    expect($entry->school_year)->toBe('2025 - 2026')
+        ->and($service->promoteWaitlist($entry, $scenario['admin'])->promoted_class_id)
+        ->toBe($scenario['class']->id);
+});
+
+it('does not write a roster seat when the class is in another term', function (): void {
+    $scenario = makeWaitlistScenario();
+    $record = $scenario['entries'][0];
+    $scenario['class']->forceFill(['semester' => 2])->saveQuietly();
+    $enrollment = $record['enrollment'];
+
+    $this->actingAs($scenario['admin'])
+        ->post(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/enroll-class"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('flash.error', 'The class term does not match this enrollment term.');
+
+    expect(ClassEnrollment::query()->where('student_id', $record['student']->id)->exists())->toBeFalse()
+        ->and($record['subject_enrollment']->fresh()->class_id)->toBeNull();
+});
+
+it('rejects an old-term promotion and replaces a stale queue entry when the student rejoins', function (): void {
+    $scenario = makeWaitlistScenario();
+    $record = $scenario['entries'][0];
+    $service = app(EnrollmentWaitlistService::class);
+    $oldEntry = $service->addToWaitlist($record['subject_enrollment'], $scenario['admin']);
+
+    $record['enrollment']->forceFill(['semester' => 2])->saveQuietly();
+    $record['subject_enrollment']->forceFill(['semester' => 2])->saveQuietly();
+    $scenario['class']->forceFill(['semester' => 2])->saveQuietly();
+
+    expect(fn () => $service->promoteWaitlist($oldEntry, $scenario['admin'], (int) $scenario['class']->id))
+        ->toThrow(RuntimeException::class, 'no longer matches the current enrollment term')
+        ->and(ClassEnrollment::query()->where('student_id', $record['student']->id)->exists())->toBeFalse();
+
+    $newEntry = $service->addToWaitlist($record['subject_enrollment'], $scenario['admin']);
+    expect($newEntry->semester)->toBe(2)
+        ->and($newEntry->id)->not->toBe($oldEntry->id)
+        ->and($oldEntry->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusCancelled);
+});
+
+it('does not let an obsolete waiting row block another student in that term', function (): void {
+    $scenario = makeWaitlistScenario();
+    $service = app(EnrollmentWaitlistService::class);
+    $earlier = $scenario['entries'][0];
+    $service->addToWaitlist($earlier['subject_enrollment'], $scenario['admin']);
+    $later = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+
+    $earlier['enrollment']->forceFill(['semester' => 2])->saveQuietly();
+    $earlier['subject_enrollment']->forceFill(['semester' => 2])->saveQuietly();
+
+    expect($service->promoteWaitlist($later, $scenario['admin'])->status)->toBe(EnrollmentClassWaitlist::StatusPromoted);
+});
+
+it('does not retry a nested queue transaction after a concurrency error', function (): void {
+    $service = app(EnrollmentWaitlistService::class);
+    $method = new ReflectionMethod($service, 'runQueueTransaction');
+    $calls = 0;
+
+    expect(function () use ($method, $service, &$calls): void {
+        DB::transaction(function () use ($method, $service, &$calls): void {
+            $method->invoke($service, function () use (&$calls): never {
+                $calls++;
+                throw new QueryException('sqlite', 'select 1', [], new PDOException('database is locked'));
+            });
+        });
+    })->toThrow(Exception::class, 'database is locked');
+    expect($calls)->toBe(1);
 });

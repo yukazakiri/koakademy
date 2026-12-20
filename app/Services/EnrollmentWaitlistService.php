@@ -225,10 +225,20 @@ final readonly class EnrollmentWaitlistService
         ?int $preferredClassId = null,
         ?string $notes = null,
     ): EnrollmentClassWaitlist {
-        $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
+        if ($subjectEnrollment->subject_id === null) {
+            throw new RuntimeException('Only subject enrollments linked to an enrollment and subject can join a waitlist.');
+        }
 
         return $this->runQueueTransaction(function () use ($subjectEnrollment, $actor, $preferredClassId, $notes): EnrollmentClassWaitlist {
-            $this->lockQueueScope((int) $subjectEnrollment->subject_id);
+            $subjectId = (int) $subjectEnrollment->subject_id;
+            $this->lockQueueScope($subjectId);
+            $subjectEnrollment = SubjectEnrollment::query()->lockForUpdate()->findOrFail($subjectEnrollment->id);
+            if ((int) $subjectEnrollment->subject_id !== $subjectId) {
+                throw new RuntimeException('The subject changed. Refresh and try again.');
+            }
+
+            $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
+            $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year);
 
             $existing = EnrollmentClassWaitlist::query()
                 ->waiting()
@@ -237,12 +247,16 @@ final readonly class EnrollmentWaitlistService
                 ->first();
 
             if ($existing instanceof EnrollmentClassWaitlist) {
-                return $existing;
-            }
+                if ($this->entryMatchesEnrollment($existing, $subjectEnrollment)) {
+                    return $existing;
+                }
 
-            $subjectEnrollment = SubjectEnrollment::query()->findOrFail($subjectEnrollment->id);
-            $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
-            $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year);
+                if ((int) $existing->subject_id !== $subjectId) {
+                    throw new RuntimeException('The waitlist subject changed. Refresh and try again.');
+                }
+
+                $existing->forceFill(['status' => EnrollmentClassWaitlist::StatusCancelled])->save();
+            }
 
             // Positions are monotonic per subject/term across every status,
             // so a cancellation or promotion never frees a historical
@@ -400,12 +414,15 @@ final readonly class EnrollmentWaitlistService
             // order. That keeps a queue scope stable without deadlocks.
             $this->lockQueueScope((int) $waitlist->subject_id);
 
+            $subjectEnrollment = SubjectEnrollment::query()->lockForUpdate()->findOrFail($waitlist->subject_enrollment_id);
             $lockedWaitlist = EnrollmentClassWaitlist::query()->lockForUpdate()->findOrFail($waitlist->id);
             if ($lockedWaitlist->status !== EnrollmentClassWaitlist::StatusWaiting) {
                 throw new RuntimeException('Only waiting entries can be promoted.');
             }
+            if (! $this->entryMatchesEnrollment($lockedWaitlist, $subjectEnrollment)) {
+                throw new RuntimeException('The waitlist entry no longer matches the current enrollment term. Cancel it before rejoining.');
+            }
 
-            $subjectEnrollment = SubjectEnrollment::query()->findOrFail($lockedWaitlist->subject_enrollment_id);
             $this->assertSubjectEnrollmentCanWait($subjectEnrollment);
 
             $classId = $targetClassId ?? $lockedWaitlist->preferred_class_id;
@@ -415,8 +432,7 @@ final readonly class EnrollmentWaitlistService
             } else {
                 $subject = Subject::query()->findOrFail($lockedWaitlist->subject_id);
                 $termClasses = Classes::query()
-                    ->where('school_year', $lockedWaitlist->school_year)
-                    ->where('semester', $lockedWaitlist->semester)
+                    ->forAcademicPeriod((string) $lockedWaitlist->school_year, $lockedWaitlist->semester)
                     ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
                     ->get();
 
@@ -553,22 +569,30 @@ final readonly class EnrollmentWaitlistService
             return;
         }
 
-        $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year);
-        $previousEntries = EnrollmentClassWaitlist::query()
-            ->waiting()
-            ->where('student_enrollment_id', $enrollment->id)
-            ->where('school_year', $schoolYear)
-            ->where('semester', $enrollment->semester);
-
-        $termChanges = (int) $enrollment->semester !== $semester;
-        $subjectIds = collect($assignedSubjectIds);
-        if ($termChanges) {
-            $subjectIds = $subjectIds->merge($previousEntries->pluck('subject_id'));
+        if (DB::transactionLevel() === 0) {
+            throw new RuntimeException('Enrollment queue edits must be prepared inside a transaction.');
         }
 
-        foreach ($subjectIds->map(intval(...))->unique()->sort() as $subjectId) {
+        $subjects = $enrollment->subjectsEnrolled()->whereNotNull('subject_id');
+        // Match additions: lock subject scopes first, then the subject enrollments.
+        // Include retained and unassigned subjects, even if there is no visible
+        // queue entry yet. An in-flight add may hold their subject lock.
+        $subjectIds = collect($assignedSubjectIds)
+            ->merge((clone $subjects)->pluck('subject_id'))
+            ->map(intval(...))->unique()->sort()->values();
+
+        foreach ($subjectIds as $subjectId) {
             $this->lockQueueScope($subjectId);
         }
+
+        $lockedSubjects = $subjects->orderBy('id')->lockForUpdate()->get(['id', 'subject_id']);
+        if ($lockedSubjects->pluck('subject_id')->map(intval(...))->diff($subjectIds)->isNotEmpty()) {
+            throw new RuntimeException('The enrollment subjects changed. Refresh and try again.');
+        }
+
+        $enrollment->refresh();
+        $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year);
+        $termChanges = (int) $enrollment->semester !== $semester;
 
         foreach ($assignedSubjectIds as $subjectId) {
             $this->assertWaitlistAssignmentAllowed(
@@ -580,7 +604,12 @@ final readonly class EnrollmentWaitlistService
         }
 
         if ($termChanges) {
-            $previousEntries->update(['status' => EnrollmentClassWaitlist::StatusCancelled]);
+            EnrollmentClassWaitlist::query()
+                ->waiting()
+                ->where('student_enrollment_id', $enrollment->id)
+                ->where('school_year', $schoolYear)
+                ->where('semester', $enrollment->semester)
+                ->update(['status' => EnrollmentClassWaitlist::StatusCancelled]);
         }
     }
 
@@ -829,7 +858,17 @@ final readonly class EnrollmentWaitlistService
             ->orderBy('id')
             ->lazy()
             ->first(fn (EnrollmentClassWaitlist $candidate): bool => $candidate->subjectEnrollment instanceof SubjectEnrollment
+                && $this->entryMatchesEnrollment($candidate, $candidate->subjectEnrollment)
                 && ! $this->hasActiveClassEnrollment($candidate->subjectEnrollment));
+    }
+
+    private function entryMatchesEnrollment(EnrollmentClassWaitlist $entry, SubjectEnrollment $subjectEnrollment): bool
+    {
+        return (int) $entry->subject_id === (int) $subjectEnrollment->subject_id
+            && (int) $entry->student_enrollment_id === (int) $subjectEnrollment->enrollment_id
+            && GeneralSettingsService::normalizeSchoolYear((string) $entry->school_year)
+                === GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year)
+            && (int) $entry->semester === (int) $subjectEnrollment->semester;
     }
 
     private function normalizeReason(?string $reason): ?string
@@ -847,6 +886,12 @@ final readonly class EnrollmentWaitlistService
      */
     private function runQueueTransaction(Closure $callback): mixed
     {
+        // A nested concurrency failure can invalidate the caller's transaction.
+        // Let its owner roll back before any retry of the whole operation.
+        if (DB::transactionLevel() > 0) {
+            return DB::transaction($callback);
+        }
+
         $attempt = 0;
 
         while (true) {

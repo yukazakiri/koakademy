@@ -10,6 +10,7 @@ use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentClassWaitlist;
 use App\Models\Schedule;
+use App\Models\StudentEnrollment;
 use App\Models\User;
 use App\Services\ClassRosterManagementService;
 use App\Services\ClassScheduleChangeNotificationService;
@@ -121,6 +122,9 @@ final class AdministratorClassWorkspaceController extends Controller
             ->all();
 
         $scheduleSummary = $scheduleWorkspace->summarizeForIndex(collect([$class]))[(int) $class->id] ?? null;
+        if ($scheduleSummary !== null && ! $this->canViewWaitlist($request)) {
+            $scheduleSummary['waitlist_count'] = 0;
+        }
         $busyOverlay = $scheduleWorkspace->weeklyBusyOverlay($class);
         $resolutions = $scheduleWorkspace->rankedResolutions($class);
 
@@ -438,6 +442,9 @@ final class AdministratorClassWorkspaceController extends Controller
         ]);
 
         $scheduleSummary = $scheduleWorkspace->summarizeForIndex(collect([$class]))[(int) $class->id] ?? null;
+        if ($scheduleSummary !== null && ! $this->canViewWaitlist($request)) {
+            $scheduleSummary['waitlist_count'] = 0;
+        }
 
         return response()->json([
             'schedule_summary' => $scheduleSummary,
@@ -460,9 +467,20 @@ final class AdministratorClassWorkspaceController extends Controller
             ? (int) $rawInspect
             : null;
 
-        return response()->json(
-            $scheduleWorkspace->parallelSectionsWorkspace($class, $inspectStudentId)
-        );
+        $payload = $scheduleWorkspace->parallelSectionsWorkspace($class, $inspectStudentId);
+        $viewer = $request->user();
+        $canViewWaitlist = $this->canViewWaitlist($request);
+
+        if (! $canViewWaitlist) {
+            $payload['waitlist'] = [];
+        }
+
+        $payload['can_manage_waitlist'] = $canViewWaitlist
+            && $viewer instanceof User
+            && $viewer->can('manageWaitlist', StudentEnrollment::class)
+            && $this->canUpdateClasses($request);
+
+        return response()->json($payload);
     }
 
     public function promoteWaitlist(
@@ -472,17 +490,18 @@ final class AdministratorClassWorkspaceController extends Controller
     ): JsonResponse {
         $this->authorizeMutation($request);
 
+        $actor = $request->user();
+        abort_unless(
+            $actor instanceof User && $actor->can('manageWaitlist', StudentEnrollment::class),
+            403,
+        );
+
         $validated = $request->validate([
             'waitlist_id' => ['nullable', 'integer', 'exists:enrollment_class_waitlists,id', 'required_without:waitlist_ids'],
             'waitlist_ids' => ['nullable', 'array', 'min:1', 'required_without:waitlist_id'],
             'waitlist_ids.*' => ['required', 'integer', 'exists:enrollment_class_waitlists,id'],
             'force_overload' => ['sometimes', 'boolean'],
         ]);
-
-        $actor = $request->user();
-        if (! $actor instanceof User) {
-            abort(403);
-        }
 
         $ids = collect([$validated['waitlist_id'] ?? null])
             ->merge($validated['waitlist_ids'] ?? [])
@@ -1129,16 +1148,25 @@ final class AdministratorClassWorkspaceController extends Controller
 
     private function authorizeMutation(Request $request): void
     {
+        abort_unless($this->canUpdateClasses($request), 403);
+    }
+
+    private function canUpdateClasses(Request $request): bool
+    {
         $user = $request->user();
 
-        abort_unless(
-            AdministratorPermissionChecker::userHasAnyPermission(
-                $user instanceof User ? $user : null,
-                'Update:Classes',
-                [UserRole::Admin],
-            ),
-            403,
+        return AdministratorPermissionChecker::userHasAnyPermission(
+            $user instanceof User ? $user : null,
+            'Update:Classes',
+            [UserRole::Admin],
         );
+    }
+
+    private function canViewWaitlist(Request $request): bool
+    {
+        $user = $request->user();
+
+        return $user instanceof User && $user->can('viewWaitlist', StudentEnrollment::class);
     }
 
     /**

@@ -377,9 +377,9 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
     public function waitlistsIndex(Request $request): JsonResponse
     {
-        $admin = $this->requireAdmin($request);
+        $admin = $this->requireWaitlistView($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Enrollment view permission is required to inspect the waitlist queue.');
         }
 
         $search = mb_trim((string) $request->query('q', ''));
@@ -397,9 +397,9 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
     public function waitlistsStore(Request $request): JsonResponse
     {
-        $admin = $this->requireEnrollmentStaff($request);
+        $admin = $this->requireWaitlistManage($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Enrollment update permission is required to manage the waitlist queue.');
         }
 
         $validated = $request->validate([
@@ -434,9 +434,9 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
     public function waitlistsAutoAssign(Request $request): JsonResponse
     {
-        $admin = $this->requireEnrollmentStaff($request);
+        $admin = $this->requireWaitlistManage($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Enrollment update permission is required to manage the waitlist queue.');
         }
 
         $validated = $request->validate([
@@ -467,9 +467,9 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
     public function waitlistsAssign(Request $request, SubjectEnrollment $subjectEnrollment): JsonResponse
     {
-        $admin = $this->requireEnrollmentStaff($request);
+        $admin = $this->requireWaitlistManage($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Enrollment update permission is required to manage the waitlist queue.');
         }
 
         $validated = $request->validate([
@@ -498,9 +498,9 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
     public function waitlistsPromote(Request $request, EnrollmentClassWaitlist $waitlist): JsonResponse
     {
-        $admin = $this->requireEnrollmentStaff($request);
+        $admin = $this->requireWaitlistManage($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Enrollment update permission is required to manage the waitlist queue.');
         }
 
         $validated = $request->validate([
@@ -524,9 +524,9 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
     public function waitlistsDestroy(Request $request, EnrollmentClassWaitlist $waitlist): JsonResponse
     {
-        $admin = $this->requireEnrollmentStaff($request);
+        $admin = $this->requireWaitlistManage($request);
         if (! $admin instanceof User) {
-            return $this->forbidden();
+            return $this->forbidden('Enrollment update permission is required to manage the waitlist queue.');
         }
 
         $this->waitlistService->cancelWaitlist($waitlist);
@@ -683,6 +683,26 @@ final class AdminEnrollmentOperationsApiController extends Controller
         }
 
         return null;
+    }
+
+    private function requireWaitlistView(Request $request): ?User
+    {
+        $user = $request->user();
+        if (! $user instanceof User || ! $user->canAccessAdminPortal()) {
+            return null;
+        }
+
+        return $user->can('viewWaitlist', StudentEnrollment::class) ? $user : null;
+    }
+
+    private function requireWaitlistManage(Request $request): ?User
+    {
+        $user = $request->user();
+        if (! $user instanceof User || ! $user->canAccessAdminPortal()) {
+            return null;
+        }
+
+        return $user->can('manageWaitlist', StudentEnrollment::class) ? $user : null;
     }
 
     private function forbidden(string $message = 'Administrator access required.'): JsonResponse

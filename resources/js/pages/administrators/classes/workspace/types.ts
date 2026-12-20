@@ -286,6 +286,7 @@ export type ParallelSectionsWorkspacePayload = {
     total_capacity: number;
     sections: ParallelSectionItem[];
     waitlist: ParallelWaitlistEntry[];
+    can_manage_waitlist: boolean;
     inspected_student_timetable: {
         student_id: number;
         blocks: Array<{

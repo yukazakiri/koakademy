@@ -336,8 +336,7 @@ final readonly class EnrollmentWaitlistService
                     ->where('status', true)
                     ->where('class_id', '!=', $lockedClass->id)
                     ->whereHas('class', static function ($q) use ($subjectEnrollment): void {
-                        $q->where('school_year', $subjectEnrollment->school_year)
-                            ->where('semester', $subjectEnrollment->semester);
+                        $q->forAcademicPeriod((string) $subjectEnrollment->school_year, (int) $subjectEnrollment->semester);
                     })
                     ->with('class.schedules')
                     ->get()
@@ -518,17 +517,36 @@ final readonly class EnrollmentWaitlistService
 
         $this->lockQueueScope($subjectId);
 
+        if ($schoolYear === null || $semester === null) {
+            $enrollment = StudentEnrollment::query()->findOrFail($studentEnrollmentId);
+            $schoolYear ??= (string) $enrollment->school_year;
+            $semester ??= (int) $enrollment->semester;
+        }
+
         $entries = EnrollmentClassWaitlist::query()
             ->waiting()
             ->where('student_enrollment_id', $studentEnrollmentId)
             ->where('subject_id', $subjectId)
-            ->when($schoolYear !== null, fn (Builder $query) => $query->where('school_year', GeneralSettingsService::normalizeSchoolYear($schoolYear)))
-            ->when($semester !== null, fn (Builder $query) => $query->where('semester', $semester))
-            ->orderBy('school_year')
-            ->orderBy('semester')
+            ->where('school_year', GeneralSettingsService::normalizeSchoolYear($schoolYear))
+            ->where('semester', $semester)
             ->orderBy('position')
             ->lockForUpdate()
             ->get();
+
+        if ($entries->isEmpty()) {
+            // Without an assignee queue row, there is nowhere to record an
+            // override. Promote an eligible waiter before assigning this seat.
+            $blockingEntry = $this->firstEligibleWaitingEntry($subjectId, $schoolYear, $semester);
+            if ($blockingEntry instanceof EnrollmentClassWaitlist) {
+                throw new WaitlistAssignmentBlocked(sprintf(
+                    'Waitlist entry #%d is ahead of this student for %s. Promote an eligible waiting student first.',
+                    $blockingEntry->position,
+                    $blockingEntry->subject?->code ?? 'this subject',
+                ));
+            }
+
+            return false;
+        }
 
         foreach ($entries as $entry) {
             $blockingEntry = $this->firstEarlierEligibleEntry($entry);
@@ -829,19 +847,27 @@ final readonly class EnrollmentWaitlistService
      */
     private function firstEarlierEligibleEntry(EnrollmentClassWaitlist $entry): ?EnrollmentClassWaitlist
     {
+        return $this->firstEligibleWaitingEntry($entry->subject_id, $entry->school_year, $entry->semester, $entry);
+    }
+
+    private function firstEligibleWaitingEntry(
+        int $subjectId,
+        string $schoolYear,
+        int $semester,
+        ?EnrollmentClassWaitlist $before = null,
+    ): ?EnrollmentClassWaitlist {
         return EnrollmentClassWaitlist::query()
             ->waiting()
-            ->whereKeyNot($entry->id)
-            ->where('subject_id', $entry->subject_id)
-            ->where('school_year', $entry->school_year)
-            ->where('semester', $entry->semester)
-            ->where(function (Builder $query) use ($entry): void {
-                $query->where('position', '<', $entry->position)
-                    ->orWhere(function (Builder $tie) use ($entry): void {
-                        $tie->where('position', $entry->position)
-                            ->where('id', '<', $entry->id);
+            ->where('subject_id', $subjectId)
+            ->where('school_year', GeneralSettingsService::normalizeSchoolYear($schoolYear))
+            ->where('semester', $semester)
+            ->when($before !== null, fn (Builder $query) => $query->where(function (Builder $cutoff) use ($before): void {
+                $cutoff->where('position', '<', $before->position)
+                    ->orWhere(function (Builder $tie) use ($before): void {
+                        $tie->where('position', $before->position)
+                            ->where('id', '<', $before->id);
                     });
-            })
+            }))
             ->whereHas('subjectEnrollment', function (Builder $query): void {
                 $query->whereNotNull('enrollment_id')
                     ->whereNotNull('subject_id')

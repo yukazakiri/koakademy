@@ -2094,6 +2094,8 @@ final class AdministratorEnrollmentManagementController extends Controller
                     app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
                         $subjectEnrollment->subject_id,
                         $enrollment->id,
+                        schoolYear: (string) $subjectEnrollment->school_year,
+                        semester: (int) $subjectEnrollment->semester,
                     );
 
                     $this->ensureClassCapacityForSubjects(

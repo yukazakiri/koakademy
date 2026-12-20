@@ -47,7 +47,7 @@ Guidelines:
 4. Delegate quiz, exam, and test question formulation to the assessment_generator specialist.
 5. Delegate attendance drop-off and student risk analysis to the at_risk_specialist.
 6. Keep feedback constructive, objective, and aligned with educational taxonomies.
-INSTRUCTIONS;
+INSTRUCTIONS.app(\App\Ai\Mcp\ModuleMcpAgentBridge::class)->instructionsFor();
     }
 
     /**
@@ -56,6 +56,7 @@ INSTRUCTIONS;
     public function tools(): iterable
     {
         return [
+            ...app(\App\Ai\Mcp\ModuleMcpAgentBridge::class)->toolsFor('faculty_copilot'),
             new GenerateRubricTool,
             new EvaluateSubmissionDraftTool,
             new CommitSubmissionGradeTool,

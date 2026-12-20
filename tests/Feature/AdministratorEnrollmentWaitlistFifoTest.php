@@ -8,6 +8,7 @@ use App\Models\Classes;
 use App\Models\Course;
 use App\Models\EnrollmentClassWaitlist;
 use App\Models\GeneralSetting;
+use App\Models\Schedule;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
@@ -168,6 +169,41 @@ it('blocks a later waiting student from being assigned through enrollment manage
     expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
         ->and($subjectEnrollment->fresh()->class_id)->toBeNull()
         ->and(ClassEnrollment::query()->where('student_id', $second->student_id)->exists())->toBeFalse();
+});
+
+it('blocks an unqueued student from being assigned through enrollment management', function (): void {
+    $scenario = makeWaitlistScenario(2);
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
+    $enrollment = $scenario['entries'][1]['enrollment'];
+    $subjectEnrollment = $scenario['entries'][1]['subject_enrollment'];
+
+    $this->actingAs($scenario['admin'])
+        ->patch(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/subjects/{$subjectEnrollment->id}/section"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('flash.error', fn (string $message): bool => str_contains($message, 'ahead of this student'));
+
+    $this->actingAs($scenario['admin'])
+        ->post(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/enroll-class"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('flash.error', fn (string $message): bool => str_contains($message, 'ahead of this student'));
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($subjectEnrollment->fresh()->class_id)->toBeNull()
+        ->and(ClassEnrollment::query()->where('student_id', $enrollment->student_id)->exists())->toBeFalse();
+
+    $service->promoteWaitlist($first, $scenario['admin'], $scenario['class']->id);
+    $this->actingAs($scenario['admin'])
+        ->post(portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}/enroll-class"), [
+            'class_id' => $scenario['class']->id,
+        ])
+        ->assertRedirect();
+
+    expect(ClassEnrollment::query()->where('student_id', $enrollment->student_id)->where('status', true)->exists())->toBeTrue();
 });
 
 it('blocks out-of-order waitlist assignment through the enrollment management API', function (): void {
@@ -668,4 +704,40 @@ it('does not retry a nested queue transaction after a concurrency error', functi
         });
     })->toThrow(Exception::class, 'database is locked');
     expect($calls)->toBe(1);
+});
+
+it('detects a conflicting active roster stored with a compact school year', function (): void {
+    $scenario = makeWaitlistScenario(1);
+    $record = $scenario['entries'][0];
+    $service = app(EnrollmentWaitlistService::class);
+    $first = $service->addToWaitlist($record['subject_enrollment'], $scenario['admin']);
+    $other = Classes::factory()->create([
+        'subject_code' => 'MA101',
+        'school_year' => '2025-2026',
+        'semester' => 1,
+    ]);
+
+    ClassEnrollment::query()->create([
+        'class_id' => $other->id,
+        'student_id' => $record['student']->id,
+        'status' => true,
+    ]);
+
+    foreach ([$scenario['class'], $other] as $class) {
+        Schedule::query()->create([
+            'class_id' => $class->id,
+            'day_of_week' => 'Monday',
+            'start_time' => '09:00:00',
+            'end_time' => '10:30:00',
+            'delivery_mode' => Classes::DELIVERY_FACE_TO_FACE,
+            'component_type' => 'lecture',
+            'status' => 'published',
+        ]);
+    }
+
+    expect(fn () => $service->promoteWaitlist($first, $scenario['admin'], $scenario['class']->id))
+        ->toThrow(RuntimeException::class, 'conflicts with');
+
+    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and($record['subject_enrollment']->fresh()->class_id)->toBeNull();
 });

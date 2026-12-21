@@ -141,6 +141,10 @@ oc apply -f dependencies.yaml
 
 ## Step 4: Release Migration Job
 
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
+:::
+
 Migrations are a release step, not a container boot. The application is only
 started after the schema is prepared.
 

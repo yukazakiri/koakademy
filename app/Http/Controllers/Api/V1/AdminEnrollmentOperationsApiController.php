@@ -457,12 +457,14 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
         return response()->json([
             'message' => sprintf(
-                'Auto-assign completed: %d assigned, %d waitlisted.',
-                (int) ($summary['assigned_count'] ?? 0),
-                (int) ($summary['waitlisted_count'] ?? 0),
+                $summary['database_error']
+                    ? 'Auto-assign stopped after a database error. Changes already saved: %d assigned, %d added to waitlist.'
+                    : 'Auto-assign completed: %d assigned, %d added to waitlist.',
+                $summary['assigned_count'],
+                $summary['waitlisted_count'],
             ),
             'data' => $summary,
-        ]);
+        ], $summary['database_error'] ? 500 : 200);
     }
 
     public function waitlistsAssign(Request $request, SubjectEnrollment $subjectEnrollment): JsonResponse
@@ -506,7 +508,12 @@ final class AdminEnrollmentOperationsApiController extends Controller
         $validated = $request->validate([
             'target_class_id' => ['nullable', 'integer', 'exists:classes,id'],
             'force_overload' => ['sometimes', 'boolean'],
+            'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);
+
+        if (! empty($validated['fifo_override_reason']) && ! $this->waitlistService->canOverrideFifo($admin)) {
+            return $this->forbidden('You are not authorized to override the waitlist FIFO order.');
+        }
 
         try {
             $this->waitlistService->promoteWaitlist(
@@ -514,6 +521,7 @@ final class AdminEnrollmentOperationsApiController extends Controller
                 $admin,
                 isset($validated['target_class_id']) ? (int) $validated['target_class_id'] : null,
                 (bool) ($validated['force_overload'] ?? false),
+                isset($validated['fifo_override_reason']) ? (string) $validated['fifo_override_reason'] : null,
             );
 
             return response()->json(['message' => 'Waitlisted student promoted to open section.']);

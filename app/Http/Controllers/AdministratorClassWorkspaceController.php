@@ -501,7 +501,12 @@ final class AdministratorClassWorkspaceController extends Controller
             'waitlist_ids' => ['nullable', 'array', 'min:1', 'required_without:waitlist_id'],
             'waitlist_ids.*' => ['required', 'integer', 'exists:enrollment_class_waitlists,id'],
             'force_overload' => ['sometimes', 'boolean'],
+            'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);
+
+        if (! empty($validated['fifo_override_reason'])) {
+            abort_unless($waitlistService->canOverrideFifo($actor), 403);
+        }
 
         $ids = collect([$validated['waitlist_id'] ?? null])
             ->merge($validated['waitlist_ids'] ?? [])
@@ -529,6 +534,7 @@ final class AdministratorClassWorkspaceController extends Controller
                     $actor,
                     (int) $class->id,
                     $forceOverload,
+                    isset($validated['fifo_override_reason']) ? (string) $validated['fifo_override_reason'] : null,
                 );
 
                 $promoted[] = [

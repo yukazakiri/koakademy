@@ -170,6 +170,10 @@ too broad takes the application down with it.
 
 ## Manual Compose configuration
 
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
+:::
+
 `.env.production.example` remains the public interface for `compose.production.yaml`. Compose operators must create a protected `.env`, generate one `APP_KEY` per installation, configure a dedicated PostgreSQL/Redis password and external S3-compatible storage, then restart the app after any environment change. Under FrankenPHP, an environment or configuration change does not reach already booted workers until a restart.
 
 `AUTO_MIGRATE=false` is the default. Database migrations belong to a release

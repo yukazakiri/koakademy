@@ -877,6 +877,9 @@ final class AdministratorStudentManagementController extends Controller
 
         return Inertia::render('administrators/students/show', [
             'user' => $this->getUserProps(),
+            'enrollment_retry' => session('enrollment_retry.student_id') === $student->id
+                ? session('enrollment_retry')
+                : null,
             'options' => [
                 'school_years' => $schoolYears,
                 'statuses' => collect(StudentStatus::cases())->map(fn ($s): array => ['value' => $s->value, 'label' => $s->getLabel()])->values()->all(),
@@ -2866,23 +2869,30 @@ final class AdministratorStudentManagementController extends Controller
 
     public function retryClassEnrollment(Request $request, Student $student): RedirectResponse
     {
+        $this->authorizeStudentAccess('Update:Student');
+        $schoolId = $student->school_id ?: $student->institution_id;
+        abort_if($schoolId && ! app(TenantContext::class)->canAccessOrganization((int) $schoolId), 404);
+
         $validated = $request->validate([
             'force_enrollment' => ['boolean'],
             'enrollment_id' => ['nullable', 'integer'],
         ]);
 
-        $force = $validated['force_enrollment'] ?? false;
-
-        if ($force) {
-            config(['enrollment.force_enroll_when_full' => true]);
-        }
-
         try {
-            $student->autoEnrollInClasses($validated['enrollment_id'] ?? null);
+            $result = $student->autoEnrollInClasses(
+                $validated['enrollment_id'] ?? null,
+                ($validated['force_enrollment'] ?? false) ? true : null,
+            );
 
-            return back()->with('success', 'Enrollment retry completed.');
+            return back()
+                ->with($result['status'] === 'completed' ? 'success' : 'warning', $result['message'])
+                ->with('enrollment_retry', ['student_id' => $student->id, ...$result]);
         } catch (Exception $e) {
-            return back()->with('error', 'Enrollment retry failed: '.$e->getMessage());
+            $message = 'Enrollment retry failed: '.$e->getMessage();
+
+            return back()
+                ->with('error', $message)
+                ->with('enrollment_retry', ['student_id' => $student->id, 'status' => 'failed', 'message' => $message]);
         }
     }
 

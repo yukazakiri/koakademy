@@ -6,12 +6,15 @@ namespace App\Support;
 
 use const ENT_QUOTES;
 use const ENT_XML1;
+use const FILTER_NULL_ON_FAILURE;
+use const FILTER_VALIDATE_BOOL;
 use const PREG_SPLIT_NO_EMPTY;
 
 use function array_key_last;
 use function base64_encode;
 use function count;
 use function explode;
+use function filter_var;
 use function htmlspecialchars;
 use function is_string;
 use function max;
@@ -31,7 +34,7 @@ final class LocalAvatar
 {
     public static function gravatarEnabled(): bool
     {
-        return (bool) config('services.gravatar.enabled', false);
+        return filter_var(config('services.gravatar.enabled', false), FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE) ?? false;
     }
 
     public static function gravatarUrl(?string $email, int $size = 200, string $default = 'initials', string $rating = 'g'): ?string

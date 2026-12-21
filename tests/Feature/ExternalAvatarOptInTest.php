@@ -23,6 +23,7 @@ use Filament\Panel;
 use Filament\Schemas\Schema;
 use Filament\Tables\Table;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
@@ -264,6 +265,132 @@ it('does not link an unrelated blank-email user avatar onto a blank-email facult
 
     expect($faculty->getFilamentAvatarUrl())->toBeNull();
 });
+
+it('fails closed for falsy or invalid gravatar toggle values', function (mixed $value): void {
+    config(['services.gravatar.enabled' => $value]);
+
+    $user = User::factory()->make([
+        'email' => 'user@school.example',
+        'avatar_url' => null,
+    ]);
+
+    expect(LocalAvatar::gravatarEnabled())->toBeFalse()
+        ->and(LocalAvatar::gravatarUrl('user@school.example'))->toBeNull()
+        ->and($user->getFilamentAvatarUrl())->toBeNull();
+
+    if ($value === 'false') {
+        $panel = (new AdminPanelProvider(app()))->panel(Panel::make());
+
+        expect($panel->hasPlugin('awcodes/gravatar'))->toBeFalse();
+    }
+})->with([
+    'bool false' => [false],
+    'null' => [null],
+    'int 0' => [0],
+    'string 0' => ['0'],
+    'empty string' => [''],
+    'whitespace string' => ['   '],
+    'string false' => ['false'],
+    'uppercase FALSE' => ['FALSE'],
+    'string off' => ['off'],
+    'string no' => ['no'],
+    'invalid string' => ['invalid'],
+    'array false' => [['false']],
+]);
+
+it('enables gravatar lookups for explicit truthy toggle values', function (mixed $value): void {
+    config(['services.gravatar.enabled' => $value]);
+
+    expect(LocalAvatar::gravatarEnabled())->toBeTrue()
+        ->and(LocalAvatar::gravatarUrl('user@school.example'))->toStartWith('https://www.gravatar.com/avatar/');
+})->with([
+    'bool true' => [true],
+    'int 1' => [1],
+    'string 1' => ['1'],
+    'string true' => ['true'],
+    'string yes' => ['yes'],
+    'string on' => ['on'],
+]);
+
+it('does not attach an unrelated user avatar onto a blank, whitespace, or null email faculty ID card', function (?string $email): void {
+    config(['services.gravatar.enabled' => false]);
+
+    User::factory()->create([
+        'email' => $email ?? '',
+        'avatar_url' => 'https://cdn.school.example/wrong-avatar.png',
+    ]);
+
+    $faculty = Faculty::factory()->make([
+        'id' => 999,
+        'faculty_id_number' => 'F-BLANK-999',
+        'email' => $email,
+        'photo_url' => null,
+    ]);
+
+    $userLookupQueries = [];
+    DB::listen(static function ($query) use (&$userLookupQueries): void {
+        if (str_contains($query->sql, '"users"')) {
+            $userLookupQueries[] = $query->sql;
+        }
+    });
+
+    $card = (new DigitalIdCardService())->generateFacultyIdCard($faculty);
+
+    expect($faculty->getFilamentAvatarUrl())->toBeNull()
+        ->and($card['photo_url'])->toBeNull()
+        ->and($userLookupQueries)->toBeEmpty();
+})->with([
+    'empty' => [''],
+    'whitespace' => ['   '],
+    'null' => [null],
+]);
+
+it('does not match unrelated blank, whitespace, or null email records in generateIdCardForUser', function (?string $email): void {
+    config(['services.gravatar.enabled' => false]);
+
+    Student::factory()->create([
+        'email' => $email,
+        'user_id' => null,
+    ]);
+
+    Faculty::factory()->create([
+        'email' => $email ?? '',
+    ]);
+
+    $user = User::factory()->create([
+        'email' => $email ?? 'null-email-holder@school.example',
+        'avatar_url' => null,
+    ]);
+    if ($email === null) {
+        $user->email = null;
+    }
+
+    $facultyLookupQueries = [];
+    DB::listen(static function ($query) use (&$facultyLookupQueries): void {
+        if (str_contains($query->sql, '"faculty"')) {
+            $facultyLookupQueries[] = $query->sql;
+        }
+    });
+
+    $service = new DigitalIdCardService();
+
+    expect($service->generateIdCardForUser($user))->toBeNull()
+        ->and($facultyLookupQueries)->toBeEmpty();
+
+    $linkedStudent = Student::factory()->create([
+        'email' => 'linked-student@school.example',
+        'user_id' => $user->id,
+    ]);
+
+    $card = $service->generateIdCardForUser($user);
+
+    expect($card)->not->toBeNull()
+        ->and($card['card_data']['record_id'])->toBe($linkedStudent->id);
+})->with([
+    'empty' => [''],
+    'whitespace' => ['   '],
+    'null' => [null],
+]);
 
 it('extracts Unicode-safe initials and builds well-formed escaped SVG data URIs', function (?string $name, string $expectedInitials): void {
     expect(LocalAvatar::initials($name))->toBe($expectedInitials);

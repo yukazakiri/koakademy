@@ -148,6 +148,8 @@ When `GRAVATAR_ENABLED` is unset or `false`, KoAkademy renders local initials/SV
 
 Set `GRAVATAR_ENABLED=true` and restart the application workers (under FrankenPHP, env changes do not apply until workers restart) only if you want to opt in to Gravatar lookups. When enabled, browsers and clients that render fallback avatars send the MD5 hash of the normalized (trimmed, lowercase) email address along with the viewer's IP address and network metadata to `www.gravatar.com`. An email hash is not anonymous: a known or guessable email address can be checked against it.
 
+This setting applies to Compose and directly environment-injected deployments (`compose.production.yaml` loads `.env` via `env_file` for `app`, `horizon`, and `scheduler`). The Docker Swarm stack templates (`scripts/swarm-stack.yml` and `scripts/swarm-stack-direct.yml`) use explicit `environment:` allowlists that do not currently pass `GRAVATAR_ENABLED` through, so Swarm deployments remain disabled by default unless those stack templates are extended.
+
 ## Application and routing
 
 Caddy terminates HTTPS and is the only public service. It forwards to the internal FrankenPHP app over the Swarm overlay. The installer sets:

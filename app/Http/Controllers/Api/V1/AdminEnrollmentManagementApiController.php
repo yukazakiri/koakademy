@@ -1411,12 +1411,9 @@ final class AdminEnrollmentManagementApiController extends Controller
                 &$removedSubjectCodes,
                 &$gradedRemovalCodes
             ): void {
-                $subjectIds = collect($validated['subjects'])
-                    ->filter(fn (array $subject): bool => ! empty($subject['class_id']))
-                    ->pluck('subject_id')->map(fn (mixed $id): int => (int) $id)->unique()->sort()->values();
-                app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
+                $retainedAssignments = app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
                     $enrollment,
-                    $subjectIds->all(),
+                    $validated['subjects'],
                     $targetSemester,
                 );
 
@@ -1647,7 +1644,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                         ];
                     }
 
-                    if ($incomingClassId) {
+                    if ($incomingClassId && ($retainedAssignments[$subjectId] ?? null) !== $incomingClassId) {
                         $ce = ClassEnrollment::query()->withTrashed()->firstOrNew([
                             'student_id' => $enrollment->student_id,
                             'class_id' => $incomingClassId,
@@ -1851,7 +1848,12 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $newSection = null;
 
                 if ($newClassId !== null) {
-                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                    $waitlists = app(EnrollmentWaitlistService::class);
+                    if ($waitlists->isUnchangedActiveSection($enrollment, $subjectEnrollment, $newClassId)) {
+                        return 'Student is already enrolled in this section.';
+                    }
+
+                    $waitlists->assertWaitlistAssignmentAllowed(
                         $subjectEnrollment->subject_id,
                         $enrollment->id,
                     );

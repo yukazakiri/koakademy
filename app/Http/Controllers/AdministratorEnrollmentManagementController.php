@@ -2091,7 +2091,12 @@ final class AdministratorEnrollmentManagementController extends Controller
                 $newSection = null;
 
                 if ($newClassId !== null) {
-                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+                    $waitlists = app(EnrollmentWaitlistService::class);
+                    if ($waitlists->isUnchangedActiveSection($enrollment, $subjectEnrollment, $newClassId)) {
+                        return 'Student is already enrolled in this section.';
+                    }
+
+                    $waitlists->assertWaitlistAssignmentAllowed(
                         $subjectEnrollment->subject_id,
                         $enrollment->id,
                         schoolYear: (string) $subjectEnrollment->school_year,
@@ -2504,14 +2509,10 @@ final class AdministratorEnrollmentManagementController extends Controller
                         || ($se->subject?->code !== null && in_array(mb_strtolower(mb_trim((string) $se->subject->code)), $classSubjectCodes, true));
                 });
 
-                foreach ($matchingSubjects->pluck('subject_id')->filter()->unique()->sort()->values() as $subjectId) {
-                    app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
-                        (int) $subjectId,
-                        $enrollment->id,
-                        schoolYear: $classYear,
-                        semester: $classSemester,
-                    );
-                }
+                $subjectIds = $matchingSubjects->pluck('subject_id')->filter()
+                    ->map(intval(...))->unique()->sort()->values()->all();
+                $waitlists = app(EnrollmentWaitlistService::class);
+                $waitlists->lockAssignmentScopes($subjectIds);
 
                 $class = Classes::query()->whereKey($class->id)->lockForUpdate()->firstOrFail();
 
@@ -2527,11 +2528,20 @@ final class AdministratorEnrollmentManagementController extends Controller
                 $alreadyActive = ClassEnrollment::query()
                     ->where('class_id', $class->id)
                     ->where('student_id', $student->id)
-                    ->where('status', true)
-                    ->exists();
+                    ->activeForNotices()
+                    ->lockForUpdate()->first() instanceof ClassEnrollment;
 
                 if ($alreadyActive) {
                     return ['status' => 'warning', 'message' => 'Student is already enrolled in this class.'];
+                }
+
+                foreach ($subjectIds as $subjectId) {
+                    $waitlists->assertWaitlistAssignmentAllowed(
+                        (int) $subjectId,
+                        $enrollment->id,
+                        schoolYear: $classYear,
+                        semester: $classSemester,
+                    );
                 }
 
                 $activeSeats = ClassEnrollment::query()
@@ -3228,12 +3238,9 @@ final class AdministratorEnrollmentManagementController extends Controller
                 &$removedSubjectCodes,
                 &$newTuitionTotal
             ): void {
-                $subjectIds = collect($validated['subjects'])
-                    ->filter(fn (array $subject): bool => ! empty($subject['class_id']))
-                    ->pluck('subject_id')->map(fn (mixed $id): int => (int) $id)->unique()->sort()->values();
-                app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
+                $retainedAssignments = app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
                     $enrollment,
-                    $subjectIds->all(),
+                    $validated['subjects'],
                     (int) $validated['semester'],
                 );
 
@@ -3418,7 +3425,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                                 ->delete();
                         }
 
-                        if ($incomingClassId) {
+                        if ($incomingClassId && ($retainedAssignments[$subjectId] ?? null) !== $incomingClassId) {
                             $classEnrollment = ClassEnrollment::query()
                                 ->withTrashed()
                                 ->firstOrNew([

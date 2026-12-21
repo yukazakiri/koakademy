@@ -333,6 +333,67 @@ it('reports a waitlist handoff through both enrollment retry screens and the RES
         ->assertJsonPath('retry_result.waitlist_handoffs', []);
 });
 
+it('retries a historical enrollment only in its own term, independent of the current queue', function (): void {
+    GeneralSetting::factory()->create([
+        'school_starting_date' => '2026-08-01',
+        'school_ending_date' => '2027-05-30',
+        'semester' => 2,
+    ]);
+    $school = School::factory()->create(['is_active' => true]);
+    $scenario = makeWaitlistScenario(2);
+    $admin = $scenario['admin'];
+    $admin->forceFill(['school_id' => $school->id])->save();
+    $admin->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
+    $scenario['subject']->update(['school_id' => $school->id]);
+    $currentClass = $scenario['class'];
+    $currentClass->update([
+        'school_id' => $school->id,
+        'course_codes' => [$scenario['course']->id],
+        'school_year' => '2026 - 2027',
+        'semester' => 2,
+    ]);
+    $historical = $scenario['entries'][0];
+    $current = $scenario['entries'][1];
+    foreach ([...array_values($historical), ...array_values($current)] as $record) {
+        $record->update(['school_id' => $school->id]);
+    }
+    foreach ([$current['enrollment'], $current['subject_enrollment']] as $record) {
+        $record->update(['school_year' => '2026 - 2027', 'semester' => 2]);
+    }
+    $currentWaiter = app(EnrollmentWaitlistService::class)->addToWaitlist($current['subject_enrollment'], $admin);
+    $currentWaiter->forceFill(['school_id' => $school->id])->save();
+
+    $studentId = $historical['student']->id;
+    $enrollmentId = $historical['enrollment']->id;
+    $url = "/api/v1/admin/enrollments/{$enrollmentId}/retry-class-enrollment";
+    $this->actingAs($admin, 'sanctum')
+        ->postJson($url, ['force_overload' => true])
+        ->assertOk()
+        ->assertJsonPath('retry_result.status', 'incomplete')
+        ->assertJsonPath('retry_result.waitlist_handoffs', []);
+
+    expect(ClassEnrollment::query()->where('student_id', $studentId)->exists())->toBeFalse();
+
+    $historicalClass = Classes::factory()->create([
+        'school_id' => $school->id,
+        'subject_code' => $scenario['subject']->code,
+        'subject_ids' => [$scenario['subject']->id],
+        'course_codes' => [$scenario['course']->id],
+        'section' => 'BSIT-HIST',
+        'school_year' => '2025-2026',
+        'semester' => 1,
+        'maximum_slots' => 30,
+    ]);
+    $this->postJson($url)
+        ->assertOk()
+        ->assertJsonPath('retry_result.status', 'completed')
+        ->assertJsonPath('retry_result.waitlist_handoffs', []);
+
+    expect(ClassEnrollment::query()->where('student_id', $studentId)->pluck('class_id')->all())
+        ->toBe([$historicalClass->id])
+        ->and($currentWaiter->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+});
+
 it('does not let cancelled or abandoned earlier entries block FIFO promotion', function (): void {
     $scenario = makeWaitlistScenario(3);
     $service = app(EnrollmentWaitlistService::class);
@@ -615,7 +676,10 @@ it('checks the destination term and cancels the prior term queue entry on an enr
     $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
     $enrollment = $scenario['entries'][1]['enrollment'];
 
-    DB::transaction(fn () => $service->prepareEnrollmentEditQueues($enrollment, [(int) $scenario['subject']->id], 2));
+    DB::transaction(fn () => $service->prepareEnrollmentEditQueues($enrollment, [[
+        'subject_id' => $scenario['subject']->id,
+        'class_id' => $scenario['class']->id,
+    ]], 2));
 
     expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
         ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusCancelled);
@@ -808,4 +872,75 @@ it('detects a conflicting active roster stored with a compact school year', func
 
     expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
         ->and($record['subject_enrollment']->fresh()->class_id)->toBeNull();
+});
+
+it('keeps active seats during web and API enrollment edits and repeated assignment requests', function (): void {
+    $school = School::factory()->create(['is_active' => true]);
+    $scenario = makeWaitlistScenario();
+    $admin = $scenario['admin'];
+    $admin->forceFill(['school_id' => $school->id])->save();
+    $admin->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
+    $scenario['subject']->update(['school_id' => $school->id]);
+    $class = $scenario['class'];
+    $class->update(['school_id' => $school->id]);
+    foreach ($scenario['entries'] as $record) {
+        $record['student']->update(['school_id' => $school->id]);
+        $record['enrollment']->update(['school_id' => $school->id]);
+        $record['subject_enrollment']->update(['school_id' => $school->id]);
+    }
+
+    $service = app(EnrollmentWaitlistService::class);
+    $owner = $scenario['entries'][0];
+    $enrollment = $owner['enrollment'];
+    $subjectEnrollment = $owner['subject_enrollment'];
+    $service->assignClass($subjectEnrollment, $class, $admin);
+    ClassEnrollment::withoutSchoolScope()->where('student_id', $owner['student']->id)
+        ->where('class_id', $class->id)->update(['school_id' => $school->id]);
+    $waiting = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $admin);
+    $waiting->forceFill(['school_id' => $school->id])->saveQuietly();
+    $payload = [
+        'student_id' => $owner['student']->id,
+        'semester' => 1,
+        'academic_year' => 1,
+        'remarks' => 'Verified by registrar',
+        'subjects' => [[
+            'subject_id' => $scenario['subject']->id,
+            'class_id' => $class->id,
+            'lecture_fee' => 0,
+            'laboratory_fee' => 0,
+            'enrolled_lecture_units' => 3,
+            'enrolled_laboratory_units' => 0,
+        ]],
+    ];
+
+    $web = portalUrlForAdministrators("/administrators/enrollments/{$enrollment->id}");
+    $api = "/api/v1/admin/enrollments/{$enrollment->id}";
+    $this->actingAs($admin)
+        ->put($web, $payload)
+        ->assertRedirect();
+    expect(session('flash.error'))->toBeNull();
+    expect($enrollment->fresh()->remarks)->toBe('Verified by registrar');
+
+    $this->patch($web."/subjects/{$subjectEnrollment->id}/section", ['class_id' => $class->id])
+        ->assertSessionHas('flash.success', 'Student is already enrolled in this section.');
+    $this->post($web.'/enroll-class', ['class_id' => $class->id])
+        ->assertSessionHas('flash.warning', 'Student is already enrolled in this class.');
+
+    $this->actingAs($admin, 'sanctum')
+        ->putJson($api, [...$payload, 'remarks' => 'Verified through API'])
+        ->assertSuccessful();
+    $this->patchJson($api."/subjects/{$subjectEnrollment->id}/section", ['class_id' => $class->id])
+        ->assertSuccessful()
+        ->assertJsonPath('message', 'Student is already enrolled in this section.');
+    expect($enrollment->fresh()->remarks)->toBe('Verified through API')
+        ->and($waiting->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+
+    ClassEnrollment::query()->where('student_id', $owner['student']->id)
+        ->where('class_id', $class->id)->update(['status' => false]);
+    $this->putJson($api, $payload)
+        ->assertUnprocessable()
+        ->assertJsonFragment(['error' => true]);
+
+    expect($subjectEnrollment->fresh()->class_id)->toBe($class->id)
+        ->and($waiting->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
 });

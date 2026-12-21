@@ -575,16 +575,56 @@ final readonly class EnrollmentWaitlistService
     }
 
     /**
+     * @param  list<int>  $subjectIds
+     */
+    public function lockAssignmentScopes(array $subjectIds): void
+    {
+        $subjectIds = array_unique($subjectIds);
+        sort($subjectIds, SORT_NUMERIC);
+        foreach ($subjectIds as $subjectId) {
+            $this->lockQueueScope($subjectId);
+        }
+    }
+
+    public function isUnchangedActiveSection(
+        StudentEnrollment $enrollment,
+        SubjectEnrollment $subjectEnrollment,
+        int $classId,
+    ): bool {
+        if ($subjectEnrollment->subject_id === null) {
+            return false;
+        }
+
+        $this->lockQueueScope((int) $subjectEnrollment->subject_id);
+        $current = $enrollment->subjectsEnrolled()
+            ->whereKey($subjectEnrollment->id)
+            ->lockForUpdate()
+            ->first();
+        $enrollment->refresh();
+
+        return $current instanceof SubjectEnrollment
+            && (int) $current->subject_id === (int) $subjectEnrollment->subject_id
+            && $this->retainsActiveSection(
+                $enrollment,
+                $current,
+                $classId,
+                (string) $enrollment->school_year,
+                (int) $enrollment->semester,
+            );
+    }
+
+    /**
      * Scope an enrollment edit's assignment checks to its destination term.
      * If the term changes, cancel obsolete waiting entries in the same
      * transaction, after acquiring subject locks in deterministic order.
      *
-     * @param  list<int>  $assignedSubjectIds
+     * @param  list<array<string, mixed>>  $assignments
+     * @return array<int, int> Retained class ID by subject ID.
      */
-    public function prepareEnrollmentEditQueues(StudentEnrollment $enrollment, array $assignedSubjectIds, int $semester): void
+    public function prepareEnrollmentEditQueues(StudentEnrollment $enrollment, array $assignments, int $semester): array
     {
         if (! Schema::hasTable('enrollment_class_waitlists')) {
-            return;
+            return [];
         }
 
         if (DB::transactionLevel() === 0) {
@@ -595,7 +635,10 @@ final readonly class EnrollmentWaitlistService
         // Match additions: lock subject scopes first, then the subject enrollments.
         // Include retained and unassigned subjects, even if there is no visible
         // queue entry yet. An in-flight add may hold their subject lock.
-        $subjectIds = collect($assignedSubjectIds)
+        $assigned = collect($assignments)
+            ->filter(fn (array $assignment): bool => ! empty($assignment['class_id']))
+            ->sortBy('class_id');
+        $subjectIds = $assigned->pluck('subject_id')
             ->merge((clone $subjects)->pluck('subject_id'))
             ->map(intval(...))->unique()->sort()->values();
 
@@ -603,7 +646,7 @@ final readonly class EnrollmentWaitlistService
             $this->lockQueueScope($subjectId);
         }
 
-        $lockedSubjects = $subjects->orderBy('id')->lockForUpdate()->get(['id', 'subject_id']);
+        $lockedSubjects = $subjects->orderBy('id')->lockForUpdate()->get();
         if ($lockedSubjects->pluck('subject_id')->map(intval(...))->diff($subjectIds)->isNotEmpty()) {
             throw new RuntimeException('The enrollment subjects changed. Refresh and try again.');
         }
@@ -612,7 +655,20 @@ final readonly class EnrollmentWaitlistService
         $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year);
         $termChanges = (int) $enrollment->semester !== $semester;
 
-        foreach ($assignedSubjectIds as $subjectId) {
+        $retained = [];
+        $currentBySubject = $lockedSubjects->keyBy('subject_id');
+        foreach ($assigned as $assignment) {
+            $subjectId = (int) $assignment['subject_id'];
+            $classId = (int) $assignment['class_id'];
+            $current = $currentBySubject->get($subjectId);
+            if (! $termChanges
+                && $current instanceof SubjectEnrollment
+                && $this->retainsActiveSection($enrollment, $current, $classId, $schoolYear, $semester)) {
+                $retained[$subjectId] = $classId;
+
+                continue;
+            }
+
             $this->assertWaitlistAssignmentAllowed(
                 $subjectId,
                 $enrollment->id,
@@ -629,6 +685,8 @@ final readonly class EnrollmentWaitlistService
                 ->where('semester', $enrollment->semester)
                 ->update(['status' => EnrollmentClassWaitlist::StatusCancelled]);
         }
+
+        return $retained;
     }
 
     /**
@@ -781,6 +839,36 @@ final readonly class EnrollmentWaitlistService
             'already_waiting_count' => $alreadyWaitingCount,
             'database_error' => $databaseError,
         ];
+    }
+
+    private function retainsActiveSection(
+        StudentEnrollment $enrollment,
+        SubjectEnrollment $subject,
+        int $classId,
+        string $schoolYear,
+        int $semester,
+    ): bool {
+        if ((int) $subject->class_id !== $classId
+            || (int) $subject->student_id !== (int) $enrollment->student_id
+            || (int) $subject->semester !== $semester
+            || GeneralSettingsService::normalizeSchoolYear((string) $subject->school_year)
+                !== GeneralSettingsService::normalizeSchoolYear($schoolYear)) {
+            return false;
+        }
+
+        $class = Classes::query()->whereKey($classId)
+            ->forAcademicPeriod($schoolYear, $semester)
+            ->lockForUpdate()->first();
+        if (! $class instanceof Classes
+            || ! $subject->subject instanceof Subject
+            || $this->matchingClassesForSubject(collect([$class]), $subject->subject, null)->isEmpty()) {
+            return false;
+        }
+
+        return ClassEnrollment::query()->where('class_id', $classId)
+            ->where('student_id', $enrollment->student_id)
+            ->activeForNotices()
+            ->lockForUpdate()->first() instanceof ClassEnrollment;
     }
 
     /**

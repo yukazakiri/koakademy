@@ -403,6 +403,7 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/passkeys/verify', [MobilePasskeyAuthController::class, 'verify'])->middleware('throttle:api-login')->name('passkeys.verify');
         Route::post('/login', [AuthTokenController::class, 'login'])->middleware('throttle:api-login')->name('login');
         Route::post('/challenge/email', [AuthTokenController::class, 'sendEmailChallenge'])->middleware('throttle:api-otp')->name('challenge.email');
+        Route::post('/challenge/passkey/options', [AuthTokenController::class, 'passkeyChallengeOptions'])->middleware('throttle:api-otp')->name('challenge.passkey.options');
         Route::post('/challenge/verify', [AuthTokenController::class, 'verifyChallenge'])->middleware('throttle:api-otp')->name('challenge.verify');
         Route::post('/forgot-password', [AuthTokenController::class, 'forgotPassword'])->middleware('throttle:api-login')->name('password.email');
         Route::post('/reset-password', [AuthTokenController::class, 'resetPassword'])->middleware('throttle:api-login')->name('password.reset');

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1\Auth;
 
 use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
+use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\MobileChallengeRequest;
 use App\Http\Requests\Api\V1\MobileForgotPasswordRequest;
@@ -19,20 +20,33 @@ use App\Services\Auth\LoginAttemptService;
 use App\Services\Auth\MobileTokenAuthService;
 use App\Services\Auth\TwoFactorAttemptService;
 use App\Services\UserSecurityActivityService;
+use App\Support\ConfiguresPasskeysForRequest;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Laravel\Passkeys\Actions\GenerateVerificationOptions;
+use Laravel\Passkeys\Actions\VerifyPasskey;
+use Laravel\Passkeys\Exceptions\InvalidPasskeyException;
+use Laravel\Passkeys\Support\WebAuthn;
 use Laravel\Sanctum\PersonalAccessToken;
+use Throwable;
+use Webauthn\PublicKeyCredential;
+use Webauthn\PublicKeyCredentialRequestOptions;
 
 final class AuthTokenController extends Controller
 {
+    use ConfiguresPasskeysForRequest;
+
     private const string CHALLENGE_PREFIX = MobileTokenAuthService::CHALLENGE_PREFIX;
 
     public function __construct(
         private readonly SecurityAwareAppAuthentication $appAuthentication,
+        private readonly SecurityAwareEmailAuthentication $emailAuthentication,
         private readonly LoginAttemptService $loginAttempts,
         private readonly TwoFactorAttemptService $twoFactorAttempts,
         private readonly MobileTokenAuthService $mobileAuth,
@@ -78,7 +92,9 @@ final class AuthTokenController extends Controller
         $challenge = $this->challenge($challengeId);
         $user = User::query()->find($challenge['user_id']);
 
-        abort_unless($user instanceof User && $user->hasEmailAuthentication(), 404, 'Authentication challenge not found.');
+        abort_unless($user instanceof User, 404, 'Authentication challenge not found.');
+        abort_if($user->suspended_at !== null, 403, 'Account access is unavailable.');
+        abort_unless($this->emailAuthentication->isEnabled($user) && filled($user->email), 404, 'Authentication challenge not found.');
 
         $cooldownKey = self::CHALLENGE_PREFIX.'email-cooldown:'.$user->getKey();
         if (Cache::has($cooldownKey)) {
@@ -90,14 +106,57 @@ final class AuthTokenController extends Controller
         }
 
         $code = mb_str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-        Cache::put(self::CHALLENGE_PREFIX.$challengeId.':code', Hash::make($code), now()->addMinutes(4));
+        Cache::put(self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_CODE_SUFFIX, Hash::make($code), now()->addMinutes(4));
         Cache::put($cooldownKey, true, now()->addSeconds(30));
         $user->notify(new FilamentEmailAuthenticationCode($code, 4));
 
         return response()->json(['message' => 'An authentication code was sent to the account email address.']);
     }
 
-    public function verifyChallenge(MobileChallengeRequest $request): JsonResponse
+    /**
+     * Issue user-scoped WebAuthn assertion options bound to a pending mobile MFA challenge.
+     */
+    public function passkeyChallengeOptions(MobileChallengeRequest $request, GenerateVerificationOptions $generate): JsonResponse
+    {
+        $challengeId = (string) $request->validated('challenge_id');
+        $challenge = $this->challenge($challengeId);
+        $user = User::query()->find($challenge['user_id']);
+
+        abort_unless($user instanceof User, 404, 'Authentication challenge not found.');
+        abort_if($user->suspended_at !== null, 403, 'Account access is unavailable.');
+
+        if ($this->twoFactorAttempts->tooManyAttempts((string) $user->getKey())) {
+            $this->forgetChallenge($challengeId);
+
+            return $this->challengeLockedResponse();
+        }
+
+        abort_unless($user->passkeys()->exists(), 404, 'Authentication challenge not found.');
+
+        $this->configurePasskeysForRequest($request, includeMobileOrigins: true);
+
+        $options = $generate($user);
+
+        Cache::put(
+            self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_PASSKEY_OPTIONS_SUFFIX,
+            [
+                'user_id' => $user->getKey(),
+                'options' => WebAuthn::toJson($options),
+            ],
+            now()->addMinutes(5),
+        );
+
+        return response()->json([
+            'data' => [
+                'challenge_id' => $challengeId,
+                'options' => WebAuthn::toBrowserArray($options),
+            ],
+        ], 200, [
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    public function verifyChallenge(MobileChallengeRequest $request, VerifyPasskey $verify): JsonResponse
     {
         $challengeId = (string) $request->validated('challenge_id');
         $challenge = $this->challenge($challengeId);
@@ -110,30 +169,72 @@ final class AuthTokenController extends Controller
         // Scope attempt limits to the account rather than the ephemeral challenge_id
         // so creating new challenges after knowing the password cannot reset guesses.
         if ($this->twoFactorAttempts->tooManyAttempts($attemptKey)) {
-            Cache::forget(self::CHALLENGE_PREFIX.$challengeId);
-            Cache::forget(self::CHALLENGE_PREFIX.$challengeId.':code');
+            $this->forgetChallenge($challengeId);
 
-            return response()->json([
-                'error' => true,
-                'message' => 'Too many invalid authentication attempts. Please sign in again.',
-                'code' => 'CHALLENGE_LOCKED',
-            ], 429);
+            return $this->challengeLockedResponse();
         }
 
-        $verified = false;
+        $method = $request->validated('method');
         $recoveryCode = $request->validated('recovery_code');
         $rawCode = $request->validated('code');
         $code = is_string($rawCode) ? (preg_replace('/[\s-]+/', '', $rawCode) ?? '') : null;
+        $hasPasskeyPayload = is_array($request->validated('credential'))
+            || (is_string($request->validated('passkey')) && $request->validated('passkey') !== '');
 
-        if (is_string($recoveryCode) && $recoveryCode !== '') {
-            $verified = $this->appAuthentication->verifyRecoveryCode($recoveryCode, $user);
+        $verified = false;
+        $passkeyOptionsMissing = false;
+
+        if ($method === 'passkey' || ($method === null && $hasPasskeyPayload)) {
+            $optionsPayload = Cache::pull(self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_PASSKEY_OPTIONS_SUFFIX);
+
+            if (
+                ! is_array($optionsPayload)
+                || (string) ($optionsPayload['user_id'] ?? '') !== (string) $user->getKey()
+                || ! is_string($optionsPayload['options'] ?? null)
+                || $optionsPayload['options'] === ''
+            ) {
+                $passkeyOptionsMissing = true;
+            } elseif ($user->passkeys()->exists()) {
+                $this->configurePasskeysForRequest($request, includeMobileOrigins: true);
+
+                try {
+                    $credential = $this->parsePasskeyCredential($request);
+                    $passkey = $verify(
+                        $credential,
+                        WebAuthn::fromJson($optionsPayload['options'], PublicKeyCredentialRequestOptions::class),
+                        $user,
+                    );
+                    $verified = (string) $passkey->user_id === (string) $user->getKey();
+                } catch (InvalidPasskeyException|ValidationException) {
+                    $verified = false;
+                } catch (Throwable $exception) {
+                    Log::warning('Mobile two-factor passkey verification failed.', [
+                        'user_id' => $user->getKey(),
+                        'exception' => $exception->getMessage(),
+                    ]);
+                    $verified = false;
+                }
+            }
+        } elseif ($method === 'recovery_code' || ($method === null && is_string($recoveryCode) && $recoveryCode !== '')) {
+            if (is_string($recoveryCode) && $recoveryCode !== '' && $this->appAuthentication->isEnabled($user) && $this->mobileAuth->hasUsableRecoveryCodes($user)) {
+                $verified = $this->appAuthentication->verifyRecoveryCode($recoveryCode, $user);
+            }
+        } elseif ($method === 'authenticator') {
+            if (is_string($code) && $code !== '' && $this->appAuthentication->isEnabled($user)) {
+                $verified = $this->appAuthentication->verifyCode($code, $user->getAppAuthenticationSecret(), true);
+            }
+        } elseif ($method === 'email') {
+            if (is_string($code) && $code !== '' && $this->emailAuthentication->isEnabled($user)) {
+                $hash = Cache::get(self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_CODE_SUFFIX);
+                $verified = is_string($hash) && Hash::check($code, $hash);
+            }
         } elseif (is_string($code) && $code !== '') {
             if ($this->appAuthentication->isEnabled($user)) {
                 $verified = $this->appAuthentication->verifyCode($code, $user->getAppAuthenticationSecret(), true);
             }
 
-            if (! $verified) {
-                $hash = Cache::get(self::CHALLENGE_PREFIX.$challengeId.':code');
+            if (! $verified && $this->emailAuthentication->isEnabled($user)) {
+                $hash = Cache::get(self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_CODE_SUFFIX);
                 $verified = is_string($hash) && Hash::check($code, $hash);
             }
         }
@@ -143,14 +244,17 @@ final class AuthTokenController extends Controller
             $this->twoFactorAttempts->recordFailure($attemptKey);
 
             if ($this->twoFactorAttempts->tooManyAttempts($attemptKey)) {
-                Cache::forget(self::CHALLENGE_PREFIX.$challengeId);
-                Cache::forget(self::CHALLENGE_PREFIX.$challengeId.':code');
+                $this->forgetChallenge($challengeId);
 
+                return $this->challengeLockedResponse();
+            }
+
+            if ($passkeyOptionsMissing) {
                 return response()->json([
                     'error' => true,
-                    'message' => 'Too many invalid authentication attempts. Please sign in again.',
-                    'code' => 'CHALLENGE_LOCKED',
-                ], 429);
+                    'message' => 'This passkey challenge expired or was already used. Please request a new passkey prompt.',
+                    'code' => 'PASSKEY_CHALLENGE_EXPIRED',
+                ], 422);
             }
 
             return response()->json([
@@ -160,12 +264,18 @@ final class AuthTokenController extends Controller
             ], 422);
         }
 
+        // Consume the challenge atomically before issuing a token so concurrent requests cannot replay it.
+        $consumed = Cache::pull(self::CHALLENGE_PREFIX.$challengeId);
+        $this->forgetChallenge($challengeId);
+
+        if (! is_array($consumed) || (string) ($consumed['user_id'] ?? '') !== (string) $user->getKey()) {
+            abort(404, 'Authentication challenge not found.');
+        }
+
         $this->twoFactorAttempts->recordSuccess($attemptKey);
         app(UserSecurityActivityService::class)->record($user, 'mfa_passed', 'success', guard: 'sanctum');
-        Cache::forget(self::CHALLENGE_PREFIX.$challengeId);
-        Cache::forget(self::CHALLENGE_PREFIX.$challengeId.':code');
 
-        return $this->tokenResponse($user, (string) ($request->validated('device_name') ?? $challenge['device_name']));
+        return $this->tokenResponse($user, (string) ($request->validated('device_name') ?? $consumed['device_name'] ?? $challenge['device_name']));
     }
 
     public function me(): JsonResponse
@@ -293,6 +403,48 @@ final class AuthTokenController extends Controller
         abort_unless(is_array($challenge) && isset($challenge['user_id']), 404, 'Authentication challenge not found.');
 
         return $challenge;
+    }
+
+    private function forgetChallenge(string $challengeId): void
+    {
+        Cache::forget(self::CHALLENGE_PREFIX.$challengeId);
+        Cache::forget(self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_CODE_SUFFIX);
+        Cache::forget(self::CHALLENGE_PREFIX.$challengeId.MobileTokenAuthService::CHALLENGE_PASSKEY_OPTIONS_SUFFIX);
+    }
+
+    private function challengeLockedResponse(): JsonResponse
+    {
+        return response()->json([
+            'error' => true,
+            'message' => 'Too many invalid authentication attempts. Please sign in again.',
+            'code' => 'CHALLENGE_LOCKED',
+        ], 429);
+    }
+
+    private function parsePasskeyCredential(MobileChallengeRequest $request): PublicKeyCredential
+    {
+        $credential = $request->validated('credential');
+
+        if (! is_array($credential) && is_string($request->validated('passkey'))) {
+            $credential = json_decode((string) $request->validated('passkey'), true);
+        }
+
+        if (! is_array($credential)) {
+            throw ValidationException::withMessages([
+                'credential' => __('Invalid credential format.'),
+            ]);
+        }
+
+        try {
+            return WebAuthn::fromJson(
+                json_encode($credential, JSON_THROW_ON_ERROR),
+                PublicKeyCredential::class,
+            );
+        } catch (Throwable) {
+            throw ValidationException::withMessages([
+                'credential' => __('Invalid credential format.'),
+            ]);
+        }
     }
 
     /**

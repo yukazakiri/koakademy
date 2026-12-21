@@ -253,6 +253,7 @@ final class GradeEvaluationService
         $normalized = [];
         $weightedTotal = 0.0;
         $hasMissingRequired = false;
+        $hasAnyScore = false;
 
         foreach ($policy['components'] ?? [] as $component) {
             $key = (string) ($component['key'] ?? '');
@@ -264,16 +265,15 @@ final class GradeEvaluationService
             $score = is_numeric($raw) ? (float) $raw : null;
             $normalized[$key] = $score;
 
-            if ($score === null && ($component['required'] ?? true)) {
-                $hasMissingRequired = true;
-            }
-
             if ($score !== null) {
+                $hasAnyScore = true;
                 $weightedTotal += $score * ((float) ($component['weight'] ?? 0) / 100);
+            } elseif ($component['required'] ?? true) {
+                $hasMissingRequired = true;
             }
         }
 
-        if ($hasMissingRequired) {
+        if ($hasMissingRequired || ! $hasAnyScore) {
             return [...$this->evaluate(null, $policy), 'components' => $normalized];
         }
 

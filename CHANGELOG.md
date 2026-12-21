@@ -1,5 +1,44 @@
 # Changelog
 
+## [1.37.0](https://github.com/yukazakiri/koakademy/compare/v1.36.0...v1.37.0) (2026-12-21)
+
+
+### Features
+
+* **api:** add public website bridge endpoints and enrollment deep-link preselection ([#746](https://github.com/yukazakiri/koakademy/issues/746)) ([803973a](https://github.com/yukazakiri/koakademy/commit/803973acb1e6a70d1172d3bfadb638e5fd5e379a))
+* **dashboard:** serve live desks with scoped caching ([#744](https://github.com/yukazakiri/koakademy/issues/744)) ([fd00899](https://github.com/yukazakiri/koakademy/commit/fd008995b293071de0142035333fcc6076bc5278))
+* **mcp:** add dynamic module agent bridge, contributor SDK, CLI tools, and EnterpriseReporting MCP ([#760](https://github.com/yukazakiri/koakademy/issues/760)) ([06b080f](https://github.com/yukazakiri/koakademy/commit/06b080f20dd96871b703bc72e66b07b86fb81dd8))
+* **mcp:** implement Phase 0 MCP Extension SDK, registry audit fixes, and OnlineResources pilot tests ([#752](https://github.com/yukazakiri/koakademy/issues/752)) ([90ed160](https://github.com/yukazakiri/koakademy/commit/90ed16047af58f689c0bcf5e54937919f4c958a8))
+* **modules:** one-click signed runtime extension installer with rollback and asset serving ([#758](https://github.com/yukazakiri/koakademy/issues/758)) ([668ad4a](https://github.com/yukazakiri/koakademy/commit/668ad4acb9bbe7c451550e5786475684e88581cb))
+* **modules:** zero-restart marketplace activation and self-hoster deploy controls ([#757](https://github.com/yukazakiri/koakademy/issues/757)) ([ee92622](https://github.com/yukazakiri/koakademy/commit/ee92622106b5c82189fc35662ab4843e1020d821))
+
+
+### Bug Fixes
+
+* **auth:** restore admin password sign-in and passkey registration ([#759](https://github.com/yukazakiri/koakademy/issues/759)) ([d4b9f97](https://github.com/yukazakiri/koakademy/commit/d4b9f97e99022c2fd7405301c53c112074d79a13))
+* **calendar:** reconcile Google Calendar sync by stable event identity ([#741](https://github.com/yukazakiri/koakademy/issues/741)) ([bfcc88f](https://github.com/yukazakiri/koakademy/commit/bfcc88ff93fbd3c06a7008d5701d0f52f4b76cd8))
+* **calendar:** scope calendar feed periods to the feed owner ([#740](https://github.com/yukazakiri/koakademy/issues/740)) ([70a2c10](https://github.com/yukazakiri/koakademy/commit/70a2c1023ae99bcc854204c21e028e57b464aa81))
+* **enrollment:** clarify academic clearance and payment due ([#751](https://github.com/yukazakiri/koakademy/issues/751)) ([b4a6836](https://github.com/yukazakiri/koakademy/commit/b4a6836e67653300ed4ce53775314e2e3fbc9688))
+* **enrollment:** preserve fractional course fees ([#750](https://github.com/yukazakiri/koakademy/issues/750)) ([c573222](https://github.com/yukazakiri/koakademy/commit/c573222a7d8f5535de85dd073be4afe322ed5bcd))
+* **enrollments:** paginate waitlist queues and scope bulk auto-assign ([#748](https://github.com/yukazakiri/koakademy/issues/748)) ([0cf54d5](https://github.com/yukazakiri/koakademy/commit/0cf54d5cdc69682dc1e71ddcc556a68fbbfa5c63))
+* **enrollments:** restrict waitlist queue access ([#749](https://github.com/yukazakiri/koakademy/issues/749)) ([27232f6](https://github.com/yukazakiri/koakademy/commit/27232f6a210a762b8d1e60d4fc979a6fa1efee9b))
+* **reporting:** expose Sanctum active-jobs API routes and include api_download_url ([c057fb4](https://github.com/yukazakiri/koakademy/commit/c057fb42456019bf6e0b3968287f47e551ea4adf))
+* **timetable:** include all scheduled days and times in student timetable PDFs ([#739](https://github.com/yukazakiri/koakademy/issues/739)) ([2199def](https://github.com/yukazakiri/koakademy/commit/2199def898435b9c87e1adddfa2cf66ed86e8c87))
+* **waitlists:** preserve FIFO ordering and uniqueness ([#745](https://github.com/yukazakiri/koakademy/issues/745)) ([8ea837a](https://github.com/yukazakiri/koakademy/commit/8ea837a011bacb5e5d590a59ad494b2a9d612c09))
+
+
+### Styles
+
+* **admin:** fix Pint class element ordering ([#742](https://github.com/yukazakiri/koakademy/issues/742)) ([deebfbe](https://github.com/yukazakiri/koakademy/commit/deebfbe0e71977ef2cd3b06e41631f4b0dbe298f))
+
+
+### Maintenance
+
+* **deps:** bump koakademy/announcement to v1.2.0 ([#747](https://github.com/yukazakiri/koakademy/issues/747)) ([943b16d](https://github.com/yukazakiri/koakademy/commit/943b16d828d0edcb460559f458efb567316d5fe4))
+* **livewire:** modernize config, components, and views for Livewire 4.4 ([#755](https://github.com/yukazakiri/koakademy/issues/755)) ([2e344ac](https://github.com/yukazakiri/koakademy/commit/2e344ac4592f7971a77fed2cc2b816c91e036627))
+* **modules:** bump koakademy/online-resources to v1.4.0 with MCP tools ([#754](https://github.com/yukazakiri/koakademy/issues/754)) ([dba949f](https://github.com/yukazakiri/koakademy/commit/dba949fdcd153a052a51531283426303c2e27658))
+* **modules:** rotate official module registry public key to CI-managed key ([#753](https://github.com/yukazakiri/koakademy/issues/753)) ([9abf989](https://github.com/yukazakiri/koakademy/commit/9abf989e8742d90022a67581ca8270f01b737c0e))
+
 ## [1.36.0](https://github.com/yukazakiri/koakademy/compare/v1.35.0...v1.36.0) (2026-12-15)
 
 

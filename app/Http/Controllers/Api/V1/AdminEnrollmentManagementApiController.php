@@ -2082,7 +2082,7 @@ final class AdminEnrollmentManagementApiController extends Controller
         $force = $request->boolean('force_overload', $request->boolean('force_enrollment', false));
 
         try {
-            $enrollment->student?->autoEnrollInClasses($enrollment->id, $force);
+            $result = $enrollment->student?->autoEnrollInClasses($enrollment->id, $force);
         } catch (Throwable $e) {
             return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
         }
@@ -2090,8 +2090,9 @@ final class AdminEnrollmentManagementApiController extends Controller
         $enrollment->refresh()->load($this->detailRelations());
 
         return response()->json([
-            'message' => 'Class auto-enrollment retry completed.',
+            'message' => $result['message'] ?? 'No student was available for this enrollment retry.',
             'data' => $this->serializeDetail($enrollment, $admin),
+            'retry_result' => $result,
         ]);
     }
 

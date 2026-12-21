@@ -85,7 +85,112 @@ koakademy rollback
 
 Rollback changes application code only. It never runs `migrate:rollback` or restores a database automatically. If the deployed migration is incompatible with old code, restore the recorded database backup and previous image together during a maintenance window.
 
+## Waitlist FIFO maintenance window
+
+Use this procedure for **the first release that applies**
+`2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database.
+The migration rewrites legacy year spellings and may cancel duplicate waiting
+rows or move positions before creating unique indexes. Those indexes protect
+uniqueness, not which student receives a seat. Old application writers can
+still assign seats out of order without recording an override. A migration
+lock only serializes migration jobs; it does not stop those writers.
+
+A truly new, empty installation with no existing application replica can use
+the normal first-install procedure. Once this migration has been applied with
+no old writers, future compatible releases can use routine rolling updates
+again. If you cannot verify which case applies, schedule maintenance.
+
+1. **Prepare and rehearse.** Pin and record the target and current image
+   digests and keep the old service definitions and configuration. Rehearse
+   the migration and restore on an isolated copy. Pause Git/registry
+   webhooks, scheduled or image-polling deployers, and automatic rollback
+   to the pre-migration image. Set `AUTO_MIGRATE=false` on every application
+   role and disable its legacy `RUN_MIGRATIONS` alias as well. Do not use
+   `koakademy update` for this cutover: it migrates before replacing the app.
+2. **Drain all old writers before migrating.** Serve a maintenance page
+   upstream or remove the app from routing, including API and direct
+   routes. Disable scheduler/cron and external enrollment writers
+   (integrations, batch imports, admin scripts and alternate deployments).
+   Let in-flight requests and Horizon/queue jobs finish, then stop the web
+   replicas, workers and schedulers and verify that old tasks and their
+   write sessions are gone. Do not flush the queue. Pause any replay or
+   redelivery through the cutover. A frontend maintenance banner or
+   health check alone is not sufficient. Keep PostgreSQL and Redis
+   available; do not remove stateful services or volumes.
+3. **Make and verify the final backup.** With writers stopped, take a
+   restorable PostgreSQL backup of the actual application database, not
+   an earlier staging or reporting database. Verify the archive/checksum
+   and a restore into an isolated database before the irreversible step.
+   Retain any queue/Redis state needed for recovery under your backup
+   policy. Record the snapshot, image digests, and pre-migration counts of
+   waiting/cancelled rows so changes can be reconciled.
+4. **Migrate from the pinned target image, once.** Run a one-off job using
+   the same app database and configuration. If prior migrations are
+   pending, apply the complete release sequence, not just the FIFO file.
+   Keep all old app traffic and processes stopped.
+
+   ```sh
+   php artisan migrate:status
+   php artisan migrate --force --no-interaction
+   php artisan migrate:status
+   ```
+
+5. **Verify before reopening.** Check that the named migration shows as
+   applied; require both PostgreSQL partial unique indexes to be present
+   and valid, canonical waiting school years, and no duplicate waiting
+   enrollment or position. Compare the queue status/position changes to
+   the expected cleanup from the rehearsal. Start only target-image web
+   replicas behind the maintenance route for private health and authorized
+   workflow checks. Verify their digests. Keep worker and scheduler
+   processing suspended until you can reopen. Check FIFO promotion in order, a blocked out-of-order
+   assignment, and the recorded reason for an authorized override using
+   synthetic data in rehearsal, never real students as test fixtures.
+   Only when those checks pass, restart workers and schedulers on the
+   target digest, verify they are healthy, and reopen writers and routing.
+   Do not re-enable image auto-updates until the cutover is complete.
+
+For the PostgreSQL verification in step 5, both indexes must appear with
+`is_usable = true` (the `definition` must show a unique index limited to
+`status = 'waiting'`). The three subsequent selects must return zero rows.
+
+```sql
+SELECT c.relname, i.indisunique AND i.indisvalid AND i.indisready AS is_usable,
+       pg_get_indexdef(c.oid) AS definition
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+WHERE i.indrelid = 'enrollment_class_waitlists'::regclass
+  AND c.relname IN ('waitlists_waiting_subject_enrollment_unique',
+                    'waitlists_waiting_scope_position_unique');
+
+SELECT id, school_year FROM enrollment_class_waitlists
+WHERE status = 'waiting'
+  AND (school_year IS NULL OR school_year !~ '^[0-9]{4} - [0-9]{4}$');
+
+SELECT subject_enrollment_id FROM enrollment_class_waitlists
+WHERE status = 'waiting' GROUP BY subject_enrollment_id HAVING count(*) > 1;
+
+SELECT subject_id, school_year, semester, position FROM enrollment_class_waitlists
+WHERE status = 'waiting' GROUP BY subject_id, school_year, semester, position
+HAVING count(*) > 1;
+```
+
+**If you need to roll back, leave maintenance in place.** Before migration,
+restart the previous fleet only after confirming the database was not changed.
+After migration, stop all target writers. If no business writes were accepted
+after the final backup, restore that backup, verify it, then bring up the
+previous image/configuration and verify it privately before reopening. Do not
+start old writers on the migrated database or use an application-only
+rollback. `migrate:rollback` drops schema changes but cannot reverse the row
+rewrites. If writes were accepted after cutover, do not blindly restore an
+older snapshot; keep writers stopped and use a reviewed forward fix or
+reconcile the new data before restoring. Never replay the same queue work
+against two database timelines.
+
 ## Zero-interruption updates
+
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) instead.
+:::
 
 KoAkademy coordinates infrastructure cutover and live browser sessions so portal users can finish grading, enrollment, and form entry without being abruptly kicked out on every release:
 
@@ -96,6 +201,10 @@ KoAkademy coordinates infrastructure cutover and live browser sessions so portal
 5. **Expand-and-contract database migrations**: Because `php artisan migrate --force` runs before the new `app` replicas roll out (or under a blocking lock via `php artisan app:migrate-locked` when `AUTO_MIGRATE=true` and `AUTO_MIGRATE_LOCK=true` are used for unattended PaaS auto-deploys), schema changes must remain backward-compatible with the currently running release (add nullable columns/tables in Release N, backfill asynchronously, and drop legacy columns only in Release N+1).
 
 ## The migration release step
+
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) instead.
+:::
 
 Migrations are a release step, not a container boot. `AUTO_MIGRATE=false` is
 the default, so an application replica never migrates the database while it

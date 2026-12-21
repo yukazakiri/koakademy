@@ -252,17 +252,85 @@ it('does not bypass the queue when retrying automatic class enrollment', functio
     $student = $scenario['entries'][1]['student'];
     $enrollment = $scenario['entries'][1]['enrollment'];
 
-    $student->autoEnrollInClasses($enrollment->id);
+    $result = $student->autoEnrollInClasses($enrollment->id);
 
-    expect($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+    expect($result['status'])->toBe('incomplete')
+        ->and($result['unresolved_count'])->toBe(1)
+        ->and($result['waitlist_handoffs'])->toBe([[
+            'subject_enrollment_id' => $scenario['entries'][1]['subject_enrollment']->id,
+            'subject_code' => 'IT101',
+            'status' => 'waitlist_promotion_required',
+        ]])
+        ->and($first->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
         ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
         ->and(ClassEnrollment::query()->where('student_id', $student->id)->exists())->toBeFalse();
 
     $service->cancelWaitlist($first);
-    $student->autoEnrollInClasses($enrollment->id);
+    $scenario['class']->update(['course_codes' => []]);
+    $result = $student->autoEnrollInClasses($enrollment->id, true);
 
-    expect($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+    expect($result['waitlist_handoffs'])->toHaveCount(1)
+        ->and($second->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
         ->and(ClassEnrollment::query()->where('student_id', $student->id)->exists())->toBeFalse();
+});
+
+it('reports a waitlist handoff through both enrollment retry screens and the REST endpoint', function (): void {
+    GeneralSetting::factory()->create([
+        'school_starting_date' => '2025-08-01',
+        'school_ending_date' => '2026-05-30',
+        'semester' => 1,
+    ]);
+    $school = School::factory()->create(['is_active' => true]);
+    $scenario = makeWaitlistScenario(1);
+    $admin = $scenario['admin'];
+    $admin->forceFill(['school_id' => $school->id])->save();
+    $admin->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
+    $scenario['subject']->update(['school_id' => $school->id]);
+    $scenario['class']->update(['school_id' => $school->id, 'course_codes' => [$scenario['course']->id]]);
+    $entry = $scenario['entries'][0];
+    foreach ($entry as $record) {
+        $record->update(['school_id' => $school->id]);
+    }
+
+    $service = app(EnrollmentWaitlistService::class);
+    $waitlist = $service->addToWaitlist($entry['subject_enrollment'], $admin);
+    $waitlist->forceFill(['school_id' => $school->id])->save();
+    $enrollmentId = $entry['enrollment']->id;
+    $studentId = $entry['student']->id;
+
+    $this->actingAs($admin)
+        ->post(portalUrlForAdministrators("/administrators/students/{$studentId}/retry-enrollment"), [
+            'enrollment_id' => $enrollmentId,
+            'force_enrollment' => true,
+        ])
+        ->assertRedirect()
+        ->assertSessionHas('enrollment_retry.status', 'incomplete')
+        ->assertSessionHas('enrollment_retry.waitlist_handoffs.0.subject_code', 'IT101')
+        ->assertSessionMissing('success');
+
+    $this->post(portalUrlForAdministrators("/administrators/enrollments/{$enrollmentId}/retry-enrollment"))
+        ->assertRedirect()
+        ->assertSessionHas('flash.warning', fn (string $message): bool => str_contains($message, 'IT101'))
+        ->assertSessionMissing('flash.success');
+
+    $this->actingAs($admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollmentId}/retry-class-enrollment", ['force_overload' => true])
+        ->assertOk()
+        ->assertJsonStructure(['message', 'data'])
+        ->assertJsonPath('retry_result.status', 'incomplete')
+        ->assertJsonPath('retry_result.waitlist_handoffs.0.subject_enrollment_id', $entry['subject_enrollment']->id)
+        ->assertJsonPath('retry_result.waitlist_handoffs.0.status', 'waitlist_promotion_required');
+
+    expect($waitlist->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting)
+        ->and(ClassEnrollment::query()->where('student_id', $studentId)->exists())->toBeFalse();
+
+    $service->promoteWaitlist($waitlist, $admin, $scenario['class']->id);
+
+    $this->postJson("/api/v1/admin/enrollments/{$enrollmentId}/retry-class-enrollment")
+        ->assertOk()
+        ->assertJsonPath('message', 'Class auto-enrollment retry completed.')
+        ->assertJsonPath('retry_result.status', 'completed')
+        ->assertJsonPath('retry_result.waitlist_handoffs', []);
 });
 
 it('does not let cancelled or abandoned earlier entries block FIFO promotion', function (): void {

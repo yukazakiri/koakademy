@@ -725,8 +725,10 @@ final class Student extends Model implements RecordsActivity
      *    - If not enrolled, creates a new class enrollment record
      *    - If already enrolled, skips creation
      * 4. Logs the enrollment process at key points
+     *
+     * @return array{status: 'completed'|'incomplete', subject_count: int, unresolved_count: int, waitlist_handoffs: list<array{subject_enrollment_id: int, subject_code: string, status: 'waitlist_promotion_required'}>, message: string}
      */
-    public function autoEnrollInClasses($enrollment_id = null, ?bool $forceEnrollWhenFull = null): void
+    public function autoEnrollInClasses($enrollment_id = null, ?bool $forceEnrollWhenFull = null): array
     {
         $subjectEnrollments = $this->subjectEnrolled->where(
             'enrollment_id',
@@ -735,7 +737,8 @@ final class Student extends Model implements RecordsActivity
 
         $period = $this->getCurrentAcademicPeriod();
         $notificationData = [];
-        $errors = []; // Initialize $errors array
+        $errors = [];
+        $waitlistHandoffs = [];
 
         // Flag to allow enrollment even when class appears full (override maximum_slots check)
         $forceEnrollWhenFull ??= (bool) config(
@@ -785,6 +788,10 @@ final class Student extends Model implements RecordsActivity
 
                     continue; // Skip to next subject
                 }
+
+                // Report waitlist ownership even when no section is available or all sections are full.
+                // Check again inside the seat write transaction because the queue can change meanwhile.
+                DB::transaction(fn () => $this->assertAutoEnrollmentAllowed($subjectEnrollment));
 
                 // Find all potential classes for this subject
                 $query = Classes::query()
@@ -975,15 +982,8 @@ final class Student extends Model implements RecordsActivity
                             break;
                         }
 
-                        DB::transaction(function () use ($subjectEnrollment, $subject, $availableClass): void {
-                            $hasWaitingEntry = app(\App\Services\EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
-                                (int) $subject->id,
-                                $subjectEnrollment->enrollment_id,
-                            );
-
-                            if ($hasWaitingEntry) {
-                                throw new WaitlistAssignmentBlocked('Use the waitlist promotion action to assign this student.');
-                            }
+                        DB::transaction(function () use ($subjectEnrollment, $availableClass): void {
+                            $this->assertAutoEnrollmentAllowed($subjectEnrollment);
 
                             app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
                                 (int) $this->id,
@@ -1012,9 +1012,7 @@ final class Student extends Model implements RecordsActivity
                         $enrolled = true;
                         break;
                     } catch (WaitlistAssignmentBlocked $exception) {
-                        $errors[] = $subject->code.': '.$exception->getMessage();
-
-                        continue 2;
+                        throw $exception;
                     } catch (Exception $e) {
                         $errorMessage =
                             sprintf('Failed to enroll in %s Section %s: ', $subject->code, $availableClass->section).
@@ -1034,6 +1032,13 @@ final class Student extends Model implements RecordsActivity
                     Log::warning($errorMessage);
                     $errors[] = $errorMessage;
                 }
+            } catch (WaitlistAssignmentBlocked $exception) {
+                $waitlistHandoffs[] = [
+                    'subject_enrollment_id' => (int) $subjectEnrollment->id,
+                    'subject_code' => $subject->code,
+                    'status' => 'waitlist_promotion_required',
+                ];
+                $errors[] = $subject->code.': '.$exception->getMessage();
             } catch (Exception $e) {
                 $errorMessage =
                     sprintf('Error processing subject %s: ', $subject->code).
@@ -1044,10 +1049,11 @@ final class Student extends Model implements RecordsActivity
         }
 
         // Create Filament notification
-        $notificationTitle = $errors === []
+        $status = $errors === [] && $subjectEnrollments->isNotEmpty() ? 'completed' : 'incomplete';
+        $notificationTitle = $status === 'completed'
             ? 'Enrollment Successful'
             : 'Enrollment Completed with Issues';
-        $notificationColor = $errors === [] ? 'success' : 'warning';
+        $notificationColor = $status === 'completed' ? 'success' : 'warning';
 
         // Build notification content
         $content = '';
@@ -1061,6 +1067,8 @@ final class Student extends Model implements RecordsActivity
 
         if ($errors !== []) {
             $content .= "\nIssues:\n".implode("\n", $errors);
+        } elseif ($subjectEnrollments->isEmpty()) {
+            $content = 'No subjects were eligible for this enrollment retry.';
         }
 
         // Send notification
@@ -1070,6 +1078,21 @@ final class Student extends Model implements RecordsActivity
             ->color($notificationColor)
             ->persistent()
             ->send();
+
+        $message = match (true) {
+            $waitlistHandoffs !== [] => 'Class enrollment is still pending for '.implode(', ', array_column($waitlistHandoffs, 'subject_code')).'. Use the waitlist promotion workflow.',
+            $subjectEnrollments->isEmpty() => 'No subjects were eligible for this enrollment retry.',
+            $status === 'incomplete' => 'Some subjects could not be assigned to a class.',
+            default => 'Class auto-enrollment retry completed.',
+        };
+
+        return [
+            'status' => $status,
+            'subject_count' => $subjectEnrollments->count(),
+            'unresolved_count' => count($errors),
+            'waitlist_handoffs' => $waitlistHandoffs,
+            'message' => $message,
+        ];
     }
 
     public function subjectsByYear($academicYear)
@@ -1771,6 +1794,18 @@ final class Student extends Model implements RecordsActivity
                 'lrn' => $student->lrn,
                 'error' => $e->getMessage(),
             ]);
+        }
+    }
+
+    private function assertAutoEnrollmentAllowed(SubjectEnrollment $subjectEnrollment): void
+    {
+        $hasWaitingEntry = app(\App\Services\EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+            $subjectEnrollment->subject_id,
+            $subjectEnrollment->enrollment_id,
+        );
+
+        if ($hasWaitingEntry) {
+            throw new WaitlistAssignmentBlocked('Use the waitlist promotion action to assign this student.');
         }
     }
 }

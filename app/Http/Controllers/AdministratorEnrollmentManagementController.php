@@ -2610,9 +2610,12 @@ final class AdministratorEnrollmentManagementController extends Controller
         $force = $request->boolean('force_enrollment', false);
 
         try {
-            $enrollment->student->autoEnrollInClasses($enrollment->id, $force);
+            $result = $enrollment->student->autoEnrollInClasses($enrollment->id, $force);
+            $completed = $result['status'] === 'completed';
 
-            return back()->with('flash', ['success' => 'Enrollment retry process completed.']);
+            return back()->with('flash', [
+                $completed ? 'success' : 'warning' => $completed ? 'Enrollment retry process completed.' : $result['message'],
+            ]);
         } catch (Exception $e) {
             return back()->with('flash', ['error' => $e->getMessage()]);
         }

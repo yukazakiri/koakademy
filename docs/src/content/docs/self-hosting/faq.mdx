@@ -101,6 +101,10 @@ Run migrations, start the app, then open `/setup`. The one-time wizard creates t
 
 ## Does KoAkademy run migrations automatically?
 
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
+:::
+
 No. `AUTO_MIGRATE=false` is the default, because migrations belong to a
 release step rather than to a container boot. The installer and
 `koakademy update` run `php artisan migrate --force` in a dedicated job

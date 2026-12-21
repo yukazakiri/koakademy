@@ -7,6 +7,10 @@ description: Deploy and operate KoAkademy using Dokploy's open-source PaaS on yo
 
 ## Choosing Your Dokploy Update Source
 
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
+:::
+
 Dokploy operators typically deploy KoAkademy in one of two ways—both support zero-interruption updates when configured properly:
 
 | Deployment Source | Best Dokploy Service Type | How Updates Trigger | Recommended Migration Strategy |

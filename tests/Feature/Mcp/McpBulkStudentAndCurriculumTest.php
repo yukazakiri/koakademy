@@ -240,13 +240,18 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
     $batch->assertOk()
         ->assertStructuredContent(function ($json): void {
             $json->where('success', true)
+                ->where('status', 'partial')
+                ->where('partial', true)
                 ->where('action', 'batch_upsert')
                 ->where('preview', false)
                 ->where('replayed', false)
+                ->where('total_requested', 7)
                 ->where('created_count', 2)
                 ->where('updated_count', 2)
                 ->where('error_count', 3)
+                ->where('failed_count', 3)
                 ->where('total_processed', 4)
+                ->has('results', 7)
                 ->etc();
         });
 
@@ -320,11 +325,19 @@ it('enforces exact school-scoped matching and granular Create/Update permissions
         ],
     ]);
 
-    $res->assertOk()
+    $res->assertHasErrors()
         ->assertStructuredContent(function ($json): void {
-            $json->where('created_count', 0)
+            $json->where('success', false)
+                ->where('error', true)
+                ->where('status', 'failed')
+                ->where('partial', false)
+                ->where('total_requested', 2)
+                ->where('created_count', 0)
                 ->where('updated_count', 0)
                 ->where('error_count', 2)
+                ->where('failed_count', 2)
+                ->where('total_processed', 0)
+                ->has('results', 2)
                 ->etc();
         });
 

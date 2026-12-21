@@ -4,16 +4,17 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Enums\UserRole;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\EnrollmentClassWaitlist;
+use App\Models\StudentEnrollment;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use App\Services\EnrollmentWaitlistService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -32,6 +33,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         if (! $user instanceof User) {
             return redirect('/login');
         }
+
+        Gate::authorize('viewWaitlist', StudentEnrollment::class);
 
         $search = mb_trim((string) $request->query('search', ''));
         $courseId = $request->filled('course_id') && $request->query('course_id') !== 'all'
@@ -72,13 +75,15 @@ final class AdministratorEnrollmentWaitlistController extends Controller
                 'course_id' => $courseId ? (string) $courseId : 'all',
             ],
             'flash' => session('flash'),
+            'can_override_fifo' => $this->waitlistService->canOverrideFifo($user),
         ]);
     }
 
     public function store(Request $request): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'subject_enrollment_id' => ['required', 'integer', 'exists:subject_enrollments,id'],
@@ -87,12 +92,17 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         ]);
 
         $subjectEnrollment = SubjectEnrollment::query()->findOrFail((int) $validated['subject_enrollment_id']);
-        $entry = $this->waitlistService->addToWaitlist(
-            subjectEnrollment: $subjectEnrollment,
-            actor: $actor,
-            preferredClassId: isset($validated['preferred_class_id']) ? (int) $validated['preferred_class_id'] : null,
-            notes: isset($validated['notes']) ? (string) $validated['notes'] : null,
-        );
+
+        try {
+            $entry = $this->waitlistService->addToWaitlist(
+                subjectEnrollment: $subjectEnrollment,
+                actor: $actor,
+                preferredClassId: isset($validated['preferred_class_id']) ? (int) $validated['preferred_class_id'] : null,
+                notes: isset($validated['notes']) ? (string) $validated['notes'] : null,
+            );
+        } catch (RuntimeException $exception) {
+            return back()->with('flash', ['error' => $exception->getMessage()]);
+        }
 
         return back()->with('flash', [
             'success' => sprintf('Added student to waitlist at position #%d.', $entry->position),
@@ -102,7 +112,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function assign(Request $request, SubjectEnrollment $subjectEnrollment): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'class_id' => ['required', 'integer', 'exists:classes,id'],
@@ -130,12 +141,18 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function promote(Request $request, EnrollmentClassWaitlist $waitlist): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'class_id' => ['nullable', 'integer', 'exists:classes,id'],
             'force_overload' => ['boolean'],
+            'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);
+
+        if (! empty($validated['fifo_override_reason'])) {
+            abort_unless($this->waitlistService->canOverrideFifo($actor), 403);
+        }
 
         try {
             $updated = $this->waitlistService->promoteWaitlist(
@@ -143,6 +160,7 @@ final class AdministratorEnrollmentWaitlistController extends Controller
                 $actor,
                 isset($validated['class_id']) ? (int) $validated['class_id'] : null,
                 (bool) ($validated['force_overload'] ?? false),
+                isset($validated['fifo_override_reason']) ? (string) $validated['fifo_override_reason'] : null,
             );
 
             return back()->with('flash', [
@@ -156,7 +174,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function destroy(EnrollmentClassWaitlist $waitlist): RedirectResponse
     {
         $actor = Auth::user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $this->waitlistService->cancelWaitlist($waitlist);
 
@@ -166,7 +185,8 @@ final class AdministratorEnrollmentWaitlistController extends Controller
     public function autoAssign(Request $request): RedirectResponse
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $this->canManageWaitlists($actor), 403);
+        abort_unless($actor instanceof User, 403);
+        Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'required_with:semester', 'string', 'max:32'],
@@ -235,35 +255,16 @@ final class AdministratorEnrollmentWaitlistController extends Controller
             courseId: $scope === 'filtered' ? $courseId : null,
         );
 
-        return back()->with('flash', [
-            'success' => sprintf(
-                'Auto-assign finished: %d assigned to open sections, %d added to waitlist%s.',
-                $summary['assigned_count'],
-                $summary['waitlisted_count'],
-                $summary['skipped_count'] > 0 ? sprintf(', %d skipped (no classes offered)', $summary['skipped_count']) : '',
-            ),
-        ]);
-    }
+        $message = sprintf(
+            '%d assigned to open sections, %d added to waitlist, %d already waiting, %d skipped.',
+            $summary['assigned_count'],
+            $summary['waitlisted_count'],
+            $summary['already_waiting_count'],
+            $summary['skipped_count'],
+        );
 
-    private function canManageWaitlists(User $user): bool
-    {
-        if ($user->can('Update:StudentEnrollment') || $user->hasRole('super_admin')) {
-            return true;
-        }
-
-        return in_array($user->role, [
-            UserRole::Developer,
-            UserRole::SuperAdmin,
-            UserRole::Admin,
-            UserRole::Registrar,
-            UserRole::AssistantRegistrar,
-            UserRole::Dean,
-            UserRole::AssociateDean,
-            UserRole::DepartmentHead,
-            UserRole::ProgramChair,
-            UserRole::Cashier,
-            UserRole::AccountingOfficer,
-            UserRole::BursarOfficer,
-        ], true);
+        return back()->with('flash', $summary['database_error']
+            ? ['error' => 'Auto-assign stopped after a database error. Changes already saved: '.$message]
+            : ['success' => 'Auto-assign finished: '.$message]);
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Http\Middleware\UseConfiguredAdminPasskeyOrigin;
 use Illuminate\Http\Request;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 
@@ -55,6 +56,10 @@ trait ConfiguresPasskeysForRequest
 
     private function configurePasskeysForRequest(Request $request, bool $includeMobileOrigins = false): void
     {
+        if ($request->attributes->get(UseConfiguredAdminPasskeyOrigin::REQUEST_ATTRIBUTE) === true) {
+            return;
+        }
+
         $appOrigin = $this->configuredAppOrigin();
         $appHost = $this->configuredAppHost();
 

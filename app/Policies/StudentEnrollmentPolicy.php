@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Enums\UserRole;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\User;
@@ -14,6 +15,40 @@ use Illuminate\Support\Facades\Schema;
 final class StudentEnrollmentPolicy
 {
     use HandlesAuthorization;
+
+    /**
+     * Roles that may inspect the enrollment waitlist without an explicit
+     * permission. Registrar staff run the queue; portal administrators oversee it.
+     *
+     * @var list<UserRole>
+     */
+    private const array WAITLIST_VIEW_ROLES = [
+        UserRole::Developer,
+        UserRole::SuperAdmin,
+        UserRole::Admin,
+        UserRole::Registrar,
+        UserRole::AssistantRegistrar,
+    ];
+
+    /**
+     * Roles that may change the enrollment waitlist without an explicit permission.
+     *
+     * @var list<UserRole>
+     */
+    private const array WAITLIST_MANAGE_ROLES = [
+        UserRole::Developer,
+        UserRole::SuperAdmin,
+        UserRole::Admin,
+        UserRole::Registrar,
+        UserRole::AssistantRegistrar,
+        UserRole::Dean,
+        UserRole::AssociateDean,
+        UserRole::DepartmentHead,
+        UserRole::ProgramChair,
+        UserRole::Cashier,
+        UserRole::AccountingOfficer,
+        UserRole::BursarOfficer,
+    ];
 
     public function viewAny(AuthUser $authUser): bool
     {
@@ -39,6 +74,39 @@ final class StudentEnrollmentPolicy
         }
 
         return false;
+    }
+
+    /**
+     * Determine whether the user may inspect the enrollment waitlist queue.
+     *
+     * Viewing is granted by enrollment-view permissions or by an allowed
+     * registrar/administrator role. Enrollment-update permission alone does
+     * not grant view access.
+     */
+    public function viewWaitlist(AuthUser $authUser): bool
+    {
+        if ($authUser->can('ViewAny:StudentEnrollment') || $authUser->can('View:StudentEnrollment')) {
+            return true;
+        }
+
+        return $authUser instanceof User
+            && in_array($authUser->role, self::WAITLIST_VIEW_ROLES, true);
+    }
+
+    /**
+     * Determine whether the user may change the enrollment waitlist queue.
+     *
+     * Mutating is granted by enrollment-update permission or by an allowed
+     * role. Enrollment-view permission alone does not grant write access.
+     */
+    public function manageWaitlist(AuthUser $authUser): bool
+    {
+        if ($authUser->can('Update:StudentEnrollment')) {
+            return true;
+        }
+
+        return $authUser instanceof User
+            && in_array($authUser->role, self::WAITLIST_MANAGE_ROLES, true);
     }
 
     public function exportDetailed(AuthUser $authUser): bool

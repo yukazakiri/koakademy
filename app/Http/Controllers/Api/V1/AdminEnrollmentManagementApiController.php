@@ -41,6 +41,7 @@ use App\Services\EnrollmentBillingService;
 use App\Services\EnrollmentPeriodService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
+use App\Services\EnrollmentWaitlistService;
 use App\Services\GeneralSettingsService;
 use App\Services\Scheduling\ScheduleConflictService;
 use App\Services\StudentChecklistService;
@@ -1410,6 +1411,12 @@ final class AdminEnrollmentManagementApiController extends Controller
                 &$removedSubjectCodes,
                 &$gradedRemovalCodes
             ): void {
+                $retainedAssignments = app(EnrollmentWaitlistService::class)->prepareEnrollmentEditQueues(
+                    $enrollment,
+                    $validated['subjects'],
+                    $targetSemester,
+                );
+
                 $existingSubjects = $enrollment->subjectsEnrolled()->with(['subject', 'class'])->get()->keyBy('subject_id');
                 $incomingSubjectIds = collect($validated['subjects'])->pluck('subject_id')->map(static fn (mixed $v): int => (int) $v)->all();
                 $existingSubjectIds = $existingSubjects->keys()->map(static fn (mixed $k): int => (int) $k)->all();
@@ -1637,7 +1644,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                         ];
                     }
 
-                    if ($incomingClassId) {
+                    if ($incomingClassId && ($retainedAssignments[$subjectId] ?? null) !== $incomingClassId) {
                         $ce = ClassEnrollment::query()->withTrashed()->firstOrNew([
                             'student_id' => $enrollment->student_id,
                             'class_id' => $incomingClassId,
@@ -1651,6 +1658,8 @@ final class AdminEnrollmentManagementApiController extends Controller
                         EnrollmentClassWaitlist::query()
                             ->where('student_enrollment_id', $enrollment->id)
                             ->where('subject_id', $subjectId)
+                            ->where('school_year', GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year))
+                            ->where('semester', $targetSemester)
                             ->where('status', EnrollmentClassWaitlist::StatusWaiting)
                             ->update([
                                 'status' => EnrollmentClassWaitlist::StatusPromoted,
@@ -1839,6 +1848,16 @@ final class AdminEnrollmentManagementApiController extends Controller
                 $newSection = null;
 
                 if ($newClassId !== null) {
+                    $waitlists = app(EnrollmentWaitlistService::class);
+                    if ($waitlists->isUnchangedActiveSection($enrollment, $subjectEnrollment, $newClassId)) {
+                        return 'Student is already enrolled in this section.';
+                    }
+
+                    $waitlists->assertWaitlistAssignmentAllowed(
+                        $subjectEnrollment->subject_id,
+                        $enrollment->id,
+                    );
+
                     $targetClass = Classes::query()->with('schedules')->lockForUpdate()->findOrFail($newClassId);
                     if (! $forceOverload && $targetClass->maximum_slots > 0) {
                         $enrolledCount = ClassEnrollment::query()
@@ -2065,7 +2084,7 @@ final class AdminEnrollmentManagementApiController extends Controller
         $force = $request->boolean('force_overload', $request->boolean('force_enrollment', false));
 
         try {
-            $enrollment->student?->autoEnrollInClasses($enrollment->id, $force);
+            $result = $enrollment->student?->autoEnrollInClasses($enrollment->id, $force);
         } catch (Throwable $e) {
             return response()->json(['error' => true, 'message' => $e->getMessage()], 422);
         }
@@ -2073,8 +2092,9 @@ final class AdminEnrollmentManagementApiController extends Controller
         $enrollment->refresh()->load($this->detailRelations());
 
         return response()->json([
-            'message' => 'Class auto-enrollment retry completed.',
+            'message' => $result['message'] ?? 'No student was available for this enrollment retry.',
             'data' => $this->serializeDetail($enrollment, $admin),
+            'retry_result' => $result,
         ]);
     }
 

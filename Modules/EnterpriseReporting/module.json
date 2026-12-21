@@ -16,5 +16,11 @@
         "permission": "ViewAny:StudentEnrollment",
         "entry_route": "administrators.consolidated-reports.index"
     }],
+    "mcp": {
+        "enabled_by_default": true,
+        "prefix": "enterprise-reporting",
+        "skills": ["resources/mcp/skills"],
+        "instructions": "Use enterprise-reporting-* tools and module://enterprise-reporting/licensed-schools for multi-school consolidated enrollment comparisons across schools licensed under enterprise.consolidated-reports."
+    },
     "files": []
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\StudentStatus;
 use App\Enums\UserRole;
+use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\GeneralSetting;
@@ -117,6 +118,62 @@ it('configures enrollment period windows via Sanctum API', function (): void {
         ->assertSuccessful()
         ->assertJsonPath('data.phase', 'regular')
         ->assertJsonPath('data.enforce_windows', true);
+});
+
+it('limits waitlist auto-assignment by literal search and selected IDs in the API', function (): void {
+    $ordinary = $this->student;
+    $literal = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $this->course->id,
+        'first_name' => 'Literal%_Name',
+        'status' => StudentStatus::Enrolled->value,
+    ]);
+    $third = Student::factory()->create([
+        'school_id' => $this->school->id,
+        'institution_id' => $this->school->id,
+        'course_id' => $this->course->id,
+        'status' => StudentStatus::Enrolled->value,
+    ]);
+
+    $makeCandidate = function (Student $student): SubjectEnrollment {
+        $enrollment = StudentEnrollment::factory()->create([
+            'school_id' => $this->school->id,
+            'course_id' => $this->course->id,
+            'student_id' => $student->id,
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
+        ]);
+
+        return SubjectEnrollment::factory()->create([
+            'school_id' => $this->school->id,
+            'enrollment_id' => $enrollment->id,
+            'student_id' => $student->id,
+            'subject_id' => $this->sub1->id,
+            'school_year' => '2025 - 2026',
+            'semester' => 1,
+            'academic_year' => 1,
+        ]);
+    };
+    [$ordinaryEntry, $literalEntry, $thirdEntry] = array_map($makeCandidate, [$ordinary, $literal, $third]);
+    $url = '/api/v1/admin/enrollments/waitlists/auto-assign';
+    $term = ['school_year' => '2025-2026', 'semester' => 1, 'waitlist_when_full' => false];
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson($url, $term + ['scope' => 'filtered', 'search' => '%_'])
+        ->assertSuccessful()
+        ->assertJsonPath('data.assigned_count', 1);
+    expect($literalEntry->fresh()->class_id)->not->toBeNull();
+    expect($ordinaryEntry->fresh()->class_id)->toBeNull();
+    expect($thirdEntry->fresh()->class_id)->toBeNull();
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson($url, $term + ['scope' => 'selected', 'subject_enrollment_ids' => [$ordinaryEntry->id]])
+        ->assertSuccessful()
+        ->assertJsonPath('data.assigned_count', 1);
+    expect($ordinaryEntry->fresh()->class_id)->not->toBeNull();
+    expect($thirdEntry->fresh()->class_id)->toBeNull();
+    expect(ClassEnrollment::query()->whereIn('student_id', [$ordinary->id, $literal->id, $third->id])->count())->toBe(2);
 });
 
 it('handles load changes, transfers, waitlists auto-assign, and batch preview/execute', function (): void {

@@ -41,7 +41,7 @@ Guidelines:
 3. Before submitting an official enrollment plan, present the selected courses clearly to the student and confirm their approval.
 4. When evaluating degree completion, curriculum standing, and academic deficiencies, use get-student-checklist-tool or GetCurriculumProgressTool.
 5. Maintain a supportive, encouraging, and highly precise academic tone.
-INSTRUCTIONS;
+INSTRUCTIONS.app(\App\Ai\Mcp\ModuleMcpAgentBridge::class)->instructionsFor();
     }
 
     /**
@@ -50,6 +50,7 @@ INSTRUCTIONS;
     public function tools(): iterable
     {
         return [
+            ...app(\App\Ai\Mcp\ModuleMcpAgentBridge::class)->toolsFor('student_advisor'),
             new CheckPrerequisitesTool,
             new AnalyzeTimetableConflictsTool,
             new GetCurriculumProgressTool,

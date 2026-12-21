@@ -44,6 +44,7 @@ it('shows installed modules in the marketplace and persists status changes', fun
             ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
                 ->component('administrators/module-marketplace/index', false)
                 ->where('marketplace.enabled', true)
+                ->where('marketplace.instant_activation', true)
                 ->has('marketplace.modules', 10)
                 ->where('marketplace.modules.0.installed', true)
                 ->where('marketplace.modules.0.installation_source', 'composer'));
@@ -56,7 +57,7 @@ it('shows installed modules in the marketplace and persists status changes', fun
 
         expect(json_decode(File::get($statusesPath), true, 512, JSON_THROW_ON_ERROR)['Announcement'])->toBeFalse()
             ->and((bool) DB::table('module_installations')->where('module_name', 'Announcement')->value('enabled'))->toBeFalse()
-            ->and((bool) DB::table('module_installations')->where('module_name', 'Announcement')->value('restart_required'))->toBeTrue()
+            ->and((bool) DB::table('module_installations')->where('module_name', 'Announcement')->value('restart_required'))->toBeFalse()
             ->and(Cache::has('admin-navigation-routes:v2'))->toBeFalse();
     } finally {
         File::delete($statusesPath);
@@ -99,4 +100,109 @@ it('keeps installed compatibility separate from a newer incompatible catalog rel
         ->where('marketplace.modules.0.compatible', true)
         ->where('marketplace.modules.0.update_available', true)
         ->where('marketplace.modules.0.update_compatible', false));
+});
+
+it('allows super administrators to clear legacy restart-required markers from the marketplace', function (): void {
+    $superAdmin = User::factory()->create(['role' => UserRole::Admin]);
+    $superAdmin->assignRole(UserRole::Admin->value);
+    $registrar = User::factory()->create(['role' => UserRole::Registrar]);
+
+    DB::table('module_installations')->upsert([[
+        'module_name' => 'OnlineResources',
+        'enabled' => true,
+        'restart_required' => true,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]], ['module_name'], ['enabled', 'restart_required', 'updated_at']);
+
+    config(['modules-marketplace.enabled' => true]);
+
+    actingAs($registrar)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/acknowledge-restart'))
+        ->assertForbidden();
+
+    expect((bool) DB::table('module_installations')->where('module_name', 'OnlineResources')->value('restart_required'))->toBeTrue();
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/acknowledge-restart'))
+        ->assertRedirect();
+
+    expect((bool) DB::table('module_installations')->where('module_name', 'OnlineResources')->value('restart_required'))->toBeFalse();
+});
+
+it('triggers an SSRF-safe deploy webhook and rejects private webhook destinations', function (): void {
+    Spatie\Permission\Models\Role::firstOrCreate(['name' => UserRole::Admin->value, 'guard_name' => 'web']);
+    Spatie\Permission\Models\Role::firstOrCreate(['name' => UserRole::Registrar->value, 'guard_name' => 'web']);
+    $superAdmin = User::factory()->create(['role' => UserRole::Admin]);
+    $superAdmin->assignRole(UserRole::Admin->value);
+    $registrar = User::factory()->create(['role' => UserRole::Registrar]);
+    $registrar->assignRole(UserRole::Registrar->value);
+
+    config([
+        'modules-marketplace.enabled' => true,
+        'modules-marketplace.deploy_webhook_url' => 'http://127.0.0.1:3000/api/deploy',
+    ]);
+
+    actingAs($registrar)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertForbidden();
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasErrors('deploy');
+
+    config([
+        'modules-marketplace.deploy_webhook_url' => 'https://169.254.169.254/latest/meta-data/',
+    ]);
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasErrors('deploy');
+
+    // AI_ALLOWED_PRIVATE_HOSTS must never allow plaintext HTTP or private IPs
+    // for deployment credentials.
+    $this->travel(65)->seconds();
+    config([
+        'ai.security.allowed_private_hosts' => ['127.0.0.1'],
+        'modules-marketplace.deploy_webhook_url' => 'http://127.0.0.1:3000/api/deploy',
+    ]);
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasErrors('deploy');
+
+    config([
+        'modules-marketplace.deploy_webhook_url' => 'https://127.0.0.1:3000/api/deploy',
+    ]);
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasErrors('deploy');
+
+    // Two rapid attempts hit the route's throttle:2,1 guard; advance past the window
+    // before verifying an allowed public HTTPS webhook.
+    $this->travel(65)->seconds();
+    config(['ai.security.allowed_private_hosts' => []]);
+
+    Illuminate\Support\Facades\Http::fake([
+        'https://1.1.1.1/hooks/koakademy' => Illuminate\Support\Facades\Http::response(['ok' => true], 200),
+    ]);
+
+    config([
+        'modules-marketplace.deploy_webhook_url' => 'https://1.1.1.1/hooks/koakademy',
+        'modules-marketplace.deploy_webhook_token' => 'secret-deploy-token',
+        'modules-marketplace.deploy_webhook_method' => 'POST',
+    ]);
+
+    actingAs($superAdmin)
+        ->post(portalUrlForAdministrators('/administrators/module-marketplace/trigger-deploy'))
+        ->assertRedirect()
+        ->assertSessionHasNoErrors();
+
+    Illuminate\Support\Facades\Http::assertSent(fn (Illuminate\Http\Client\Request $req): bool => $req->url() === 'https://1.1.1.1/hooks/koakademy'
+        && $req->hasHeader('Authorization', 'Bearer secret-deploy-token'));
 });

@@ -666,17 +666,21 @@ export function ChangeCourseDialog({ open, onOpenChange, student, options }: Dia
 
 export function RetryEnrollmentDialog({ open, onOpenChange, student, options }: DialogWithOptionsProps) {
     const { data, setData, post, processing, reset } = useForm({
-        enrollment_id: "all",
+        enrollment_id: options.enrollment_ids.length === 1 ? String(options.enrollment_ids[0].value) : "",
         force_enrollment: true,
     });
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
+        if (!data.enrollment_id) return;
         post(route("administrators.students.retry-enrollment", student.id), {
             preserveScroll: true,
-            onSuccess: () => {
+            onSuccess: ({ props }) => {
+                const result = props.enrollment_retry as { status: "completed" | "incomplete" | "failed"; message: string } | null;
+                if (result?.status === "completed") toast.success(result.message);
+                else if (result?.status === "incomplete") toast.warning(result.message);
+                else toast.error(result?.message ?? "Could not verify the enrollment retry result.");
                 onOpenChange(false);
-                toast.success("Enrollment retry completed");
                 reset();
             },
             onError: () => toast.error("Failed to retry enrollment"),
@@ -703,10 +707,9 @@ export function RetryEnrollmentDialog({ open, onOpenChange, student, options }: 
                         <Label>Enrollment Scope</Label>
                         <Select value={data.enrollment_id} onValueChange={(value) => setData("enrollment_id", value)}>
                             <SelectTrigger>
-                                <SelectValue placeholder="All Subjects (Default)" />
+                                <SelectValue placeholder="Select an enrollment" />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value="all">All Subjects</SelectItem>
                                 {options.enrollment_ids.map((enrollmentId) => (
                                     <SelectItem key={enrollmentId.value} value={String(enrollmentId.value)}>
                                         {enrollmentId.label}
@@ -714,14 +717,14 @@ export function RetryEnrollmentDialog({ open, onOpenChange, student, options }: 
                                 ))}
                             </SelectContent>
                         </Select>
-                        <p className="text-muted-foreground text-xs">Select a specific enrollment ID or keep “All Subjects”.</p>
+                        <p className="text-muted-foreground text-xs">Waitlisted subjects still require promotion from the waitlist.</p>
                     </div>
 
                     <DialogFooter>
                         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                             Cancel
                         </Button>
-                        <Button type="submit" disabled={processing}>
+                        <Button type="submit" disabled={processing || !data.enrollment_id}>
                             Retry Enrollment
                         </Button>
                     </DialogFooter>

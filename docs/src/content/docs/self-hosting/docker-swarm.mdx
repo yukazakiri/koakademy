@@ -356,6 +356,10 @@ docker service logs -f koakademy_app
 
 ## Zero-Downtime Rolling Upgrades
 
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
+:::
+
 To update KoAkademy to a new release without dropping traffic:
 
 ```sh

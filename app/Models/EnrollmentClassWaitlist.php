@@ -27,6 +27,9 @@ use Spatie\Activitylog\Support\LogOptions;
  * @property int $position
  * @property string $status
  * @property string|null $notes
+ * @property string|null $fifo_override_reason
+ * @property int|null $fifo_overridden_by
+ * @property \Illuminate\Support\Carbon|null $fifo_overridden_at
  * @property int|null $added_by
  * @property int|null $promoted_by
  * @property int|null $promoted_class_id
@@ -63,6 +66,9 @@ final class EnrollmentClassWaitlist extends Model
         'position',
         'status',
         'notes',
+        'fifo_override_reason',
+        'fifo_overridden_by',
+        'fifo_overridden_at',
         'added_by',
         'promoted_by',
         'promoted_class_id',
@@ -72,7 +78,16 @@ final class EnrollmentClassWaitlist extends Model
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['status', 'position', 'preferred_class_id', 'promoted_class_id', 'notes'])
+            ->logOnly([
+                'status',
+                'position',
+                'preferred_class_id',
+                'promoted_class_id',
+                'notes',
+                'fifo_override_reason',
+                'fifo_overridden_by',
+                'fifo_overridden_at',
+            ])
             ->logOnlyDirty()
             ->useLogName('enrollment_class_waitlists');
     }
@@ -125,6 +140,12 @@ final class EnrollmentClassWaitlist extends Model
         return $this->belongsTo(User::class, 'promoted_by');
     }
 
+    /** @return BelongsTo<User, $this> */
+    public function fifoOverriddenBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'fifo_overridden_by')->withTrashed();
+    }
+
     /**
      * @param  Builder<static>  $query
      * @return Builder<static>
@@ -139,7 +160,9 @@ final class EnrollmentClassWaitlist extends Model
         return [
             'semester' => 'integer',
             'position' => 'integer',
+            'fifo_overridden_by' => 'integer',
             'promoted_at' => 'datetime',
+            'fifo_overridden_at' => 'datetime',
         ];
     }
 }

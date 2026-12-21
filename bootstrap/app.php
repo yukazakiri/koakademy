@@ -37,6 +37,7 @@ use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\SetApiTenantContext;
 use App\Http\Middleware\SetTenantContext;
 use App\Http\Middleware\TrustCloudflareProxy;
+use App\Modules\Runtime\RuntimeExtensionBootstrapper;
 use App\Support\HostingSecurity;
 use App\Support\ObservabilityRuntimeOverrides;
 use Illuminate\Foundation\Application;
@@ -77,6 +78,8 @@ $app = Application::configure(basePath: dirname(__DIR__))
             HandleInertiaRequests::class,
             App\Http\Middleware\OnlineUserTrackingMiddleware::class,
             SetTenantContext::class,
+            App\Http\Middleware\UseConfiguredAdminPasskeyOrigin::class,
+            App\Http\Middleware\RequireOwnPasskeyEnrollmentConfirmation::class,
             SecurityHeaders::class,
         ]);
 
@@ -181,13 +184,14 @@ $app = Application::configure(basePath: dirname(__DIR__))
         Integration::handles($exceptions);
     })->create();
 
-// Load admin-saved observability overrides right after LoadConfiguration so
-// vendor providers (Laralyze, Pulse, Trail, Nightwatch, LaraOwl, SimpleStats)
-// see the active state before their register() and boot() hooks run.
+// Load admin-saved observability overrides and active runtime extensions right
+// after LoadConfiguration so vendor providers see active state and runtime
+// PSR-4 overrides are prepended before RegisterProviders runs.
 $app->afterBootstrapping(
     LoadConfiguration::class,
     static function (Application $app): void {
         ObservabilityRuntimeOverrides::bootstrap($app);
+        RuntimeExtensionBootstrapper::bootstrap($app);
     },
 );
 

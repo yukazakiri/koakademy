@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Mcp\ModuleMcpRegistry;
+use App\Mcp\Servers\KoAkademyServer;
 use App\Modules\CompatibilityChecker;
 use App\Modules\ModuleManifestRepository;
 use Illuminate\Console\Command;
@@ -18,7 +20,7 @@ final class ValidateModules extends Command
     #[Override]
     protected $description = 'Validate installed extension identities, providers, and compatibility before deployment.';
 
-    public function handle(ModuleManifestRepository $modules, CompatibilityChecker $compatibility): int
+    public function handle(ModuleManifestRepository $modules, CompatibilityChecker $compatibility, ModuleMcpRegistry $mcpRegistry): int
     {
         if ($this->option('all')) {
             config(['modules.scan.enabled' => true]);
@@ -34,6 +36,16 @@ final class ValidateModules extends Command
                     if (! is_subclass_of($provider, \Illuminate\Support\ServiceProvider::class)) {
                         $errors[] = $module->manifest->name.": Provider [{$provider}] cannot be loaded.";
                     }
+                }
+            }
+            if (class_exists(\Laravel\Mcp\Server\Tool::class)) {
+                foreach ($mcpRegistry->validateModules(
+                    $installed,
+                    KoAkademyServer::coreTools(),
+                    KoAkademyServer::coreResources(),
+                    KoAkademyServer::corePrompts(),
+                ) as $error) {
+                    $errors[] = $error;
                 }
             }
             if ($errors !== []) {

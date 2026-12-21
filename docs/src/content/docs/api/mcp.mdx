@@ -78,6 +78,7 @@ Keep `storage/oauth-private.key` and `storage/oauth-public.key` persistent acros
 | Environment Variable | Default | Purpose |
 | --- | --- | --- |
 | `MCP_ENABLED` | `true` | Master switch for `/mcp/koakademy` (can also be toggled in **Settings → API & Integrations → Model Context Protocol**) |
+| `MCP_MODULES_ENABLED` | `true` | Global switch enabling or disabling installed module MCP extensions |
 | `MCP_RATE_LIMIT` | `30` | Requests per minute per user/IP (`throttle:mcp`) |
 | `MCP_STUDENT_SELF_SERVICE_ENABLED` | `false` | Opt-in gate enabling the 4 student self-service mutation tools (`mcp:student-action`) |
 | `MCP_REDIRECT_DOMAINS` | Trusted clients + loopback | Comma-separated OAuth redirect origin allowlist. Defaults to loopback HTTP (`localhost`, `127.0.0.1`, `[::1]`) plus `https://claude.ai`, `https://chatgpt.com`, `https://chat.openai.com`, `https://vscode.dev`, `https://insiders.vscode.dev`, `https://cursor.sh`, and custom schemes `cursor`, `vscode`, `claude`. Non-loopback plain HTTP is always rejected. |
@@ -91,8 +92,21 @@ Keep `storage/oauth-private.key` and `storage/oauth-public.key` persistent acros
 2. **Department Scoping:** `DepartmentHead` and `ProgramChair` callers are pinned to their assigned `department_id` across analytics, curriculum programs/subjects, and queues.
 3. **Preview-Before-Commit & Idempotency:** Destructive and high-impact mutations (tuition adjustment batches, grade publication, duplicate student merges, hold overrides, load-change approvals, schedule publication, subject/student deletions, bulk upserts, and continuing enrollment submission) support read-only `preview` / `inspect` / `suggest` steps and require explicit `confirm=true` and an `idempotency_key` (with optimistic `state_hash` concurrency locking on tuition batches).
 4. **Published Grade-Release Lock:** Once grades for a term are published, neither faculty (`encode-and-submit-class-grades-tool`) nor standard registrars (`update-subject-enrollment-grade-tool`, `manage-subject-enrollment-tool`) can alter grades unless the caller holds `Manage:GradeRelease` or unpublishes the term first.
-5. **Medical Records Exclusion:** Student medical records are intentionally excluded from MCP and cannot be queried or modified by any MCP persona.
-6. **Redacted MCP Audit Trail (`mcp_audit_logs`):** The `AuditMcpRequests` middleware records every MCP call (`school_id`, `user_id`, `user_role`, `auth_guard`, `token_or_client_id`, `rpc_method`, `tool_name`, `status`, `http_status`, `duration_ms`, `ip_address`) while recursively redacting secrets and PII keys (`password`, `token`, `secret`, `api_key`, `authorization`, `lrn`, `phone`, `email`, `address`, `birth_date`, `medical`, `ssn`, `tin`). Authorized administrators can inspect logs via `query-audit-logs-tool`.
+5. **Medical Records Exclusion:** Student medical records are intentionally excluded from MCP (both in core and via `config('api.mcp.excluded_modules')` containing `StudentMedicalRecords`) and cannot be queried or modified by any MCP persona.
+6. **Redacted MCP Audit Trail (`mcp_audit_logs`):** The `AuditMcpRequests` middleware records every MCP call (`school_id`, `user_id`, `user_role`, `auth_guard`, `token_or_client_id`, `rpc_method`, `tool_name`, `module_name`, `status`, `http_status`, `duration_ms`, `ip_address`) while recursively redacting secrets and PII keys (`password`, `token`, `secret`, `api_key`, `authorization`, `lrn`, `phone`, `email`, `address`, `birth_date`, `medical`, `ssn`, `tin`, `login_username`, `wifi_ssid`, `diagnosis`, `prescription`, `treatment`, plus any `mcp.redact_keys` declared by installed modules). Authorized administrators can inspect logs via `query-audit-logs-tool` (including filtering by `module`).
+
+---
+
+## Modular Extension SDK (`ModuleMcpRegistry`)
+
+Installed Composer extensions can contribute MCP tools, resources (including interactive MCP UI Apps), prompts, and skills via `App\Mcp\ModuleMcpRegistry` without modifying core `KoAkademyServer`:
+
+- **`ToolSearch` grouping & pagination:** Core tools remain eagerly listed (`maxPaginationLength = 250`), while active extension tools are registered behind Laravel MCP's `ToolSearch` (`search_tools` and `execute_tools`) so large tool catalogs stay compact and searchable.
+- **Default opt-in & per-module toggles:** First-party `koakademy/*` modules default MCP on (when `mcp.enabled_by_default` is not false), while third-party/community modules default off until explicitly enabled in `api_management.mcp_modules` (`GeneralSettingsService::setModuleMcpEnabled()`).
+- **Fail-closed host gates:** `AuthorizedCallTool` (including `execute_tools` pre-checks), `AuthorizedReadResource` (including `HasUriTemplate` matching), and `AuthorizedGetPrompt` enforce `EnforcesModuleMcpAccess` (denylist check, `ModuleAccessService::isAvailable()`, module MCP toggle, and `#[RequiresCapability]` per-school `CapabilityAccessService::decide()` checks) before any primitive runs.
+- **Audit attribution & dynamic redaction:** `AuditMcpRequests` records `mcp_audit_logs.module_name` (for direct calls, single-module `execute_tools` batches, `resources/read`, and `prompts/get` — even when denied) and applies `mcp.redact_keys` across all installed modules.
+
+See [Create a Module](/koakademy/maintainers/create-module/) for the extension manifest contract and `extensions/starter/app/Mcp/Tools/SchoolNotesListTool.php` for a working example.
 
 ---
 
@@ -153,7 +167,7 @@ Designed for safe, preview-first administrative automation with confirmation gat
 | `preview-and-merge-duplicate-students-tool` | Destructive · Idempotent | Admin (`Update:Student`, `Delete:Student`) | Detect duplicate student clusters (exact email or name + birth date), preview full record impact, and atomically merge duplicates into a canonical profile (`confirm=true`, `reason`, `idempotency_key`). |
 | `audit-and-confirm-staged-import-tool` | Destructive · Idempotent | Admin (permission matched per import type) | Inspect and confirm staged bulk workbook imports (`registrar_student_profile`, `faculty_bulk`, `code_authority`, `tuition_adjustment`) uploaded by the caller (`confirm=true`, `idempotency_key`). |
 | `manage-help-ticket-tool` | Idempotent | Admin | List, inspect, reply to, and update status/priority on school-scoped campus help tickets. |
-| `query-audit-logs-tool` | Read-only | `super_admin`, `admin`, or `View:ActivityLog` / `view_audit_logs` | Query school-scoped Spatie activity logs and `mcp_audit_logs` for operational forensics and security governance. |
+| `query-audit-logs-tool` | Read-only | `super_admin`, `admin`, or `View:ActivityLog` / `view_audit_logs` | Query school-scoped Spatie activity logs and `mcp_audit_logs` (filterable by `tool_name`, `module`, `outcome`, and `actor_user_id`) for operational forensics and security governance. |
 
 ---
 
@@ -309,6 +323,30 @@ Prompts provide structured, preview-first multi-step instructions tailored to ea
 | `faculty-at-risk-intervention` | Faculty | `class_id` (optional) | Identifies at-risk students across owned classes using attendance/grade evidence and drafts supportive outreach. |
 | `faculty-grading-workflow` | Faculty | `class_id` (**required**) | Reviews ungraded submissions, previews computed term grades against school grading policy, and guides final submission. |
 | `student-academic-advisor` | Student | None | Reviews current enrollment state, curriculum checklist, prerequisites, holds, timetable, and upcoming assignments. |
+
+---
+
+## Dynamic Extension Module MCP Capabilities
+
+Installed and enabled extension modules dynamically register their own role-scoped tools, `module://` resources, prompts, skills, and instructions into both `KoAkademyServer` (grouped under `ToolSearch` so tool lists stay concise) and KoAkademy's built-in AI agents (`discover-module-capabilities`, `execute-module-mcp-tool`, `read-module-mcp-resource`). Call `get-my-context-tool` to inspect the caller's live `active_modules` list.
+
+| Module | Prefix | Personas | Tools, Resources, Prompts & Skills | Security & Tenancy Safeguards |
+| --- | --- | --- | --- | --- |
+| **OnlineResources** | `online-resources-` | Admin, Faculty, Student | 6 tools (`browse`, `list-hubs`, `export-qr`, `manage-category`, `manage-link`, `manage-class-links`), `module://online-resources/hub-directory`, `online-resources-curate-hub-prompt`, curation skill | Strict school/class ownership, safe `http`/`https` URL validation, `#[ReadOnlyActions(['list'])]` |
+| **Announcement** | `announcement-` | Admin, Faculty, Student | `announcement-list-active-tool`, `announcement-manage-tool`, `module://announcement/active-feed`, `announcement-draft-circular-prompt`, communications skill | Explicit `school_id` + audience-role filtering, preview-before-publish (`confirm=true`), safe link validation |
+| **LibrarySystem** | `library-` | Admin/Librarian, Faculty, Student | 7 tools (`search-catalog`, `my-account`, `circulation-overview`, `manage-catalog`, `circulation-desk`, `manage-holds`, `reading-lists-and-research`), `module://library-system/catalog-summary`, 2 prompts, library operations skill | School-verified patron lookup, self-scoped student/faculty accounts & holds (opt-in `mcp:student-action` for student writes), private file paths omitted |
+| **Forms** | `forms-` | Admin, Student | 5 tools (`catalog`, `manage-lifecycle`, `responses-analytics`, `workflow-actions`, `my-invitations`), `module://forms/overview`, `forms-campaign-assistant-prompt`, forms workflow skill | Strict `tenant_key` isolation, `FormsAuthorization`, anonymous-identity protection, `is_sensitive` field masking, token redaction |
+| **Inventory** | `inventory-` | Admin / IT | 4 tools (`search-catalog`, `alerts-and-ledger`, `manage-stock`, `manage-borrowings`), `module://inventory/status`, `inventory-audit-prompt`, inventory skill | `school_id` isolation; `wifi_ssid`, `wifi_password`, `login_username`, `login_password`, and `ip_address` permanently omitted and redacted |
+| **NotificationCenter** | `notifications-` | Admin | `notifications-list-templates-tool`, `notifications-broadcast-tool`, `module://notification-center/templates`, `notifications-broadcast-campaign-prompt`, broadcasts skill | Mandatory `preview` before `send` (`confirm=true`), strict in-school `school_id` recipient resolution, recipient cap, safe action URLs |
+| **EnterpriseReporting** | `enterprise-reporting-` | Licensed Multi-School Admin | `enterprise-reporting-summary-tool`, `module://enterprise-reporting/licensed-schools`, `enterprise-reporting-executive-brief-prompt`, enterprise reporting skill | Gated by `#[RequiresCapability('enterprise.consolidated-reports')]` and per-school license verification |
+
+:::caution[Excluded & Core-Covered Modules]
+- **StudentMedicalRecords** is **permanently excluded** from MCP (`config('api.mcp.excluded_modules')`) to protect clinical PHI (diagnoses, prescriptions, vitals, and confidential clinic notes).
+- **Cashier** is covered directly by core finance MCP tools (`get-finance-analytics-report-tool`, `investigate-student-finances-tool`, `get-statement-of-account-tool`).
+- **HrManagement** remains disabled from MCP until multi-school tenancy and host adapters are finalized.
+:::
+
+For building, scaffolding (`php artisan make:module-mcp`), inspecting (`php artisan modules:mcp-inspect --all`), and testing custom module MCP extensions, see [Create a Module](/koakademy/maintainers/create-module/).
 
 ---
 

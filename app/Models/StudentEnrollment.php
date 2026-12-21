@@ -37,7 +37,7 @@ use Override;
  * @property-read string $assessment_url
  * @property-read string $certificate_path
  * @property-read string $certificate_url
- * @property-read string $student_name
+ * @property-read string|null $student_name
  * @property-read Collection<int, resource> $resources
  * @property-read int|null $resources_count
  * @property-read Student|null $student
@@ -532,7 +532,7 @@ final class StudentEnrollment extends Model
 
     protected function studentName(): Attribute
     {
-        return Attribute::make(get: fn () => $this->student->full_name);
+        return Attribute::make(get: fn () => $this->student?->full_name);
     }
 
     protected function assessmentPath(): Attribute

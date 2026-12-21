@@ -965,7 +965,7 @@ final class EnrollmentRegistrationController extends Controller
                 'lec_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
                 'lab_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
                 'miscellaneous' => $student->Course
-                    ? (int) $student->Course->getMiscellaneousFee()
+                    ? $student->Course->getMiscellaneousFee()
                     : 3500,
             ],
             'subjects' => $subjects,

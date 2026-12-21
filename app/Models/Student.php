@@ -11,6 +11,7 @@ use App\Enums\ScholarshipType;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Exceptions\FinancialAuditLockException;
+use App\Exceptions\WaitlistAssignmentBlocked;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\HasAcademicPeriodScope;
 use App\Services\GeneralSettingsService;
@@ -29,12 +30,14 @@ use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Notifications\DatabaseNotificationCollection;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Scout\Searchable;
 use Override;
 use Overtrue\LaravelVersionable\Versionable;
 use Overtrue\LaravelVersionable\VersionStrategy;
+use RuntimeException;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
 use Spatie\Activitylog\Support\LogOptions;
 
@@ -715,25 +718,27 @@ final class Student extends Model implements RecordsActivity
      *    - Finds matching classes based on:
      *      * Subject code
      *      * Course codes (JSON array containing the subject's course ID)
-     *      * School year from settings
+     *      * School year on the linked enrollment
      *      * Academic year from subject
-     *      * Current semester from settings
+     *      * Semester on the linked enrollment
      * 3. For each matching class:
      *    - Checks if student is already enrolled
      *    - If not enrolled, creates a new class enrollment record
      *    - If already enrolled, skips creation
      * 4. Logs the enrollment process at key points
+     *
+     * @return array{status: 'completed'|'incomplete', subject_count: int, unresolved_count: int, waitlist_handoffs: list<array{subject_enrollment_id: int, subject_code: string, status: 'waitlist_promotion_required'}>, message: string}
      */
-    public function autoEnrollInClasses($enrollment_id = null, ?bool $forceEnrollWhenFull = null): void
+    public function autoEnrollInClasses($enrollment_id = null, ?bool $forceEnrollWhenFull = null): array
     {
         $subjectEnrollments = $this->subjectEnrolled->where(
             'enrollment_id',
             $enrollment_id
         );
 
-        $period = $this->getCurrentAcademicPeriod();
         $notificationData = [];
-        $errors = []; // Initialize $errors array
+        $errors = [];
+        $waitlistHandoffs = [];
 
         // Flag to allow enrollment even when class appears full (override maximum_slots check)
         $forceEnrollWhenFull ??= (bool) config(
@@ -756,19 +761,19 @@ final class Student extends Model implements RecordsActivity
             );
 
             try {
-                // First, check if the student is already enrolled in a class for this subject
-                // in the CURRENT school year and semester
+                $period = $this->autoEnrollmentAcademicPeriod($subjectEnrollment);
+
+                // Only the selected enrollment's period can satisfy this subject retry.
                 $existingEnrollment = ClassEnrollment::query()->whereHas('class', function ($query) use ($subject, $period): void {
                     $query->where('subject_code', $subject->code)
-                        ->whereIn('school_year', $period['school_year_variants'])
-                        ->where('semester', $period['semester']);
+                        ->forAcademicPeriod($period['school_year'], $period['semester']);
                 })
                     ->where('student_id', $this->id)
                     ->first();
 
                 if ($existingEnrollment) {
                     Log::info(
-                        sprintf('Student %d is already enrolled in a class for subject %s in current period', $this->id, $subject->code),
+                        sprintf('Student %d is already enrolled in a class for subject %s in the selected period', $this->id, $subject->code),
                         [
                             'class_id' => $existingEnrollment->class_id,
                             'school_year' => $period['school_year'],
@@ -784,10 +789,13 @@ final class Student extends Model implements RecordsActivity
                     continue; // Skip to next subject
                 }
 
+                // Report waitlist ownership even when no section is available or all sections are full.
+                // Check again inside the seat write transaction because the queue can change meanwhile.
+                DB::transaction(fn () => $this->assertAutoEnrollmentAllowed($subjectEnrollment, $period));
+
                 // Find all potential classes for this subject
                 $query = Classes::query()
-                    ->whereIn('school_year', $period['school_year_variants'])
-                    ->where('semester', $period['semester'])
+                    ->forAcademicPeriod($period['school_year'], $period['semester'])
                     ->whereJsonContains(
                         'course_codes',
                         $subject->course_id  // Don't cast to string - let Laravel handle the JSON type
@@ -841,8 +849,7 @@ final class Student extends Model implements RecordsActivity
 
                 // Also log a simpler query without academic_year filter to see if classes exist at all
                 $debugClassCount = Classes::query()
-                    ->whereIn('school_year', $period['school_year_variants'])
-                    ->where('semester', $period['semester'])
+                    ->forAcademicPeriod($period['school_year'], $period['semester'])
                     ->whereJsonContains('course_codes', $subject->course_id)  // Don't cast to string
                     ->where(function ($query) use ($subject): void {
                         // Match classes where subject_ids contains this subject (for new JSON structure)
@@ -863,8 +870,7 @@ final class Student extends Model implements RecordsActivity
 
                 // Temporarily disable JSON contains for debugging - test simple LIKE
                 $debugClassCountNoJson = Classes::query()
-                    ->whereIn('school_year', $period['school_year_variants'])
-                    ->where('semester', $period['semester'])
+                    ->forAcademicPeriod($period['school_year'], $period['semester'])
                     ->whereJsonContains('course_codes', $subject->course_id)  // Test without casting
                     ->where('subject_code', 'LIKE', '%'.$subject->code.'%')  // Use actual subject code
                     ->count();
@@ -877,8 +883,7 @@ final class Student extends Model implements RecordsActivity
 
                 // Additional debugging - check if there are any classes for this course/period
                 $anyClassCount = Classes::query()
-                    ->whereIn('school_year', $period['school_year_variants'])
-                    ->where('semester', $period['semester'])
+                    ->forAcademicPeriod($period['school_year'], $period['semester'])
                     ->whereJsonContains('course_codes', $subject->course_id)  // Don't cast to string
                     ->count();
 
@@ -973,10 +978,30 @@ final class Student extends Model implements RecordsActivity
                             break;
                         }
 
-                        app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
-                            (int) $this->id,
-                            (int) $availableClass->id,
-                        );
+                        DB::transaction(function () use ($subjectEnrollment, $availableClass, $period): void {
+                            $this->assertAutoEnrollmentAllowed($subjectEnrollment, $period);
+
+                            // Re-read after the FIFO subject scope is locked. An enrollment edit
+                            // must not transfer this attempt to another subject or term.
+                            $currentSubject = SubjectEnrollment::query()->findOrFail($subjectEnrollment->id);
+                            if ($currentSubject->enrollment_id !== $subjectEnrollment->enrollment_id
+                                || $currentSubject->student_id !== (int) $this->id
+                                || $currentSubject->subject_id !== $subjectEnrollment->subject_id
+                                || $this->autoEnrollmentAcademicPeriod($currentSubject) !== $period) {
+                                throw new RuntimeException('The subject enrollment changed. Refresh before retrying.');
+                            }
+
+                            $lockedClass = Classes::query()
+                                ->forAcademicPeriod($period['school_year'], $period['semester'])
+                                ->whereKey($availableClass->id)
+                                ->lockForUpdate()
+                                ->firstOrFail();
+
+                            app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
+                                (int) $this->id,
+                                (int) $lockedClass->id,
+                            );
+                        });
 
                         // If we got here, enrollment was successful
                         $remainingSlots = $maxSlots
@@ -998,6 +1023,8 @@ final class Student extends Model implements RecordsActivity
                         );
                         $enrolled = true;
                         break;
+                    } catch (WaitlistAssignmentBlocked $exception) {
+                        throw $exception;
                     } catch (Exception $e) {
                         $errorMessage =
                             sprintf('Failed to enroll in %s Section %s: ', $subject->code, $availableClass->section).
@@ -1017,6 +1044,13 @@ final class Student extends Model implements RecordsActivity
                     Log::warning($errorMessage);
                     $errors[] = $errorMessage;
                 }
+            } catch (WaitlistAssignmentBlocked $exception) {
+                $waitlistHandoffs[] = [
+                    'subject_enrollment_id' => (int) $subjectEnrollment->id,
+                    'subject_code' => $subject->code,
+                    'status' => 'waitlist_promotion_required',
+                ];
+                $errors[] = $subject->code.': '.$exception->getMessage();
             } catch (Exception $e) {
                 $errorMessage =
                     sprintf('Error processing subject %s: ', $subject->code).
@@ -1027,10 +1061,11 @@ final class Student extends Model implements RecordsActivity
         }
 
         // Create Filament notification
-        $notificationTitle = $errors === []
+        $status = $errors === [] && $subjectEnrollments->isNotEmpty() ? 'completed' : 'incomplete';
+        $notificationTitle = $status === 'completed'
             ? 'Enrollment Successful'
             : 'Enrollment Completed with Issues';
-        $notificationColor = $errors === [] ? 'success' : 'warning';
+        $notificationColor = $status === 'completed' ? 'success' : 'warning';
 
         // Build notification content
         $content = '';
@@ -1044,6 +1079,8 @@ final class Student extends Model implements RecordsActivity
 
         if ($errors !== []) {
             $content .= "\nIssues:\n".implode("\n", $errors);
+        } elseif ($subjectEnrollments->isEmpty()) {
+            $content = 'No subjects were eligible for this enrollment retry.';
         }
 
         // Send notification
@@ -1053,6 +1090,21 @@ final class Student extends Model implements RecordsActivity
             ->color($notificationColor)
             ->persistent()
             ->send();
+
+        $message = match (true) {
+            $waitlistHandoffs !== [] => 'Class enrollment is still pending for '.implode(', ', array_column($waitlistHandoffs, 'subject_code')).'. Use the waitlist promotion workflow.',
+            $subjectEnrollments->isEmpty() => 'No subjects were eligible for this enrollment retry.',
+            $status === 'incomplete' => 'Some subjects could not be assigned to a class.',
+            default => 'Class auto-enrollment retry completed.',
+        };
+
+        return [
+            'status' => $status,
+            'subject_count' => $subjectEnrollments->count(),
+            'unresolved_count' => count($errors),
+            'waitlist_handoffs' => $waitlistHandoffs,
+            'message' => $message,
+        ];
     }
 
     public function subjectsByYear($academicYear)
@@ -1754,6 +1806,43 @@ final class Student extends Model implements RecordsActivity
                 'lrn' => $student->lrn,
                 'error' => $e->getMessage(),
             ]);
+        }
+    }
+
+    /**
+     * @return array{school_year: string, semester: int}
+     */
+    private function autoEnrollmentAcademicPeriod(SubjectEnrollment $subjectEnrollment): array
+    {
+        $enrollment = $subjectEnrollment->studentEnrollment;
+        $schoolYear = GeneralSettingsService::normalizeSchoolYear((string) $subjectEnrollment->school_year);
+        $semester = (int) $subjectEnrollment->semester;
+
+        if (! $enrollment instanceof StudentEnrollment
+            || preg_match('/\A\d{4} - \d{4}\z/', $schoolYear) !== 1
+            || $semester < 1
+            || GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year) !== $schoolYear
+            || (int) $enrollment->semester !== $semester) {
+            throw new RuntimeException('The subject has no matching enrollment term. Review it before retrying.');
+        }
+
+        return ['school_year' => $schoolYear, 'semester' => $semester];
+    }
+
+    /**
+     * @param  array{school_year: string, semester: int}  $period
+     */
+    private function assertAutoEnrollmentAllowed(SubjectEnrollment $subjectEnrollment, array $period): void
+    {
+        $hasWaitingEntry = app(\App\Services\EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed(
+            $subjectEnrollment->subject_id,
+            $subjectEnrollment->enrollment_id,
+            schoolYear: $period['school_year'],
+            semester: $period['semester'],
+        );
+
+        if ($hasWaitingEntry) {
+            throw new WaitlistAssignmentBlocked('Use the waitlist promotion action to assign this student.');
         }
     }
 }

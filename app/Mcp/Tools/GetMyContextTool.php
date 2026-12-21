@@ -6,6 +6,7 @@ namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Mcp\McpOAuth;
+use App\Mcp\ModuleMcpRegistry;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\GeneralSettingsService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -79,6 +80,7 @@ final class GetMyContextTool extends Tool
                 'can_student_action' => $canStudentAction,
             ],
             'curriculum_capabilities' => $this->curriculumCapabilities->forSchool($school)->values()->all(),
+            'active_modules' => app(ModuleMcpRegistry::class)->activeModuleSummaryFor($user),
         ]);
     }
 

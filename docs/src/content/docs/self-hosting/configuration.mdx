@@ -97,7 +97,7 @@ MODULE_MARKETPLACE_ENABLED=true
 MODULE_REGISTRY_URL=https://yukazakiri.github.io/koakademy-modules/registry.json
 MODULE_REGISTRY_CACHE_TTL=3600
 MODULE_REGISTRY_REQUIRE_SIGNATURE=true
-MODULE_REGISTRY_PUBLIC_KEY=1GpO3xQvNRd9G6NOxhQn4ZvdUdc7BmzQ_qvjzPp4RfU
+MODULE_REGISTRY_PUBLIC_KEY=iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc
 MODULE_REGISTRY_PUBLIC_KEY_FILE=
 MODULE_SCAN_VENDOR=true
 ```
@@ -169,6 +169,10 @@ the expression in the provider's editor before enabling it. A rule that is
 too broad takes the application down with it.
 
 ## Manual Compose configuration
+
+:::caution[Waitlist FIFO upgrade]
+If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
+:::
 
 `.env.production.example` remains the public interface for `compose.production.yaml`. Compose operators must create a protected `.env`, generate one `APP_KEY` per installation, configure a dedicated PostgreSQL/Redis password and external S3-compatible storage, then restart the app after any environment change. Under FrankenPHP, an environment or configuration change does not reach already booted workers until a restart.
 

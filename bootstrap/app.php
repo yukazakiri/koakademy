@@ -120,6 +120,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'api.etag' => App\Http\Middleware\SupportApiEtag::class,
             'mcp.enabled' => EnsureMcpEnabled::class,
             'auth.mcp' => App\Http\Middleware\AuthenticateMcp::class,
+            'passkey.reauth' => App\Http\Middleware\EnsurePasskeyReauthenticated::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

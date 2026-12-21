@@ -278,6 +278,7 @@ export default function ProfilePage() {
             two_factor_enabled: boolean;
             email_two_factor_enabled: boolean;
             has_password?: boolean;
+            passkey_reauth_methods?: Array<"password" | "email_otp" | "totp">;
             recovery_codes?: string[];
         };
         faculty?: {
@@ -440,6 +441,8 @@ export default function ProfilePage() {
             school_options: string;
             passkeys: string;
             passkeys_options: string;
+            passkeys_reauth?: string;
+            passkeys_reauth_code?: string;
             two_factor_enable: string;
             two_factor_confirm: string;
             two_factor_disable: string;
@@ -495,6 +498,8 @@ export default function ProfilePage() {
         school_options: endpoints?.school_options || "/student/profile/school-options",
         passkeys: endpoints?.passkeys || "/profile/passkeys",
         passkeys_options: endpoints?.passkeys_options || "/profile/passkeys/options",
+        passkeys_reauth: endpoints?.passkeys_reauth || "/profile/passkeys/reauth",
+        passkeys_reauth_code: endpoints?.passkeys_reauth_code || "/profile/passkeys/reauth/code",
         two_factor_enable: endpoints?.two_factor_enable || "/profile/two-factor-authentication/enable",
         two_factor_confirm: endpoints?.two_factor_confirm || "/profile/two-factor-authentication/confirm",
         two_factor_disable: endpoints?.two_factor_disable || "/profile/two-factor-authentication",

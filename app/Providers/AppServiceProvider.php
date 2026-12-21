@@ -247,6 +247,20 @@ final class AppServiceProvider extends ServiceProvider
                 ->by($request->ip());
         });
 
+        RateLimiter::for('passkey-reauth', function (Request $request): Limit {
+            $userId = $request->user()?->getAuthIdentifier();
+
+            return Limit::perMinute(6)
+                ->by($userId !== null ? 'user:'.$userId : 'ip:'.$request->ip());
+        });
+
+        RateLimiter::for('passkey-reauth-email', function (Request $request): Limit {
+            $userId = $request->user()?->getAuthIdentifier();
+
+            return Limit::perMinute((int) config('security.two_factor_email_rate_limit', 3))
+                ->by($userId !== null ? 'user:'.$userId : 'ip:'.$request->ip());
+        });
+
         RateLimiter::for('magic-link', function (Request $request): array {
             $limit = (int) config('security.magic_link_rate_limit', 5);
             $normalizedEmail = mb_strtolower(mb_trim((string) $request->input('email')));

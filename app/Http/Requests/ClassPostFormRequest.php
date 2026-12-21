@@ -9,7 +9,9 @@ use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\User;
 use App\Policies\ClassPostPolicy;
+use App\Services\TenantContext;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Enum;
 
 final class ClassPostFormRequest extends FormRequest
@@ -24,21 +26,28 @@ final class ClassPostFormRequest extends FormRequest
             return false;
         }
 
-        $classId = $this->input('class_id');
-        if ($classId === null && $this->route('id') !== null) {
-            $classId = ClassPost::whereKey($this->route('id'))->value('class_id');
+        $policy = app(ClassPostPolicy::class);
+
+        $postId = $this->route('id');
+        if ($postId !== null) {
+            $postQuery = ClassPost::query()->with('class');
+            $policy->scopeToAccessibleSchool($postQuery, $user);
+            $post = $postQuery->find($postId);
+
+            if ($post instanceof ClassPost && ! $policy->update($user, $post)) {
+                return false;
+            }
         }
 
-        if (! $classId) {
+        $classId = $this->input('class_id');
+        if (! is_numeric($classId)) {
             return true;
         }
 
-        $class = Classes::find($classId);
+        $class = Classes::find((int) $classId);
         if (! $class) {
             return true;
         }
-
-        $policy = app(ClassPostPolicy::class);
 
         return $policy->create($user, $class);
     }
@@ -51,11 +60,26 @@ final class ClassPostFormRequest extends FormRequest
     public function rules(): array
     {
         $isUpdate = $this->route('id') !== null;
+        $user = $this->user();
+        $policy = app(ClassPostPolicy::class);
+        $classExistsRule = Rule::exists('classes', 'id')->whereNull('deleted_at');
+
+        if (! $user instanceof User || ! $policy->hasGlobalPlatformAccess($user)) {
+            $currentSchoolId = app()->bound(TenantContext::class)
+                ? app(TenantContext::class)->getCurrentSchoolId()
+                : null;
+
+            if ($currentSchoolId === null) {
+                $classExistsRule->where(static fn ($query) => $query->whereRaw('0 = 1'));
+            } else {
+                $classExistsRule->where('school_id', $currentSchoolId);
+            }
+        }
 
         return [
             'class_id' => [
                 $isUpdate ? 'sometimes' : 'required',
-                'exists:classes,id',
+                $classExistsRule,
             ],
             'title' => [
                 'required',

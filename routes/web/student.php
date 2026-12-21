@@ -45,6 +45,8 @@ Route::middleware(['auth', 'student.only', 'ensure.feature'])->prefix('student')
     // Profile
     Route::get('/profile', [ProfileController::class, 'index'])->name('profile');
     Route::put('/profile', [ProfileController::class, 'updateUser'])->name('profile.update');
+    Route::post('/profile/email-change/reauth-code', [App\Http\Controllers\EmailChangeController::class, 'sendReauthCode'])->middleware('throttle:3,1')->name('profile.email-change.reauth-code');
+    Route::delete('/profile/email-change', [App\Http\Controllers\EmailChangeController::class, 'cancelPending'])->name('profile.email-change.cancel');
     Route::put('/profile/student', [ProfileController::class, 'updateStudent'])->name('profile.student.update');
     Route::get('/profile/school-options', [ProfileController::class, 'studentSchoolOptions'])->name('profile.school-options');
     Route::get('/profile/password', [ProfileController::class, 'showChangePassword'])->name('profile.password');

@@ -12,6 +12,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { PHILIPPINE_CITIES_MUNICIPALITIES, PHILIPPINE_PROVINCES, PHILIPPINE_REGIONS } from "@/data/philippine-geography";
 import { Edit3, Link2, Mail, MapPin, Save, UserRound } from "lucide-react";
 
+type PendingEmailChange = {
+    new_email: string;
+    expires_at: string;
+};
+
 type UserProfileData = {
     name: string;
     email: string;
@@ -23,6 +28,9 @@ type UserProfileData = {
     postal_code: string;
     website: string;
     bio: string;
+    current_password?: string;
+    reauth_code?: string;
+    totp_code?: string;
 };
 
 type FacultyProfileData = {
@@ -40,6 +48,9 @@ type FacultyProfileData = {
     courses_taught: string;
     gender: string;
     age?: number;
+    current_password?: string;
+    reauth_code?: string;
+    totp_code?: string;
 };
 
 const cityOptions = PHILIPPINE_CITIES_MUNICIPALITIES.map((city) => city.name);
@@ -78,6 +89,106 @@ interface ProfileFormProps {
     onFacultySubmit?: (event: React.FormEvent) => void;
     developerModeEnabled?: boolean;
     defaultCountryCode?: string;
+    currentAccountEmail?: string;
+    hasPassword?: boolean;
+    twoFactorEnabled?: boolean;
+    pendingEmailChange?: PendingEmailChange | null;
+    sendingReauthCode?: boolean;
+    onSendReauthCode?: () => void;
+    onCancelPendingEmailChange?: () => void;
+}
+
+function normalizeEmailValue(value: string): string {
+    return value.trim().toLowerCase();
+}
+
+function EmailChangeReauthFields({
+    idPrefix,
+    hasPassword,
+    twoFactorEnabled,
+    currentPassword,
+    reauthCode,
+    totpCode,
+    errors,
+    sendingReauthCode,
+    onChangeCurrentPassword,
+    onChangeReauthCode,
+    onChangeTotpCode,
+    onSendReauthCode,
+}: {
+    idPrefix: string;
+    hasPassword: boolean;
+    twoFactorEnabled: boolean;
+    currentPassword: string;
+    reauthCode: string;
+    totpCode: string;
+    errors: Record<string, string>;
+    sendingReauthCode?: boolean;
+    onChangeCurrentPassword: (value: string) => void;
+    onChangeReauthCode: (value: string) => void;
+    onChangeTotpCode: (value: string) => void;
+    onSendReauthCode?: () => void;
+}) {
+    return (
+        <div className="border-primary/25 bg-primary/5 space-y-3 rounded-lg border p-3 md:col-span-2">
+            <p className="text-muted-foreground text-xs">
+                Changing your account email requires reauthentication. A confirmation link will be sent to the new address, and your current email stays active until verified.
+            </p>
+            {hasPassword ? (
+                <div className="space-y-1.5">
+                    <Label htmlFor={`${idPrefix}_current_password`}>Current password *</Label>
+                    <Input
+                        id={`${idPrefix}_current_password`}
+                        type="password"
+                        autoComplete="current-password"
+                        value={currentPassword}
+                        onChange={(event) => onChangeCurrentPassword(event.target.value)}
+                        aria-invalid={Boolean(errors.current_password)}
+                        required
+                    />
+                    <FieldError message={errors.current_password} />
+                </div>
+            ) : (
+                <div className="space-y-3">
+                    <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Label htmlFor={`${idPrefix}_reauth_code`}>Verification code sent to current email</Label>
+                            {onSendReauthCode && (
+                                <Button type="button" variant="outline" size="sm" disabled={sendingReauthCode} onClick={onSendReauthCode}>
+                                    {sendingReauthCode ? "Sending..." : "Send code"}
+                                </Button>
+                            )}
+                        </div>
+                        <Input
+                            id={`${idPrefix}_reauth_code`}
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            placeholder="6-digit code"
+                            value={reauthCode}
+                            onChange={(event) => onChangeReauthCode(event.target.value)}
+                            aria-invalid={Boolean(errors.reauth_code)}
+                        />
+                        <FieldError message={errors.reauth_code} />
+                    </div>
+                    {twoFactorEnabled && (
+                        <div className="space-y-1.5">
+                            <Label htmlFor={`${idPrefix}_totp_code`}>Or authenticator app code</Label>
+                            <Input
+                                id={`${idPrefix}_totp_code`}
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                placeholder="6-digit authenticator code"
+                                value={totpCode}
+                                onChange={(event) => onChangeTotpCode(event.target.value)}
+                                aria-invalid={Boolean(errors.totp_code)}
+                            />
+                            <FieldError message={errors.totp_code} />
+                        </div>
+                    )}
+                </div>
+            )}
+        </div>
+    );
 }
 
 function FieldError({ message }: { message?: string }) {
@@ -91,9 +202,19 @@ export function ProfileForm({
     onFacultySubmit,
     developerModeEnabled = false,
     defaultCountryCode,
+    currentAccountEmail = "",
+    hasPassword = true,
+    twoFactorEnabled = false,
+    pendingEmailChange = null,
+    sendingReauthCode = false,
+    onSendReauthCode,
+    onCancelPendingEmailChange,
 }: ProfileFormProps) {
     const user = userForm.data;
     const faculty = facultyForm?.data;
+    const baselineEmail = normalizeEmailValue(currentAccountEmail);
+    const userEmailChanged = baselineEmail !== "" && normalizeEmailValue(user.email) !== baselineEmail;
+    const facultyEmailChanged = Boolean(faculty && baselineEmail !== "" && normalizeEmailValue(faculty.email) !== baselineEmail);
 
     return (
         <Card id="profile-information" className="border-border/60 bg-card/75 scroll-mt-24 rounded-lg shadow-sm">
@@ -110,6 +231,19 @@ export function ProfileForm({
                         <h3 className="font-semibold">Account details</h3>
                         <p className="text-muted-foreground text-sm">Used for sign-in, communication, and your public profile.</p>
                     </div>
+
+                    {pendingEmailChange && (
+                        <div className="border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+                            <p className="text-foreground">
+                                Email change pending verification to <strong>{pendingEmailChange.new_email}</strong>. Your current address stays active until confirmed.
+                            </p>
+                            {onCancelPendingEmailChange && (
+                                <Button type="button" variant="outline" size="sm" onClick={onCancelPendingEmailChange}>
+                                    Cancel request
+                                </Button>
+                            )}
+                        </div>
+                    )}
 
                     <div className="grid gap-4 md:grid-cols-2">
                         <div className="space-y-2 md:col-span-2">
@@ -152,6 +286,23 @@ export function ProfileForm({
                             </InputGroup>
                             <FieldError message={userForm.errors.email} />
                         </div>
+
+                        {userEmailChanged && (
+                            <EmailChangeReauthFields
+                                idPrefix="user_email"
+                                hasPassword={hasPassword}
+                                twoFactorEnabled={twoFactorEnabled}
+                                currentPassword={user.current_password || ""}
+                                reauthCode={user.reauth_code || ""}
+                                totpCode={user.totp_code || ""}
+                                errors={userForm.errors}
+                                sendingReauthCode={sendingReauthCode}
+                                onChangeCurrentPassword={(value) => userForm.setData("current_password", value)}
+                                onChangeReauthCode={(value) => userForm.setData("reauth_code", value)}
+                                onChangeTotpCode={(value) => userForm.setData("totp_code", value)}
+                                onSendReauthCode={onSendReauthCode}
+                            />
+                        )}
 
                         <div className="space-y-2">
                             <Label htmlFor="phone">Phone number</Label>
@@ -334,6 +485,25 @@ export function ProfileForm({
                                     </InputGroup>
                                     <FieldError message={facultyForm.errors.email} />
                                 </div>
+
+                                {facultyEmailChanged && (
+                                    <div className="lg:col-span-3">
+                                        <EmailChangeReauthFields
+                                            idPrefix="faculty_email"
+                                            hasPassword={hasPassword}
+                                            twoFactorEnabled={twoFactorEnabled}
+                                            currentPassword={faculty.current_password || ""}
+                                            reauthCode={faculty.reauth_code || ""}
+                                            totpCode={faculty.totp_code || ""}
+                                            errors={facultyForm.errors}
+                                            sendingReauthCode={sendingReauthCode}
+                                            onChangeCurrentPassword={(value) => facultyForm.setData("current_password", value)}
+                                            onChangeReauthCode={(value) => facultyForm.setData("reauth_code", value)}
+                                            onChangeTotpCode={(value) => facultyForm.setData("totp_code", value)}
+                                            onSendReauthCode={onSendReauthCode}
+                                        />
+                                    </div>
+                                )}
 
                                 <div className="space-y-2">
                                     <Label htmlFor="faculty_phone">Phone number</Label>

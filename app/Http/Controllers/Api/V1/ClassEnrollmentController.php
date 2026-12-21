@@ -248,52 +248,86 @@ final class ClassEnrollmentController extends Controller
             $this->authorizeAction('update', $destinationClass);
         }
 
+        $touchesGradeFields = $this->requestTouchesFields($request, $validated, ClassEnrollment::GRADE_MUTATION_FIELDS);
+        $touchesWorkflowFields = $this->requestTouchesFields($request, $validated, ClassEnrollment::GRADE_WORKFLOW_FIELDS);
+        $validated = Arr::except($validated, ClassEnrollment::GRADE_WORKFLOW_FIELDS);
+
         try {
-            $policy = $gradingSystem->ensureConfig();
-            if ($policy['input_type'] !== 'numeric') {
-                return response()->json([
-                    'message' => 'Symbolic grading policies require a final symbol workflow.',
-                ], 422);
-            }
+            $result = DB::transaction(function () use ($id, $validated, $touchesGradeFields, $touchesWorkflowFields, $gradingSystem, $gradeEvaluation): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-            // Calculate the final grade from the active school's configured components.
-            if (isset($validated['prelim_grade']) || isset($validated['midterm_grade']) || isset($validated['finals_grade'])) {
-                $prelim = $validated['prelim_grade'] ?? $enrollment->prelim_grade;
-                $midterm = $validated['midterm_grade'] ?? $enrollment->midterm_grade;
-                $finals = $validated['finals_grade'] ?? $enrollment->finals_grade;
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with('class')
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-                $evaluation = $gradeEvaluation->calculate([
-                    'prelim' => $prelim,
-                    'midterm' => $midterm,
-                    'final' => $finals,
-                ], $policy);
-                $validated['total_average'] = $evaluation['numeric_grade'];
-                $validated['grading_components'] = $evaluation['components'];
-                $validated['grade_symbol'] = $evaluation['symbol'];
-                $validated['grade_outcome'] = $evaluation['outcome'];
-                $validated['grade_quality_points'] = $evaluation['quality_points'];
-                $validated['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
-            }
+                if (($touchesGradeFields || $touchesWorkflowFields) && ($lockError = $lockedEnrollment->gradeLockError()) !== null) {
+                    return [
+                        'status' => 403,
+                        'payload' => [
+                            'error' => true,
+                            ...$lockError,
+                        ],
+                    ];
+                }
 
-            $statusAttributes = ClassEnrollment::resolveStatusAttributes(
-                enrollmentStatusInput: $validated['enrollment_status'] ?? null,
-                hasEnrollmentStatus: array_key_exists('enrollment_status', $validated),
-                statusInput: $validated['status'] ?? null,
-                hasStatus: array_key_exists('status', $validated),
-                existing: $enrollment,
-            );
-            $updatePayload = [
-                ...Arr::except($validated, ['status', 'enrollment_status']),
-                ...$statusAttributes,
-            ];
+                $policy = $gradingSystem->ensureConfig();
+                if ($policy['input_type'] !== 'numeric') {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Symbolic grading policies require a final symbol workflow.',
+                        ],
+                    ];
+                }
 
-            $enrollment->update($updatePayload);
-            $enrollment->load(['class', 'student']);
+                $updateData = $validated;
 
-            return response()->json([
-                'message' => 'Class enrollment updated successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh()),
-            ], 200);
+                // Calculate the final grade from the active school's configured components.
+                if (isset($updateData['prelim_grade']) || isset($updateData['midterm_grade']) || isset($updateData['finals_grade'])) {
+                    $prelim = $updateData['prelim_grade'] ?? $lockedEnrollment->prelim_grade;
+                    $midterm = $updateData['midterm_grade'] ?? $lockedEnrollment->midterm_grade;
+                    $finals = $updateData['finals_grade'] ?? $lockedEnrollment->finals_grade;
+
+                    $evaluation = $gradeEvaluation->calculate([
+                        'prelim' => $prelim,
+                        'midterm' => $midterm,
+                        'final' => $finals,
+                    ], $policy);
+                    $updateData['total_average'] = $evaluation['numeric_grade'];
+                    $updateData['grading_components'] = $evaluation['components'];
+                    $updateData['grade_symbol'] = $evaluation['symbol'];
+                    $updateData['grade_outcome'] = $evaluation['outcome'];
+                    $updateData['grade_quality_points'] = $evaluation['quality_points'];
+                    $updateData['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+                }
+
+                $statusAttributes = ClassEnrollment::resolveStatusAttributes(
+                    enrollmentStatusInput: $updateData['enrollment_status'] ?? null,
+                    hasEnrollmentStatus: array_key_exists('enrollment_status', $updateData),
+                    statusInput: $updateData['status'] ?? null,
+                    hasStatus: array_key_exists('status', $updateData),
+                    existing: $lockedEnrollment,
+                );
+                $updateData = [
+                    ...Arr::except($updateData, ['status', 'enrollment_status']),
+                    ...$statusAttributes,
+                ];
+
+                $lockedEnrollment->update($updateData);
+                $lockedEnrollment->load(['class', 'student']);
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Class enrollment updated successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student'])),
+                    ],
+                ];
+            });
+
+            return response()->json($result['payload'], $result['status']);
 
         } catch (Exception $e) {
             return response()->json([
@@ -404,34 +438,67 @@ final class ClassEnrollmentController extends Controller
                 'finals_grade',
                 'total_average',
             ]);
-            $policy = $gradingSystem->getConfig();
 
-            if ($policy['input_type'] !== 'numeric') {
-                return response()->json(['message' => 'Symbolic grading policies require a final symbol workflow.'], 422);
-            }
+            $result = DB::transaction(function () use ($id, $validated, $gradingSystem, $gradeEvaluation): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-            // Calculate total average if all individual grades are provided
-            if (isset($validated['prelim_grade']) || isset($validated['midterm_grade']) || isset($validated['finals_grade'])) {
-                $prelim = $validated['prelim_grade'] ?? $enrollment->prelim_grade;
-                $midterm = $validated['midterm_grade'] ?? $enrollment->midterm_grade;
-                $finals = $validated['finals_grade'] ?? $enrollment->finals_grade;
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with('class')
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-                $evaluation = $gradeEvaluation->calculate(['prelim' => $prelim, 'midterm' => $midterm, 'final' => $finals], $policy);
-                $validated['total_average'] = $evaluation['numeric_grade'];
-                $validated['grading_components'] = $evaluation['components'];
-                $validated['grade_symbol'] = $evaluation['symbol'];
-                $validated['grade_outcome'] = $evaluation['outcome'];
-                $validated['grade_quality_points'] = $evaluation['quality_points'];
-                $validated['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
-            }
+                if (($lockError = $lockedEnrollment->gradeLockError()) !== null) {
+                    return [
+                        'status' => 403,
+                        'payload' => [
+                            'error' => true,
+                            ...$lockError,
+                        ],
+                    ];
+                }
 
-            $enrollment->update($validated);
-            $enrollment->load(['class', 'student']);
+                $policy = $gradingSystem->getConfig();
 
-            return response()->json([
-                'message' => 'Grades updated successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh()),
-            ], 200);
+                if ($policy['input_type'] !== 'numeric') {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Symbolic grading policies require a final symbol workflow.',
+                        ],
+                    ];
+                }
+
+                $updateData = $validated;
+
+                // Calculate total average if all individual grades are provided
+                if (isset($updateData['prelim_grade']) || isset($updateData['midterm_grade']) || isset($updateData['finals_grade'])) {
+                    $prelim = $updateData['prelim_grade'] ?? $lockedEnrollment->prelim_grade;
+                    $midterm = $updateData['midterm_grade'] ?? $lockedEnrollment->midterm_grade;
+                    $finals = $updateData['finals_grade'] ?? $lockedEnrollment->finals_grade;
+
+                    $evaluation = $gradeEvaluation->calculate(['prelim' => $prelim, 'midterm' => $midterm, 'final' => $finals], $policy);
+                    $updateData['total_average'] = $evaluation['numeric_grade'];
+                    $updateData['grading_components'] = $evaluation['components'];
+                    $updateData['grade_symbol'] = $evaluation['symbol'];
+                    $updateData['grade_outcome'] = $evaluation['outcome'];
+                    $updateData['grade_quality_points'] = $evaluation['quality_points'];
+                    $updateData['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+                }
+
+                $lockedEnrollment->update($updateData);
+                $lockedEnrollment->load(['class', 'student']);
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Grades updated successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student'])),
+                    ],
+                ];
+            });
+
+            return response()->json($result['payload'], $result['status']);
 
         } catch (Exception $e) {
             return response()->json([
@@ -454,31 +521,49 @@ final class ClassEnrollmentController extends Controller
         $this->authorizeGradeWrite($enrollment);
 
         try {
-            // Check if all required grades are present
-            if ($enrollment->prelim_grade === null || $enrollment->midterm_grade === null || $enrollment->finals_grade === null) {
-                return response()->json([
-                    'message' => 'Cannot finalize grades. All individual grades (prelim, midterm, finals) must be entered first.',
-                    'data' => null,
-                ], 422);
-            }
+            $result = DB::transaction(function () use ($id, $gradeComputation): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-            // Calculate total average if not already calculated
-            if ($enrollment->total_average === null) {
-                $enrollment->total_average = $gradeComputation->totalAverage(
-                    (float) $enrollment->prelim_grade,
-                    (float) $enrollment->midterm_grade,
-                    (float) $enrollment->finals_grade,
-                );
-            }
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with('class')
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-            $enrollment->is_grades_finalized = true;
-            $enrollment->save();
-            $enrollment->load(['class', 'student']);
+                // Check if all required grades are present
+                if ($lockedEnrollment->prelim_grade === null || $lockedEnrollment->midterm_grade === null || $lockedEnrollment->finals_grade === null) {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Cannot finalize grades. All individual grades (prelim, midterm, finals) must be entered first.',
+                            'data' => null,
+                        ],
+                    ];
+                }
 
-            return response()->json([
-                'message' => 'Grades finalized successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh()),
-            ], 200);
+                // Calculate total average if not already calculated
+                if ($lockedEnrollment->total_average === null) {
+                    $lockedEnrollment->total_average = $gradeComputation->totalAverage(
+                        (float) $lockedEnrollment->prelim_grade,
+                        (float) $lockedEnrollment->midterm_grade,
+                        (float) $lockedEnrollment->finals_grade,
+                    );
+                }
+
+                $lockedEnrollment->is_grades_finalized = true;
+                $lockedEnrollment->save();
+                $lockedEnrollment->load(['class', 'student']);
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Grades finalized successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student'])),
+                    ],
+                ];
+            });
+
+            return response()->json($result['payload'], $result['status']);
 
         } catch (Exception $e) {
             return response()->json([
@@ -501,33 +586,48 @@ final class ClassEnrollmentController extends Controller
         $this->authorizeGradeWrite($enrollment);
 
         try {
-            // Check if grades are finalized
-            if (! $enrollment->is_grades_finalized) {
-                return response()->json([
-                    'message' => 'Cannot verify grades. Grades must be finalized first.',
-                    'data' => null,
-                ], 422);
-            }
-
             $verifierId = Auth::id();
             $verificationNotes = $request->verificationNotes();
 
-            // Keep the write atomic: any failure below rolls the row back instead of
+            // Keep the lock check and write atomic: any failure below rolls the row back instead of
             // leaving a partially verified enrollment behind a 500 response.
-            DB::transaction(function () use ($enrollment, $verifierId, $verificationNotes): void {
-                $enrollment->is_grades_verified = true;
-                $enrollment->verified_by = $verifierId === null ? null : (int) $verifierId;
-                $enrollment->verified_at = now();
-                $enrollment->verification_notes = $verificationNotes;
+            $result = DB::transaction(function () use ($id, $verifierId, $verificationNotes): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-                $enrollment->save();
-                $enrollment->load(['class', 'student', 'verifier']);
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with('class')
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                // Check if grades are finalized
+                if (! $lockedEnrollment->is_grades_finalized) {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Cannot verify grades. Grades must be finalized first.',
+                            'data' => null,
+                        ],
+                    ];
+                }
+
+                $lockedEnrollment->is_grades_verified = true;
+                $lockedEnrollment->verified_by = $verifierId === null ? null : (int) $verifierId;
+                $lockedEnrollment->verified_at = now();
+                $lockedEnrollment->verification_notes = $verificationNotes;
+
+                $lockedEnrollment->save();
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Grades verified successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student', 'verifier'])),
+                    ],
+                ];
             });
 
-            return response()->json([
-                'message' => 'Grades verified successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh(['class', 'student', 'verifier'])),
-            ], 200);
+            return response()->json($result['payload'], $result['status']);
 
         } catch (Exception $e) {
             return response()->json([
@@ -666,76 +766,131 @@ final class ClassEnrollmentController extends Controller
         try {
             $gradeRows = $request->input('grades', []);
 
-            $enrollmentIds = array_map(
+            $enrollmentIds = array_values(array_unique(array_map(
                 static fn (array $gradeData): int => (int) $gradeData['enrollment_id'],
                 $gradeRows
-            );
+            )));
+            sort($enrollmentIds);
 
-            // Read every target enrollment with one query per chunk instead
-            // of one lookup (plus one relation load) per student.
-            $enrollments = collect();
+            // Lock, check, and write every target enrollment inside one transaction so
+            // concurrent finalization/verification cannot race with this bulk upsert.
+            $transactionResult = DB::transaction(function () use ($classId, $gradeRows, $enrollmentIds, $gradeComputation, $activityLogger): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-            foreach (BulkChunk::of($enrollmentIds) as $chunk) {
-                $enrollments = $enrollments->merge(
-                    ClassEnrollment::query()
-                        ->where('class_id', $classId)
-                        ->whereIn('id', $chunk)
-                        ->get()
-                );
-            }
+                // Read every target enrollment with one query per chunk instead
+                // of one lookup (plus one relation load) per student.
+                $enrollments = collect();
 
-            $enrollments = $enrollments->keyBy('id');
+                foreach (BulkChunk::of($enrollmentIds) as $chunk) {
+                    $enrollments = $enrollments->merge(
+                        ClassEnrollment::query()
+                            ->where('class_id', $classId)
+                            ->whereIn('id', $chunk)
+                            ->orderBy('id')
+                            ->lockForUpdate()
+                            ->get()
+                    );
+                }
 
-            $errors = [];
-            $rows = [];
-            $changes = [];
+                $enrollments = $enrollments->keyBy('id');
 
-            foreach ($gradeRows as $gradeData) {
-                $enrollmentId = (int) $gradeData['enrollment_id'];
-                $enrollment = $enrollments->get($enrollmentId);
+                $lockedEnrollmentIds = [];
+                $lockedErrors = [];
+                $hasFinalized = false;
 
-                if (! $enrollment instanceof ClassEnrollment) {
-                    $errors[] = [
+                foreach ($enrollmentIds as $enrollmentId) {
+                    $enrollment = $enrollments->get($enrollmentId);
+
+                    if (! $enrollment instanceof ClassEnrollment) {
+                        continue;
+                    }
+
+                    $lockError = $enrollment->gradeLockError();
+                    if ($lockError === null) {
+                        continue;
+                    }
+
+                    if ((bool) $enrollment->is_grades_finalized) {
+                        $hasFinalized = true;
+                    }
+
+                    $lockedEnrollmentIds[] = $enrollmentId;
+                    $lockedErrors[] = [
                         'enrollment_id' => $enrollmentId,
-                        'error' => 'Class enrollment not found for the given class.',
+                        'code' => $lockError['code'],
+                        'error' => $lockError['message'],
+                    ];
+                }
+
+                if ($lockedEnrollmentIds !== []) {
+                    return [
+                        'status' => 403,
+                        'payload' => [
+                            'error' => true,
+                            'message' => $hasFinalized
+                                ? 'Grades for one or more enrollments are already finalized or verified and cannot be modified. Unlock and unverify them through the registrar workflow first.'
+                                : 'Grades for one or more enrollments are already verified and cannot be modified. Unverify them through the registrar workflow first.',
+                            'code' => $hasFinalized ? 'GRADES_FINALIZED' : 'GRADES_VERIFIED',
+                            'locked_enrollment_ids' => $lockedEnrollmentIds,
+                            'data' => [
+                                'updated' => [],
+                                'errors' => $lockedErrors,
+                                'total_updated' => 0,
+                                'total_errors' => count($lockedErrors),
+                            ],
+                        ],
+                    ];
+                }
+
+                $errors = [];
+                $rows = [];
+                $changes = [];
+
+                foreach ($gradeRows as $gradeData) {
+                    $enrollmentId = (int) $gradeData['enrollment_id'];
+                    $enrollment = $enrollments->get($enrollmentId);
+
+                    if (! $enrollment instanceof ClassEnrollment) {
+                        $errors[] = [
+                            'enrollment_id' => $enrollmentId,
+                            'error' => 'Class enrollment not found for the given class.',
+                        ];
+
+                        continue;
+                    }
+
+                    $payload = [
+                        'prelim_grade' => array_key_exists('prelim_grade', $gradeData)
+                            ? $gradeData['prelim_grade']
+                            : $enrollment->prelim_grade,
+                        'midterm_grade' => array_key_exists('midterm_grade', $gradeData)
+                            ? $gradeData['midterm_grade']
+                            : $enrollment->midterm_grade,
+                        'finals_grade' => array_key_exists('finals_grade', $gradeData)
+                            ? $gradeData['finals_grade']
+                            : $enrollment->finals_grade,
                     ];
 
-                    continue;
+                    // Calculate total average if all grades are provided
+                    if (isset($payload['prelim_grade'], $payload['midterm_grade'], $payload['finals_grade'])) {
+                        $payload['total_average'] = $gradeComputation->totalAverage(
+                            (float) $payload['prelim_grade'],
+                            (float) $payload['midterm_grade'],
+                            (float) $payload['finals_grade'],
+                        );
+                    } else {
+                        $payload['total_average'] = $enrollment->total_average;
+                    }
+
+                    $rows[] = ['id' => $enrollmentId, ...$this->upsertRow($enrollment), ...$payload];
+                    $changes[$enrollmentId] = [
+                        'model' => $enrollment,
+                        'old' => $enrollment->getRawOriginal(),
+                        'new' => [...$enrollment->getRawOriginal(), ...$payload],
+                    ];
                 }
 
-                $payload = [
-                    'prelim_grade' => array_key_exists('prelim_grade', $gradeData)
-                        ? $gradeData['prelim_grade']
-                        : $enrollment->prelim_grade,
-                    'midterm_grade' => array_key_exists('midterm_grade', $gradeData)
-                        ? $gradeData['midterm_grade']
-                        : $enrollment->midterm_grade,
-                    'finals_grade' => array_key_exists('finals_grade', $gradeData)
-                        ? $gradeData['finals_grade']
-                        : $enrollment->finals_grade,
-                ];
-
-                // Calculate total average if all grades are provided
-                if (isset($payload['prelim_grade'], $payload['midterm_grade'], $payload['finals_grade'])) {
-                    $payload['total_average'] = $gradeComputation->totalAverage(
-                        (float) $payload['prelim_grade'],
-                        (float) $payload['midterm_grade'],
-                        (float) $payload['finals_grade'],
-                    );
-                } else {
-                    $payload['total_average'] = $enrollment->total_average;
-                }
-
-                $rows[] = ['id' => $enrollmentId, ...$this->upsertRow($enrollment), ...$payload];
-                $changes[$enrollmentId] = [
-                    'model' => $enrollment,
-                    'old' => $enrollment->getRawOriginal(),
-                    'new' => [...$enrollment->getRawOriginal(), ...$payload],
-                ];
-            }
-
-            if ($rows !== []) {
-                DB::transaction(function () use ($rows, $changes, $activityLogger): void {
+                if ($rows !== []) {
                     foreach (array_chunk($rows, BulkChunk::size()) as $chunk) {
                         ClassEnrollment::upsert(
                             $chunk,
@@ -749,8 +904,21 @@ final class ClassEnrollmentController extends Controller
                     foreach ($changes as $change) {
                         $activityLogger->updated($change['model'], $change['old'], $change['new']);
                     }
-                });
+                }
+
+                return [
+                    'status' => 200,
+                    'enrollments' => $enrollments,
+                    'errors' => $errors,
+                ];
+            });
+
+            if ($transactionResult['status'] !== 200) {
+                return response()->json($transactionResult['payload'], $transactionResult['status']);
             }
+
+            $enrollments = $transactionResult['enrollments'];
+            $errors = $transactionResult['errors'];
 
             $updated = [];
 
@@ -793,6 +961,26 @@ final class ClassEnrollmentController extends Controller
                 'error' => config('app.debug') ? $e->getMessage() : 'An internal server error occurred.',
             ], 500);
         }
+    }
+
+    /**
+     * Determine whether the request payload includes any of the given fields,
+     * including explicit null or false values.
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  list<string>  $fields
+     */
+    private function requestTouchesFields(Request $request, array $validated, array $fields): bool
+    {
+        $payload = $request->all();
+
+        foreach ($fields as $field) {
+            if (array_key_exists($field, $validated) || array_key_exists($field, $payload)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

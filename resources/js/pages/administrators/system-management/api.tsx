@@ -538,7 +538,10 @@ export default function SystemManagementApiPage({
                                     <div className="flex items-center justify-between gap-3">
                                         <div>
                                             <Label className="font-medium">Portal maintenance</Label>
-                                            <p className="text-muted-foreground mt-1 text-sm">Boolean cast on the model.</p>
+                                            <p className="text-muted-foreground mt-1 text-sm">
+                                                This setting does not stop staff, API, or background enrollment writes.
+                                                For a database upgrade, follow the deployment maintenance runbook instead.
+                                            </p>
                                         </div>
                                         <Switch
                                             checked={form.data.school_portal_maintenance}

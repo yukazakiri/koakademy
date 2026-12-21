@@ -33,6 +33,16 @@ return new class extends Migration
         }
 
         DB::transaction(function (): void {
+            $hasEnrollmentData = DB::table('enrollment_class_waitlists')->exists()
+                || (Schema::hasTable('student_enrollment') && DB::table('student_enrollment')->exists());
+
+            if ($hasEnrollmentData && config('app.maintenance.waitlist_writers_drained') !== true) {
+                throw new RuntimeException(
+                    'The FIFO waitlist migration requires a maintenance window. Drain all enrollment writers, '
+                    .'verify a restorable database backup, then use enrollment:apply-waitlist-maintenance.',
+                );
+            }
+
             if (! Schema::hasColumn('enrollment_class_waitlists', 'fifo_override_reason')) {
                 Schema::table('enrollment_class_waitlists', function (Blueprint $table): void {
                     $table->text('fifo_override_reason')->nullable()->after('notes');

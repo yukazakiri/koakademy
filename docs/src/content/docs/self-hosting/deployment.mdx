@@ -127,11 +127,16 @@ again. If you cannot verify which case applies, schedule maintenance.
 4. **Migrate from the pinned target image, once.** Run a one-off job using
    the same app database and configuration. If prior migrations are
    pending, apply the complete release sequence, not just the FIFO file.
-   Keep all old app traffic and processes stopped.
+   Keep all old app traffic and processes stopped. The two flags attest that
+   you completed the preceding steps; the command does not stop writers, take
+   a backup, or verify either condition for you. The Portal Maintenance setting
+   in the browser is not a substitute. On an existing database with enrollment
+   data, plain `migrate` stops at the guarded FIFO migration. Brand-new databases
+   with no enrollment data still use normal migrations.
 
    ```sh
    php artisan migrate:status
-   php artisan migrate --force --no-interaction
+   php artisan enrollment:apply-waitlist-maintenance --confirm-writers-drained --confirm-backup-verified
    php artisan migrate:status
    ```
 

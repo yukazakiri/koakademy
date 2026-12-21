@@ -19,6 +19,7 @@ use App\Services\EnrollmentWaitlistService;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
@@ -484,6 +485,7 @@ it('rejects duplicate waiting positions in the same queue', function (): void {
 });
 
 it('repairs legacy duplicate entries without assigning a historical position', function (): void {
+    config(['app.maintenance.waitlist_writers_drained' => true]);
     $scenario = makeWaitlistScenario(2);
     $service = app(EnrollmentWaitlistService::class);
     $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
@@ -686,6 +688,7 @@ it('checks the destination term and cancels the prior term queue entry on an enr
 });
 
 it('rolls back a failed SQLite queue migration before positions can change', function (): void {
+    config(['app.maintenance.waitlist_writers_drained' => true]);
     if (DB::getDriverName() !== 'sqlite') {
         $this->markTestSkipped('SQLite migration transaction regression.');
     }
@@ -714,6 +717,7 @@ it('rolls back a failed SQLite queue migration before positions can change', fun
 });
 
 it('reconciles old split-year queues in arrival order before indexing', function (): void {
+    config(['app.maintenance.waitlist_writers_drained' => true]);
     $scenario = makeWaitlistScenario();
     $service = app(EnrollmentWaitlistService::class);
     $first = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
@@ -943,4 +947,36 @@ it('keeps active seats during web and API enrollment edits and repeated assignme
 
     expect($subjectEnrollment->fresh()->class_id)->toBe($class->id)
         ->and($waiting->fresh()->status)->toBe(EnrollmentClassWaitlist::StatusWaiting);
+});
+
+it('refuses to change an existing enrollment database without maintenance acknowledgement', function (): void {
+    makeWaitlistScenario(1);
+    $migration = require database_path('migrations/2026_12_16_000001_enforce_fifo_waitlist_queue_integrity.php');
+    $migration->down();
+
+    try {
+        expect(fn () => $migration->up())->toThrow(RuntimeException::class, 'requires a maintenance window')
+            ->and(Schema::hasColumn('enrollment_class_waitlists', 'fifo_override_reason'))->toBeFalse();
+    } finally {
+        config(['app.maintenance.waitlist_writers_drained' => true]);
+        $migration->up();
+    }
+});
+
+it('requires both maintenance acknowledgements before running migrations', function (): void {
+    $this->artisan('enrollment:apply-waitlist-maintenance', ['--confirm-writers-drained' => true])
+        ->assertExitCode(1);
+    $this->artisan('enrollment:apply-waitlist-maintenance', ['--confirm-backup-verified' => true])
+        ->assertExitCode(1);
+
+    expect(config('app.maintenance.waitlist_writers_drained'))->not->toBeTrue();
+});
+
+it('clears the one-run acknowledgement after the locked migration command returns', function (): void {
+    $this->artisan('enrollment:apply-waitlist-maintenance', [
+        '--confirm-writers-drained' => true,
+        '--confirm-backup-verified' => true,
+    ])->assertExitCode(0);
+
+    expect(config('app.maintenance.waitlist_writers_drained'))->not->toBeTrue();
 });

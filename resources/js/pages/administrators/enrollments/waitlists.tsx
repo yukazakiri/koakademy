@@ -1,15 +1,26 @@
 import {
+    store as addWaitlistRoute,
     assign as assignClassRoute,
     autoAssign as autoAssignRoute,
     destroy as cancelWaitlistRoute,
-    index as waitlistsIndexRoute,
     promote as promoteWaitlistRoute,
-    store as addWaitlistRoute,
+    index as waitlistsIndexRoute,
 } from "@/actions/App/Http/Controllers/AdministratorEnrollmentWaitlistController";
 import AdminLayout from "@/components/administrators/admin-layout";
 import { Badge } from "@/components/reui/badge";
 import { Frame, FramePanel } from "@/components/reui/frame";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -19,19 +30,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { User } from "@/types/user";
 import { Head, Link, router } from "@inertiajs/react";
-import {
-    AlertTriangle,
-    ArrowLeft,
-    ArrowUpCircle,
-    CheckCircle2,
-    Clock,
-    Loader2,
-    Search,
-    Sparkles,
-    Trash2,
-    Users,
-    Wand2,
-} from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowUpCircle, CheckCircle2, Clock, Loader2, Search, Sparkles, Trash2, Users, Wand2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { route } from "ziggy-js";
@@ -92,11 +91,24 @@ interface WaitlistItem {
     open_classes: ClassOption[];
 }
 
+interface PaginationMeta {
+    current_page: number;
+    last_page: number;
+    per_page: number;
+    total: number;
+    from: number | null;
+    to: number | null;
+}
+
+type BulkScope = "filtered" | "selected" | "term";
+
 interface WaitlistsPageProps {
     user: User;
     term: { school_year: string; semester: number };
     unassigned: UnassignedItem[];
+    unassigned_pagination: PaginationMeta;
     waitlists: WaitlistItem[];
+    waitlists_pagination: PaginationMeta;
     stats: {
         unassigned_count: number;
         auto_assignable_count: number;
@@ -116,11 +128,52 @@ interface WaitlistsPageProps {
     };
 }
 
+function QueuePagination({ pagination, label, onPageChange }: { pagination: PaginationMeta; label: string; onPageChange: (page: number) => void }) {
+    if (pagination.total === 0) {
+        return null;
+    }
+
+    return (
+        <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-muted-foreground text-xs">
+                Showing {pagination.from ?? 0}–{pagination.to ?? 0} of {pagination.total} {label}
+            </p>
+            <div className="flex items-center gap-2">
+                <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled={pagination.current_page <= 1}
+                    onClick={() => onPageChange(pagination.current_page - 1)}
+                >
+                    Previous
+                </Button>
+                <span className="text-muted-foreground text-xs tabular-nums">
+                    Page {pagination.current_page} of {pagination.last_page}
+                </span>
+                <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled={pagination.current_page >= pagination.last_page}
+                    onClick={() => onPageChange(pagination.current_page + 1)}
+                >
+                    Next
+                </Button>
+            </div>
+        </div>
+    );
+}
+
 export default function AdministratorEnrollmentWaitlistsPage({
     user,
     term,
     unassigned,
+    unassigned_pagination,
     waitlists,
+    waitlists_pagination,
     stats,
     courses,
     filters,
@@ -137,10 +190,47 @@ export default function AdministratorEnrollmentWaitlistsPage({
     const [overrideReason, setOverrideReason] = useState("");
     const [overrideBusy, setOverrideBusy] = useState(false);
 
+    const [selection, setSelectedIds] = useState<number[]>([]);
+    const [confirmTermOpen, setConfirmTermOpen] = useState(false);
+
+    const visibleIds = new Set(unassigned.map((item) => item.subject_enrollment_id));
+    const selectedIds = selection.filter((id) => visibleIds.has(id));
+    const activeSearch = (filters.search || "").trim();
+    const activeCourseId = filters.course_id && filters.course_id !== "all" ? filters.course_id : null;
+    const hasActiveFilters = activeSearch !== "" || activeCourseId !== null;
+    const bulkScope: BulkScope = selectedIds.length > 0 ? "selected" : hasActiveFilters ? "filtered" : "term";
+    const bulkDisabled = autoAssignBusy || (bulkScope === "selected" ? selectedIds.length === 0 : stats.unassigned_count === 0);
+
     useEffect(() => {
         if (flash?.success) toast.success(flash.success);
         if (flash?.error) toast.error(flash.error);
     }, [flash]);
+
+    useEffect(() => {
+        setSelectedIds([]);
+    }, [filters.search, filters.course_id, unassigned_pagination.current_page]);
+
+    useEffect(() => {
+        const ids = new Set(unassigned.map((item) => item.subject_enrollment_id));
+        setSelectedIds((current) => {
+            const retained = current.filter((id) => ids.has(id));
+            return retained.length === current.length ? current : retained;
+        });
+    }, [unassigned]);
+
+    const navigate = (overrides: { unassigned_page?: number; waitlist_page?: number }) => {
+        router.get(
+            waitlistsIndexRoute.url(),
+            {
+                search: activeSearch,
+                course_id: activeCourseId ?? "all",
+                unassigned_page: overrides.unassigned_page ?? unassigned_pagination.current_page,
+                waitlist_page: overrides.waitlist_page ?? waitlists_pagination.current_page,
+                per_page: unassigned_pagination.per_page,
+            },
+            { preserveState: true, preserveScroll: true, replace: true },
+        );
+    };
 
     const applyFilters = (overrides: Partial<WaitlistsPageProps["filters"]>) => {
         router.get(
@@ -148,21 +238,54 @@ export default function AdministratorEnrollmentWaitlistsPage({
             {
                 search: overrides.search !== undefined ? overrides.search : search,
                 course_id: overrides.course_id ?? filters.course_id,
+                unassigned_page: 1,
+                waitlist_page: 1,
+                per_page: unassigned_pagination.per_page,
             },
             { preserveState: true, preserveScroll: true, replace: true },
         );
     };
 
-    const handleBulkAutoAssign = () => {
+    const runBulkAutoAssign = (confirmEntireTerm = false) => {
         setAutoAssignBusy(true);
-        router.post(
-            autoAssignRoute.url(),
-            { waitlist_when_full: waitlistWhenFull },
-            {
-                preserveScroll: true,
-                onFinish: () => setAutoAssignBusy(false),
+        const payload: Record<string, string | number | boolean | number[]> = {
+            scope: bulkScope,
+            school_year: term.school_year,
+            semester: term.semester,
+            waitlist_when_full: waitlistWhenFull,
+        };
+
+        if (bulkScope === "selected") {
+            payload.subject_enrollment_ids = selectedIds;
+        } else if (bulkScope === "filtered") {
+            payload.search = activeSearch;
+            if (activeCourseId !== null) {
+                payload.course_id = activeCourseId;
+            }
+        } else {
+            payload.confirm_entire_term = confirmEntireTerm;
+        }
+
+        router.post(autoAssignRoute.url(), payload, {
+            preserveScroll: true,
+            onSuccess: () => {
+                setSelectedIds([]);
+                setConfirmTermOpen(false);
             },
-        );
+            onFinish: () => setAutoAssignBusy(false),
+        });
+    };
+
+    const handleBulkAutoAssign = () => {
+        if (bulkScope === "term") {
+            setConfirmTermOpen(true);
+            return;
+        }
+        runBulkAutoAssign();
+    };
+
+    const toggleSelected = (id: number, checked: boolean) => {
+        setSelectedIds((prev) => (checked ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((value) => value !== id)));
     };
 
     const handleManualAssign = (item: UnassignedItem) => {
@@ -199,7 +322,8 @@ export default function AdministratorEnrollmentWaitlistsPage({
 
     const handlePromote = (entry: WaitlistItem, forceOverload = false) => {
         const targetClassId =
-            pickedPromoteClass[entry.id] ?? (entry.open_classes[0] ? String(entry.open_classes[0].id) : entry.preferred_class_id ? String(entry.preferred_class_id) : "");
+            pickedPromoteClass[entry.id] ??
+            (entry.open_classes[0] ? String(entry.open_classes[0].id) : entry.preferred_class_id ? String(entry.preferred_class_id) : "");
 
         setBusyKey(`promote:${entry.id}`);
         router.post(
@@ -300,15 +424,24 @@ export default function AdministratorEnrollmentWaitlistsPage({
                             <Switch checked={waitlistWhenFull} onCheckedChange={setWaitlistWhenFull} />
                             Waitlist full overflows
                         </label>
-                        <Button
-                            size="sm"
-                            className="h-8 gap-1.5"
-                            disabled={autoAssignBusy || stats.unassigned_count === 0}
-                            onClick={handleBulkAutoAssign}
-                        >
-                            {autoAssignBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Wand2 className="size-3.5" />}
-                            Auto-assign open seats ({stats.auto_assignable_count})
-                        </Button>
+                        <div className="flex flex-col items-end gap-0.5">
+                            <Button size="sm" className="h-8 gap-1.5" disabled={bulkDisabled} onClick={handleBulkAutoAssign}>
+                                {autoAssignBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Wand2 className="size-3.5" />}
+                                {bulkScope === "selected"
+                                    ? `Auto-assign selected (${selectedIds.length})`
+                                    : bulkScope === "filtered"
+                                      ? `Auto-assign filtered (${stats.unassigned_count})`
+                                      : `Auto-assign entire term (${stats.unassigned_count})`}
+                            </Button>
+                            <span className="text-muted-foreground text-[11px]">
+                                Scope:{" "}
+                                {bulkScope === "selected"
+                                    ? `${selectedIds.length} selected record${selectedIds.length === 1 ? "" : "s"}`
+                                    : bulkScope === "filtered"
+                                      ? "current search / program filters"
+                                      : "entire term (confirmation required)"}
+                            </span>
+                        </div>
                     </div>
                 </header>
 
@@ -316,7 +449,12 @@ export default function AdministratorEnrollmentWaitlistsPage({
                 <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                     {[
                         { label: "Unassigned seats", value: stats.unassigned_count, icon: Users, tone: "text-amber-600 dark:text-amber-400" },
-                        { label: "Auto-assignable now", value: stats.auto_assignable_count, icon: Sparkles, tone: "text-emerald-600 dark:text-emerald-400" },
+                        {
+                            label: "Auto-assignable now",
+                            value: stats.auto_assignable_count,
+                            icon: Sparkles,
+                            tone: "text-emerald-600 dark:text-emerald-400",
+                        },
                         { label: "Full-section overflow", value: stats.all_sections_full_count, icon: AlertTriangle, tone: "text-destructive" },
                         { label: "Active waitlist", value: stats.waiting_count, icon: Clock, tone: "text-blue-600 dark:text-blue-400" },
                     ].map((stat) => (
@@ -370,16 +508,16 @@ export default function AdministratorEnrollmentWaitlistsPage({
                 <Tabs defaultValue="unassigned" className="space-y-3">
                     <TabsList>
                         <TabsTrigger value="unassigned" className="text-xs">
-                            Unassigned Students ({unassigned.length})
+                            Unassigned Students ({unassigned_pagination.total})
                         </TabsTrigger>
                         <TabsTrigger value="waitlist" className="text-xs">
-                            Waitlist Queue ({waitlists.length})
+                            Waitlist Queue ({waitlists_pagination.total})
                         </TabsTrigger>
                     </TabsList>
 
                     <TabsContent value="unassigned" className="mt-0">
                         <Frame spacing="xs">
-                            <FramePanel className="divide-y p-0">
+                            <FramePanel className="p-0">
                                 {unassigned.length === 0 ? (
                                     <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
                                         <CheckCircle2 className="size-8 text-emerald-500" />
@@ -387,94 +525,137 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                         <p className="text-muted-foreground text-xs">No unassigned subject enrollments found for this term.</p>
                                     </div>
                                 ) : (
-                                    unassigned.map((item) => (
-                                        <div
-                                            key={item.subject_enrollment_id}
-                                            className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-                                        >
-                                            <div className="min-w-0 space-y-1">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <span className="text-sm font-semibold">{item.student_name}</span>
-                                                    <span className="text-muted-foreground font-mono text-xs">ID {item.student_number}</span>
-                                                    {item.course_code && (
-                                                        <Badge variant="outline" size="xs" radius="full">
-                                                            {item.course_code}
-                                                        </Badge>
-                                                    )}
-                                                    {item.is_waitlisted && (
-                                                        <Badge variant="info-light" size="xs" radius="full">
-                                                            Waitlisted #{item.waitlist_position}
-                                                        </Badge>
-                                                    )}
-                                                </div>
-                                                <p className="text-xs">
-                                                    <span className="font-mono font-semibold">{item.subject_code}</span> — {item.subject_title}
+                                    <>
+                                        {selectedIds.length > 0 && (
+                                            <div className="flex items-center justify-between gap-2 px-4 py-2">
+                                                <p className="text-muted-foreground text-xs">
+                                                    {selectedIds.length} selected record{selectedIds.length === 1 ? "" : "s"} across this page
                                                 </p>
-                                                <p className="text-muted-foreground text-[11px]">
-                                                    {item.open_classes.length > 0
-                                                        ? `${item.open_classes.length} open section(s) available`
-                                                        : item.full_classes.length > 0
-                                                          ? `All ${item.full_classes.length} offered section(s) are full`
-                                                          : "No class section created yet for this subject"}
-                                                </p>
-                                            </div>
-
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                {item.open_classes.length > 0 ? (
-                                                    <>
-                                                        <Select
-                                                            value={pickedClassByRow[item.subject_enrollment_id] ?? String(item.open_classes[0].id)}
-                                                            onValueChange={(v) =>
-                                                                setPickedClassByRow((prev) => ({
-                                                                    ...prev,
-                                                                    [item.subject_enrollment_id]: v,
-                                                                }))
-                                                            }
-                                                        >
-                                                            <SelectTrigger className="h-7 w-48 text-xs">
-                                                                <SelectValue />
-                                                            </SelectTrigger>
-                                                            <SelectContent>
-                                                                {item.open_classes.map((c) => (
-                                                                    <SelectItem key={c.id} value={String(c.id)}>
-                                                                        Sec {c.section} ({c.enrolled_count}/{c.max_slots || "∞"})
-                                                                    </SelectItem>
-                                                                ))}
-                                                            </SelectContent>
-                                                        </Select>
-                                                        <Button
-                                                            type="button"
-                                                            size="xs"
-                                                            variant="secondary"
-                                                            className="h-7 text-xs"
-                                                            disabled={busyKey === `assign:${item.subject_enrollment_id}`}
-                                                            onClick={() => handleManualAssign(item)}
-                                                        >
-                                                            Assign
-                                                        </Button>
-                                                    </>
-                                                ) : !item.is_waitlisted ? (
-                                                    <Button
-                                                        type="button"
-                                                        size="xs"
-                                                        variant="outline"
-                                                        className="h-7 gap-1 text-xs"
-                                                        disabled={busyKey === `waitlist:${item.subject_enrollment_id}`}
-                                                        onClick={() => handleAddToWaitlist(item)}
-                                                    >
-                                                        <Clock className="size-3" />
-                                                        Add to waitlist
-                                                    </Button>
-                                                ) : null}
-                                                <Link
-                                                    href={route("administrators.enrollments.show", item.enrollment_id)}
-                                                    className={buttonVariants({ variant: "ghost", size: "xs", className: "h-7 text-xs" })}
+                                                <Button
+                                                    type="button"
+                                                    size="xs"
+                                                    variant="ghost"
+                                                    className="h-7 text-xs"
+                                                    onClick={() => setSelectedIds([])}
                                                 >
-                                                    Review
-                                                </Link>
+                                                    Clear selection
+                                                </Button>
                                             </div>
+                                        )}
+                                        <div className="divide-y">
+                                            {unassigned.map((item) => (
+                                                <div
+                                                    key={item.subject_enrollment_id}
+                                                    className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                                                >
+                                                    <div className="flex min-w-0 items-start gap-3">
+                                                        <Checkbox
+                                                            className="mt-0.5"
+                                                            checked={selectedIds.includes(item.subject_enrollment_id)}
+                                                            onCheckedChange={(checked) =>
+                                                                toggleSelected(item.subject_enrollment_id, checked === true)
+                                                            }
+                                                            aria-label={`Select ${item.student_name} ${item.subject_code}`}
+                                                        />
+                                                        <div className="min-w-0 space-y-1">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className="text-sm font-semibold">{item.student_name}</span>
+                                                                <span className="text-muted-foreground font-mono text-xs">
+                                                                    ID {item.student_number}
+                                                                </span>
+                                                                {item.course_code && (
+                                                                    <Badge variant="outline" size="xs" radius="full">
+                                                                        {item.course_code}
+                                                                    </Badge>
+                                                                )}
+                                                                {item.is_waitlisted && (
+                                                                    <Badge variant="info-light" size="xs" radius="full">
+                                                                        Waitlisted #{item.waitlist_position}
+                                                                    </Badge>
+                                                                )}
+                                                            </div>
+                                                            <p className="text-xs">
+                                                                <span className="font-mono font-semibold">{item.subject_code}</span> —{" "}
+                                                                {item.subject_title}
+                                                            </p>
+                                                            <p className="text-muted-foreground text-[11px]">
+                                                                {item.open_classes.length > 0
+                                                                    ? `${item.open_classes.length} open section(s) available`
+                                                                    : item.full_classes.length > 0
+                                                                      ? `All ${item.full_classes.length} offered section(s) are full`
+                                                                      : "No class section created yet for this subject"}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        {item.open_classes.length > 0 ? (
+                                                            <>
+                                                                <Select
+                                                                    value={
+                                                                        pickedClassByRow[item.subject_enrollment_id] ??
+                                                                        String(item.open_classes[0].id)
+                                                                    }
+                                                                    onValueChange={(v) =>
+                                                                        setPickedClassByRow((prev) => ({
+                                                                            ...prev,
+                                                                            [item.subject_enrollment_id]: v,
+                                                                        }))
+                                                                    }
+                                                                >
+                                                                    <SelectTrigger className="h-7 w-48 text-xs">
+                                                                        <SelectValue />
+                                                                    </SelectTrigger>
+                                                                    <SelectContent>
+                                                                        {item.open_classes.map((c) => (
+                                                                            <SelectItem key={c.id} value={String(c.id)}>
+                                                                                Sec {c.section} ({c.enrolled_count}/{c.max_slots || "∞"})
+                                                                            </SelectItem>
+                                                                        ))}
+                                                                    </SelectContent>
+                                                                </Select>
+                                                                <Button
+                                                                    type="button"
+                                                                    size="xs"
+                                                                    variant="secondary"
+                                                                    className="h-7 text-xs"
+                                                                    disabled={busyKey === `assign:${item.subject_enrollment_id}`}
+                                                                    onClick={() => handleManualAssign(item)}
+                                                                >
+                                                                    Assign
+                                                                </Button>
+                                                            </>
+                                                        ) : !item.is_waitlisted ? (
+                                                            <Button
+                                                                type="button"
+                                                                size="xs"
+                                                                variant="outline"
+                                                                className="h-7 gap-1 text-xs"
+                                                                disabled={busyKey === `waitlist:${item.subject_enrollment_id}`}
+                                                                onClick={() => handleAddToWaitlist(item)}
+                                                            >
+                                                                <Clock className="size-3" />
+                                                                Add to waitlist
+                                                            </Button>
+                                                        ) : null}
+                                                        <Link
+                                                            href={route("administrators.enrollments.show", item.enrollment_id)}
+                                                            className={buttonVariants({ variant: "ghost", size: "xs", className: "h-7 text-xs" })}
+                                                        >
+                                                            Review
+                                                        </Link>
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
-                                    ))
+                                        <div className="border-t">
+                                            <QueuePagination
+                                                pagination={unassigned_pagination}
+                                                label="unassigned"
+                                                onPageChange={(page) => navigate({ unassigned_page: page })}
+                                            />
+                                        </div>
+                                    </>
                                 )}
                             </FramePanel>
                         </Frame>
@@ -482,7 +663,7 @@ export default function AdministratorEnrollmentWaitlistsPage({
 
                     <TabsContent value="waitlist" className="mt-0">
                         <Frame spacing="xs">
-                            <FramePanel className="divide-y p-0">
+                            <FramePanel className="p-0">
                                 {waitlists.length === 0 ? (
                                     <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
                                         <Clock className="text-muted-foreground/50 size-8" />
@@ -492,118 +673,148 @@ export default function AdministratorEnrollmentWaitlistsPage({
                                         </p>
                                     </div>
                                 ) : (
-                                    waitlists.map((entry) => (
-                                        <div
-                                            key={entry.id}
-                                            className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-                                        >
-                                            <div className="min-w-0 space-y-1">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <Badge variant="outline" size="xs" radius="full" className="font-mono">
-                                                        #{entry.position}
-                                                    </Badge>
-                                                    <span className="text-sm font-semibold">{entry.student_name}</span>
-                                                    <Badge
-                                                        variant={
-                                                            entry.status === "promoted"
-                                                                ? "success-light"
-                                                                : entry.status === "cancelled"
-                                                                  ? "destructive-light"
-                                                                  : "warning-light"
-                                                        }
-                                                        size="xs"
-                                                        radius="full"
-                                                        className="capitalize"
-                                                    >
-                                                        {entry.status}
-                                                    </Badge>
-                                                </div>
-                                                <p className="text-xs">
-                                                    <span className="font-mono font-semibold">{entry.subject_code}</span> — {entry.subject_title}
-                                                    {entry.preferred_section ? ` · Preferred: Sec ${entry.preferred_section}` : ""}
-                                                    {entry.promoted_section ? ` · Assigned: Sec ${entry.promoted_section}` : ""}
-                                                </p>
-                                                <p className="text-muted-foreground text-[11px]">
-                                                    Queued {formatShortDate(entry.created_at)} by {entry.added_by}
-                                                    {entry.notes ? ` · ${entry.notes}` : ""}
-                                                </p>
-                                                {entry.fifo_override_reason && (
-                                                    <p className="text-muted-foreground text-xs">
-                                                        FIFO override{entry.fifo_overridden_by ? ` by ${entry.fifo_overridden_by}` : ""}:{" "}
-                                                        {entry.fifo_override_reason}
-                                                    </p>
-                                                )}
-                                            </div>
+                                    <>
+                                        <div className="divide-y">
+                                            {waitlists.map((entry) => (
+                                                <div
+                                                    key={entry.id}
+                                                    className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                                                >
+                                                    <div className="min-w-0 space-y-1">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <Badge variant="outline" size="xs" radius="full" className="font-mono">
+                                                                #{entry.position}
+                                                            </Badge>
+                                                            <span className="text-sm font-semibold">{entry.student_name}</span>
+                                                            <Badge
+                                                                variant={
+                                                                    entry.status === "promoted"
+                                                                        ? "success-light"
+                                                                        : entry.status === "cancelled"
+                                                                          ? "destructive-light"
+                                                                          : "warning-light"
+                                                                }
+                                                                size="xs"
+                                                                radius="full"
+                                                                className="capitalize"
+                                                            >
+                                                                {entry.status}
+                                                            </Badge>
+                                                        </div>
+                                                        <p className="text-xs">
+                                                            <span className="font-mono font-semibold">{entry.subject_code}</span> —{" "}
+                                                            {entry.subject_title}
+                                                            {entry.preferred_section ? ` · Preferred: Sec ${entry.preferred_section}` : ""}
+                                                            {entry.promoted_section ? ` · Assigned: Sec ${entry.promoted_section}` : ""}
+                                                        </p>
+                                                        <p className="text-muted-foreground text-[11px]">
+                                                            Queued {formatShortDate(entry.created_at)} by {entry.added_by}
+                                                            {entry.notes ? ` · ${entry.notes}` : ""}
+                                                        </p>
+                                                        {entry.fifo_override_reason && (
+                                                            <p className="text-muted-foreground text-xs">
+                                                                FIFO override{entry.fifo_overridden_by ? ` by ${entry.fifo_overridden_by}` : ""}:{" "}
+                                                                {entry.fifo_override_reason}
+                                                            </p>
+                                                        )}
+                                                    </div>
 
-                                            {entry.status === "waiting" && (
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    {entry.open_classes.length > 0 && (
-                                                        <Select
-                                                            value={pickedPromoteClass[entry.id] ?? String(entry.open_classes[0].id)}
-                                                            onValueChange={(v) =>
-                                                                setPickedPromoteClass((prev) => ({
-                                                                    ...prev,
-                                                                    [entry.id]: v,
-                                                                }))
-                                                            }
-                                                        >
-                                                            <SelectTrigger className="h-7 w-44 text-xs">
-                                                                <SelectValue />
-                                                            </SelectTrigger>
-                                                            <SelectContent>
-                                                                {entry.open_classes.map((c) => (
-                                                                    <SelectItem key={c.id} value={String(c.id)}>
-                                                                        Sec {c.section} ({c.enrolled_count}/{c.max_slots || "∞"})
-                                                                    </SelectItem>
-                                                                ))}
-                                                            </SelectContent>
-                                                        </Select>
+                                                    {entry.status === "waiting" && (
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            {entry.open_classes.length > 0 && (
+                                                                <Select
+                                                                    value={pickedPromoteClass[entry.id] ?? String(entry.open_classes[0].id)}
+                                                                    onValueChange={(v) =>
+                                                                        setPickedPromoteClass((prev) => ({
+                                                                            ...prev,
+                                                                            [entry.id]: v,
+                                                                        }))
+                                                                    }
+                                                                >
+                                                                    <SelectTrigger className="h-7 w-44 text-xs">
+                                                                        <SelectValue />
+                                                                    </SelectTrigger>
+                                                                    <SelectContent>
+                                                                        {entry.open_classes.map((c) => (
+                                                                            <SelectItem key={c.id} value={String(c.id)}>
+                                                                                Sec {c.section} ({c.enrolled_count}/{c.max_slots || "∞"})
+                                                                            </SelectItem>
+                                                                        ))}
+                                                                    </SelectContent>
+                                                                </Select>
+                                                            )}
+                                                            <Button
+                                                                type="button"
+                                                                size="xs"
+                                                                variant={entry.open_classes.length > 0 ? "secondary" : "outline"}
+                                                                className="h-7 gap-1 text-xs"
+                                                                disabled={busyKey === `promote:${entry.id}`}
+                                                                onClick={() => handlePromote(entry, entry.open_classes.length === 0)}
+                                                            >
+                                                                <ArrowUpCircle className="size-3" />
+                                                                {entry.open_classes.length > 0 ? "Promote" : "Force promote"}
+                                                            </Button>
+                                                            {can_override_fifo && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="xs"
+                                                                    variant="outline"
+                                                                    disabled={busyKey === `promote:${entry.id}`}
+                                                                    onClick={() => openFifoOverride(entry)}
+                                                                    title="Promote out of FIFO order with an audited reason"
+                                                                >
+                                                                    <AlertTriangle className="size-3" />
+                                                                    Override
+                                                                </Button>
+                                                            )}
+                                                            <Button
+                                                                type="button"
+                                                                size="icon-xs"
+                                                                variant="ghost"
+                                                                className="text-muted-foreground hover:text-destructive h-7 w-7"
+                                                                disabled={busyKey === `cancel:${entry.id}`}
+                                                                onClick={() => handleCancelWaitlist(entry)}
+                                                                title="Cancel waitlist entry"
+                                                            >
+                                                                <Trash2 className="size-3.5" />
+                                                            </Button>
+                                                        </div>
                                                     )}
-                                                    <Button
-                                                        type="button"
-                                                        size="xs"
-                                                        variant={entry.open_classes.length > 0 ? "secondary" : "outline"}
-                                                        className="h-7 gap-1 text-xs"
-                                                        disabled={busyKey === `promote:${entry.id}`}
-                                                        onClick={() => handlePromote(entry, entry.open_classes.length === 0)}
-                                                    >
-                                                        <ArrowUpCircle className="size-3" />
-                                                        {entry.open_classes.length > 0 ? "Promote" : "Force promote"}
-                                                    </Button>
-                                                    {can_override_fifo && (
-                                                        <Button
-                                                            type="button"
-                                                            size="xs"
-                                                            variant="outline"
-                                                            disabled={busyKey === `promote:${entry.id}`}
-                                                            onClick={() => openFifoOverride(entry)}
-                                                            title="Promote out of FIFO order with an audited reason"
-                                                        >
-                                                            <AlertTriangle className="size-3" />
-                                                            Override
-                                                        </Button>
-                                                    )}
-                                                    <Button
-                                                        type="button"
-                                                        size="icon-xs"
-                                                        variant="ghost"
-                                                        className="text-muted-foreground hover:text-destructive h-7 w-7"
-                                                        disabled={busyKey === `cancel:${entry.id}`}
-                                                        onClick={() => handleCancelWaitlist(entry)}
-                                                        title="Cancel waitlist entry"
-                                                    >
-                                                        <Trash2 className="size-3.5" />
-                                                    </Button>
                                                 </div>
-                                            )}
+                                            ))}
                                         </div>
-                                    ))
+                                        <div className="border-t">
+                                            <QueuePagination
+                                                pagination={waitlists_pagination}
+                                                label="waitlist entries"
+                                                onPageChange={(page) => navigate({ waitlist_page: page })}
+                                            />
+                                        </div>
+                                    </>
                                 )}
                             </FramePanel>
                         </Frame>
                     </TabsContent>
                 </Tabs>
             </div>
+
+            <AlertDialog open={confirmTermOpen} onOpenChange={setConfirmTermOpen}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Auto-assign the entire term?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            No search or program filter is active. This will process all {stats.unassigned_count} unassigned subject enrollment
+                            {stats.unassigned_count === 1 ? "" : "s"} in {term.school_year} · Sem {term.semester}, not just the visible page.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={autoAssignBusy}>Cancel</AlertDialogCancel>
+                        <AlertDialogAction disabled={autoAssignBusy} onClick={() => runBulkAutoAssign(true)}>
+                            {autoAssignBusy ? "Running…" : "Auto-assign entire term"}
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
 
             <Dialog
                 open={overrideEntry !== null}

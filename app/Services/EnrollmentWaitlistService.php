@@ -8,21 +8,28 @@ use App\Exceptions\WaitlistAssignmentBlocked;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentClassWaitlist;
+use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
 use Closure;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use RuntimeException;
 
 final readonly class EnrollmentWaitlistService
 {
+    public const int DEFAULT_PER_PAGE = 25;
+
+    public const int MAX_PER_PAGE = 100;
+
     /**
      * How many times a queue write is retried after a concurrent insert wins
      * the position or the active-entry slot.
@@ -36,6 +43,10 @@ final readonly class EnrollmentWaitlistService
     /**
      * Build the term-level Unassigned Seats + Waitlist Queue snapshot without N+1 queries.
      *
+     * Unassigned rows are filtered and paginated in SQL so totals are accurate
+     * regardless of the visible page. Waitlist rows are likewise paginated and
+     * their status counts are aggregated over the full filtered queue.
+     *
      * @return array<string, mixed>
      */
     public function queueSnapshot(
@@ -43,122 +54,124 @@ final readonly class EnrollmentWaitlistService
         ?int $semester = null,
         ?string $search = null,
         ?int $courseId = null,
+        int $unassignedPage = 1,
+        int $waitlistPage = 1,
+        int $perPage = self::DEFAULT_PER_PAGE,
     ): array {
         $resolvedYear = GeneralSettingsService::normalizeSchoolYear(
             $schoolYear ?? $this->settingsService->getCurrentSchoolYearString()
         );
         $resolvedSemester = $semester ?? $this->settingsService->getCurrentSemester();
+        $unassignedPage = max(1, $unassignedPage);
+        $waitlistPage = max(1, $waitlistPage);
+        $perPage = max(1, min(self::MAX_PER_PAGE, $perPage));
 
         $termClasses = Classes::query()
             ->with(['Faculty'])
-            ->where('school_year', $resolvedYear)
-            ->where('semester', $resolvedSemester)
+            ->forAcademicPeriod($resolvedYear, $resolvedSemester)
             ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
             ->get();
 
-        // Active class enrollments keyed by "student_id:class_id" for O(1) lookup
-        $activeClassEnrollments = ClassEnrollment::query()
-            ->whereIn('class_id', $termClasses->pluck('id'))
-            ->where('status', true)
-            ->get(['student_id', 'class_id'])
-            ->mapWithKeys(fn (ClassEnrollment $ce): array => [$ce->student_id.':'.$ce->class_id => true]);
+        $unassignedBase = $this->termSubjectEnrollmentsQuery($resolvedYear, $resolvedSemester);
+        $this->applyUnassignedFilter($unassignedBase);
+        $this->applySubjectEnrollmentFilters($unassignedBase, $search, $courseId);
 
-        $subjectEnrollmentsQuery = SubjectEnrollment::query()
+        [$autoAssignableCount, $allFullCount] = $this->countUnassignedBySeatAvailability($termClasses, $unassignedBase);
+
+        $unassignedQuery = (clone $unassignedBase)
             ->with(['student.Course', 'subject', 'studentEnrollment'])
-            ->where('school_year', $resolvedYear)
-            ->where('semester', $resolvedSemester)
-            ->whereNotNull('enrollment_id')
-            ->whereNotNull('subject_id')
-            ->whereHas('studentEnrollment', function ($q) use ($courseId): void {
-                $q->whereNull('deleted_at')
-                    ->where(function ($outcomes): void {
-                        $outcomes->whereNull('terminal_outcome')
-                            ->orWhereNotIn('terminal_outcome', StudentDirectoryQuery::ABANDONED_TERMINAL_OUTCOMES);
-                    });
-                if ($courseId !== null) {
-                    $q->where('course_id', $courseId);
-                }
-            });
+            ->orderBy('subject_enrollments.id');
+        $unassignedPaginator = $this->paginateQueue($unassignedQuery, $perPage, 'unassigned_page', $unassignedPage);
 
-        if (filled($search)) {
-            $like = '%'.mb_strtolower(mb_trim((string) $search)).'%';
-            $subjectEnrollmentsQuery->where(function ($sub) use ($like): void {
-                $sub->whereHas('subject', fn ($s) => $s->whereRaw('LOWER(code) LIKE ?', [$like])->orWhereRaw('LOWER(title) LIKE ?', [$like]))
-                    ->orWhereHas('student', fn ($st) => $st->whereRaw('LOWER(first_name) LIKE ?', [$like])->orWhereRaw('LOWER(last_name) LIKE ?', [$like]));
-            });
-        }
+        $pageSubjectEnrollmentIds = $unassignedPaginator->getCollection()
+            ->pluck('id')
+            ->map(static fn ($id): int => (int) $id)
+            ->all();
 
-        $allSubjectEnrollments = $subjectEnrollmentsQuery->limit(400)->get();
-
-        $waitingBySubjectEnrollment = Schema::hasTable('enrollment_class_waitlists')
+        $waitingBySubjectEnrollment = Schema::hasTable('enrollment_class_waitlists') && $pageSubjectEnrollmentIds !== []
             ? EnrollmentClassWaitlist::query()
                 ->waiting()
-                ->where('school_year', $resolvedYear)
+                ->whereRaw("REPLACE(school_year, ' ', '') = ?", [str_replace(' ', '', $resolvedYear)])
                 ->where('semester', $resolvedSemester)
+                ->whereIn('subject_enrollment_id', $pageSubjectEnrollmentIds)
                 ->get()
                 ->keyBy('subject_enrollment_id')
             : collect();
 
-        $unassigned = collect();
-        $autoAssignableCount = 0;
-        $allFullCount = 0;
+        $unassignedItems = $unassignedPaginator->getCollection()
+            ->map(function (SubjectEnrollment $se) use ($termClasses, $waitingBySubjectEnrollment): ?array {
+                if (! $se->subject instanceof Subject) {
+                    return null;
+                }
 
-        foreach ($allSubjectEnrollments as $se) {
-            $hasActiveClass = $se->class_id !== null && $activeClassEnrollments->has($se->student_id.':'.$se->class_id);
-            if ($hasActiveClass || ! $se->subject instanceof Subject) {
-                continue;
-            }
+                $courseIdForMatch = $se->studentEnrollment?->course_id ?? $se->student?->course_id;
+                $matchingClasses = $this->matchingClassesForSubject($termClasses, $se->subject, $courseIdForMatch);
+                $openClasses = $matchingClasses->filter(fn (Classes $c): bool => $this->hasAvailableSlot($c))->values();
+                $fullClasses = $matchingClasses->filter(fn (Classes $c): bool => ! $this->hasAvailableSlot($c))->values();
 
-            $courseIdForMatch = $se->studentEnrollment?->course_id ?? $se->student?->course_id;
-            $matchingClasses = $this->matchingClassesForSubject($termClasses, $se->subject, $courseIdForMatch);
-            $openClasses = $matchingClasses->filter(fn (Classes $c): bool => $this->hasAvailableSlot($c))->values();
-            $fullClasses = $matchingClasses->filter(fn (Classes $c): bool => ! $this->hasAvailableSlot($c))->values();
+                $waitlist = $waitingBySubjectEnrollment->get($se->id);
 
-            if ($openClasses->isNotEmpty()) {
-                $autoAssignableCount++;
-            } elseif ($fullClasses->isNotEmpty()) {
-                $allFullCount++;
-            }
+                return [
+                    'subject_enrollment_id' => $se->id,
+                    'enrollment_id' => $se->enrollment_id,
+                    'student_id' => $se->student_id,
+                    'student_number' => $se->student?->student_id ?? $se->student_id,
+                    'student_name' => $se->student?->full_name ?? 'Unknown Student',
+                    'course_code' => $se->student?->Course?->code,
+                    'subject_id' => $se->subject->id,
+                    'subject_code' => $se->subject->code,
+                    'subject_title' => $se->subject->title,
+                    'has_open_seat' => $openClasses->isNotEmpty(),
+                    'is_waitlisted' => $waitlist instanceof EnrollmentClassWaitlist,
+                    'waitlist_id' => $waitlist?->id,
+                    'waitlist_position' => $waitlist?->position,
+                    'open_classes' => $openClasses->map(fn (Classes $c): array => $this->serializeClassOption($c))->all(),
+                    'full_classes' => $fullClasses->map(fn (Classes $c): array => $this->serializeClassOption($c))->all(),
+                ];
+            })
+            ->filter()
+            ->values()
+            ->all();
 
-            $waitlist = $waitingBySubjectEnrollment->get($se->id);
+        $waitlists = [];
+        $waitlistPagination = [
+            'current_page' => 1,
+            'last_page' => 1,
+            'per_page' => $perPage,
+            'total' => 0,
+            'from' => null,
+            'to' => null,
+        ];
+        $waitingCount = 0;
+        $promotedCount = 0;
 
-            $unassigned->push([
-                'subject_enrollment_id' => $se->id,
-                'enrollment_id' => $se->enrollment_id,
-                'student_id' => $se->student_id,
-                'student_number' => $se->student?->student_id ?? $se->student_id,
-                'student_name' => $se->student?->full_name ?? 'Unknown Student',
-                'course_code' => $se->student?->Course?->code,
-                'subject_id' => $se->subject->id,
-                'subject_code' => $se->subject->code,
-                'subject_title' => $se->subject->title,
-                'has_open_seat' => $openClasses->isNotEmpty(),
-                'is_waitlisted' => $waitlist instanceof EnrollmentClassWaitlist,
-                'waitlist_id' => $waitlist?->id,
-                'waitlist_position' => $waitlist?->position,
-                'open_classes' => $openClasses->map(fn (Classes $c): array => $this->serializeClassOption($c))->all(),
-                'full_classes' => $fullClasses->map(fn (Classes $c): array => $this->serializeClassOption($c))->all(),
-            ]);
-        }
+        if (Schema::hasTable('enrollment_class_waitlists')) {
+            $waitlistBase = EnrollmentClassWaitlist::query()
+                ->whereRaw("REPLACE(school_year, ' ', '') = ?", [str_replace(' ', '', $resolvedYear)])
+                ->where('semester', $resolvedSemester);
 
-        $waitlists = Schema::hasTable('enrollment_class_waitlists')
-            ? EnrollmentClassWaitlist::query()
-                ->with([
-                    'student.Course',
-                    'subject',
-                    'preferredClass',
-                    'promotedClass',
-                    'addedBy:id,name',
-                    'promotedBy:id,name',
-                    'fifoOverriddenBy:id,name',
-                ])
-                ->where('school_year', $resolvedYear)
-                ->where('semester', $resolvedSemester)
+            $this->applyWaitlistFilters($waitlistBase, $search, $courseId);
+
+            $statusCounts = (clone $waitlistBase)
+                ->reorder()
+                ->selectRaw('status, COUNT(*) as aggregate')
+                ->groupBy('status')
+                ->toBase()
+                ->get()
+                ->mapWithKeys(static fn (object $row): array => [(string) $row->status => (int) $row->aggregate]);
+
+            $waitingCount = (int) ($statusCounts[EnrollmentClassWaitlist::StatusWaiting] ?? 0);
+            $promotedCount = (int) ($statusCounts[EnrollmentClassWaitlist::StatusPromoted] ?? 0);
+
+            $waitlistQuery = $waitlistBase
+                ->with(['student.Course', 'subject', 'preferredClass', 'promotedClass', 'addedBy:id,name', 'promotedBy:id,name', 'fifoOverriddenBy:id,name'])
                 ->orderByRaw("CASE WHEN status = 'waiting' THEN 0 ELSE 1 END")
                 ->orderBy('subject_id')
                 ->orderBy('position')
-                ->limit(250)
-                ->get()
+                ->orderBy('id');
+            $waitlistPaginator = $this->paginateQueue($waitlistQuery, $perPage, 'waitlist_page', $waitlistPage);
+
+            $waitlists = $waitlistPaginator->getCollection()
                 ->map(function (EnrollmentClassWaitlist $w) use ($termClasses): array {
                     $openForSubject = $w->subject instanceof Subject
                         ? $this->matchingClassesForSubject($termClasses, $w->subject, $w->student?->course_id)
@@ -196,21 +209,22 @@ final readonly class EnrollmentWaitlistService
                     ];
                 })
                 ->values()
-                ->all()
-            : [];
+                ->all();
 
-        $waitingCount = collect($waitlists)->where('status', EnrollmentClassWaitlist::StatusWaiting)->count();
-        $promotedCount = collect($waitlists)->where('status', EnrollmentClassWaitlist::StatusPromoted)->count();
+            $waitlistPagination = $this->paginationMeta($waitlistPaginator);
+        }
 
         return [
             'term' => [
                 'school_year' => $resolvedYear,
                 'semester' => $resolvedSemester,
             ],
-            'unassigned' => $unassigned->values()->all(),
+            'unassigned' => $unassignedItems,
+            'unassigned_pagination' => $this->paginationMeta($unassignedPaginator),
             'waitlists' => $waitlists,
+            'waitlists_pagination' => $waitlistPagination,
             'stats' => [
-                'unassigned_count' => $unassigned->count(),
+                'unassigned_count' => $unassignedPaginator->total(),
                 'auto_assignable_count' => $autoAssignableCount,
                 'all_sections_full_count' => $allFullCount,
                 'waiting_count' => $waitingCount,
@@ -690,6 +704,23 @@ final readonly class EnrollmentWaitlistService
     }
 
     /**
+     * @return array{school_year: string, semester: int}
+     */
+    public function checkedBulkTerm(string $schoolYear, int $semester): array
+    {
+        $activeYear = GeneralSettingsService::normalizeSchoolYear($this->settingsService->getCurrentSchoolYearString());
+        $activeSemester = $this->settingsService->getCurrentSemester();
+
+        if (GeneralSettingsService::normalizeSchoolYear($schoolYear) !== $activeYear || $semester !== $activeSemester) {
+            throw ValidationException::withMessages([
+                'school_year' => 'The active enrollment term changed. Refresh the waitlist and try again.',
+            ]);
+        }
+
+        return ['school_year' => $activeYear, 'semester' => $activeSemester];
+    }
+
+    /**
      * One-click bulk auto-assign across unassigned term subject enrollments.
      *
      * @param  list<int>|null  $subjectEnrollmentIds
@@ -701,6 +732,8 @@ final readonly class EnrollmentWaitlistService
         bool $waitlistWhenFull = true,
         ?string $schoolYear = null,
         ?int $semester = null,
+        ?string $search = null,
+        ?int $courseId = null,
     ): array {
         $resolvedYear = GeneralSettingsService::normalizeSchoolYear(
             $schoolYear ?? $this->settingsService->getCurrentSchoolYearString()
@@ -708,8 +741,7 @@ final readonly class EnrollmentWaitlistService
         $resolvedSemester = $semester ?? $this->settingsService->getCurrentSemester();
 
         $termClasses = Classes::query()
-            ->where('school_year', $resolvedYear)
-            ->where('semester', $resolvedSemester)
+            ->forAcademicPeriod($resolvedYear, $resolvedSemester)
             ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
             ->get();
 
@@ -722,28 +754,20 @@ final readonly class EnrollmentWaitlistService
             ->get(['student_id', 'class_id'])
             ->mapWithKeys(fn (ClassEnrollment $ce): array => [$ce->student_id.':'.$ce->class_id => true]);
 
-        $query = SubjectEnrollment::query()
-            ->with(['student', 'subject', 'studentEnrollment'])
-            ->where('school_year', $resolvedYear)
-            ->where('semester', $resolvedSemester)
-            ->whereNotNull('enrollment_id')
-            ->whereNotNull('subject_id')
-            ->whereHas('studentEnrollment', function ($q): void {
-                $q->whereNull('deleted_at')
-                    ->where(function ($outcomes): void {
-                        $outcomes->whereNull('terminal_outcome')
-                            ->orWhereNotIn('terminal_outcome', StudentDirectoryQuery::ABANDONED_TERMINAL_OUTCOMES);
-                    });
-            });
+        $query = $this->termSubjectEnrollmentsQuery($resolvedYear, $resolvedSemester)
+            ->with(['student', 'subject', 'studentEnrollment']);
+        $this->applyUnassignedFilter($query);
 
-        if ($subjectEnrollmentIds !== null && $subjectEnrollmentIds !== []) {
-            $query->whereIn('id', $subjectEnrollmentIds);
+        if ($subjectEnrollmentIds !== null) {
+            $query->whereIn('subject_enrollments.id', $subjectEnrollmentIds);
+        } else {
+            $this->applySubjectEnrollmentFilters($query, $search, $courseId);
         }
 
-        $candidates = $query->orderBy('id')->get();
+        $candidates = $query->orderBy('subject_enrollments.id')->get();
         $waiting = Schema::hasTable('enrollment_class_waitlists')
             ? EnrollmentClassWaitlist::query()->waiting()
-                ->where('school_year', $resolvedYear)
+                ->whereRaw("REPLACE(school_year, ' ', '') = ?", [str_replace(' ', '', $resolvedYear)])
                 ->where('semester', $resolvedSemester)
                 ->get(['subject_enrollment_id', 'subject_id', 'position'])
                 ->keyBy('subject_enrollment_id')
@@ -869,6 +893,169 @@ final readonly class EnrollmentWaitlistService
             ->where('student_id', $enrollment->student_id)
             ->activeForNotices()
             ->lockForUpdate()->first() instanceof ClassEnrollment;
+    }
+
+    /**
+     * @return Builder<SubjectEnrollment>
+     */
+    private function termSubjectEnrollmentsQuery(string $schoolYear, int $semester): Builder
+    {
+        return SubjectEnrollment::query()
+            ->whereRaw("REPLACE(subject_enrollments.school_year, ' ', '') = ?", [str_replace(' ', '', $schoolYear)])
+            ->where('subject_enrollments.semester', $semester)
+            ->whereNotNull('subject_enrollments.enrollment_id')
+            ->whereNotNull('subject_enrollments.subject_id')
+            ->whereHas('studentEnrollment', static function (Builder $q): void {
+                $q->whereNull('deleted_at')
+                    ->where(function (Builder $outcomes): void {
+                        $outcomes->whereNull('terminal_outcome')
+                            ->orWhereNotIn('terminal_outcome', StudentDirectoryQuery::ABANDONED_TERMINAL_OUTCOMES);
+                    });
+            });
+    }
+
+    /**
+     * @param  Builder<SubjectEnrollment>  $query
+     */
+    private function applyUnassignedFilter(Builder $query): void
+    {
+        $activeRoster = ClassEnrollment::query()
+            ->selectRaw('1')
+            ->whereColumn('class_enrollments.class_id', 'subject_enrollments.class_id')
+            ->whereColumn('class_enrollments.student_id', 'subject_enrollments.student_id')
+            ->where('class_enrollments.status', true)
+            ->whereHas('class', static function (Builder $class): void {
+                $class->whereRaw("REPLACE(classes.school_year, ' ', '') = REPLACE(subject_enrollments.school_year, ' ', '')")
+                    ->whereColumn('classes.semester', 'subject_enrollments.semester');
+            });
+
+        $query->where(function (Builder $unassigned) use ($activeRoster): void {
+            $unassigned->whereNull('subject_enrollments.class_id')
+                ->orWhereNotExists($activeRoster->toBase());
+        });
+    }
+
+    /**
+     * @param  Builder<SubjectEnrollment>  $query
+     */
+    private function applySubjectEnrollmentFilters(Builder $query, ?string $search, ?int $courseId): void
+    {
+        if (filled($search)) {
+            $like = '%'.strtr(mb_strtolower(mb_trim((string) $search)), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $query->where(function (Builder $sub) use ($like): void {
+                $sub->whereHas('subject', static fn (Builder $s) => $s->whereRaw("LOWER(code) LIKE ? ESCAPE '!'", [$like])->orWhereRaw("LOWER(title) LIKE ? ESCAPE '!'", [$like]))
+                    ->orWhereHas('student', static fn (Builder $st) => $st->whereRaw("LOWER(first_name) LIKE ? ESCAPE '!'", [$like])->orWhereRaw("LOWER(last_name) LIKE ? ESCAPE '!'", [$like]));
+            });
+        }
+
+        if ($courseId !== null) {
+            $query->where(function (Builder $sub) use ($courseId): void {
+                $sub->whereHas('studentEnrollment', static fn (Builder $en) => $en->where('course_id', $courseId))
+                    ->orWhereHas('student', static fn (Builder $st) => $st->where('course_id', $courseId));
+            });
+        }
+    }
+
+    /**
+     * @param  Builder<EnrollmentClassWaitlist>  $query
+     */
+    private function applyWaitlistFilters(Builder $query, ?string $search, ?int $courseId): void
+    {
+        if (filled($search)) {
+            $like = '%'.strtr(mb_strtolower(mb_trim((string) $search)), ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $query->where(function (Builder $sub) use ($like): void {
+                $sub->whereHas('subject', static fn (Builder $s) => $s->whereRaw("LOWER(code) LIKE ? ESCAPE '!'", [$like])->orWhereRaw("LOWER(title) LIKE ? ESCAPE '!'", [$like]))
+                    ->orWhereHas('student', static fn (Builder $st) => $st->whereRaw("LOWER(first_name) LIKE ? ESCAPE '!'", [$like])->orWhereRaw("LOWER(last_name) LIKE ? ESCAPE '!'", [$like]));
+            });
+        }
+
+        if ($courseId !== null) {
+            $query->where(function (Builder $sub) use ($courseId): void {
+                $sub->whereHas('student', static fn (Builder $st) => $st->where('course_id', $courseId))
+                    ->orWhereHas('enrollment', static fn (Builder $en) => $en->where('course_id', $courseId));
+            });
+        }
+    }
+
+    /**
+     * @param  Collection<int, Classes>  $termClasses
+     * @param  Builder<SubjectEnrollment>  $unassignedBase
+     * @return array{0: int, 1: int}
+     */
+    private function countUnassignedBySeatAvailability(Collection $termClasses, Builder $unassignedBase): array
+    {
+        $groups = (clone $unassignedBase)
+            ->leftJoin('student_enrollment as term_enrollment', 'term_enrollment.id', '=', 'subject_enrollments.enrollment_id')
+            ->leftJoinSub(Student::query()->select(['id', 'course_id']), 'term_student', 'term_student.id', '=', 'subject_enrollments.student_id')
+            ->selectRaw('subject_enrollments.subject_id as subject_id')
+            ->selectRaw('COALESCE(term_enrollment.course_id, term_student.course_id) as effective_course_id')
+            ->selectRaw('COUNT(*) as aggregate')
+            ->groupBy('subject_enrollments.subject_id')
+            ->groupByRaw('COALESCE(term_enrollment.course_id, term_student.course_id)')
+            ->toBase()
+            ->get();
+
+        if ($groups->isEmpty()) {
+            return [0, 0];
+        }
+
+        $subjects = Subject::query()
+            ->whereIn('id', $groups->pluck('subject_id')->map(static fn ($id): int => (int) $id)->unique()->all())
+            ->get()
+            ->keyBy('id');
+
+        $autoAssignable = 0;
+        $allFull = 0;
+
+        foreach ($groups as $group) {
+            $subject = $subjects->get((int) $group->subject_id);
+            if (! $subject instanceof Subject) {
+                continue;
+            }
+
+            $effectiveCourseId = $group->effective_course_id !== null ? (int) $group->effective_course_id : null;
+            $matchingClasses = $this->matchingClassesForSubject($termClasses, $subject, $effectiveCourseId);
+            $count = (int) $group->aggregate;
+
+            if ($matchingClasses->contains(fn (Classes $c): bool => $this->hasAvailableSlot($c))) {
+                $autoAssignable += $count;
+            } elseif ($matchingClasses->isNotEmpty()) {
+                $allFull += $count;
+            }
+        }
+
+        return [$autoAssignable, $allFull];
+    }
+
+    /**
+     * @template TModel of \Illuminate\Database\Eloquent\Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return LengthAwarePaginator<int, TModel>
+     */
+    private function paginateQueue(Builder $query, int $perPage, string $pageName, int $page): LengthAwarePaginator
+    {
+        // A successful row action can remove the final row on the redirect's page.
+        $total = (clone $query)->toBase()->getCountForPagination();
+        $lastPage = max(1, (int) ceil($total / $perPage));
+
+        return $query->paginate($perPage, ['*'], $pageName, min($page, $lastPage), $total);
+    }
+
+    /**
+     * @param  LengthAwarePaginator<int, mixed>  $paginator
+     * @return array{current_page: int, last_page: int, per_page: int, total: int, from: int|null, to: int|null}
+     */
+    private function paginationMeta(LengthAwarePaginator $paginator): array
+    {
+        return [
+            'current_page' => $paginator->currentPage(),
+            'last_page' => $paginator->lastPage(),
+            'per_page' => $paginator->perPage(),
+            'total' => $paginator->total(),
+            'from' => $paginator->firstItem(),
+            'to' => $paginator->lastItem(),
+        ];
     }
 
     /**

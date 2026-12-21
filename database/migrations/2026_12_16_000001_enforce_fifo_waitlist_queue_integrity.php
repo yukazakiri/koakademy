@@ -34,7 +34,7 @@ return new class extends Migration
 
         DB::transaction(function (): void {
             $hasEnrollmentData = DB::table('enrollment_class_waitlists')->exists()
-                || (Schema::hasTable('student_enrollments') && DB::table('student_enrollments')->exists());
+                || (Schema::hasTable('student_enrollment') && DB::table('student_enrollment')->exists());
 
             if ($hasEnrollmentData && config('app.maintenance.waitlist_writers_drained') !== true) {
                 throw new RuntimeException(

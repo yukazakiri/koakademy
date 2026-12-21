@@ -8,19 +8,20 @@
     "packages": [
         {
             "name": "achyutn/filament-log-viewer",
-            "version": "v2.5.0",
+            "version": "v2.6.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/achyutkneupane/filament-log-viewer.git",
-                "reference": "5f6d93230624966134f4dfb042ef679449e1b230"
+                "reference": "4901b883855c3e669b0de3dc025a582cbf05825a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/achyutkneupane/filament-log-viewer/zipball/5f6d93230624966134f4dfb042ef679449e1b230",
-                "reference": "5f6d93230624966134f4dfb042ef679449e1b230",
+                "url": "https://api.github.com/repos/achyutkneupane/filament-log-viewer/zipball/4901b883855c3e669b0de3dc025a582cbf05825a",
+                "reference": "4901b883855c3e669b0de3dc025a582cbf05825a",
                 "shasum": ""
             },
             "require": {
+                "achyutn/laravel-log-parser": "^1.0",
                 "filament/filament": "^5",
                 "livewire/livewire": "^4",
                 "phiki/phiki": "^2.0",
@@ -70,7 +71,7 @@
             ],
             "support": {
                 "issues": "https://github.com/achyutkneupane/filament-log-viewer/issues",
-                "source": "https://github.com/achyutkneupane/filament-log-viewer/tree/v2.5.0"
+                "source": "https://github.com/achyutkneupane/filament-log-viewer/tree/v2.6.0"
             },
             "funding": [
                 {
@@ -90,7 +91,83 @@
                     "type": "patreon"
                 }
             ],
-            "time": "2026-09-12T09:31:32+00:00"
+            "time": "2026-12-18T15:20:47+00:00"
+        },
+        {
+            "name": "achyutn/laravel-log-parser",
+            "version": "v1.0.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/achyutkneupane/laravel-log-parser.git",
+                "reference": "a2159ef6397fbe20b1a07a918d8a310e321ab846"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/achyutkneupane/laravel-log-parser/zipball/a2159ef6397fbe20b1a07a918d8a310e321ab846",
+                "reference": "a2159ef6397fbe20b1a07a918d8a310e321ab846",
+                "shasum": ""
+            },
+            "require": {
+                "laravel/framework": "^10.0|^11.0|^12.0|^13.0",
+                "php": ">=8.2"
+            },
+            "require-dev": {
+                "larastan/larastan": "^3.8",
+                "laravel/pint": "^1.33",
+                "orchestra/testbench": "^10.9",
+                "pestphp/pest": "^4.7",
+                "phpstan/phpstan": "^2.1",
+                "rector/rector": "^2.9"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "AchyutN\\LaravelLogParser\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Achyut Neupane",
+                    "email": "achyutkneupane@gmail.com",
+                    "homepage": "https://achyut.com.np",
+                    "role": "Maintainer"
+                }
+            ],
+            "description": "A Laravel package to parse Monolog/Laravel logs into rows.",
+            "keywords": [
+                "laravel",
+                "log",
+                "monolog",
+                "parser",
+                "php"
+            ],
+            "support": {
+                "issues": "https://github.com/achyutkneupane/laravel-log-parser/issues",
+                "source": "https://github.com/achyutkneupane/laravel-log-parser/tree/v1.0.0"
+            },
+            "funding": [
+                {
+                    "url": "https://www.buymeacoffee.com/achyutn",
+                    "type": "buy_me_a_coffee"
+                },
+                {
+                    "url": "https://buymemomo.com/achyut",
+                    "type": "custom"
+                },
+                {
+                    "url": "https://github.com/achyutkneupane",
+                    "type": "github"
+                },
+                {
+                    "url": "https://www.patreon.com/Achyut",
+                    "type": "patreon"
+                }
+            ],
+            "time": "2026-12-18T15:08:01+00:00"
         },
         {
             "name": "alizharb/filament-activity-log",
@@ -558,7 +635,7 @@
         },
         {
             "name": "backstage/laravel-mails",
-            "version": "v5.30.1",
+            "version": "v5.31.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/backstagephp/laravel-mails.git",
@@ -637,7 +714,7 @@
             ],
             "support": {
                 "issues": "https://github.com/backstagephp/laravel-mails/issues",
-                "source": "https://github.com/backstagephp/laravel-mails/tree/v5.30.1"
+                "source": "https://github.com/backstagephp/laravel-mails/tree/v5.31.0"
             },
             "funding": [
                 {
@@ -649,7 +726,7 @@
         },
         {
             "name": "backstage/mails",
-            "version": "v5.30.1",
+            "version": "v5.31.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/backstagephp/mails.git",
@@ -3587,16 +3664,16 @@
         },
         {
             "name": "firebase/php-jwt",
-            "version": "v7.3.0",
+            "version": "v7.3.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/googleapis/php-jwt.git",
-                "reference": "80013d089d8de1b69c8cf4b495d44c11738d8ef3"
+                "reference": "3fa0862d301f0a84395ae359332315206ae64bf3"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/googleapis/php-jwt/zipball/80013d089d8de1b69c8cf4b495d44c11738d8ef3",
-                "reference": "80013d089d8de1b69c8cf4b495d44c11738d8ef3",
+                "url": "https://api.github.com/repos/googleapis/php-jwt/zipball/3fa0862d301f0a84395ae359332315206ae64bf3",
+                "reference": "3fa0862d301f0a84395ae359332315206ae64bf3",
                 "shasum": ""
             },
             "require": {
@@ -3655,9 +3732,9 @@
             ],
             "support": {
                 "issues": "https://github.com/googleapis/php-jwt/issues",
-                "source": "https://github.com/googleapis/php-jwt/tree/v7.3.0"
+                "source": "https://github.com/googleapis/php-jwt/tree/v7.3.1"
             },
-            "time": "2026-12-09T00:57:42+00:00"
+            "time": "2026-12-16T02:48:32+00:00"
         },
         {
             "name": "flowframe/laravel-trend",
@@ -6082,16 +6159,16 @@
         },
         {
             "name": "laraowl/client",
-            "version": "v1.0.6",
+            "version": "v1.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/laraowl/client.git",
-                "reference": "41bde23820ceaf05cf030a36ec9ae772a76a92c8"
+                "reference": "245b6c665f0e5ead76579f65b7a1348b87d0336b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/laraowl/client/zipball/41bde23820ceaf05cf030a36ec9ae772a76a92c8",
-                "reference": "41bde23820ceaf05cf030a36ec9ae772a76a92c8",
+                "url": "https://api.github.com/repos/laraowl/client/zipball/245b6c665f0e5ead76579f65b7a1348b87d0336b",
+                "reference": "245b6c665f0e5ead76579f65b7a1348b87d0336b",
                 "shasum": ""
             },
             "require": {
@@ -6113,7 +6190,7 @@
                 "ext-pdo": "*",
                 "guzzlehttp/guzzle": "^7.0|^8.0",
                 "guzzlehttp/psr7": "^2.0|^3.0",
-                "laravel/pint": "1.21.0",
+                "laravel/pint": "~1.30.7 || ^1.32.2",
                 "mockery/mockery": "^1.0",
                 "phpstan/phpstan": "^1.0",
                 "phpunit/phpunit": "^10.0|^11.0|^12.0",
@@ -6147,9 +6224,9 @@
             ],
             "support": {
                 "issues": "https://github.com/laraowl/client/issues",
-                "source": "https://github.com/laraowl/client/tree/v1.0.6"
+                "source": "https://github.com/laraowl/client/tree/v1.1.0"
             },
-            "time": "2026-12-08T11:58:48+00:00"
+            "time": "2026-12-16T21:03:41+00:00"
         },
         {
             "name": "laravel/ai",
@@ -6934,16 +7011,16 @@
         },
         {
             "name": "laravel/passport",
-            "version": "v13.13.0",
+            "version": "v13.14.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/laravel/passport.git",
-                "reference": "e0faf6c1254cef51125595119819c7e78971ba28"
+                "reference": "4c7b4545b675a6120b19924ba706726559f3e69f"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/laravel/passport/zipball/e0faf6c1254cef51125595119819c7e78971ba28",
-                "reference": "e0faf6c1254cef51125595119819c7e78971ba28",
+                "url": "https://api.github.com/repos/laravel/passport/zipball/4c7b4545b675a6120b19924ba706726559f3e69f",
+                "reference": "4c7b4545b675a6120b19924ba706726559f3e69f",
                 "shasum": ""
             },
             "require": {
@@ -7007,7 +7084,7 @@
                 "issues": "https://github.com/laravel/passport/issues",
                 "source": "https://github.com/laravel/passport"
             },
-            "time": "2026-12-07T14:10:21+00:00"
+            "time": "2026-12-14T15:22:56+00:00"
         },
         {
             "name": "laravel/pennant",
@@ -10514,16 +10591,16 @@
         },
         {
             "name": "nyholm/psr7",
-            "version": "1.8.2",
+            "version": "1.8.3",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Nyholm/psr7.git",
-                "reference": "a71f2b11690f4b24d099d6b16690a90ae14fc6f3"
+                "reference": "26c1581611614447a5ff753a450390a23f3e323e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Nyholm/psr7/zipball/a71f2b11690f4b24d099d6b16690a90ae14fc6f3",
-                "reference": "a71f2b11690f4b24d099d6b16690a90ae14fc6f3",
+                "url": "https://api.github.com/repos/Nyholm/psr7/zipball/26c1581611614447a5ff753a450390a23f3e323e",
+                "reference": "26c1581611614447a5ff753a450390a23f3e323e",
                 "shasum": ""
             },
             "require": {
@@ -10576,7 +10653,7 @@
             ],
             "support": {
                 "issues": "https://github.com/Nyholm/psr7/issues",
-                "source": "https://github.com/Nyholm/psr7/tree/1.8.2"
+                "source": "https://github.com/Nyholm/psr7/tree/1.8.3"
             },
             "funding": [
                 {
@@ -10588,7 +10665,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2024-09-09T07:06:30+00:00"
+            "time": "2026-11-26T08:19:16+00:00"
         },
         {
             "name": "openspout/openspout",
@@ -13205,16 +13282,16 @@
         },
         {
             "name": "sentry/sentry",
-            "version": "4.38.0",
+            "version": "4.40.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/getsentry/sentry-php.git",
-                "reference": "9e5f09ccb8f741dde2717f48b1c6df820f95b7c5"
+                "reference": "39f08352d655c63072cbac93ae6388c429107d89"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/getsentry/sentry-php/zipball/9e5f09ccb8f741dde2717f48b1c6df820f95b7c5",
-                "reference": "9e5f09ccb8f741dde2717f48b1c6df820f95b7c5",
+                "url": "https://api.github.com/repos/getsentry/sentry-php/zipball/39f08352d655c63072cbac93ae6388c429107d89",
+                "reference": "39f08352d655c63072cbac93ae6388c429107d89",
                 "shasum": ""
             },
             "require": {
@@ -13286,7 +13363,7 @@
             ],
             "support": {
                 "issues": "https://github.com/getsentry/sentry-php/issues",
-                "source": "https://github.com/getsentry/sentry-php/tree/4.38.0"
+                "source": "https://github.com/getsentry/sentry-php/tree/4.40.0"
             },
             "funding": [
                 {
@@ -13298,27 +13375,27 @@
                     "type": "custom"
                 }
             ],
-            "time": "2026-11-19T10:49:48+00:00"
+            "time": "2026-12-09T14:25:12+00:00"
         },
         {
             "name": "sentry/sentry-laravel",
-            "version": "4.31.0",
+            "version": "4.32.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/getsentry/sentry-laravel.git",
-                "reference": "f40666aad6261a7cbc94bca061b3514ba09eeaa1"
+                "reference": "6cf9bf5def8426442a8ec215b138687eee4654eb"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/getsentry/sentry-laravel/zipball/f40666aad6261a7cbc94bca061b3514ba09eeaa1",
-                "reference": "f40666aad6261a7cbc94bca061b3514ba09eeaa1",
+                "url": "https://api.github.com/repos/getsentry/sentry-laravel/zipball/6cf9bf5def8426442a8ec215b138687eee4654eb",
+                "reference": "6cf9bf5def8426442a8ec215b138687eee4654eb",
                 "shasum": ""
             },
             "require": {
                 "illuminate/support": "^6.0 | ^7.0 | ^8.0 | ^9.0 | ^10.0 | ^11.0 | ^12.0 | ^13.0",
                 "nyholm/psr7": "^1.0",
                 "php": "^7.2 | ^8.0",
-                "sentry/sentry": "^4.38.0",
+                "sentry/sentry": "^4.40.0",
                 "symfony/psr-http-message-bridge": "^1.0 | ^2.0 | ^6.0 | ^7.0 | ^8.0"
             },
             "require-dev": {
@@ -13378,7 +13455,7 @@
             ],
             "support": {
                 "issues": "https://github.com/getsentry/sentry-laravel/issues",
-                "source": "https://github.com/getsentry/sentry-laravel/tree/4.31.0"
+                "source": "https://github.com/getsentry/sentry-laravel/tree/4.32.0"
             },
             "funding": [
                 {
@@ -13390,7 +13467,7 @@
                     "type": "custom"
                 }
             ],
-            "time": "2026-11-19T14:23:20+00:00"
+            "time": "2026-12-17T16:09:17+00:00"
         },
         {
             "name": "setasign/fpdf",
@@ -16643,16 +16720,16 @@
         },
         {
             "name": "symfony/options-resolver",
-            "version": "v8.1.10",
+            "version": "v8.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/symfony/options-resolver.git",
-                "reference": "68cc43038d234c69d510c62f37bd0058b40d548a"
+                "reference": "0a2aa769aced59924bbf5a370aa3def83c836a0f"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/symfony/options-resolver/zipball/68cc43038d234c69d510c62f37bd0058b40d548a",
-                "reference": "68cc43038d234c69d510c62f37bd0058b40d548a",
+                "url": "https://api.github.com/repos/symfony/options-resolver/zipball/0a2aa769aced59924bbf5a370aa3def83c836a0f",
+                "reference": "0a2aa769aced59924bbf5a370aa3def83c836a0f",
                 "shasum": ""
             },
             "require": {
@@ -16690,7 +16767,7 @@
                 "options"
             ],
             "support": {
-                "source": "https://github.com/symfony/options-resolver/tree/v8.1.10"
+                "source": "https://github.com/symfony/options-resolver/tree/v8.2.0"
             },
             "funding": [
                 {
@@ -16710,7 +16787,7 @@
                     "type": "tidelift"
                 }
             ],
-            "time": "2026-10-18T14:56:39+00:00"
+            "time": "2026-11-06T11:00:24+00:00"
         },
         {
             "name": "symfony/polyfill-ctype",
@@ -19094,16 +19171,16 @@
         },
         {
             "name": "tevkert/queue-prefork",
-            "version": "v1.4.1",
+            "version": "v1.5.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/tevkert/queue-prefork.git",
-                "reference": "aec4d0becd3122b22a16363f012650b6c3ed98b2"
+                "reference": "615e1f3aa8579a4a1bdd660c457c9cbf7f64d51b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/tevkert/queue-prefork/zipball/aec4d0becd3122b22a16363f012650b6c3ed98b2",
-                "reference": "aec4d0becd3122b22a16363f012650b6c3ed98b2",
+                "url": "https://api.github.com/repos/tevkert/queue-prefork/zipball/615e1f3aa8579a4a1bdd660c457c9cbf7f64d51b",
+                "reference": "615e1f3aa8579a4a1bdd660c457c9cbf7f64d51b",
                 "shasum": ""
             },
             "require": {
@@ -19113,7 +19190,7 @@
             },
             "require-dev": {
                 "laravel/horizon": "^5.23",
-                "laravel/pint": "^1.18",
+                "laravel/pint": "^1.32.2",
                 "phpstan/phpstan": "2.4.0",
                 "phpunit/phpunit": "^11.0|^12.0",
                 "vlucas/phpdotenv": "^5.6.1"
@@ -19174,7 +19251,7 @@
                 "security": "https://github.com/tevkert/queue-prefork/security/advisories/new",
                 "source": "https://github.com/tevkert/queue-prefork"
             },
-            "time": "2026-12-07T20:37:16+00:00"
+            "time": "2026-12-14T14:15:25+00:00"
         },
         {
             "name": "tightenco/ziggy",

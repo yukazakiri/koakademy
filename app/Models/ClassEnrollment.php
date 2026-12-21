@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use InvalidArgumentException;
 use Laravel\Scout\Searchable;
 use Override;
 use Spatie\Activitylog\Models\Concerns\LogsActivity;
@@ -108,6 +109,120 @@ final class ClassEnrollment extends Model implements RecordsActivity
         return in_array($enrollmentStatus, self::ACTIVE_ENROLLMENT_STATUSES, true);
     }
 
+    /**
+     * Parse strict legacy boolean representations without casting arbitrary strings to true.
+     */
+    public static function parseLegacyStatusBoolean(mixed $value): ?bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value)) {
+            return match ($value) {
+                1 => true,
+                0 => false,
+                default => null,
+            };
+        }
+
+        if (is_string($value)) {
+            return match (mb_strtolower(mb_trim($value))) {
+                '1', 'true' => true,
+                '0', 'false' => false,
+                default => null,
+            };
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve incoming status and/or enrollment_status inputs into one consistent column pair.
+     *
+     * @return array{}|array{enrollment_status: string, status: bool}
+     */
+    public static function resolveStatusAttributes(
+        mixed $enrollmentStatusInput,
+        bool $hasEnrollmentStatus,
+        mixed $statusInput,
+        bool $hasStatus,
+        ?self $existing = null,
+    ): array {
+        $hasExplicitEnrollmentStatus = $hasEnrollmentStatus && $enrollmentStatusInput !== null;
+        $hasExplicitStatus = $hasStatus && $statusInput !== null;
+
+        if (! $hasExplicitEnrollmentStatus && ! $hasExplicitStatus) {
+            return [];
+        }
+
+        $resolvedEnrollmentStatus = null;
+        if ($hasExplicitEnrollmentStatus) {
+            if (! is_string($enrollmentStatusInput) || ! in_array($enrollmentStatusInput, self::ENROLLMENT_STATUSES, true)) {
+                throw new InvalidArgumentException(sprintf(
+                    'The selected enrollment status is invalid. Must be one of: %s.',
+                    implode(', ', self::ENROLLMENT_STATUSES),
+                ));
+            }
+
+            $resolvedEnrollmentStatus = $enrollmentStatusInput;
+        }
+
+        $legacyBool = null;
+        $statusString = null;
+        if ($hasExplicitStatus) {
+            if (is_string($statusInput) && in_array($statusInput, self::ENROLLMENT_STATUSES, true)) {
+                $statusString = $statusInput;
+            } else {
+                $legacyBool = self::parseLegacyStatusBoolean($statusInput);
+                if ($legacyBool === null) {
+                    throw new InvalidArgumentException(sprintf(
+                        'The selected status is invalid. Must be one of: %s, or a boolean.',
+                        implode(', ', self::ENROLLMENT_STATUSES),
+                    ));
+                }
+            }
+        }
+
+        if ($resolvedEnrollmentStatus !== null && $statusString !== null && $resolvedEnrollmentStatus !== $statusString) {
+            throw new InvalidArgumentException('The status and enrollment_status fields conflict.');
+        }
+
+        $canonicalStatus = $resolvedEnrollmentStatus ?? $statusString;
+        if ($canonicalStatus !== null) {
+            $canonicalBoolean = self::statusBooleanFor($canonicalStatus);
+            if ($legacyBool !== null && $legacyBool !== $canonicalBoolean) {
+                throw new InvalidArgumentException('The status and enrollment_status fields conflict.');
+            }
+
+            return [
+                'enrollment_status' => $canonicalStatus,
+                'status' => $canonicalBoolean,
+            ];
+        }
+
+        $existingResolved = $existing?->resolvedEnrollmentStatus();
+        if ($legacyBool) {
+            $derived = ($existingResolved !== null && in_array($existingResolved, self::ACTIVE_ENROLLMENT_STATUSES, true))
+                ? $existingResolved
+                : self::STATUS_ENROLLED;
+
+            return [
+                'enrollment_status' => $derived,
+                'status' => true,
+            ];
+        }
+
+        $derived = $existingResolved === self::STATUS_WITHDRAWN
+            ? self::STATUS_WITHDRAWN
+            : self::STATUS_DROPPED;
+
+        return [
+            'enrollment_status' => $derived,
+            'status' => false,
+        ];
+    }
+
     /** Match resolvedEnrollmentStatus() for records eligible to receive schedule notices. */
     public static function applyActiveForNotices(Builder|QueryBuilder $query): Builder|QueryBuilder
     {
@@ -125,6 +240,77 @@ final class ClassEnrollment extends Model implements RecordsActivity
                 })->where('class_enrollments.status', true);
             });
         });
+    }
+
+    /** Match resolvedEnrollmentStatus() for active/inactive boolean filters across PostgreSQL and SQLite. */
+    public static function applyLegacyActiveFilter(Builder|QueryBuilder $query, bool $isActive): Builder|QueryBuilder
+    {
+        if ($isActive) {
+            return self::applyActiveForNotices($query);
+        }
+
+        return $query->where(function ($inactive): void {
+            $inactive->whereIn('class_enrollments.enrollment_status', [self::STATUS_DROPPED, self::STATUS_WITHDRAWN])
+                ->orWhere('class_enrollments.status', false)
+                ->orWhere(function ($legacyNull): void {
+                    $legacyNull->whereNull('class_enrollments.status')
+                        ->where(function ($enrollmentStatus): void {
+                            $enrollmentStatus->whereNull('class_enrollments.enrollment_status')
+                                ->orWhereNotIn('class_enrollments.enrollment_status', self::ENROLLMENT_STATUSES);
+                        });
+                });
+        });
+    }
+
+    /** Match resolvedEnrollmentStatus() for a specific canonical enrollment status without comparing text to boolean columns. */
+    public static function applyResolvedStatusFilter(Builder|QueryBuilder $query, string $enrollmentStatus): Builder|QueryBuilder
+    {
+        if (! in_array($enrollmentStatus, self::ENROLLMENT_STATUSES, true)) {
+            throw new InvalidArgumentException(sprintf(
+                'The selected enrollment status is invalid. Must be one of: %s.',
+                implode(', ', self::ENROLLMENT_STATUSES),
+            ));
+        }
+
+        return match ($enrollmentStatus) {
+            self::STATUS_WITHDRAWN => $query->where('class_enrollments.enrollment_status', self::STATUS_WITHDRAWN),
+            self::STATUS_AUDIT, self::STATUS_INCOMPLETE => $query
+                ->where('class_enrollments.enrollment_status', $enrollmentStatus)
+                ->where(function ($status): void {
+                    $status->whereNull('class_enrollments.status')
+                        ->orWhere('class_enrollments.status', true);
+                }),
+            self::STATUS_ENROLLED => $query->where(function ($enrolled): void {
+                $enrolled->where(function ($explicit): void {
+                    $explicit->where('class_enrollments.enrollment_status', self::STATUS_ENROLLED)
+                        ->where(function ($status): void {
+                            $status->whereNull('class_enrollments.status')
+                                ->orWhere('class_enrollments.status', true);
+                        });
+                })->orWhere(function ($legacy): void {
+                    $legacy->where(function ($status): void {
+                        $status->whereNull('class_enrollments.enrollment_status')
+                            ->orWhereNotIn('class_enrollments.enrollment_status', self::ENROLLMENT_STATUSES);
+                    })->where('class_enrollments.status', true);
+                });
+            }),
+            self::STATUS_DROPPED => $query->where(function ($dropped): void {
+                $dropped->where('class_enrollments.enrollment_status', self::STATUS_DROPPED)
+                    ->orWhere(function ($legacyFalse): void {
+                        $legacyFalse->where('class_enrollments.status', false)
+                            ->where(function ($status): void {
+                                $status->whereNull('class_enrollments.enrollment_status')
+                                    ->orWhere('class_enrollments.enrollment_status', '!=', self::STATUS_WITHDRAWN);
+                            });
+                    })->orWhere(function ($legacyNull): void {
+                        $legacyNull->whereNull('class_enrollments.status')
+                            ->where(function ($status): void {
+                                $status->whereNull('class_enrollments.enrollment_status')
+                                    ->orWhereNotIn('class_enrollments.enrollment_status', self::ENROLLMENT_STATUSES);
+                            });
+                    });
+            }),
+        };
     }
 
     public function resolvedEnrollmentStatus(): string

@@ -20,6 +20,7 @@ use App\Services\GradeEvaluationService;
 use App\Services\GradingSystemService;
 use App\Support\BulkChunk;
 use Exception;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -27,6 +28,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 
 /**
  * Class Enrollment API Controller
@@ -93,10 +95,8 @@ final class ClassEnrollmentController extends Controller
             $query->where('student_id', $request->input('student_id'));
         }
 
-        // Filter by status if provided
-        if ($request->has('status')) {
-            $query->where('status', $request->input('status'));
-        }
+        // Filter by canonical enrollment_status and/or legacy status
+        $this->applyStatusFilters($request, $query);
 
         // Filter by has_grades flag
         if ($request->has('has_grades')) {
@@ -155,10 +155,20 @@ final class ClassEnrollmentController extends Controller
 
         try {
             $validated = $request->validated();
+            $statusAttributes = ClassEnrollment::resolveStatusAttributes(
+                enrollmentStatusInput: $validated['enrollment_status'] ?? null,
+                hasEnrollmentStatus: array_key_exists('enrollment_status', $validated),
+                statusInput: $validated['status'] ?? null,
+                hasStatus: array_key_exists('status', $validated),
+            );
+            $payload = [
+                ...Arr::except($validated, ['status', 'enrollment_status']),
+                ...$statusAttributes,
+            ];
 
             // Check if student is already enrolled in this class
-            $existingEnrollment = ClassEnrollment::where('class_id', $validated['class_id'])
-                ->where('student_id', $validated['student_id'])
+            $existingEnrollment = ClassEnrollment::where('class_id', $payload['class_id'])
+                ->where('student_id', $payload['student_id'])
                 ->first();
 
             if ($existingEnrollment) {
@@ -169,9 +179,9 @@ final class ClassEnrollmentController extends Controller
             }
 
             $enrollment = app(\App\Services\ClassEnrollmentService::class)->enrollOnce(
-                (int) $validated['student_id'],
-                (int) $validated['class_id'],
-                $validated,
+                (int) $payload['student_id'],
+                (int) $payload['class_id'],
+                $payload,
             );
             $enrollment->load(['class', 'student']);
 
@@ -265,7 +275,19 @@ final class ClassEnrollmentController extends Controller
                 $validated['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
             }
 
-            $enrollment->update($validated);
+            $statusAttributes = ClassEnrollment::resolveStatusAttributes(
+                enrollmentStatusInput: $validated['enrollment_status'] ?? null,
+                hasEnrollmentStatus: array_key_exists('enrollment_status', $validated),
+                statusInput: $validated['status'] ?? null,
+                hasStatus: array_key_exists('status', $validated),
+                existing: $enrollment,
+            );
+            $updatePayload = [
+                ...Arr::except($validated, ['status', 'enrollment_status']),
+                ...$statusAttributes,
+            ];
+
+            $enrollment->update($updatePayload);
             $enrollment->load(['class', 'student']);
 
             return response()->json([
@@ -540,10 +562,8 @@ final class ClassEnrollmentController extends Controller
             ->with(['class', 'student'])
             ->orderBy('created_at', 'desc');
 
-        // Filter by status if provided
-        if ($request->has('status')) {
-            $query->where('status', $request->input('status'));
-        }
+        // Filter by canonical enrollment_status and/or legacy status
+        $this->applyStatusFilters($request, $query);
 
         // Paginate results
         $perPage = ApiPagination::perPage($request->input('per_page'));
@@ -792,6 +812,55 @@ final class ClassEnrollmentController extends Controller
         unset($attributes['id'], $attributes['created_at'], $attributes['updated_at']);
 
         return $attributes;
+    }
+
+    /**
+     * Apply canonical enrollment_status / legacy status filters without comparing strings to boolean columns.
+     *
+     * @param  Builder<ClassEnrollment>  $query
+     *
+     * @throws ValidationException
+     */
+    private function applyStatusFilters(Request $request, Builder $query): void
+    {
+        $hasEnrollmentStatus = $request->has('enrollment_status') && $request->input('enrollment_status') !== null && $request->input('enrollment_status') !== '';
+        $hasStatus = $request->has('status') && $request->input('status') !== null && $request->input('status') !== '';
+
+        if (! $hasEnrollmentStatus && ! $hasStatus) {
+            return;
+        }
+
+        $enrollmentStatusInput = $hasEnrollmentStatus ? $request->input('enrollment_status') : null;
+        $statusInput = $hasStatus ? $request->input('status') : null;
+
+        try {
+            $resolved = ClassEnrollment::resolveStatusAttributes(
+                enrollmentStatusInput: $enrollmentStatusInput,
+                hasEnrollmentStatus: $hasEnrollmentStatus,
+                statusInput: $statusInput,
+                hasStatus: $hasStatus,
+            );
+        } catch (InvalidArgumentException $exception) {
+            $field = $hasEnrollmentStatus ? 'enrollment_status' : 'status';
+
+            throw ValidationException::withMessages([
+                $field => [$exception->getMessage()],
+            ]);
+        }
+
+        $explicitStatus = is_string($enrollmentStatusInput) ? $enrollmentStatusInput : (
+            is_string($statusInput) && in_array($statusInput, ClassEnrollment::ENROLLMENT_STATUSES, true)
+                ? $statusInput
+                : null
+        );
+
+        if ($explicitStatus !== null) {
+            ClassEnrollment::applyResolvedStatusFilter($query, $explicitStatus);
+
+            return;
+        }
+
+        ClassEnrollment::applyLegacyActiveFilter($query, (bool) $resolved['status']);
     }
 
     /**

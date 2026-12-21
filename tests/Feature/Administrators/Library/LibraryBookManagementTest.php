@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Enums\UserRole;
+use App\Models\School;
 use App\Models\User;
 use Modules\LibrarySystem\Models\Author;
 use Modules\LibrarySystem\Models\Book;
@@ -208,12 +209,14 @@ it('returns distinct filtered identifier suggestions with a bounded result set',
 it('allows librarian to view create page and store a book', function (): void {
     $this->withoutVite();
 
+    $school = School::query()->first() ?? School::factory()->create();
     $librarian = User::factory()->create([
         'role' => UserRole::Librarian,
+        'school_id' => $school->id,
     ]);
 
-    $author = Author::query()->create(['name' => 'Librarian Author']);
-    $category = Category::query()->create(['name' => 'Librarian Category']);
+    $author = Author::query()->create(['name' => 'Librarian Author', 'school_id' => $school->id]);
+    $category = Category::query()->create(['name' => 'Librarian Category', 'school_id' => $school->id]);
 
     actingAs($librarian)
         ->get(route('administrators.library.books.create'))

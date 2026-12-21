@@ -17,14 +17,17 @@ uses()->group('class-posts');
 
 function createSubmissionTestContext(): array
 {
+    $school = School::query()->first() ?? School::factory()->create();
     $user = User::factory()->create([
         'role' => UserRole::Instructor,
         'email' => 'faculty-submission@example.com',
         'faculty_id_number' => 'FAC-SUB-001',
+        'school_id' => $school->id,
     ]);
 
     $faculty = Faculty::create([
         'id' => (string) Str::uuid(),
+        'school_id' => $school->id,
         'first_name' => 'Test',
         'last_name' => 'Faculty',
         'email' => $user->email,
@@ -34,6 +37,7 @@ function createSubmissionTestContext(): array
     ]);
 
     $class = Classes::create([
+        'school_id' => $school->id,
         'subject_code' => 'CS301',
         'section' => 'A1',
         'faculty_id' => $faculty->id,

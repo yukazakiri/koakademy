@@ -16,34 +16,38 @@ use Inertia\Testing\AssertableInertia as Assert;
 use Laravel\Pennant\Feature;
 
 test('student can view classes (my academics) page', function () {
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     // Create student user
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
     // Create student record
-    $course = Course::factory()->create();
+    $course = Course::factory()->create(['school_id' => $school->id]);
     $student = Student::factory()->create([
         'user_id' => $user->id,
         'email' => $user->email,
         'course_id' => $course->id,
+        'school_id' => $school->id,
     ]);
 
     // Create some subjects and curriculum
     $subject = Subject::factory()->create([
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'units' => 3,
         'academic_year' => 1,
         'semester' => 1,
     ]);
 
     // Create a class
-    $room = Room::factory()->create();
-    $faculty = Faculty::factory()->create();
+    $room = Room::factory()->create(['school_id' => $school->id]);
+    $faculty = Faculty::factory()->create(['school_id' => $school->id]);
 
     $class = Classes::create([
         'subject_code' => $subject->code,
         'section' => 'A',
         'room_id' => $room->id,
         'faculty_id' => $faculty->id,
+        'school_id' => $school->id,
         'maximum_slots' => 40,
         'semester' => '1',
         'school_year' => '2023-2024',
@@ -63,6 +67,7 @@ test('student can view classes (my academics) page', function () {
     $enrollment = App\Models\StudentEnrollment::create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'semester' => 1,
         'academic_year' => 1,
         'school_year' => '2023-2024',
@@ -75,6 +80,7 @@ test('student can view classes (my academics) page', function () {
         'subject_id' => $subject->id,
         'class_id' => $class->id,
         'enrollment_id' => $enrollment->id,
+        'school_id' => $school->id,
         'school_year' => '2023-2024',
         'semester' => 1,
         'academic_year' => 1,
@@ -86,6 +92,7 @@ test('student can view classes (my academics) page', function () {
     App\Models\ClassEnrollment::create([
         'class_id' => $class->id,
         'student_id' => $student->id,
+        'school_id' => $school->id,
     ]);
 
     config(['inertia.testing.ensure_pages_exist' => false]);

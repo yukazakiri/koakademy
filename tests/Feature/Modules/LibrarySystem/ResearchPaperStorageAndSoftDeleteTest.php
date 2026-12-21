@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Config;
@@ -33,8 +34,9 @@ beforeEach(function (): void {
 });
 
 it('stores research paper PDFs on the private library disk and streams them only to authorized staff', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
 
     $pdf = UploadedFile::fake()->createWithContent(
         'thesis.pdf',
@@ -77,7 +79,8 @@ it('stores research paper PDFs on the private library disk and streams them only
 });
 
 it('rejects non-pdf uploads and unsafe document URLs on research papers', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
     $fakePdf = UploadedFile::fake()->createWithContent('spoof.pdf', '<html>not a pdf</html>');
 
@@ -93,10 +96,11 @@ it('rejects non-pdf uploads and unsafe document URLs on research papers', functi
 });
 
 it('preserves cover image and document files when soft-deleting books and research papers', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
     $bookCoverPath = UploadedFile::fake()->image('book-cover.jpg')->storePublicly('library/books/covers', 'public');
-    $book = Book::factory()->create(['cover_image_path' => $bookCoverPath]);
+    $book = Book::factory()->create(['school_id' => $school->id, 'cover_image_path' => $bookCoverPath]);
 
     actingAs($librarian)
         ->delete(route('administrators.library.books.destroy', $book))
@@ -109,6 +113,7 @@ it('preserves cover image and document files when soft-deleting books and resear
     $paperDocPath = 'library/research/documents/keep-me.pdf';
     Storage::disk('library-test')->put($paperDocPath, "%PDF-1.4\n%%EOF");
     $paper = ResearchPaper::factory()->create([
+        'school_id' => $school->id,
         'cover_image_path' => $paperCoverPath,
         'document_path' => $paperDocPath,
     ]);

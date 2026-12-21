@@ -6,6 +6,7 @@ use App\Enums\UserRole;
 use App\Features\Toggles\StudentDeveloperMode;
 use App\Features\Toggles\StudentInformationUpdates;
 use App\Features\Toggles\StudentSchedule;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -15,16 +16,21 @@ use Laravel\Pennant\Feature;
 beforeEach(function (): void {
     config(['activitylog.enabled' => false]);
 
+    $school = School::query()->first() ?? School::factory()->create();
+
     // Create a user with Student role
     $this->user = User::factory()->create([
         'role' => UserRole::Student,
         'email' => 'student@example.com',
+        'school_id' => $school->id,
     ]);
 
     // Create a student record associated with the user
     $this->student = Student::factory()->create([
         'user_id' => $this->user->id,
         'email' => 'student@example.com',
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
         'document_location_id' => null,
         'student_contact_id' => null,
         'student_parent_info' => null,

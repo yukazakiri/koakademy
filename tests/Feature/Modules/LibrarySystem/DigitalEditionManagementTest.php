@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -31,6 +32,7 @@ beforeEach(function (): void {
     ]);
     Storage::fake('library-test');
 
+    $this->school = School::factory()->create();
     GeneralSetting::factory()->create([
         'library_module_enabled' => true,
         'is_setup' => true,
@@ -39,7 +41,7 @@ beforeEach(function (): void {
 
 it('keeps staff uploads as drafts until a separate rights-confirmed publication', function (UserRole $role): void {
     $book = createManagedDigitalLibraryBook();
-    $user = User::factory()->create(['role' => $role]);
+    $user = User::factory()->create(['role' => $role, 'school_id' => $this->school->id]);
 
     actingAs($user)
         ->post(route('administrators.library.books.digital-edition.store', $book), validDigitalEditionPayload())
@@ -76,7 +78,7 @@ it('keeps staff uploads as drafts until a separate rights-confirmed publication'
 
 it('forbids other portal administrators from managing digital editions', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $this->school->id]);
 
     actingAs($cashier)
         ->post(route('administrators.library.books.digital-edition.store', $book), validDigitalEditionPayload())
@@ -87,7 +89,7 @@ it('forbids other portal administrators from managing digital editions', functio
 
 it('requires documented rights and attestation before publication', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
 
     $payload = validDigitalEditionPayload();
     unset($payload['rights_basis'], $payload['rights_confirmed']);
@@ -101,7 +103,7 @@ it('requires documented rights and attestation before publication', function ():
 
 it('accepts drafts without rights publication fields', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
 
     actingAs($librarian)
         ->post(route('administrators.library.books.digital-edition.store', $book), [
@@ -117,7 +119,7 @@ it('accepts drafts without rights publication fields', function (): void {
 
 it('rejects files with a fake PDF extension and invalid signature', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
 
     actingAs($librarian)
         ->post(route('administrators.library.books.digital-edition.store', $book), [
@@ -133,7 +135,7 @@ it('rejects files with a fake PDF extension and invalid signature', function ():
 it('rejects PDFs larger than the configured upload limit', function (): void {
     config(['librarysystem.ebooks.max_upload_kilobytes' => 1]);
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
 
     actingAs($librarian)
         ->post(route('administrators.library.books.digital-edition.store', $book), [
@@ -148,7 +150,7 @@ it('rejects PDFs larger than the configured upload limit', function (): void {
 
 it('replaces the object only after the new edition is stored', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
     $oldEdition = createManagedPublishedDigitalEdition($book);
     Storage::disk('library-test')->put($oldEdition->path, "%PDF-1.4\nOld");
 
@@ -165,7 +167,7 @@ it('replaces the object only after the new edition is stored', function (): void
 
 it('updates publication controls without exposing private storage metadata', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
     $edition = createManagedPublishedDigitalEdition($book);
 
     actingAs($librarian)
@@ -195,7 +197,7 @@ it('updates publication controls without exposing private storage metadata', fun
 
 it('removes the explicit digital edition but retains it when the book is soft deleted', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
     $edition = createManagedPublishedDigitalEdition($book);
     Storage::disk('library-test')->put($edition->path, "%PDF-1.4\nRetained");
 
@@ -215,7 +217,7 @@ it('removes the explicit digital edition but retains it when the book is soft de
 
 it('preserves the previous edition and removes the new object when the database update fails', function (): void {
     $book = createManagedDigitalLibraryBook();
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
     $edition = createManagedPublishedDigitalEdition($book);
     $originalPath = $edition->path;
     Storage::disk('library-test')->put($originalPath, "%PDF-1.4\nPrevious edition");
@@ -262,15 +264,19 @@ function validDigitalEditionPayload(string $filename = 'book.pdf'): array
 
 function createManagedDigitalLibraryBook(array $attributes = []): Book
 {
+    $schoolId = School::query()->value('id') ?? School::factory()->create()->id;
     $author = Author::query()->create([
+        'school_id' => $schoolId,
         'name' => 'Managed Author '.fake()->unique()->numerify('###'),
     ]);
     $category = Category::query()->create([
+        'school_id' => $schoolId,
         'name' => 'Managed Category '.fake()->unique()->numerify('###'),
         'color' => '#B45309',
     ]);
 
     return Book::query()->create(array_merge([
+        'school_id' => $schoolId,
         'title' => 'Managed Library Book '.fake()->unique()->numerify('####'),
         'author_id' => $author->id,
         'category_id' => $category->id,

@@ -328,9 +328,10 @@ it('returns full sorted roster beyond 30 students and workspace metadata on work
 });
 
 it('forbids non-admin users from accessing the class workspace endpoint', function (): void {
-    $studentUser = User::factory()->create(['role' => UserRole::Student]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $studentUser = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
     $room = makeWorkspaceRoom('Room-AUTH-101', 30);
-    $class = Classes::factory()->create(['room_id' => $room->id]);
+    $class = Classes::factory()->create(['room_id' => $room->id, 'school_id' => $school->id]);
 
     $this->actingAs($studentUser)
         ->getJson(route('administrators.classes.workspace.show', $class))

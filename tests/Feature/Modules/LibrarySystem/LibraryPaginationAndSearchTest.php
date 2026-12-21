@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
@@ -27,15 +28,17 @@ beforeEach(function (): void {
 });
 
 it('paginates borrow records, authors, and research papers instead of truncating at 50', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $book = Book::factory()->create(['total_copies' => 60, 'available_copies' => 60]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $book = Book::factory()->create(['school_id' => $school->id, 'total_copies' => 60, 'available_copies' => 60]);
 
-    Author::factory()->count(25)->create();
-    ResearchPaper::factory()->count(25)->create();
+    Author::factory()->count(25)->create(['school_id' => $school->id]);
+    ResearchPaper::factory()->count(25)->create(['school_id' => $school->id]);
 
     foreach (range(1, 25) as $index) {
         BorrowRecord::query()->create([
+            'school_id' => $school->id,
             'book_id' => $book->id,
             'user_id' => $student->id,
             'borrowed_at' => now()->subHours($index),
@@ -71,16 +74,19 @@ it('paginates borrow records, authors, and research papers instead of truncating
 });
 
 it('provides authorized bounded async search endpoints for borrowers, physical books, and students', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
 
     $borrower = User::factory()->create([
         'name' => 'Zelda Nightingale',
         'email' => 'zelda.nightingale@example.test',
         'role' => UserRole::Student,
+        'school_id' => $school->id,
     ]);
 
     $physicalBook = Book::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Algorithms Illuminated',
         'isbn' => '978-0-9992829-0-8',
         'format' => BookFormat::Physical,
@@ -95,6 +101,7 @@ it('provides authorized bounded async search endpoints for borrowers, physical b
     ]);
 
     $student = Student::factory()->create([
+        'school_id' => $school->id,
         'first_name' => 'Zara',
         'last_name' => 'Velasquez',
         'student_id' => 'STU-2026-9999',

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Modules\LibrarySystem\Enums\CopyStatus;
@@ -25,12 +26,13 @@ beforeEach(function (): void {
 });
 
 it('reserves an available copy for pickup, blocks other patrons from borrowing it, and fulfills on librarian pickup checkout', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $patronA = User::factory()->create(['role' => UserRole::Student, 'name' => 'Patron Alpha']);
-    $patronB = User::factory()->create(['role' => UserRole::Student, 'name' => 'Patron Beta']);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $patronA = User::factory()->create(['role' => UserRole::Student, 'name' => 'Patron Alpha', 'school_id' => $school->id]);
+    $patronB = User::factory()->create(['role' => UserRole::Student, 'name' => 'Patron Beta', 'school_id' => $school->id]);
 
-    $book = Book::factory()->create(['title' => 'Algorithms Unlocked', 'total_copies' => 1, 'available_copies' => 1]);
-    $copy = $book->copies()->create(['accession_number' => 'ALG-001', 'barcode' => 'BC-ALG-001']);
+    $book = Book::factory()->create(['school_id' => $school->id, 'title' => 'Algorithms Unlocked', 'total_copies' => 1, 'available_copies' => 1]);
+    $copy = $book->copies()->create(['school_id' => $school->id, 'accession_number' => 'ALG-001', 'barcode' => 'BC-ALG-001']);
     $book->syncInventoryCountsFromCopies();
 
     // Patron A places a hold while a copy is available -> Ready for Pickup immediately
@@ -80,13 +82,14 @@ it('reserves an available copy for pickup, blocks other patrons from borrowing i
 });
 
 it('queues patrons in FIFO order when checked out, blocks borrower renewal, auto-assigns on checkin, and cascades on expiration', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $borrower = User::factory()->create(['role' => UserRole::Student, 'name' => 'Initial Borrower']);
-    $patronB = User::factory()->create(['role' => UserRole::Student, 'name' => 'Waitlist First']);
-    $patronC = User::factory()->create(['role' => UserRole::Student, 'name' => 'Waitlist Second']);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $borrower = User::factory()->create(['role' => UserRole::Student, 'name' => 'Initial Borrower', 'school_id' => $school->id]);
+    $patronB = User::factory()->create(['role' => UserRole::Student, 'name' => 'Waitlist First', 'school_id' => $school->id]);
+    $patronC = User::factory()->create(['role' => UserRole::Student, 'name' => 'Waitlist Second', 'school_id' => $school->id]);
 
-    $book = Book::factory()->create(['title' => 'Designing Data-Intensive Applications', 'total_copies' => 1, 'available_copies' => 1]);
-    $copy = $book->copies()->create(['accession_number' => 'DDIA-001', 'barcode' => 'BC-DDIA-001']);
+    $book = Book::factory()->create(['school_id' => $school->id, 'title' => 'Designing Data-Intensive Applications', 'total_copies' => 1, 'available_copies' => 1]);
+    $copy = $book->copies()->create(['school_id' => $school->id, 'accession_number' => 'DDIA-001', 'barcode' => 'BC-DDIA-001']);
     $book->syncInventoryCountsFromCopies();
 
     // Check out the single copy to initial borrower

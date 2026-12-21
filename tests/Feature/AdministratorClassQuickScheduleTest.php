@@ -222,9 +222,10 @@ it('allows asynchronous online meetings to overlap face-to-face faculty and coho
 });
 
 it('allows clearing all meetings and rejects unauthorized updates', function () {
-    $class = Classes::factory()->create();
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $class = Classes::factory()->create(['school_id' => $school->id]);
     $schedule = Schedule::factory()->create(['class_id' => $class->id]);
-    $this->actingAs(User::factory()->create(['role' => UserRole::Student]))
+    $this->actingAs(User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]))
         ->patch(route('administrators.classes.schedule.update', $class), ['schedules' => []])->assertForbidden();
     expect($schedule->fresh()->trashed())->toBeFalse();
     $this->actingAs(User::factory()->create(['role' => UserRole::Admin]))

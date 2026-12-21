@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use App\Services\TenantContext;
 use Closure;
 use Illuminate\Http\Request;
@@ -46,11 +47,14 @@ final readonly class SetTenantContext
      */
     private function initializeTenantContext(): void
     {
-        // Get current school will automatically:
-        // 1. Try to get from session
-        // 2. Fallback to authenticated user's school
-        // 3. Persist to session if found
-        $this->tenantContext->getCurrentSchool();
+        $user = Auth::user();
+        if ($user instanceof User && ! $this->tenantContext->canAccessAllOrganizations()) {
+            $this->tenantContext->requireTenant();
+        }
+
+        // Revalidate session and stored active-school selections against current
+        // active memberships, falling back to an authorized default or failing closed.
+        $this->tenantContext->revalidate();
     }
 
     /**

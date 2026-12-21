@@ -25,7 +25,11 @@ final class EventServiceProvider extends ServiceProvider
      */
     #[Override]
     protected $listen = [
-        Login::class => [\App\Listeners\EnforceUserLoginAccess::class, RecordUserSecurityEvent::class],
+        Login::class => [
+            \App\Listeners\EnforceUserLoginAccess::class,
+            \App\Listeners\ClearTenantContextOnLogin::class,
+            RecordUserSecurityEvent::class,
+        ],
         Logout::class => [RecordUserSecurityEvent::class],
         Failed::class => [RecordUserSecurityEvent::class],
         PasswordReset::class => [RecordUserSecurityEvent::class],

@@ -5,14 +5,18 @@ declare(strict_types=1);
 use App\Enums\UserRole;
 use App\Features\Toggles\FacultyToolkit;
 use App\Models\Faculty;
+use App\Models\School;
 use App\Models\User;
 
 beforeEach(function (): void {
+    $this->school = School::factory()->create();
+
     // Create a user with Instructor role and verified faculty ID
     $this->user = User::factory()->create([
         'role' => UserRole::Instructor,
         'email' => 'faculty@example.com',
         'faculty_id_number' => 'F123456', // Required to pass faculty.verified middleware
+        'school_id' => $this->school->id,
     ]);
 });
 
@@ -76,6 +80,7 @@ it('can update user profile information without changing legacy department and p
 it('can update faculty specific fields including birth date and gender', function (): void {
     $faculty = Faculty::factory()->create([
         'email' => 'faculty@example.com',
+        'school_id' => $this->school->id,
     ]);
 
     $response = $this
@@ -128,6 +133,7 @@ it('can create faculty record when updating faculty details without existing rec
 it('can update existing faculty record', function (): void {
     // Create an existing faculty record
     $faculty = Faculty::factory()->create([
+        'school_id' => $this->school->id,
         'email' => 'faculty@example.com',
         'first_name' => 'Original',
         'last_name' => 'Name',
@@ -223,6 +229,7 @@ it('validates current password when changing password', function (): void {
 
 it('returns faculty data when faculty record exists', function (): void {
     $faculty = Faculty::factory()->create([
+        'school_id' => $this->school->id,
         'email' => 'faculty@example.com',
         'first_name' => 'Test',
         'last_name' => 'Faculty',

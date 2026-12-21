@@ -839,13 +839,14 @@ it('saves staged sections as draft even with conflicts and atomically creates an
 // =========================================================================
 
 it('verifies, finalizes, blocks unverify until unlocked, and unverifies eligible enrollments', function (): void {
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     $permission = Permission::findOrCreate('Update:Classes', 'web');
-    $editor = User::factory()->create(['role' => UserRole::Registrar]);
+    $editor = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $school->id]);
     $editor->givePermissionTo($permission);
     $this->actingAs($editor);
 
-    $course = Course::factory()->create();
-    $class = Classes::factory()->create(['room_id' => crudSurfaceRoom('Room-GRD-101', 40)->id]);
+    $course = Course::factory()->create(['school_id' => $school->id]);
+    $class = Classes::factory()->create(['school_id' => $school->id, 'room_id' => crudSurfaceRoom('Room-GRD-101', 40)->id]);
 
     $gradedEnrollment = crudSurfaceEnrollment($class, crudSurfaceStudent($course), [
         'prelim_grade' => 88.0,
@@ -927,10 +928,11 @@ it('verifies, finalizes, blocks unverify until unlocked, and unverifies eligible
 });
 
 it('forbids verifying grades for a user without Update:Classes permission', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $this->actingAs($librarian);
 
-    $class = Classes::factory()->create(['room_id' => crudSurfaceRoom('Room-GRD-403', 30)->id]);
+    $class = Classes::factory()->create(['school_id' => $school->id, 'room_id' => crudSurfaceRoom('Room-GRD-403', 30)->id]);
 
     $this->postJson(route('administrators.classes.workspace.grades.verify', $class), [
         'action' => 'verify',

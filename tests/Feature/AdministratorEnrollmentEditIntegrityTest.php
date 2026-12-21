@@ -130,15 +130,17 @@ it('preserves separate-transaction receipted additional fees while reconciling e
 });
 
 it('rejects duplicate subject ids and blocks unauthorized roles from editing enrollments', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $admin = User::factory()->create(['role' => UserRole::Admin]);
-    $course = Course::factory()->create(['lec_per_unit' => 100, 'lab_per_unit' => 0, 'miscelaneous' => 3500]);
-    $student = Student::factory()->create(['id' => 910102, 'course_id' => $course->id, 'academic_year' => 1]);
-    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'CS101', 'lecture' => 3, 'laboratory' => 0]);
+    $course = Course::factory()->create(['school_id' => $school->id, 'lec_per_unit' => 100, 'lab_per_unit' => 0, 'miscelaneous' => 3500]);
+    $student = Student::factory()->create(['id' => 910102, 'course_id' => $course->id, 'school_id' => $school->id, 'academic_year' => 1]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'school_id' => $school->id, 'code' => 'CS101', 'lecture' => 3, 'laboratory' => 0]);
 
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'academic_year' => 1,
@@ -174,14 +176,16 @@ it('rejects duplicate subject ids and blocks unauthorized roles from editing enr
 });
 
 it('prevents non-finance roles from tampering with client fees or discounts on update', function (): void {
-    $deptHead = User::factory()->create(['role' => UserRole::DepartmentHead]);
-    $course = Course::factory()->create(['lec_per_unit' => 250, 'lab_per_unit' => 0, 'miscelaneous' => 3500]);
-    $student = Student::factory()->create(['id' => 910103, 'course_id' => $course->id, 'academic_year' => 1]);
-    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT101', 'lecture' => 3, 'laboratory' => 0]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $deptHead = User::factory()->create(['role' => UserRole::DepartmentHead, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['school_id' => $school->id, 'lec_per_unit' => 250, 'lab_per_unit' => 0, 'miscelaneous' => 3500]);
+    $student = Student::factory()->create(['id' => 910103, 'course_id' => $course->id, 'school_id' => $school->id, 'academic_year' => 1]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'school_id' => $school->id, 'code' => 'IT101', 'lecture' => 3, 'laboratory' => 0]);
 
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'academic_year' => 1,

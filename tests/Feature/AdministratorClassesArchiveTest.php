@@ -128,12 +128,14 @@ it('permanently removes a class when it is force deleted', function (): void {
 });
 
 it('refuses to delete a class without the delete permission', function (): void {
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     // The librarian can reach the administrator portal but may not manage classes.
-    $support = User::factory()->create(['role' => UserRole::Librarian]);
+    $support = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
     $this->actingAs($support);
 
     $class = classArchiveClass();
+    $class->update(['school_id' => $school->id]);
 
     $this->delete(route('administrators.classes.destroy', ['class' => $class->id]))->assertForbidden();
 
@@ -142,13 +144,15 @@ it('refuses to delete a class without the delete permission', function (): void 
 
 it('allows a user who holds the delete permission to archive a class', function (): void {
     $permission = Permission::findOrCreate('Delete:Classes', 'web');
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
 
-    $registrar = User::factory()->create(['role' => UserRole::Librarian]);
+    $registrar = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $registrar->givePermissionTo($permission);
 
     $this->actingAs($registrar);
 
     $class = classArchiveClass();
+    $class->update(['school_id' => $school->id]);
 
     $this->delete(route('administrators.classes.destroy', ['class' => $class->id]))->assertRedirect();
 

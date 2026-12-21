@@ -24,6 +24,7 @@ use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
 use App\Services\CurriculumCapabilityResolver;
+use App\Services\EnrollmentNotificationRecipientService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
@@ -1261,38 +1262,10 @@ final class EnrollmentRegistrationController extends Controller
             });
 
             try {
-                $enrollmentSchoolId = $enrollment->school_id;
-                $admins = User::query()
-                    ->whereNotNull('role')
-                    ->when($enrollmentSchoolId !== null, function ($query) use ($enrollmentSchoolId): void {
-                        $query->where(function ($schoolQuery) use ($enrollmentSchoolId): void {
-                            $schoolQuery->where('school_id', $enrollmentSchoolId)
-                                ->orWhereNull('school_id');
-                        });
-                    })
-                    ->where(function ($query): void {
-                        $query->whereIn('role', [
-                            'developer',
-                            'super_admin',
-                            'admin',
-                            'president',
-                            'vice_president',
-                            'dean',
-                            'associate_dean',
-                            'department_head',
-                            'program_chair',
-                            'registrar',
-                            'assistant_registrar',
-                            'cashier',
-                            'accounting_officer',
-                            'bursar_officer',
-                            'student_affairs_officer',
-                            'hr_manager',
-                        ]);
-                    })
-                    ->get();
+                $recipients = app(EnrollmentNotificationRecipientService::class)
+                    ->continuingEnrollmentRecipients($enrollment);
 
-                if ($admins->isNotEmpty()) {
+                if ($recipients->isNotEmpty()) {
                     $enrollmentUrl = route(
                         'filament.admin.resources.student-enrollments.view',
                         ['record' => $enrollment->id],
@@ -1302,10 +1275,8 @@ final class EnrollmentRegistrationController extends Controller
                     FilamentNotification::make()
                         ->title('New Re-Enrollment Submitted')
                         ->body(sprintf(
-                            '%s %s (ID: %s) submitted a re-enrollment for %s, %s.',
-                            (string) $student->first_name,
-                            (string) $student->last_name,
-                            (string) $student->student_id,
+                            'Continuing enrollment #%d was submitted for %s, %s.',
+                            $enrollment->id,
                             $semesterLabel,
                             $schoolYear
                         ))
@@ -1318,8 +1289,7 @@ final class EnrollmentRegistrationController extends Controller
                                 ->url($enrollmentUrl)
                                 ->openUrlInNewTab(),
                         ])
-                        ->sendToDatabase($admins)
-                        ->send();
+                        ->sendToDatabase($recipients);
                 }
             } catch (Exception $notifException) {
                 Log::warning('Admin notification failed for continuing enrollment', [

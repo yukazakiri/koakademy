@@ -1,0 +1,462 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Enums\StudentStatus;
+use App\Enums\UserRole;
+use App\Models\Course;
+use App\Models\Department;
+use App\Models\GeneralSetting;
+use App\Models\School;
+use App\Models\Student;
+use App\Models\StudentEnrollment;
+use App\Models\Subject;
+use App\Models\User;
+use App\Services\EnrollmentNotificationRecipientService;
+use App\Services\StudentConfigurationService;
+use App\Services\StudentContinuingEnrollmentService;
+use App\Services\TenantContext;
+use Illuminate\Support\Facades\DB;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
+
+beforeEach(function (): void {
+    GeneralSetting::query()->create([
+        'site_name' => 'KoAkademy',
+        'school_starting_date' => now()->startOfYear()->toDateString(),
+        'school_ending_date' => now()->endOfYear()->toDateString(),
+        'semester' => 1,
+    ]);
+
+    app(StudentConfigurationService::class)->update(StudentConfigurationService::defaults(legacy: true));
+
+    Permission::firstOrCreate([
+        'name' => 'View:StudentEnrollment',
+        'guard_name' => 'web',
+    ]);
+    Permission::firstOrCreate([
+        'name' => 'ViewAny:StudentEnrollment',
+        'guard_name' => 'web',
+    ]);
+});
+
+/**
+ * @return array{
+ *     schoolA: School,
+ *     schoolB: School,
+ *     courseA: Course,
+ *     subjectA: Subject,
+ *     studentA: Student,
+ *     schoolYear: string
+ * }
+ */
+function makeContinuingNotificationFixture(): array
+{
+    $schoolA = School::factory()->create(['name' => 'School Alpha', 'is_active' => true]);
+    $schoolB = School::factory()->create(['name' => 'School Beta', 'is_active' => true]);
+
+    app(StudentConfigurationService::class)->update(StudentConfigurationService::defaults(legacy: true), $schoolA->id);
+    app(TenantContext::class)->setCurrentSchool($schoolA);
+
+    $departmentA = Department::factory()->create(['school_id' => $schoolA->id]);
+    $courseA = Course::factory()->create([
+        'school_id' => $schoolA->id,
+        'department_id' => $departmentA->id,
+        'is_active' => true,
+    ]);
+
+    $subjectA = Subject::factory()->create([
+        'course_id' => $courseA->id,
+        'academic_year' => 2,
+        'semester' => 1,
+        'lecture' => 3,
+        'laboratory' => 0,
+        'units' => 3,
+    ]);
+
+    $studentA = Student::factory()->create([
+        'school_id' => $schoolA->id,
+        'institution_id' => $schoolA->id,
+        'course_id' => $courseA->id,
+        'first_name' => 'Maria',
+        'last_name' => 'Confidentialia',
+        'email' => 'maria.confidentialia@example.com',
+        'student_id' => 2026998877,
+        'academic_year' => 1,
+        'status' => StudentStatus::Enrolled,
+    ]);
+
+    $startYear = (int) now()->startOfYear()->year;
+
+    return [
+        'schoolA' => $schoolA,
+        'schoolB' => $schoolB,
+        'courseA' => $courseA,
+        'subjectA' => $subjectA,
+        'studentA' => $studentA,
+        'schoolYear' => $startYear.' - '.($startYear + 1),
+    ];
+}
+
+it('notifies only active authorized same-school staff and unscoped platform oversight on web continuing enrollment', function (): void {
+    $fixture = makeContinuingNotificationFixture();
+    $schoolA = $fixture['schoolA'];
+    $schoolB = $fixture['schoolB'];
+
+    $registrarRole = Role::firstOrCreate(['name' => UserRole::Registrar->value, 'guard_name' => 'web']);
+    $registrarRole->givePermissionTo(['ViewAny:StudentEnrollment', 'View:StudentEnrollment']);
+
+    $developerRole = Role::firstOrCreate(['name' => UserRole::Developer->value, 'guard_name' => 'web']);
+    $librarianRole = Role::firstOrCreate(['name' => UserRole::Librarian->value, 'guard_name' => 'web']);
+
+    // Expected recipients
+    $schoolARegistrar = User::factory()->create([
+        'role' => UserRole::User,
+        'school_id' => $schoolA->id,
+    ]);
+    $schoolARegistrar->assignRole($registrarRole);
+
+    // Matches both primary school_id and active pivot; must receive only once.
+    $schoolAAdminDualBound = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => $schoolA->id,
+    ]);
+    $schoolAAdminDualBound->givePermissionTo('View:StudentEnrollment');
+    $schoolAAdminDualBound->addToOrganization($schoolA, ['is_active' => true, 'is_primary' => true]);
+
+    $pivotOnlyRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => null,
+    ]);
+    $pivotOnlyRegistrar->givePermissionTo('View:StudentEnrollment');
+    $pivotOnlyRegistrar->addToOrganization($schoolA, ['is_active' => true]);
+
+    $multiSchoolAuthorizedRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $multiSchoolAuthorizedRegistrar->givePermissionTo('View:StudentEnrollment');
+    $multiSchoolAuthorizedRegistrar->addToOrganization($schoolA, ['is_active' => true]);
+
+    $unscopedSuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+
+    $unscopedSpatieDeveloper = User::factory()->create([
+        'role' => UserRole::User,
+        'school_id' => null,
+    ]);
+    $unscopedSpatieDeveloper->assignRole($developerRole);
+
+    // Excluded recipients
+    $schoolBRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $schoolBRegistrar->assignRole($registrarRole);
+
+    $schoolBAdmin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => $schoolB->id,
+    ]);
+    $schoolBAdmin->givePermissionTo('View:StudentEnrollment');
+
+    $schoolBSuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => $schoolB->id,
+    ]);
+
+    $superAdminPivotOnlySchoolB = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+    $superAdminPivotOnlySchoolB->addToOrganization($schoolB, ['is_active' => true]);
+
+    $superAdminRevokedSchoolA = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+    $superAdminRevokedSchoolA->addToOrganization($schoolA, ['is_active' => false]);
+
+    $unscopedPlainAdmin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => null,
+    ]);
+    $unscopedPlainAdmin->givePermissionTo('View:StudentEnrollment');
+
+    $revokedPrimaryRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+    ]);
+    $revokedPrimaryRegistrar->givePermissionTo('View:StudentEnrollment');
+    $revokedPrimaryRegistrar->addToOrganization($schoolA, ['is_active' => false]);
+
+    $revokedMultiSchoolRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $revokedMultiSchoolRegistrar->givePermissionTo('View:StudentEnrollment');
+    $revokedMultiSchoolRegistrar->addToOrganization($schoolA, ['is_active' => false]);
+
+    $unauthorizedMultiSchoolUser = User::factory()->create([
+        'role' => UserRole::Librarian,
+        'school_id' => $schoolB->id,
+    ]);
+    $unauthorizedMultiSchoolUser->addToOrganization($schoolA, ['is_active' => true]);
+
+    $suspendedSchoolARegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+        'suspended_at' => now(),
+    ]);
+    $suspendedSchoolARegistrar->givePermissionTo('View:StudentEnrollment');
+
+    $suspendedSuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+        'suspended_at' => now(),
+    ]);
+
+    $deletedSchoolARegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+    ]);
+    $deletedSchoolARegistrar->givePermissionTo('View:StudentEnrollment');
+    $deletedSchoolARegistrar->delete();
+
+    $schoolAHrManager = User::factory()->create([
+        'role' => UserRole::HRManager,
+        'school_id' => $schoolA->id,
+    ]);
+
+    $schoolARegistrarNoPermission = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+    ]);
+
+    $schoolAViewAnyOnly = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+    ]);
+    $schoolAViewAnyOnly->givePermissionTo('ViewAny:StudentEnrollment');
+
+    $schoolAStudentWithPermission = User::factory()->create([
+        'role' => UserRole::Student,
+        'school_id' => $schoolA->id,
+    ]);
+    $schoolAStudentWithPermission->givePermissionTo('View:StudentEnrollment');
+
+    $schoolAFacultyWithPermission = User::factory()->create([
+        'role' => UserRole::Professor,
+        'school_id' => $schoolA->id,
+    ]);
+    $schoolAFacultyWithPermission->givePermissionTo('View:StudentEnrollment');
+
+    $downgradedLegacySuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+    $downgradedLegacySuperAdmin->assignRole($librarianRole);
+
+    $response = $this->post(route('enrollment.continuing.store'), [
+        'email' => 'maria.confidentialia@example.com',
+        'student_id' => '2026998877',
+        'academic_year' => 2,
+        'subjects' => [
+            [
+                'subject_id' => $fixture['subjectA']->id,
+                'is_modular' => false,
+            ],
+        ],
+        'consent' => true,
+    ]);
+
+    $response->assertRedirect(route('enrollment.create'));
+    $response->assertSessionHas('flash.success');
+    expect(json_encode(session('filament.notifications')))
+        ->not->toContain('New Re-Enrollment Submitted')
+        ->not->toContain('View Enrollment')
+        ->not->toContain('Maria')
+        ->not->toContain('Confidentialia')
+        ->not->toContain('2026998877');
+    expect(app(Filament\Notifications\NotificationMailbox::class)->hasPendingNotifications())->toBeFalse()
+        ->and(app(Filament\Notifications\NotificationMailbox::class)->hasPublishedNotifications())->toBeFalse();
+
+    $enrollment = StudentEnrollment::query()
+        ->withoutSchoolScope()
+        ->where('student_id', $fixture['studentA']->id)
+        ->latest('id')
+        ->firstOrFail();
+
+    $expectedRecipientIds = [
+        $schoolARegistrar->id,
+        $schoolAAdminDualBound->id,
+        $pivotOnlyRegistrar->id,
+        $multiSchoolAuthorizedRegistrar->id,
+        $unscopedSuperAdmin->id,
+        $unscopedSpatieDeveloper->id,
+    ];
+
+    $excludedRecipientIds = [
+        $schoolBRegistrar->id,
+        $schoolBAdmin->id,
+        $schoolBSuperAdmin->id,
+        $superAdminPivotOnlySchoolB->id,
+        $superAdminRevokedSchoolA->id,
+        $unscopedPlainAdmin->id,
+        $revokedPrimaryRegistrar->id,
+        $revokedMultiSchoolRegistrar->id,
+        $unauthorizedMultiSchoolUser->id,
+        $suspendedSchoolARegistrar->id,
+        $suspendedSuperAdmin->id,
+        $deletedSchoolARegistrar->id,
+        $schoolAHrManager->id,
+        $schoolARegistrarNoPermission->id,
+        $schoolAViewAnyOnly->id,
+        $schoolAStudentWithPermission->id,
+        $schoolAFacultyWithPermission->id,
+        $downgradedLegacySuperAdmin->id,
+    ];
+
+    $notifications = DB::table('notifications')
+        ->where('notifiable_type', User::class)
+        ->get();
+
+    $actualRecipientIds = $notifications->pluck('notifiable_id')
+        ->map(static fn (mixed $id): int => (int) $id)
+        ->sort()
+        ->values()
+        ->all();
+
+    sort($expectedRecipientIds);
+    expect($actualRecipientIds)->toBe($expectedRecipientIds);
+
+    foreach ($excludedRecipientIds as $excludedId) {
+        expect($notifications->where('notifiable_id', $excludedId)->count())->toBe(0);
+    }
+
+    $samplePayload = (string) $notifications->first()?->data;
+    $decodedPayload = json_decode($samplePayload, true, 512, JSON_THROW_ON_ERROR);
+    expect($decodedPayload['title'] ?? null)->toBe('New Re-Enrollment Submitted')
+        ->and($decodedPayload['body'] ?? null)->toBe(sprintf(
+            'Continuing enrollment #%d was submitted for 1st Semester, %s.',
+            $enrollment->id,
+            $fixture['schoolYear'],
+        ))
+        ->and($decodedPayload['actions'][0]['url'] ?? null)->toBe(
+            route('filament.admin.resources.student-enrollments.view', ['record' => $enrollment->id], false)
+        )
+        ->and($samplePayload)
+        ->not->toContain('Maria')
+        ->not->toContain('Confidentialia')
+        ->not->toContain('2026998877');
+});
+
+it('fails closed when an enrollment has no valid school id', function (): void {
+    $fixture = makeContinuingNotificationFixture();
+
+    $schoolARegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $fixture['schoolA']->id,
+    ]);
+    $schoolARegistrar->givePermissionTo('View:StudentEnrollment');
+
+    User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+
+    $service = app(EnrollmentNotificationRecipientService::class);
+
+    $nullSchoolEnrollment = StudentEnrollment::withoutSchoolScope()->make([
+        'school_id' => null,
+        'student_id' => $fixture['studentA']->id,
+    ]);
+
+    $missingSchoolEnrollment = StudentEnrollment::withoutSchoolScope()->make([
+        'school_id' => 999999,
+        'student_id' => $fixture['studentA']->id,
+    ]);
+
+    $deletedSchool = School::factory()->create(['is_active' => true]);
+    $deletedSchoolId = $deletedSchool->id;
+    $deletedSchool->delete();
+
+    $deletedSchoolEnrollment = StudentEnrollment::withoutSchoolScope()->make([
+        'school_id' => $deletedSchoolId,
+        'student_id' => $fixture['studentA']->id,
+    ]);
+
+    expect($service->continuingEnrollmentRecipients($nullSchoolEnrollment))->toBeEmpty()
+        ->and($service->continuingEnrollmentRecipients($missingSchoolEnrollment))->toBeEmpty()
+        ->and($service->continuingEnrollmentRecipients($deletedSchoolEnrollment))->toBeEmpty();
+});
+
+it('scopes mobile continuing enrollment notifications to authorized same-school staff and minimizes identifiers', function (): void {
+    GeneralSetting::query()->update(['online_enrollment_enabled' => true]);
+
+    $fixture = makeContinuingNotificationFixture();
+    $schoolA = $fixture['schoolA'];
+    $schoolB = $fixture['schoolB'];
+
+    $actor = User::factory()->create([
+        'role' => UserRole::Student,
+        'school_id' => $schoolA->id,
+        'email' => $fixture['studentA']->email,
+        'record_id' => (string) $fixture['studentA']->id,
+    ]);
+
+    $schoolARegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+    ]);
+    $schoolARegistrar->givePermissionTo('View:StudentEnrollment');
+
+    $schoolBRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $schoolBRegistrar->givePermissionTo('View:StudentEnrollment');
+
+    $revokedSchoolARegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+    ]);
+    $revokedSchoolARegistrar->givePermissionTo('View:StudentEnrollment');
+    $revokedSchoolARegistrar->addToOrganization($schoolA, ['is_active' => false]);
+
+    $schoolAHrManager = User::factory()->create([
+        'role' => UserRole::HRManager,
+        'school_id' => $schoolA->id,
+    ]);
+
+    $suspendedSchoolARegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolA->id,
+        'suspended_at' => now(),
+    ]);
+    $suspendedSchoolARegistrar->givePermissionTo('View:StudentEnrollment');
+
+    $result = app(StudentContinuingEnrollmentService::class)->submit(
+        student: $fixture['studentA'],
+        actor: $actor,
+        subjectIds: [$fixture['subjectA']->id],
+        academicYear: 2,
+    );
+
+    $notifications = DB::table('notifications')
+        ->where('notifiable_type', User::class)
+        ->get();
+
+    expect($notifications->pluck('notifiable_id')->map(static fn (mixed $id): int => (int) $id)->all())
+        ->toBe([$schoolARegistrar->id]);
+
+    $payload = (string) $notifications->first()?->data;
+    expect($payload)
+        ->toContain('New Mobile Re-Enrollment Submitted')
+        ->toContain('#'.$result['enrollment_id'])
+        ->not->toContain('Maria')
+        ->not->toContain('Confidentialia')
+        ->not->toContain('2026998877');
+});

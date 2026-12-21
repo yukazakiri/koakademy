@@ -48,8 +48,8 @@ it('auto-assigns open class seats and waitlists overflow students when sections 
     $s1 = Student::factory()->create(['course_id' => $course->id]);
     $s2 = Student::factory()->create(['course_id' => $course->id]);
 
-    $e1 = StudentEnrollment::factory()->create(['student_id' => $s1->id, 'course_id' => $course->id, 'school_year' => '2025 - 2026', 'semester' => 1]);
-    $e2 = StudentEnrollment::factory()->create(['student_id' => $s2->id, 'course_id' => $course->id, 'school_year' => '2025 - 2026', 'semester' => 1]);
+    $e1 = StudentEnrollment::factory()->create(['student_id' => $s1->id, 'course_id' => $course->id, 'school_year' => '2025 - 2026', 'semester' => 1, 'school_id' => null]);
+    $e2 = StudentEnrollment::factory()->create(['student_id' => $s2->id, 'course_id' => $course->id, 'school_year' => '2025 - 2026', 'semester' => 1, 'school_id' => null]);
 
     SubjectEnrollment::query()->create([
         'enrollment_id' => $e1->id,
@@ -136,6 +136,7 @@ it('filters unassigned subject enrollments in the query beyond the first 400 row
         'course_id' => $course->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
+        'school_id' => null,
     ]);
 
     $now = now();
@@ -225,6 +226,7 @@ it('keeps prior-term roster links out of current-term assignment and counts only
         'course_id' => null,
         'school_year' => '2025 - 2026',
         'semester' => 1,
+        'school_id' => null,
     ]);
     $movedSection = Classes::factory()->create([
         'subject_code' => 'IT101',
@@ -289,6 +291,7 @@ it('paginates the full waitlist queue beyond 250 entries with accurate status co
         'course_id' => $course->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
+        'school_id' => null,
     ]);
     $subjectEnrollment = SubjectEnrollment::query()->create([
         'enrollment_id' => $enrollment->id,
@@ -412,12 +415,14 @@ it('applies search and program filters to both queues and their totals', functio
         'course_id' => $courseA->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
+        'school_id' => null,
     ]);
     $enrollmentB = StudentEnrollment::factory()->create([
         'student_id' => $studentB->id,
         'course_id' => $courseB->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
+        'school_id' => null,
     ]);
     $subjectEnrollmentA = SubjectEnrollment::query()->create([
         'enrollment_id' => $enrollmentA->id,
@@ -519,6 +524,7 @@ it('requires explicit confirmation before auto-assigning the entire term', funct
             'course_id' => $course->id,
             'school_year' => '2025 - 2026',
             'semester' => 1,
+            'school_id' => null,
         ]);
         SubjectEnrollment::query()->create([
             'enrollment_id' => $enrollment->id,
@@ -597,6 +603,7 @@ it('scopes bulk auto-assign to the active search or program filter', function ()
             'course_id' => $course->id,
             'school_year' => '2025 - 2026',
             'semester' => 1,
+            'school_id' => null,
         ]);
         $subjectEnrollment = SubjectEnrollment::query()->create([
             'enrollment_id' => $enrollment->id,
@@ -689,6 +696,7 @@ it('scopes bulk auto-assign to selected subject enrollments', function (): void 
             'course_id' => $course->id,
             'school_year' => '2025 - 2026',
             'semester' => 1,
+            'school_id' => null,
         ]);
         $students[] = $student;
         $subjectEnrollments[] = SubjectEnrollment::query()->create([

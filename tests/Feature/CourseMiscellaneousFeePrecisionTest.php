@@ -157,11 +157,41 @@ it('preserves existing snapshots and tuition when new snapshots are resolved', f
 });
 
 it('returns the fractional fee to public continuing-enrollment clients', function (): void {
+    Illuminate\Support\Facades\Mail::fake();
     GeneralSetting::factory()->create(['school_starting_date' => '2026-06-01', 'school_ending_date' => '2027-03-31', 'semester' => 1]);
     $course = Course::factory()->create(['miscelaneous' => '125.75']);
     $student = Student::factory()->create(['course_id' => $course->id, 'email' => 'fractional@example.com', 'student_id' => '209901']);
 
-    $this->postJson(route('enrollment.subjects'), ['email' => $student->email, 'student_id' => (string) $student->student_id])
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $lookup = $this->postJson(route('enrollment.lookup'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'verification_code' => $otp,
+    ])->assertOk();
+
+    $this->postJson(route('enrollment.subjects'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'proof_token' => $lookup->json('subjects_proof'),
+    ])
         ->assertSuccessful()
         ->assertJsonPath('course.miscellaneous', 125.75)
         ->assertJsonPath('course.miscellaneous_fee_configured', true);

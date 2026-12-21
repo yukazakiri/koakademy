@@ -148,7 +148,7 @@ final class DigitalIdCardService
             }
         }
 
-        // Final fallback to Faculty's default (Gravatar)
+        // Final fallback to Faculty's avatar URL (opt-in Gravatar or null)
         if (! $photoUrl) {
             $photoUrl = $faculty->getFilamentAvatarUrl();
         }

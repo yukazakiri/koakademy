@@ -136,6 +136,18 @@ not auto-discovered or implied to be supported. See the [Regulatory Report
 Provider guide](https://github.com/yukazakiri/koakademy/blob/master/docs/src/content/docs/development/regulatory-report-providers.mdx)
 for the adapter, scope, route, frontend, and test requirements.
 
+## External avatars
+
+External avatar lookups are disabled by default so self-hosted schools do not send user data to third-party avatar hosts:
+
+```dotenv
+GRAVATAR_ENABLED=false
+```
+
+When `GRAVATAR_ENABLED` is unset or `false`, KoAkademy renders local initials/SVG placeholders (or returns `null` from API/digital ID avatar fallbacks so the UI renders its built-in fallback) and emits no `gravatar.com` or `ui-avatars.com` URLs. Explicitly uploaded or stored photos (`avatar_url`, `photo_url`, and student pictures) are always preserved regardless of this setting.
+
+Set `GRAVATAR_ENABLED=true` and restart the application workers (under FrankenPHP, env changes do not apply until workers restart) only if you want to opt in to Gravatar lookups. When enabled, browsers and clients that render fallback avatars send the MD5 hash of the normalized (trimmed, lowercase) email address along with the viewer's IP address and network metadata to `www.gravatar.com`. An email hash is not anonymous: a known or guessable email address can be checked against it.
+
 ## Application and routing
 
 Caddy terminates HTTPS and is the only public service. It forwards to the internal FrankenPHP app over the Swarm overlay. The installer sets:

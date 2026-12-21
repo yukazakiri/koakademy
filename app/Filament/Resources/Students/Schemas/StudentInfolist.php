@@ -8,6 +8,7 @@ use App\Enums\GradeEnum;
 use App\Features\StudentSignaturePad;
 use App\Filament\Infolists\Components\TimetableEntry;
 use App\Models\Student;
+use App\Support\LocalAvatar;
 use Exception;
 use Filament\Infolists\Components\ImageEntry;
 use Filament\Infolists\Components\RepeatableEntry;
@@ -60,7 +61,7 @@ final class StudentInfolist
                                     ->label('Student Picture')
                                     ->circular()
                                     ->defaultImageUrl(
-                                        'https://via.placeholder.com/150',
+                                        fn (?Student $record): string => LocalAvatar::dataUri($record?->full_name),
                                     )
                                     ->visibility('private'),
                             ]),

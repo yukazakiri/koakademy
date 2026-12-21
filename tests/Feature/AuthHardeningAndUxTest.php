@@ -6,6 +6,7 @@ use App\Enums\UserRole;
 use App\Models\Faculty;
 use App\Models\User;
 use App\Notifications\SecurityActivityNotification;
+use App\Services\Auth\PendingMfaChallengeService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
@@ -144,10 +145,11 @@ it('stores TOTP setup secret in session, hashes recovery codes for cross-surface
 
     // Recovery code generated from web UI works on Mobile API 2FA verification
     $challengeId = str_repeat('b', 64);
-    Cache::put('mobile-api-auth-challenge:'.$challengeId, [
-        'user_id' => $user->id,
-        'device_name' => 'Test Phone',
-    ], now()->addMinutes(5));
+    Cache::put(
+        'mobile-api-auth-challenge:'.$challengeId,
+        app(PendingMfaChallengeService::class)->mobilePayloadForUser($user, 'Test Phone'),
+        now()->addMinutes(5),
+    );
 
     $this->postJson('/api/v1/auth/challenge/verify', [
         'challenge_id' => $challengeId,
@@ -207,10 +209,11 @@ it('enforces account-wide 2FA lockout across multiple mobile API challenges', fu
     $challenge2 = str_repeat('2', 64);
 
     foreach ([$challenge1, $challenge2] as $cid) {
-        Cache::put('mobile-api-auth-challenge:'.$cid, [
-            'user_id' => $user->id,
-            'device_name' => 'Phone',
-        ], now()->addMinutes(5));
+        Cache::put(
+            'mobile-api-auth-challenge:'.$cid,
+            app(PendingMfaChallengeService::class)->mobilePayloadForUser($user, 'Phone'),
+            now()->addMinutes(5),
+        );
         Cache::put('mobile-api-auth-challenge:'.$cid.':code', Hash::make('654321'), now()->addMinutes(5));
     }
 
@@ -234,7 +237,7 @@ it('returns JSON status codes from two-factor email code endpoint for AJAX clien
         'has_email_authentication' => false,
     ]);
 
-    $this->withSession(['auth.2fa.id' => $user->id])
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user))
         ->postJson(route('two-factor.send-email'))
         ->assertStatus(422)
         ->assertJsonPath('error', 'Email authentication is not enabled for this account.');

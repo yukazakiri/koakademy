@@ -24,6 +24,7 @@ use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
+use App\Notifications\DuplicateApplicationRecoveryNotification;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
@@ -38,8 +39,11 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -51,6 +55,12 @@ use Throwable;
 
 final class EnrollmentRegistrationController extends Controller
 {
+    public const string DUPLICATE_APPLICATION_MESSAGE = 'We could not submit this application because a matching student record may already exist. If you already have a record, sign in to the student portal, check your registered email for recovery instructions, or contact the registrar for assistance.';
+
+    private const int DUPLICATE_RECOVERY_COOLDOWN_MINUTES = 15;
+
+    private const int DUPLICATE_MATCH_LIMIT = 10;
+
     public function create(Request $request, CurriculumCapabilityResolver $capabilityResolver): Response
     {
         $tenantContext = app(\App\Services\TenantContext::class);
@@ -376,29 +386,27 @@ final class EnrollmentRegistrationController extends Controller
         $normalizedFirst = mb_strtolower(mb_trim((string) $payload['first_name']));
         $normalizedLast = mb_strtolower(mb_trim((string) $payload['last_name']));
 
-        $duplicate = Student::query()
+        $duplicates = Student::query()
+            ->with('Course')
             ->where(function ($query) use ($normalizedEmail, $normalizedFirst, $normalizedLast, $birthDate): void {
                 if ($normalizedEmail !== null && $normalizedEmail !== '') {
-                    $query->orWhereRaw('LOWER(email) = ?', [$normalizedEmail]);
+                    $query->orWhereRaw('LOWER(TRIM(email)) = ?', [$normalizedEmail]);
                 }
                 $query->orWhere(function ($q) use ($normalizedFirst, $normalizedLast, $birthDate): void {
-                    $q->whereRaw('LOWER(first_name) = ?', [$normalizedFirst])
-                        ->whereRaw('LOWER(last_name) = ?', [$normalizedLast])
+                    $q->whereRaw('LOWER(TRIM(first_name)) = ?', [$normalizedFirst])
+                        ->whereRaw('LOWER(TRIM(last_name)) = ?', [$normalizedLast])
                         ->whereDate('birth_date', $birthDate->toDateString());
                 });
             })
-            ->first();
+            ->orderBy('id')
+            ->limit(self::DUPLICATE_MATCH_LIMIT)
+            ->get();
 
-        if ($duplicate instanceof Student) {
-            $reason = ($normalizedEmail !== null && $normalizedEmail !== '' && Str::lower((string) $duplicate->email) === $normalizedEmail)
-                ? 'email address'
-                : 'name and date of birth';
+        if ($duplicates->isNotEmpty()) {
+            $this->dispatchDuplicateRecoveryNotifications($duplicates);
 
             return redirect()->back()->with('flash', [
-                'error' => sprintf(
-                    'A student record with the same %s already exists. Please sign in to the student portal or use the returning-student lookup with your assigned Student ID, or contact the registrar for assistance.',
-                    $reason,
-                ),
+                'error' => self::DUPLICATE_APPLICATION_MESSAGE,
             ]);
         }
 
@@ -415,7 +423,7 @@ final class EnrollmentRegistrationController extends Controller
         /** @var Student $student */
         $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice): Student {
             app(\App\Services\IdentifierGenerator::class)->sequenceFor('student', lock: true);
-            $configuration = app(\App\Services\StudentConfigurationService::class);
+            $configuration = app(StudentConfigurationService::class);
             $configuration->forget();
             $configuration->assertRequiredFieldsSupported(['email', 'phone', 'civil_status', 'nationality', 'citizenship', 'religion', 'height', 'weight', 'birthplace', 'current_address', 'permanent_address']);
             $studentId = app(\App\Services\IdentifierGenerator::class)->assign($studentType, null, 'automatic');
@@ -1470,6 +1478,82 @@ final class EnrollmentRegistrationController extends Controller
                 'balance' => (float) $tuition->total_balance,
             ] : null,
         ]);
+    }
+
+    /**
+     * Send rate-limited recovery instructions strictly to each matched student's
+     * stored email address on file (never to the email supplied in the public form).
+     *
+     * @param  Collection<int, Student>  $duplicates
+     */
+    private function dispatchDuplicateRecoveryNotifications(Collection $duplicates): void
+    {
+        $studentConfig = app(StudentConfigurationService::class);
+        $cooldownUntil = now()->addMinutes(self::DUPLICATE_RECOVERY_COOLDOWN_MINUTES);
+        $notifiedEmails = [];
+
+        foreach ($duplicates as $duplicate) {
+            $storedEmail = Str::lower(mb_trim((string) $duplicate->email));
+            if ($storedEmail === '' || filter_var($storedEmail, FILTER_VALIDATE_EMAIL) === false) {
+                continue;
+            }
+
+            if (isset($notifiedEmails[$storedEmail])) {
+                continue;
+            }
+            $notifiedEmails[$storedEmail] = true;
+
+            $schoolKey = $duplicate->school_id !== null ? (string) $duplicate->school_id : 'global';
+            $studentCooldownKey = "enrollment:duplicate-recovery:student:{$schoolKey}:{$duplicate->id}";
+            $emailCooldownKey = "enrollment:duplicate-recovery:email:{$schoolKey}:".hash('sha256', $storedEmail);
+
+            if (! Cache::add($studentCooldownKey, true, $cooldownUntil)) {
+                continue;
+            }
+
+            if (! Cache::add($emailCooldownKey, true, $cooldownUntil)) {
+                continue;
+            }
+
+            $hasPortalAccount = $duplicate->user_id !== null
+                || User::query()->whereRaw('LOWER(TRIM(email)) = ?', [$storedEmail])->exists();
+
+            $studentStatus = $duplicate->status instanceof StudentStatus
+                ? $duplicate->status
+                : StudentStatus::tryFrom((string) $duplicate->status);
+
+            $allowIdentifierRecovery = (bool) ($studentConfig->get($duplicate->school_id)['signup']['allow_identifier_recovery'] ?? true);
+
+            $mode = match (true) {
+                $hasPortalAccount => DuplicateApplicationRecoveryNotification::MODE_PORTAL_ACCOUNT,
+                $studentStatus === StudentStatus::Applicant => DuplicateApplicationRecoveryNotification::MODE_APPLICANT_STATUS,
+                $studentStatus?->isRegisterable() === true => DuplicateApplicationRecoveryNotification::MODE_PORTAL_ACTIVATION,
+                default => DuplicateApplicationRecoveryNotification::MODE_CONTACT_REGISTRAR,
+            };
+
+            $includeIdentifier = ! $hasPortalAccount
+                && $allowIdentifierRecovery
+                && in_array($mode, [
+                    DuplicateApplicationRecoveryNotification::MODE_APPLICANT_STATUS,
+                    DuplicateApplicationRecoveryNotification::MODE_PORTAL_ACTIVATION,
+                ], true)
+                && filled($duplicate->student_id);
+
+            try {
+                Notification::route('mail', $storedEmail)->notify(new DuplicateApplicationRecoveryNotification(
+                    recipientEmail: $storedEmail,
+                    recipientName: mb_trim(sprintf('%s %s', (string) $duplicate->first_name, (string) $duplicate->last_name)),
+                    mode: $mode,
+                    referenceId: $includeIdentifier ? (string) $duplicate->student_id : null,
+                    programName: $includeIdentifier ? ($duplicate->Course?->title ?: $duplicate->Course?->code) : null,
+                ));
+            } catch (Throwable $exception) {
+                Log::warning('Failed to dispatch duplicate application recovery notification.', [
+                    'student_record_id' => $duplicate->id,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
+        }
     }
 
     /**

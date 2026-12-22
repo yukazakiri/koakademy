@@ -1157,8 +1157,9 @@ final class FacultyController extends Controller
         if ($schedule instanceof Schedule) {
             $expectedDay = ucfirst(mb_strtolower(mb_trim((string) $schedule->day_of_week)));
             $selectedDay = $sessionDate->format('l');
+            $selectedShortDay = $sessionDate->format('D');
 
-            if ($expectedDay !== $selectedDay) {
+            if ($expectedDay !== $selectedDay && $expectedDay !== $selectedShortDay) {
                 $message = $expectedDay !== ''
                     ? sprintf('Selected date must fall on %s to match the schedule.', $expectedDay)
                     : 'Selected date does not match the schedule day.';

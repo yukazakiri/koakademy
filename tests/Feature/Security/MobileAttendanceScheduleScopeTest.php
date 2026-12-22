@@ -337,6 +337,77 @@ it('normalizes schedule day_of_week whitespace and casing and compares start_dat
         ->assertJsonPath('errors.session_date', ['Selected date must fall on Monday to match the schedule.']);
 });
 
+it('accepts abbreviated weekday names and rejects mismatched dates on create', function (
+    string $dayOfWeek,
+    string $expectedLabel,
+    string $matchingDate,
+    string $mismatchedDate,
+): void {
+    $this->scheduleA->update(['day_of_week' => $dayOfWeek]);
+
+    Sanctum::actingAs($this->userA, ['mobile:read', 'mobile:write']);
+
+    $this->postJson(route('api.faculty.store-attendance-session', ['classId' => $this->classA->id]), [
+        'session_date' => $matchingDate,
+        'schedule_id' => $this->scheduleA->id,
+        'topic' => "Abbreviated {$expectedLabel} session",
+    ])
+        ->assertCreated()
+        ->assertJsonPath('data.session_date', $matchingDate);
+
+    $this->postJson(route('api.faculty.store-attendance-session', ['classId' => $this->classA->id]), [
+        'session_date' => $mismatchedDate,
+        'schedule_id' => $this->scheduleA->id,
+    ])
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'VALIDATION_ERROR')
+        ->assertJsonPath('errors.session_date', ["Selected date must fall on {$expectedLabel} to match the schedule."]);
+})->with([
+    'Mon' => ['Mon', 'Mon', '2026-12-07', '2026-12-08'],
+    'lowercase padded mon' => [' mon ', 'Mon', '2026-12-07', '2026-12-08'],
+    'uppercase TUE' => ['TUE', 'Tue', '2026-12-08', '2026-12-09'],
+    'Wed' => ['Wed', 'Wed', '2026-12-09', '2026-12-10'],
+    'Thu' => ['Thu', 'Thu', '2026-12-10', '2026-12-11'],
+    'Fri' => ['Fri', 'Fri', '2026-12-11', '2026-12-12'],
+    'Sat' => ['Sat', 'Sat', '2026-12-12', '2026-12-13'],
+    'Sun' => ['Sun', 'Sun', '2026-12-13', '2026-12-14'],
+]);
+
+it('accepts abbreviated weekday names and rejects mismatched dates on update', function (): void {
+    $this->scheduleA->update(['day_of_week' => 'Mon']);
+
+    $session = ClassAttendanceSession::query()->create([
+        'class_id' => $this->classA->id,
+        'schedule_id' => $this->scheduleA->id,
+        'session_date' => '2026-12-07',
+        'taken_by' => $this->facultyA->id,
+        'topic' => 'Initial abbreviated day session',
+    ]);
+
+    Sanctum::actingAs($this->userA, ['mobile:read', 'mobile:write']);
+
+    // 2026-12-14 is the following Monday
+    $this->putJson(route('api.faculty.update-attendance-session', [
+        'classId' => $this->classA->id,
+        'sessionId' => $session->id,
+    ]), [
+        'session_date' => '2026-12-14',
+    ])
+        ->assertSuccessful()
+        ->assertJsonPath('data.session_date', '2026-12-14');
+
+    // 2026-12-15 is a Tuesday
+    $this->putJson(route('api.faculty.update-attendance-session', [
+        'classId' => $this->classA->id,
+        'sessionId' => $session->id,
+    ]), [
+        'session_date' => '2026-12-15',
+    ])
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'VALIDATION_ERROR')
+        ->assertJsonPath('errors.session_date', ['Selected date must fall on Mon to match the schedule.']);
+});
+
 it('validates session_date consistency on update and ignores schedule_id reassignment', function (): void {
     $session = ClassAttendanceSession::query()->create([
         'class_id' => $this->classA->id,

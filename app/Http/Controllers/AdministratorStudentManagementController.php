@@ -4377,8 +4377,19 @@ final class AdministratorStudentManagementController extends Controller
 
                     $isTransfereeScale = $isTransfereeClassification
                         && (bool) ($gradingConfig['transferee_scale_enabled'] ?? true)
-                        && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
-                        && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0);
+                        && (
+                            (
+                                (float) $gradingConfig['numeric_max'] >= 50.0
+                                && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
+                                && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0)
+                            )
+                            || (
+                                (float) $gradingConfig['numeric_max'] <= 10.0
+                                && $numericVal > (float) $gradingConfig['numeric_max']
+                                && $numericVal >= (float) ($gradingConfig['transferee_source_percentage_min'] ?? 0.0)
+                                && $numericVal <= (float) ($gradingConfig['transferee_source_percentage_max'] ?? 100.0)
+                            )
+                        );
 
                     $isWithinPolicyBounds = $numericVal >= (float) $gradingConfig['numeric_min']
                         && $numericVal <= (float) $gradingConfig['numeric_max'];

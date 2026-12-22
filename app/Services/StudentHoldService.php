@@ -81,6 +81,32 @@ final class StudentHoldService
     }
 
     /**
+     * Resolve blocking enrollment holds for a verified student record, including
+     * legacy holds stored without a school_id, without reading other schools' rows.
+     *
+     * @return Collection<int, StudentHold>
+     */
+    public function blockingEnrollmentHoldsForStudentRecord(Student $student): Collection
+    {
+        if (! Schema::hasTable('student_holds')) {
+            return new Collection;
+        }
+
+        return StudentHold::withoutSchoolScope()
+            ->where('student_id', $student->id)
+            ->when(
+                $student->school_id !== null,
+                static fn ($query) => $query->where(static function ($scoped) use ($student): void {
+                    $scoped->where('school_id', $student->school_id)
+                        ->orWhereNull('school_id');
+                }),
+            )
+            ->blockingEnrollment()
+            ->orderByDesc('placed_at')
+            ->get();
+    }
+
+    /**
      * @return Collection<int, StudentHold>
      */
     public function blockingAddDropHoldsForStudent(int $studentId): Collection
@@ -134,6 +160,7 @@ final class StudentHoldService
     public function placeHold(Student $student, array $data, User $actor): StudentHold
     {
         return StudentHold::query()->create([
+            'school_id' => $student->school_id,
             'student_id' => $student->id,
             'office' => (string) ($data['office'] ?? 'registrar'),
             'hold_type' => (string) ($data['hold_type'] ?? 'general'),
@@ -196,7 +223,7 @@ final class StudentHoldService
         bool $overrideHolds = false,
         ?string $overrideReason = null,
     ): void {
-        $blocking = $this->blockingEnrollmentHoldsForStudent((int) $student->id);
+        $blocking = $this->blockingEnrollmentHoldsForStudentRecord($student);
         if ($blocking->isEmpty()) {
             return;
         }

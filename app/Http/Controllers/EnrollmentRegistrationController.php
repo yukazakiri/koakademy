@@ -1101,7 +1101,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $blockingHolds = app(\App\Services\StudentHoldService::class)
-            ->blockingEnrollmentHoldsForStudent((int) $student->id);
+            ->blockingEnrollmentHoldsForStudentRecord($student);
         if ($blockingHolds->isNotEmpty()) {
             return back()->with('flash', [
                 'error' => 'You currently have an active clearance/account hold that prevents online re-enrollment. Please settle it with the registrar or finance office.',

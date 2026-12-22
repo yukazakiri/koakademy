@@ -511,3 +511,94 @@ it('preserves faculty ownership and student audience checks within the selected 
         ->not->toContain($this->postB->id);
     $this->getJson("/api/class-posts/{$this->postB->id}")->assertNotFound();
 });
+
+it('preserves scoped 404 responses when a faculty caller updates a cross-school or missing post with an unowned class_id', function (): void {
+    $facultyUserA = User::factory()->create([
+        'role' => UserRole::Instructor,
+        'email' => $this->facultyA->email,
+        'record_id' => $this->facultyA->id,
+        'school_id' => $this->schoolA->id,
+    ]);
+
+    $otherFacultyA = Faculty::factory()->create(['school_id' => $this->schoolA->id]);
+    $otherClassA = Classes::factory()->create([
+        'school_id' => $this->schoolA->id,
+        'faculty_id' => $otherFacultyA->id,
+    ]);
+
+    $missingPostId = ((int) ClassPost::query()->max('id')) + 1000;
+
+    Sanctum::actingAs($facultyUserA, ['*']);
+
+    // Cross-school and nonexistent post IDs must return the same scoped 404 rather than
+    // falling through to the body class_id create check (403).
+    $this->putJson("/api/class-posts/{$this->postB->id}", [
+        'title' => 'Attempted Cross-School Update',
+        'class_id' => $otherClassA->id,
+    ])->assertNotFound();
+
+    $this->putJson("/api/class-posts/{$missingPostId}", [
+        'title' => 'Attempted Missing Update',
+        'class_id' => $otherClassA->id,
+    ])->assertNotFound();
+
+    expect($this->postB->fresh()->title)->toBe('School B Secret Post')
+        ->and($this->postB->fresh()->class_id)->toBe($this->classB->id);
+
+    // Existing create and destination-class authorization checks remain enforced.
+    $this->postJson('/api/class-posts', [
+        'class_id' => $otherClassA->id,
+        'title' => 'Unauthorized Create',
+        'type' => ClassPostType::Announcement->value,
+    ])->assertForbidden();
+
+    $this->putJson("/api/class-posts/{$this->postA->id}", [
+        'title' => 'Unauthorized Move',
+        'class_id' => $otherClassA->id,
+    ])->assertForbidden();
+
+    expect($this->postA->fresh()->title)->toBe('School A Post')
+        ->and($this->postA->fresh()->class_id)->toBe($this->classA->id);
+});
+
+it('excludes schoolless classes from the global query branch to match canAccessClass', function (): void {
+    $schoollessClass = Classes::factory()->create([
+        'school_id' => null,
+        'faculty_id' => null,
+    ]);
+    $schoollessPost = ClassPost::create([
+        'class_id' => $schoollessClass->id,
+        'title' => 'Orphaned Schoolless Post',
+        'content' => 'Should be excluded even for global admins',
+        'type' => ClassPostType::Announcement,
+        'status' => 'published',
+    ]);
+
+    $globalAdmin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => null,
+    ]);
+
+    Sanctum::actingAs($globalAdmin, ['*']);
+
+    $ids = collect($this->getJson('/api/class-posts')->assertOk()->json('data'))
+        ->pluck('id')
+        ->all();
+
+    expect($ids)->toContain($this->postA->id, $this->postB->id)
+        ->not->toContain($schoollessPost->id, $this->archivedPostA->id);
+
+    $this->getJson("/api/class-posts/{$schoollessPost->id}")->assertNotFound();
+
+    $policy = app(ClassPostPolicy::class);
+    app(TenantContext::class)->setApiGlobalAccess();
+
+    $query = ClassPost::query();
+    $policy->scopeToAccessibleSchool($query, $globalAdmin);
+    $scopedIds = $query->pluck('id')->all();
+
+    expect($scopedIds)->toContain($this->postA->id, $this->postB->id)
+        ->not->toContain($schoollessPost->id, $this->archivedPostA->id)
+        ->and($policy->canAccessClass($globalAdmin, $schoollessClass))->toBeFalse()
+        ->and($policy->view($globalAdmin, $schoollessPost))->toBeFalse();
+});

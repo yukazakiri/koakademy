@@ -226,7 +226,9 @@ final class ClassPostPolicy
     public function scopeToAccessibleSchool(Builder $query, User $user): void
     {
         if ($this->hasGlobalPlatformAccess($user)) {
-            $query->whereHas('class');
+            $query->whereHas('class', static function (Builder $classQuery): void {
+                $classQuery->whereNotNull('classes.school_id');
+            });
 
             return;
         }

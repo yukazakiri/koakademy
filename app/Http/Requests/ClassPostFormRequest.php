@@ -34,7 +34,11 @@ final class ClassPostFormRequest extends FormRequest
             $policy->scopeToAccessibleSchool($postQuery, $user);
             $post = $postQuery->find($postId);
 
-            if ($post instanceof ClassPost && ! $policy->update($user, $post)) {
+            if (! $post instanceof ClassPost) {
+                return true;
+            }
+
+            if (! $policy->update($user, $post)) {
                 return false;
             }
         }

@@ -30,6 +30,23 @@ final class EmailChangeRequest extends Model
     /**
      * @var list<string>
      */
+    protected $fillable = [
+        'user_id',
+        'current_email',
+        'new_email',
+        'confirm_token_hash',
+        'cancel_token_hash',
+        'session_version',
+        'requested_ip',
+        'requested_user_agent',
+        'expires_at',
+        'confirmed_at',
+        'cancelled_at',
+    ];
+
+    /**
+     * @var list<string>
+     */
     protected $hidden = [
         'confirm_token_hash',
         'cancel_token_hash',

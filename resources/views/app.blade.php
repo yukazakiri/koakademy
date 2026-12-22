@@ -211,11 +211,16 @@
         <script type="application/ld+json">{!! $structuredDataJson !!}</script>
     @endif
 
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link
-        href="https://fonts.googleapis.com/css2?family=Antic&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap"
-        rel="stylesheet">
+    @php
+        $googleFontsEnabled = filter_var(config('fonts.google_fonts.enabled', false), FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE) ?? false;
+    @endphp
+    @if($googleFontsEnabled)
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link
+            href="https://fonts.googleapis.com/css2?family=Architects+Daughter&family=Fira+Code:wght@400;500&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Lato:wght@400;700&family=Merriweather:wght@400;700&family=Nunito:wght@400;500;600;700&family=PT+Serif:wght@400;700&family=Roboto+Mono:wght@400;500;600&family=Sorts+Mill+Goudy&family=Source+Code+Pro:wght@400;500;600&family=Source+Serif+4:wght@400;600;700&display=swap"
+            rel="stylesheet">
+    @endif
 
     {{-- Instant pre-hydration theme applicator to prevent flash --}}
     <script>

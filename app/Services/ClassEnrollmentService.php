@@ -35,19 +35,23 @@ final class ClassEnrollmentService
             ->where('class_id', $classId)
             ->first();
 
+        $statusAttributes = ClassEnrollment::resolveStatusAttributes(
+            enrollmentStatusInput: $attributes['enrollment_status'] ?? null,
+            hasEnrollmentStatus: array_key_exists('enrollment_status', $attributes),
+            statusInput: $attributes['status'] ?? null,
+            hasStatus: array_key_exists('status', $attributes),
+            existing: $existing,
+        );
+
         if ($existing instanceof ClassEnrollment) {
-            $desiredStatus = $attributes['status'] ?? null;
             $updates = [];
-            if ($desiredStatus !== null && (bool) $existing->status !== (bool) $desiredStatus) {
-                $updates['status'] = (bool) $desiredStatus;
-            }
-            if ((bool) ($desiredStatus ?? $existing->status) === true) {
-                $desiredEnrollmentStatus = $attributes['enrollment_status'] ?? ClassEnrollment::STATUS_ENROLLED;
-                if ($existing->enrollment_status !== $desiredEnrollmentStatus) {
-                    $updates['enrollment_status'] = $desiredEnrollmentStatus;
+            if ($statusAttributes !== []) {
+                if ((bool) $existing->status !== $statusAttributes['status']) {
+                    $updates['status'] = $statusAttributes['status'];
                 }
-            } elseif (isset($attributes['enrollment_status']) && $existing->enrollment_status !== $attributes['enrollment_status']) {
-                $updates['enrollment_status'] = $attributes['enrollment_status'];
+                if ($existing->enrollment_status !== $statusAttributes['enrollment_status']) {
+                    $updates['enrollment_status'] = $statusAttributes['enrollment_status'];
+                }
             }
 
             if ($updates !== []) {
@@ -57,8 +61,16 @@ final class ClassEnrollmentService
             return $existing;
         }
 
+        $resolvedStatus = $statusAttributes !== []
+            ? $statusAttributes
+            : [
+                'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
+                'status' => true,
+            ];
+
         return ClassEnrollment::query()->create([
-            ...Arr::except($attributes, ['id', 'student_id', 'class_id', 'deleted_at']),
+            ...Arr::except($attributes, ['id', 'student_id', 'class_id', 'deleted_at', 'status', 'enrollment_status']),
+            ...$resolvedStatus,
             'student_id' => $studentId,
             'class_id' => $classId,
         ]);

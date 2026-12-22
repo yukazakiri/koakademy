@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Auth;
 
 use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
+use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
 use App\Http\Resources\Api\V1\UserResource;
 use App\Models\User;
 use App\Notifications\FilamentEmailAuthenticationCode;
@@ -19,10 +20,15 @@ final class MobileTokenAuthService
 {
     public const string CHALLENGE_PREFIX = 'mobile-api-auth-challenge:';
 
+    public const string CHALLENGE_CODE_SUFFIX = ':code';
+
+    public const string CHALLENGE_PASSKEY_OPTIONS_SUFFIX = ':passkey-options';
+
     public const string SOCIAL_EXCHANGE_PREFIX = 'mobile-api-social-exchange:';
 
     public function __construct(
         private readonly SecurityAwareAppAuthentication $appAuthentication,
+        private readonly SecurityAwareEmailAuthentication $emailAuthentication,
     ) {}
 
     public function canUseMobile(User $user): bool
@@ -169,24 +175,67 @@ final class MobileTokenAuthService
         ];
     }
 
+    /**
+     * List the second-factor methods the user can actually complete during a mobile login challenge.
+     *
+     * @return list<string>
+     */
+    public function availableChallengeMethods(User $user): array
+    {
+        $methods = [];
+
+        if ($this->appAuthentication->isEnabled($user)) {
+            $methods[] = 'authenticator';
+
+            if ($this->hasUsableRecoveryCodes($user)) {
+                $methods[] = 'recovery_code';
+            }
+        }
+
+        if ($this->emailAuthentication->isEnabled($user) && filled($user->email)) {
+            $methods[] = 'email';
+        }
+
+        if ($user->passkeys()->exists()) {
+            $methods[] = 'passkey';
+        }
+
+        return array_values(array_unique($methods));
+    }
+
+    public function hasUsableRecoveryCodes(User $user): bool
+    {
+        $codes = $user->getAppAuthenticationRecoveryCodes();
+
+        if (! is_array($codes)) {
+            return false;
+        }
+
+        return array_filter(
+            $codes,
+            static fn (mixed $code): bool => is_string($code) && $code !== '',
+        ) !== [];
+    }
+
     private function twoFactorChallengeResponse(User $user, string $deviceName): JsonResponse
     {
+        $methods = $this->availableChallengeMethods($user);
+
+        // Fail closed rather than issuing an uncompletable challenge or bypassing MFA.
+        if ($methods === []) {
+            return response()->json([
+                'error' => true,
+                'message' => 'No usable two-factor authentication method is available for mobile sign-in. Please sign in on the web portal to configure another method or contact an administrator.',
+                'code' => 'MFA_NO_USABLE_METHOD',
+            ], 403);
+        }
+
         $challengeId = Str::random(64);
         Cache::put(self::CHALLENGE_PREFIX.$challengeId, [
             'user_id' => $user->id,
             'device_name' => $deviceName,
         ], now()->addMinutes(5));
 
-        $methods = [];
-        if ($this->appAuthentication->isEnabled($user)) {
-            $methods[] = 'authenticator';
-            $methods[] = 'recovery_code';
-        }
-        if ($user->hasEmailAuthentication()) {
-            $methods[] = 'email';
-        }
-
-        $methods = array_values(array_unique($methods));
         $emailCodeSent = false;
 
         // If email OTP is the only configured MFA method, dispatch the 6-digit code
@@ -195,7 +244,7 @@ final class MobileTokenAuthService
             $cooldownKey = self::CHALLENGE_PREFIX.'email-cooldown:'.$user->getKey();
             if (! Cache::has($cooldownKey)) {
                 $code = mb_str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-                Cache::put(self::CHALLENGE_PREFIX.$challengeId.':code', Hash::make($code), now()->addMinutes(4));
+                Cache::put(self::CHALLENGE_PREFIX.$challengeId.self::CHALLENGE_CODE_SUFFIX, Hash::make($code), now()->addMinutes(4));
                 Cache::put($cooldownKey, true, now()->addSeconds(30));
                 $user->notify(new FilamentEmailAuthenticationCode($code, 4));
                 $emailCodeSent = true;

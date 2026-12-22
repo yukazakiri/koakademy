@@ -122,6 +122,7 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
 
             'consent' => ['accepted'],
             'marketing_consent' => ['sometimes', 'boolean'],
+            'legal_notice_hash' => ['nullable', 'string', 'size:64'],
         ];
         $configuration = app(\App\Services\StudentConfigurationService::class);
         $policies = $configuration->get();

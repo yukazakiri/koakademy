@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentHold;
 use App\Models\User;
@@ -25,23 +26,27 @@ beforeEach(function (): void {
 });
 
 it('places a library StudentHold, blocks new checkouts, and auto-releases once overdue books and fines are settled', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $user = User::factory()->create([
         'name' => 'Juan Dela Cruz',
         'email' => 'juan@school.test',
         'role' => UserRole::Student,
+        'school_id' => $school->id,
     ]);
     $student = Student::factory()->create([
         'first_name' => 'Juan',
         'last_name' => 'Dela Cruz',
         'email' => 'juan@school.test',
         'student_id' => '2026-1001',
+        'school_id' => $school->id,
     ]);
 
-    $overdueBook = Book::factory()->create(['title' => 'Overdue Physics', 'total_copies' => 2, 'available_copies' => 1]);
-    $otherBook = Book::factory()->create(['title' => 'Calculus II', 'total_copies' => 2, 'available_copies' => 2]);
+    $overdueBook = Book::factory()->create(['school_id' => $school->id, 'title' => 'Overdue Physics', 'total_copies' => 2, 'available_copies' => 1]);
+    $otherBook = Book::factory()->create(['school_id' => $school->id, 'title' => 'Calculus II', 'total_copies' => 2, 'available_copies' => 2]);
 
     $overdueLoan = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $overdueBook->id,
         'user_id' => $user->id,
         'borrowed_at' => now()->subDays(15),

@@ -33,7 +33,7 @@ beforeEach(function (): void {
 });
 
 it('only surfaces classes the student is enrolled in', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => 1]);
 
     $student = Student::factory()->create([
         'user_id' => $user->id,
@@ -42,12 +42,13 @@ it('only surfaces classes the student is enrolled in', function (): void {
         'institution_id' => 1,
     ]);
 
-    $enrolledSubject = Subject::factory()->create(['code' => 'IT701', 'title' => 'Matching Subject']);
-    $otherSubject = Subject::factory()->create(['code' => 'IT702', 'title' => 'Matching Subject']);
+    $enrolledSubject = Subject::factory()->create(['code' => 'IT701', 'title' => 'Matching Subject', 'school_id' => 1]);
+    $otherSubject = Subject::factory()->create(['code' => 'IT702', 'title' => 'Matching Subject', 'school_id' => 1]);
 
     $enrolledClass = Classes::factory()->create([
         'subject_id' => $enrolledSubject->id,
         'subject_code' => $enrolledSubject->code,
+        'school_id' => 1,
         'section' => 'A',
         'classification' => 'college',
         'school_year' => '2025 - 2026',
@@ -57,13 +58,14 @@ it('only surfaces classes the student is enrolled in', function (): void {
     $foreignClass = Classes::factory()->create([
         'subject_id' => $otherSubject->id,
         'subject_code' => $otherSubject->code,
+        'school_id' => 1,
         'section' => 'A',
         'classification' => 'college',
         'school_year' => '2025 - 2026',
         'semester' => 1,
     ]);
 
-    ClassEnrollment::factory()->create(['class_id' => $enrolledClass->id, 'student_id' => $student->id]);
+    ClassEnrollment::factory()->create(['class_id' => $enrolledClass->id, 'student_id' => $student->id, 'school_id' => 1]);
 
     actingAs($user);
 
@@ -74,7 +76,7 @@ it('only surfaces classes the student is enrolled in', function (): void {
 });
 
 it('keeps enrollment results limited to the signed in student', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => 1]);
 
     $student = Student::factory()->create([
         'user_id' => $user->id,
@@ -84,11 +86,12 @@ it('keeps enrollment results limited to the signed in student', function (): voi
 
     $otherStudent = Student::factory()->create(['school_id' => 1, 'institution_id' => 1]);
 
-    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BSIT']);
+    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BSIT', 'school_id' => 1]);
 
     $own = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => 1,
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'academic_year' => 1,
@@ -98,6 +101,7 @@ it('keeps enrollment results limited to the signed in student', function (): voi
     $foreign = StudentEnrollment::factory()->create([
         'student_id' => $otherStudent->id,
         'course_id' => $course->id,
+        'school_id' => 1,
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'academic_year' => 1,
@@ -115,7 +119,7 @@ it('keeps enrollment results limited to the signed in student', function (): voi
 it('renders the student results page with a destination per row', function (): void {
     withoutVite();
 
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => 1]);
 
     $student = Student::factory()->create([
         'user_id' => $user->id,
@@ -124,7 +128,7 @@ it('renders the student results page with a destination per row', function (): v
         'institution_id' => 1,
     ]);
 
-    $subject = Subject::factory()->create(['code' => 'IT901', 'title' => 'Paginated Subject']);
+    $subject = Subject::factory()->create(['code' => 'IT901', 'title' => 'Paginated Subject', 'school_id' => 1]);
 
     $class = Classes::factory()->create([
         'subject_id' => $subject->id,
@@ -133,9 +137,10 @@ it('renders the student results page with a destination per row', function (): v
         'classification' => 'college',
         'school_year' => '2025 - 2026',
         'semester' => 1,
+        'school_id' => 1,
     ]);
 
-    ClassEnrollment::factory()->create(['class_id' => $class->id, 'student_id' => $student->id]);
+    ClassEnrollment::factory()->create(['class_id' => $class->id, 'student_id' => $student->id, 'school_id' => 1]);
 
     actingAs($user);
 

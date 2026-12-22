@@ -93,10 +93,10 @@ function registrarWorkbookFixture(): array
 }
 
 it('renders dedicated registrar analytics with aggregate enrollment data', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Registrar]);
+    $department = Department::factory()->create(['code' => 'IT']);
+    $user = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $department->school_id]);
     $user->givePermissionTo('ViewAny:StudentEnrollment');
 
-    $department = Department::factory()->create(['code' => 'IT']);
     $course = Course::factory()->create([
         'code' => 'BSIT',
         'department_id' => $department->id,
@@ -172,10 +172,10 @@ it('forbids registrar insights without enrollment visibility permission', functi
         ->assertForbidden();
 });
 it('exports registrar analytics as an excel workbook', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Registrar]);
+    $department = Department::factory()->create(['code' => 'IT']);
+    $user = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $department->school_id]);
     $user->givePermissionTo('ViewAny:StudentEnrollment');
 
-    $department = Department::factory()->create(['code' => 'IT']);
     $course = Course::factory()->create([
         'code' => 'BSIT',
         'department_id' => $department->id,
@@ -398,10 +398,10 @@ it('expands workbook year-level columns when the global reporting setting is inc
 });
 
 it('builds the Form B/C matrix and applies shared report filters', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Registrar]);
+    $it = Department::factory()->create(['code' => 'IT']);
+    $user = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $it->school_id]);
     $user->givePermissionTo('ViewAny:StudentEnrollment');
 
-    $it = Department::factory()->create(['code' => 'IT']);
     $courseBsit = Course::factory()->create(['code' => 'BSIT', 'department_id' => $it->id, 'school_id' => $it->school_id]);
     $courseBscs = Course::factory()->create(['code' => 'BSCS', 'department_id' => $it->id, 'school_id' => $it->school_id]);
 
@@ -436,10 +436,10 @@ it('builds the Form B/C matrix and applies shared report filters', function (): 
 });
 
 it('includes pending enrollments when pending is the explicit report status filter', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Registrar]);
+    $department = Department::factory()->create(['code' => 'IT']);
+    $user = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $department->school_id]);
     $user->givePermissionTo('ViewAny:StudentEnrollment');
 
-    $department = Department::factory()->create(['code' => 'IT']);
     $course = Course::factory()->create(['code' => 'BSIT', 'department_id' => $department->id, 'school_id' => $department->school_id]);
     $student = Student::factory()->create(['course_id' => $course->id, 'gender' => 'Female', 'school_id' => $department->school_id]);
 

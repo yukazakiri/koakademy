@@ -409,11 +409,20 @@ final class GeneralSettingsService
         $userSetting = $this->getUserSetting();
 
         if ($userSetting && ! is_null($userSetting->active_school_id)) {
-            return (int) $userSetting->active_school_id;
+            $activeSchoolId = (int) $userSetting->active_school_id;
+
+            if (! app()->bound(TenantContext::class) || app(TenantContext::class)->canAccessOrganization($activeSchoolId)) {
+                return $activeSchoolId;
+            }
         }
 
-        if (Auth::check() && ! is_null(Auth::user()->school_id)) {
-            return (int) Auth::user()->school_id;
+        $user = Auth::user();
+        if ($user instanceof User && ! is_null($user->school_id)) {
+            $primarySchoolId = (int) $user->school_id;
+
+            if (! app()->bound(TenantContext::class) || app(TenantContext::class)->canAccessOrganization($primarySchoolId)) {
+                return $primarySchoolId;
+            }
         }
 
         return null;

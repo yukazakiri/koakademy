@@ -16,27 +16,30 @@ use Inertia\Testing\AssertableInertia as Assert;
 use Laravel\Pennant\Feature;
 
 test('student can view schedule page', function () {
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     // Create student user
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
     // Create student record
-    $course = Course::factory()->create();
+    $course = Course::factory()->create(['school_id' => $school->id]);
     $student = Student::factory()->create([
         'user_id' => $user->id,
         'email' => $user->email,
         'course_id' => $course->id,
+        'school_id' => $school->id,
     ]);
 
     // Create a class
-    $subject = Subject::factory()->create(['course_id' => $course->id]);
-    $room = Room::factory()->create();
-    $faculty = Faculty::factory()->create();
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'school_id' => $school->id]);
+    $room = Room::factory()->create(['school_id' => $school->id]);
+    $faculty = Faculty::factory()->create(['school_id' => $school->id]);
 
     $class = Classes::create([
         'subject_code' => $subject->code,
         'section' => 'A',
         'room_id' => $room->id,
         'faculty_id' => $faculty->id,
+        'school_id' => $school->id,
         'maximum_slots' => 40,
         'semester' => '1',
         'school_year' => '2023-2024',
@@ -65,6 +68,7 @@ test('student can view schedule page', function () {
     $enrollment = App\Models\StudentEnrollment::create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'semester' => 1,
         'academic_year' => 1,
         'school_year' => '2023-2024',
@@ -75,6 +79,7 @@ test('student can view schedule page', function () {
     ClassEnrollment::create([
         'class_id' => $class->id,
         'student_id' => $student->id,
+        'school_id' => $school->id,
     ]);
 
     config(['inertia.testing.ensure_pages_exist' => false]);
@@ -99,8 +104,9 @@ test('non-student cannot view schedule page', function () {
 });
 
 test('schedule output deduplicates active class enrollments and excludes inactive enrollments', function () {
-    $user = User::factory()->create(['role' => UserRole::Student]);
-    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'school_id' => $school->id]);
 
     App\Models\GeneralSetting::factory()->createOne([
         'school_starting_date' => '2026-06-22',
@@ -108,17 +114,19 @@ test('schedule output deduplicates active class enrollments and excludes inactiv
         'semester' => 1,
     ]);
 
-    $activeClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1]);
-    $inactiveClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1]);
+    $activeClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'school_id' => $school->id]);
+    $inactiveClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'school_id' => $school->id]);
 
     ClassEnrollment::factory()->count(2)->create([
         'student_id' => $student->id,
         'class_id' => $activeClass->id,
+        'school_id' => $school->id,
         'status' => true,
     ]);
     ClassEnrollment::factory()->createOne([
         'student_id' => $student->id,
         'class_id' => $inactiveClass->id,
+        'school_id' => $school->id,
         'status' => false,
     ]);
 
@@ -138,10 +146,11 @@ test('schedule output deduplicates active class enrollments and excludes inactiv
 });
 
 test('schedule reports partial overlaps between different classes regardless of room', function () {
-    $user = User::factory()->create(['role' => UserRole::Student]);
-    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email]);
-    $firstRoom = Room::factory()->createOne();
-    $secondRoom = Room::factory()->createOne();
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'school_id' => $school->id]);
+    $firstRoom = Room::factory()->createOne(['school_id' => $school->id]);
+    $secondRoom = Room::factory()->createOne(['school_id' => $school->id]);
 
     App\Models\GeneralSetting::factory()->createOne([
         'school_starting_date' => '2026-06-22',
@@ -149,8 +158,8 @@ test('schedule reports partial overlaps between different classes regardless of 
         'semester' => 1,
     ]);
 
-    $firstClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $firstRoom->id]);
-    $secondClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $secondRoom->id]);
+    $firstClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $firstRoom->id, 'school_id' => $school->id]);
+    $secondClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $secondRoom->id, 'school_id' => $school->id]);
 
     App\Models\Schedule::factory()->createOne([
         'class_id' => $firstClass->id,
@@ -168,7 +177,7 @@ test('schedule reports partial overlaps between different classes regardless of 
     ]);
 
     foreach ([$firstClass, $secondClass] as $class) {
-        ClassEnrollment::factory()->createOne(['student_id' => $student->id, 'class_id' => $class->id, 'status' => true]);
+        ClassEnrollment::factory()->createOne(['student_id' => $student->id, 'class_id' => $class->id, 'school_id' => $school->id, 'status' => true]);
     }
 
     Feature::activateForEveryone(StudentScheduleFeature::class);
@@ -187,9 +196,10 @@ test('schedule reports partial overlaps between different classes regardless of 
 });
 
 test('schedule does not report touching times or overlaps within the same class as student conflicts', function () {
-    $user = User::factory()->create(['role' => UserRole::Student]);
-    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email]);
-    $room = Room::factory()->createOne();
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'school_id' => $school->id]);
+    $room = Room::factory()->createOne(['school_id' => $school->id]);
 
     App\Models\GeneralSetting::factory()->createOne([
         'school_starting_date' => '2026-06-22',
@@ -197,8 +207,8 @@ test('schedule does not report touching times or overlaps within the same class 
         'semester' => 1,
     ]);
 
-    $firstClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $room->id]);
-    $secondClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $room->id]);
+    $firstClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $room->id, 'school_id' => $school->id]);
+    $secondClass = Classes::factory()->createOne(['school_year' => '2026 - 2027', 'semester' => 1, 'room_id' => $room->id, 'school_id' => $school->id]);
 
     foreach ([
         [$firstClass, '08:00', '10:00'],
@@ -215,7 +225,7 @@ test('schedule does not report touching times or overlaps within the same class 
     }
 
     foreach ([$firstClass, $secondClass] as $class) {
-        ClassEnrollment::factory()->createOne(['student_id' => $student->id, 'class_id' => $class->id, 'status' => true]);
+        ClassEnrollment::factory()->createOne(['student_id' => $student->id, 'class_id' => $class->id, 'school_id' => $school->id, 'status' => true]);
     }
 
     Feature::activateForEveryone(StudentScheduleFeature::class);

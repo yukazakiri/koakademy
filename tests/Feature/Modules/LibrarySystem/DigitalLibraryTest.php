@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -30,6 +31,7 @@ beforeEach(function (): void {
         ],
     ]);
 
+    $this->school = School::factory()->create();
     GeneralSetting::factory()->create([
         'library_module_enabled' => true,
         'is_setup' => true,
@@ -117,7 +119,7 @@ it('requires an authenticated account for PDF downloads, authenticate bounce, fa
 
 it('bounces authenticated users from the authenticate endpoint back to the book or reader ready to download', function (): void {
     Storage::fake('library-test');
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
     $book = createDigitalLibraryBook();
     $edition = createPublishedDigitalEdition($book, downloadsAllowed: true);
     Storage::disk('library-test')->put($edition->path, "%PDF-1.4\nBounce fixture");
@@ -132,7 +134,7 @@ it('bounces authenticated users from the authenticate endpoint back to the book 
 });
 
 it('allows every authenticated role to browse the digital library', function (UserRole $role): void {
-    $user = User::factory()->create(['role' => $role]);
+    $user = User::factory()->create(['role' => $role, 'school_id' => $this->school->id]);
 
     actingAs($user)
         ->get(route('library.index'))
@@ -144,7 +146,7 @@ it('allows every authenticated role to browse the digital library', function (Us
 
 it('returns forbidden and hides access when the library module is disabled for both guests and authenticated users', function (): void {
     GeneralSetting::query()->firstOrFail()->update(['library_module_enabled' => false]);
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
     $book = createDigitalLibraryBook();
     createPublishedDigitalEdition($book);
 
@@ -163,7 +165,7 @@ it('returns forbidden and hides access when the library module is disabled for b
 
 it('shows the full catalog while distinguishing published digital editions', function (): void {
     Storage::fake('library-test');
-    $user = User::factory()->create(['role' => UserRole::Student]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
     $catalogOnly = createDigitalLibraryBook(['title' => 'Catalog Only Book']);
     $online = createDigitalLibraryBook(['title' => 'Online Book']);
     createPublishedDigitalEdition($online);
@@ -187,7 +189,7 @@ it('shows the full catalog while distinguishing published digital editions', fun
 });
 
 it('filters the catalog by search category and digital availability', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Professor]);
+    $user = User::factory()->create(['role' => UserRole::Professor, 'school_id' => $this->school->id]);
     $online = createDigitalLibraryBook(['title' => 'Modern Physics Handbook']);
     createPublishedDigitalEdition($online);
     createDigitalLibraryBook(['title' => 'World Literature Reader']);
@@ -207,8 +209,8 @@ it('filters the catalog by search category and digital availability', function (
 
 it('lets users favorite books and keeps each users state private', function (): void {
     $book = createDigitalLibraryBook();
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $otherStudent = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
+    $otherStudent = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
 
     actingAs($student)
         ->post(route('library.books.favorite', $book))
@@ -228,8 +230,8 @@ it('lets users favorite books and keeps each users state private', function (): 
 it('saves reading progress and protects bookmarks from IDOR', function (): void {
     $book = createDigitalLibraryBook();
     createPublishedDigitalEdition($book);
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $otherStudent = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
+    $otherStudent = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
 
     actingAs($student)
         ->putJson(route('library.books.progress', $book), [
@@ -260,7 +262,7 @@ it('serves published local PDFs inline and blocks downloads by default', functio
     $book = createDigitalLibraryBook();
     $edition = createPublishedDigitalEdition($book, downloadsAllowed: false);
     Storage::disk('library-test')->put($edition->path, "%PDF-1.4\nDigital library fixture");
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
 
     actingAs($student)
         ->get(route('library.books.content', $book))
@@ -279,7 +281,7 @@ it('redirects authorized content and downloads to short-lived private storage UR
     $book = createDigitalLibraryBook(['title' => 'Licensed Download']);
     $edition = createPublishedDigitalEdition($book, downloadsAllowed: true);
     Storage::disk('library-test')->put($edition->path, "%PDF-1.4\nPrivate URL fixture");
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
     $requests = [];
 
     Storage::disk('library-test')->buildTemporaryUrlsUsing(
@@ -315,7 +317,7 @@ it('never signs a private URL beyond the recorded rights expiration', function (
     $rightsExpireAt = now()->addMinutes(2);
     $edition->update(['rights_expires_at' => $rightsExpireAt]);
     Storage::disk('library-test')->put($edition->path, "%PDF-1.4\nExpiring rights fixture");
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
     $signedUntil = null;
 
     Storage::disk('library-test')->buildTemporaryUrlsUsing(
@@ -338,7 +340,7 @@ it('returns not found for draft expired and missing digital editions', function 
     Storage::fake('library-test');
     $book = createDigitalLibraryBook();
     $edition = createPublishedDigitalEdition($book);
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
 
     if ($state === 'draft') {
         $edition->update(['status' => DigitalEditionStatus::Draft]);
@@ -358,15 +360,19 @@ it('returns not found for draft expired and missing digital editions', function 
 
 function createDigitalLibraryBook(array $attributes = []): Book
 {
+    $schoolId = School::query()->value('id') ?? School::factory()->create()->id;
     $author = Author::query()->create([
+        'school_id' => $schoolId,
         'name' => 'Author '.fake()->unique()->numerify('###'),
     ]);
     $category = Category::query()->create([
+        'school_id' => $schoolId,
         'name' => 'Category '.fake()->unique()->numerify('###'),
         'color' => '#B45309',
     ]);
 
     return Book::query()->create(array_merge([
+        'school_id' => $schoolId,
         'title' => 'Library Book '.fake()->unique()->numerify('####'),
         'author_id' => $author->id,
         'category_id' => $category->id,

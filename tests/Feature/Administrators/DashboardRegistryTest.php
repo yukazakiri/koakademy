@@ -475,7 +475,7 @@ it('pins a department head to their own department regardless of the query strin
     $other = Department::factory()->create(['school_id' => $school->id, 'code' => 'OTHER']);
 
     $user = deskUser(UserRole::DepartmentHead);
-    $user->forceFill(['department_id' => $mine->id])->save();
+    $user->forceFill(['school_id' => $school->id, 'department_id' => $mine->id])->save();
 
     Faculty::factory()->count(2)->create([
         'school_id' => $school->id,
@@ -510,6 +510,7 @@ it('lets institutional roles choose a department by id', function (): void {
 
     $other = Department::factory()->create(['school_id' => $school->id, 'code' => 'OTHER']);
     $user = deskUser(UserRole::Dean);
+    $user->forceFill(['school_id' => $school->id])->save();
 
     $this->actingAs($user);
 

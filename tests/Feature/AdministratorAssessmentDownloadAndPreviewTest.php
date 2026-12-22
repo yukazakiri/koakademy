@@ -50,6 +50,7 @@ beforeEach(function (): void {
         'role' => UserRole::Student,
         'email' => $this->student->email,
         'record_id' => $this->student->id,
+        'school_id' => $this->school->id,
     ]);
 });
 

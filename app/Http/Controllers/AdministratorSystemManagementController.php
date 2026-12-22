@@ -91,6 +91,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Redirect;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -1678,6 +1679,14 @@ final class AdministratorSystemManagementController extends Controller
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    public function buildSystemManagementPayload(string $activeSection): array
+    {
+        return $this->getSystemManagementPayload($activeSection);
+    }
+
+    /**
      * Build the validation rules for the provider list.
      *
      * Per-provider field rules are derived from the catalog, so validation
@@ -2047,8 +2056,8 @@ final class AdministratorSystemManagementController extends Controller
     private function deleteSchoolScopedRecords(int $schoolId): void
     {
         $tables = collect(Schema::getTableListing())
-            ->filter(fn (string $table): bool => $table !== 'schools' && Schema::hasColumn($table, 'school_id'))
-            ->reject(fn (string $table): bool => $table === 'users')
+            ->filter(fn (string $table): bool => Str::afterLast($table, '.') !== 'schools' && Schema::hasColumn($table, 'school_id'))
+            ->reject(fn (string $table): bool => in_array(Str::afterLast($table, '.'), ['users', 'enrollment_consent_records'], true))
             ->values();
 
         $pendingTables = $tables->all();

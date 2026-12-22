@@ -38,16 +38,19 @@ beforeEach(function (): void {
 it('allows an authenticated student to view, upload, and download their own registrar documents', function (): void {
     Storage::fake('private');
 
-    $course = Course::factory()->create();
+    $school = School::query()->first() ?? School::factory()->create();
+    $course = Course::factory()->create(['school_id' => $school->id]);
     $user = User::factory()->create([
         'role' => UserRole::Student,
         'email' => 'vault.student@example.test',
+        'school_id' => $school->id,
     ]);
     $student = Student::factory()->create([
         'user_id' => $user->id,
         'email' => 'vault.student@example.test',
         'student_id' => '20261001',
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'document_location_id' => null,
         'status' => StudentStatus::Enrolled,
     ]);

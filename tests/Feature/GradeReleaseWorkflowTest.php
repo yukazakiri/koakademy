@@ -1034,10 +1034,18 @@ it('allows direct student grade visibility gated only by clearance when require_
         ->and($service->subjectVisibility($this->subjectEnrollment->fresh(), $service->releases($this->student), $this->student)['state'])->toBe('awaiting_clearance');
 
     $this->withoutMiddleware();
-    $this->actingAs($this->studentUser)->get('/student/classes')->assertOk()->assertInertia(fn (AssertableInertia $page) => $page
-        ->where('clearance_blocked_periods.0.school_year', '2025 - 2026')
-        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.grade', null)
-        ->where('curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester.'.0.release_status', 'awaiting_clearance'));
+    $this->actingAs($this->studentUser)->get('/student/classes')->assertOk()->assertInertia(function (AssertableInertia $page) use ($secondSubject): void {
+        $page->where('clearance_blocked_periods.0.school_year', '2025 - 2026');
+        $rows = collect(data_get($page->toArray(), 'props.curriculum.'.$this->subject->academic_year.'.'.$this->subject->semester, []));
+        $gradedRow = $rows->firstWhere('id', $this->subject->id);
+        $ungradedRow = $rows->firstWhere('id', $secondSubject->id);
+
+        expect($gradedRow)->not->toBeNull()
+            ->and($gradedRow['grade'])->toBeNull()
+            ->and($gradedRow['release_status'])->toBe('awaiting_clearance')
+            ->and($ungradedRow)->not->toBeNull()
+            ->and($ungradedRow['release_status'])->toBe('not_released');
+    });
 
     // Once clearance is approved, admin-entered grade is IMMEDIATELY visible without publishing or completing the second subject!
     $service->updateClearance($this->student, '2025 - 2026', 2, true, 'Cleared', $this->admin);

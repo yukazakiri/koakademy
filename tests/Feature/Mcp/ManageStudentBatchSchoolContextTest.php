@@ -18,6 +18,7 @@ use App\Services\IdentifierGenerator;
 use App\Services\StudentConfigurationService;
 use App\Services\TenantContext;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Spatie\Permission\Models\Permission;
 
 beforeEach(function (): void {
@@ -438,4 +439,295 @@ it('prevents cross-school updates and fails closed without an authorized school 
     ])->assertHasErrors(['accessible school context']);
 
     expect(Student::query()->withoutSchoolScope()->whereIn('email', ['noschool@example.test', 'noschool2@example.test'])->count())->toBe(0);
+});
+
+it('preserves completed updates and caches the partial outcome when a later row fails authorization', function (): void {
+    app(TenantContext::class)->setCurrentSchool($this->schoolTwo);
+
+    $existing = Student::factory()->create([
+        'school_id' => $this->schoolTwo->id,
+        'institution_id' => $this->schoolTwo->id,
+        'course_id' => $this->courseTwo->id,
+        'email' => 'existing-update-only@school-two.test',
+        'academic_year' => 1,
+        'status' => StudentStatus::Applicant->value,
+    ]);
+
+    $updateOnlyAdmin = User::factory()->create([
+        'role' => UserRole::Admin,
+        'school_id' => $this->schoolTwo->id,
+    ]);
+    $updateOnlyAdmin->givePermissionTo(['Update:Student']);
+    $token = $updateOnlyAdmin->createToken('Update Only Registrar', ['mcp:read', 'mcp:write']);
+    $updateOnlyAdmin->withAccessToken($token->accessToken);
+
+    $payload = [
+        'action' => 'batch_upsert',
+        'idempotency_key' => 'partial-auth-denied',
+        'students' => [
+            [
+                'student_id' => (string) $existing->id,
+                'academic_year' => 3,
+                'status' => 'enrolled',
+            ],
+            [
+                'first_name' => 'Blocked',
+                'last_name' => 'Create',
+                'email' => 'blocked-create@school-two.test',
+                'academic_year' => 1,
+            ],
+        ],
+    ];
+
+    $response = KoAkademyServer::actingAs($updateOnlyAdmin)->tool(ManageStudentTool::class, $payload);
+
+    $response->assertOk()
+        ->assertStructuredContent(function ($json): void {
+            $json->where('success', true)
+                ->where('status', 'partial')
+                ->where('partial', true)
+                ->where('replayed', false)
+                ->where('total_requested', 2)
+                ->where('created_count', 0)
+                ->where('updated_count', 1)
+                ->where('error_count', 1)
+                ->where('failed_count', 1)
+                ->where('total_processed', 1)
+                ->where('results.0.row', 1)
+                ->where('results.0.status', 'updated')
+                ->where('results.1.row', 2)
+                ->where('results.1.status', 'failed')
+                ->where('results.1.identifier', 'blocked-create@school-two.test')
+                ->where('results.1.error', 'You are not permitted to create student records.')
+                ->has('errors', 1)
+                ->etc();
+        });
+
+    $existing->refresh();
+    expect($existing->academic_year)->toBe(3)
+        ->and($existing->status)->toBe(StudentStatus::Enrolled)
+        ->and(Student::query()->withoutSchoolScope()->where('email', 'blocked-create@school-two.test')->exists())->toBeFalse();
+
+    // Idempotent replay preserves the partial result without re-running the batch.
+    $replay = KoAkademyServer::actingAs($updateOnlyAdmin)->tool(ManageStudentTool::class, $payload);
+    $replay->assertOk()
+        ->assertStructuredContent(function ($json): void {
+            $json->where('success', true)
+                ->where('status', 'partial')
+                ->where('partial', true)
+                ->where('replayed', true)
+                ->where('updated_count', 1)
+                ->where('failed_count', 1)
+                ->etc();
+        });
+});
+
+it('resolves student_id and normalized lrn from the same locked external-identifier policy snapshot', function (): void {
+    app(TenantContext::class)->setCurrentSchool($this->schoolTwo);
+    $configService = app(StudentConfigurationService::class);
+    $scope = StudentConfigurationService::scope($this->schoolTwo->id);
+
+    // 1. Enabled -> disabled race: cached config says enabled, DB row now says disabled.
+    $enabledConfig = $configService->get($this->schoolTwo->id);
+    $disabledConfig = $enabledConfig;
+    $disabledConfig['external_identifier'] = [
+        ...$disabledConfig['external_identifier'],
+        'enabled' => false,
+        'use_as_student_id' => false,
+    ];
+    DB::table('student_configurations')
+        ->where('scope', $scope)
+        ->update(['configuration' => json_encode($disabledConfig, JSON_THROW_ON_ERROR)]);
+
+    KoAkademyServer::actingAs($this->schoolTwoAdmin)->tool(ManageStudentTool::class, [
+        'action' => 'batch_upsert',
+        'students' => [
+            [
+                'first_name' => 'Grace',
+                'last_name' => 'Disabled',
+                'email' => 'policy-disabled@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+                'lrn' => '  987654321012  ',
+            ],
+        ],
+    ])->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('created_count', 1)
+            ->where('results.0.student_number', 'S2-0500')
+            ->etc());
+
+    $disabledStudent = Student::query()->withoutSchoolScope()->where('email', 'policy-disabled@school-two.test')->firstOrFail();
+    expect($disabledStudent->student_id)->toBe('S2-0500')
+        ->and($disabledStudent->lrn)->toBeNull();
+
+    // 2. Disabled -> enabled (use_as_student_id=true) race: cached config says disabled, DB row now says enabled.
+    $configService->update($disabledConfig, $this->schoolTwo->id);
+    $configService->get($this->schoolTwo->id); // Warm request-local snapshot with disabled policy.
+    DB::table('student_configurations')
+        ->where('scope', $scope)
+        ->update(['configuration' => json_encode($enabledConfig, JSON_THROW_ON_ERROR)]);
+
+    KoAkademyServer::actingAs($this->schoolTwoAdmin)->tool(ManageStudentTool::class, [
+        'action' => 'batch_upsert',
+        'students' => [
+            [
+                'first_name' => 'Hedy',
+                'last_name' => 'Enabled',
+                'email' => 'policy-enabled@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+                'lrn' => '  987654321013  ',
+            ],
+        ],
+    ])->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('created_count', 1)
+            ->where('results.0.student_number', '987654321013')
+            ->etc());
+
+    $enabledStudent = Student::query()->withoutSchoolScope()->where('email', 'policy-enabled@school-two.test')->firstOrFail();
+    expect($enabledStudent->student_id)->toBe('987654321013')
+        ->and($enabledStudent->lrn)->toBe('987654321013');
+});
+
+it('applies external identifier rules during batch_upsert preview before reporting would_create', function (): void {
+    app(TenantContext::class)->setCurrentSchool($this->schoolTwo);
+
+    Student::factory()->create([
+        'school_id' => $this->schoolTwo->id,
+        'institution_id' => $this->schoolTwo->id,
+        'course_id' => $this->courseTwo->id,
+        'student_id' => '777888999000',
+        'lrn' => null,
+        'email' => 'existing-id-holder@school-two.test',
+    ]);
+
+    $preview = KoAkademyServer::actingAs($this->schoolTwoAdmin)->tool(ManageStudentTool::class, [
+        'action' => 'batch_upsert',
+        'preview' => true,
+        'students' => [
+            [
+                'first_name' => 'Valid',
+                'last_name' => 'Shs',
+                'email' => 'valid-shs@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+                'lrn' => '  987654321012  ',
+            ],
+            [
+                'first_name' => 'Missing',
+                'last_name' => 'Lrn',
+                'email' => 'missing-lrn@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+            ],
+            [
+                'first_name' => 'Invalid',
+                'last_name' => 'Lrn',
+                'email' => 'invalid-lrn@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+                'lrn' => 'ABC123',
+            ],
+            [
+                'first_name' => 'Duplicate',
+                'last_name' => 'StudentId',
+                'email' => 'duplicate-student-id@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+                'lrn' => '777888999000',
+            ],
+        ],
+    ]);
+
+    $preview->assertOk()
+        ->assertStructuredContent(function ($json): void {
+            $json->where('success', true)
+                ->where('status', 'partial')
+                ->where('partial', true)
+                ->where('action', 'batch_upsert_preview')
+                ->where('preview', true)
+                ->where('total_requested', 4)
+                ->where('created_count', 1)
+                ->where('updated_count', 0)
+                ->where('error_count', 3)
+                ->where('failed_count', 3)
+                ->where('total_processed', 1)
+                ->where('results.0.row', 1)
+                ->where('results.0.status', 'would_create')
+                ->where('results.1.row', 2)
+                ->where('results.1.status', 'failed')
+                ->where('results.2.row', 3)
+                ->where('results.2.status', 'failed')
+                ->where('results.3.row', 4)
+                ->where('results.3.status', 'failed')
+                ->has('errors', 3)
+                ->etc();
+        });
+
+    expect(Student::query()->withoutSchoolScope()->whereIn('email', [
+        'valid-shs@school-two.test',
+        'missing-lrn@school-two.test',
+        'invalid-lrn@school-two.test',
+        'duplicate-student-id@school-two.test',
+    ])->count())->toBe(0);
+
+    // A single missing-LRN preview row must fail just like live creation.
+    KoAkademyServer::actingAs($this->schoolTwoAdmin)->tool(ManageStudentTool::class, [
+        'action' => 'batch_upsert',
+        'preview' => true,
+        'students' => [
+            [
+                'first_name' => 'Missing',
+                'last_name' => 'Only',
+                'email' => 'missing-only@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+            ],
+        ],
+    ])->assertHasErrors()
+        ->assertStructuredContent(function ($json): void {
+            $json->where('success', false)
+                ->where('error', true)
+                ->where('status', 'failed')
+                ->where('action', 'batch_upsert_preview')
+                ->where('created_count', 0)
+                ->where('failed_count', 1)
+                ->etc();
+        });
+
+    // When external LRN is enabled without use_as_student_id or required, omitting LRN succeeds in preview too.
+    $configService = app(StudentConfigurationService::class);
+    $optionalConfig = $configService->get($this->schoolTwo->id);
+    $optionalConfig['external_identifier'] = [
+        ...$optionalConfig['external_identifier'],
+        'enabled' => true,
+        'required' => false,
+        'use_as_student_id' => false,
+    ];
+    $configService->update($optionalConfig, $this->schoolTwo->id);
+
+    KoAkademyServer::actingAs($this->schoolTwoAdmin)->tool(ManageStudentTool::class, [
+        'action' => 'batch_upsert',
+        'preview' => true,
+        'students' => [
+            [
+                'first_name' => 'Optional',
+                'last_name' => 'Lrn',
+                'email' => 'optional-lrn@school-two.test',
+                'student_type' => 'shs',
+                'academic_year' => 11,
+            ],
+        ],
+    ])->assertOk()
+        ->assertStructuredContent(function ($json): void {
+            $json->where('success', true)
+                ->where('status', 'completed')
+                ->where('action', 'batch_upsert_preview')
+                ->where('created_count', 1)
+                ->where('failed_count', 0)
+                ->where('results.0.status', 'would_create')
+                ->etc();
+        });
 });

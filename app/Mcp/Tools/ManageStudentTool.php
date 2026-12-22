@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -660,13 +661,18 @@ final class ManageStudentTool extends Tool
                     }
 
                     $studentType = $sData['student_type'] ?? $defaultStudentType;
-                    $lrnEnabled = (bool) ($studentConfig->externalFor($studentType, $school->id)['enabled'] ?? false);
-                    $normalizedLrn = $lrnEnabled && filled($sData['lrn'] ?? null)
-                        ? mb_trim((string) $sData['lrn'])
-                        : null;
                     $effectiveBirthDate = $birthDate ?? now()->subYears(18);
 
                     if ($previewOnly) {
+                        $lrnEnabled = (bool) ($studentConfig->externalFor($studentType, $school->id)['enabled'] ?? false);
+                        $normalizedLrn = $lrnEnabled && filled($sData['lrn'] ?? null)
+                            ? mb_trim((string) $sData['lrn'])
+                            : null;
+                        Validator::make(
+                            ['lrn' => $normalizedLrn],
+                            ['lrn' => $studentConfig->rules([], $studentType, schoolId: $school->id)['lrn']],
+                        )->validate();
+
                         $created[] = [
                             'name' => mb_trim((string) $sData['first_name']).' '.mb_trim((string) $sData['last_name']),
                             'email' => (string) $sData['email'],
@@ -681,24 +687,21 @@ final class ManageStudentTool extends Tool
                             'email' => (string) $sData['email'],
                         ];
                     } else {
-                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $normalizedLrn, $courseId, $gender, $effectiveBirthDate, $equity): Student {
+                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $courseId, $gender, $effectiveBirthDate, $equity): Student {
                             $studentAttributes = [
                                 ...$sData,
                                 'student_type' => $studentType,
                                 'academic_year' => $sData['academic_year'] ?? 1,
                             ];
-                            if ($normalizedLrn !== null) {
-                                $studentAttributes['lrn'] = $normalizedLrn;
-                            }
 
-                            $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent($studentAttributes, $school->id);
+                            $assigned = app(\App\Services\IdentifierGenerator::class)->assignForNewStudentWithExternal($studentAttributes, $school->id);
 
                             return Student::query()->create([
-                                'student_id' => $newStudentId,
+                                'student_id' => $assigned['student_id'],
                                 'school_id' => $school->id,
                                 'institution_id' => $school->id,
                                 'student_type' => $studentType,
-                                'lrn' => $normalizedLrn,
+                                'lrn' => $assigned['lrn'],
                                 'first_name' => $sData['first_name'],
                                 'last_name' => $sData['last_name'],
                                 'middle_name' => $sData['middle_name'] ?? null,
@@ -732,9 +735,7 @@ final class ManageStudentTool extends Tool
                         ];
                     }
                 }
-            } catch (AuthorizationException $authEx) {
-                throw $authEx;
-            } catch (\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
+            } catch (AuthorizationException|\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
                 $errorMessage = $rowEx->getMessage();
                 $errors[] = "Row {$rowNumber} ({$rowLabel}): {$errorMessage}";
                 $results[] = [

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources;
 
+use App\Models\ClassEnrollment;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -23,12 +24,16 @@ final class ClassEnrollmentResource extends JsonResource
             $published = $service->publishedClass($this->resource, $service->releases($this->student), $this->student);
         }
 
+        $resolvedStatus = $this->resolvedEnrollmentStatus();
+
         return [
             'id' => $this->id,
             'class_id' => $this->class_id,
             'student_id' => $this->student_id,
             'completion_date' => $this->completion_date,
-            'status' => $this->status,
+            'status' => ClassEnrollment::statusBooleanFor($resolvedStatus),
+            'enrollment_status' => $resolvedStatus,
+            'status_reason' => $isStudent ? null : $this->status_reason,
             'remarks' => $isStudent ? null : $this->remarks,
 
             // Grades

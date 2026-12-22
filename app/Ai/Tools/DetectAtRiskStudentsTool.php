@@ -6,10 +6,12 @@ namespace App\Ai\Tools;
 
 use App\Ai\Concerns\ResolvesFacultyScope;
 use App\Models\ClassAttendanceRecord;
+use App\Models\ClassAttendanceSession;
 use App\Models\Classes;
 use App\Models\ClassPostSubmission;
 use App\Models\Faculty;
 use App\Models\User;
+use BackedEnum;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Auth;
 use Laravel\Ai\Contracts\Tool;
@@ -20,9 +22,17 @@ final class DetectAtRiskStudentsTool implements Tool
 {
     use ResolvesFacultyScope;
 
+    private const int DEFAULT_ABSENCE_THRESHOLD = 3;
+
+    private const int LATE_THRESHOLD = 4;
+
+    private const int MISSING_SUBMISSION_THRESHOLD = 1;
+
+    private const int CRITICAL_RISK_SCORE_THRESHOLD = 75;
+
     public function description(): Stringable|string
     {
-        return 'Analyze student attendance sessions, assignment submission rates, and grade trends to detect at-risk students who need academic intervention in a class you own or administer.';
+        return 'Analyze recorded class attendance (absences and lates), recorded missing post submissions, and current enrollment grade_outcome values to flag students who may need intervention in a class you own or administer. Does not compute multi-term grade trends; missing signals are explicitly reported instead of treated as negative findings.';
     }
 
     public function handle(Request $request): Stringable|string
@@ -62,61 +72,163 @@ final class DetectAtRiskStudentsTool implements Tool
             ], JSON_PRETTY_PRINT);
         }
 
-        $absenceThreshold = (int) ($validated['absence_threshold'] ?? 3);
+        $absenceThreshold = (int) ($validated['absence_threshold'] ?? self::DEFAULT_ABSENCE_THRESHOLD);
+        $enrollments = $class->class_enrollments->filter(fn ($enrollment): bool => $enrollment->student !== null);
+        $studentIds = $enrollments->pluck('student_id')->filter()->unique()->values()->all();
+
+        $attendanceSessionCount = ClassAttendanceSession::query()
+            ->where('class_id', $class->id)
+            ->count();
+
+        $attendanceByStudent = [];
+        if ($attendanceSessionCount > 0 && $studentIds !== []) {
+            $attendanceRows = ClassAttendanceRecord::query()
+                ->selectRaw('student_id, status, COUNT(*) as aggregate')
+                ->whereIn('student_id', $studentIds)
+                ->whereHas('session', fn ($q) => $q->where('class_id', $class->id))
+                ->groupBy('student_id', 'status')
+                ->get();
+
+            foreach ($attendanceRows as $row) {
+                $sid = (int) $row->student_id;
+                $status = $row->status instanceof BackedEnum ? (string) $row->status->value : (string) $row->status;
+                $count = (int) $row->aggregate;
+                $attendanceByStudent[$sid]['total'] = ($attendanceByStudent[$sid]['total'] ?? 0) + $count;
+                if ($status === 'absent') {
+                    $attendanceByStudent[$sid]['absent'] = ($attendanceByStudent[$sid]['absent'] ?? 0) + $count;
+                } elseif ($status === 'late') {
+                    $attendanceByStudent[$sid]['late'] = ($attendanceByStudent[$sid]['late'] ?? 0) + $count;
+                }
+            }
+        }
+
+        $submissionRecordCount = ClassPostSubmission::query()
+            ->whereHas('classPost', fn ($q) => $q->where('class_id', $class->id))
+            ->count();
+
+        $submissionsByStudent = [];
+        if ($submissionRecordCount > 0 && $studentIds !== []) {
+            $submissionRows = ClassPostSubmission::query()
+                ->selectRaw('student_id, status, COUNT(*) as aggregate')
+                ->whereIn('student_id', $studentIds)
+                ->whereHas('classPost', fn ($q) => $q->where('class_id', $class->id))
+                ->groupBy('student_id', 'status')
+                ->get();
+
+            foreach ($submissionRows as $row) {
+                $sid = (int) $row->student_id;
+                $status = (string) $row->status;
+                $count = (int) $row->aggregate;
+                $submissionsByStudent[$sid]['total'] = ($submissionsByStudent[$sid]['total'] ?? 0) + $count;
+                if ($status === 'missing') {
+                    $submissionsByStudent[$sid]['missing'] = ($submissionsByStudent[$sid]['missing'] ?? 0) + $count;
+                }
+            }
+        }
+
+        $gradedEnrollmentsCount = $enrollments
+            ->filter(fn ($enrollment): bool => is_string($enrollment->grade_outcome) && mb_trim($enrollment->grade_outcome) !== '')
+            ->count();
+
+        $signalsEvaluated = [];
+        $signalsUnavailable = [
+            [
+                'signal' => 'grade_trends',
+                'reason' => 'Multi-term or time-series grade trend analysis is not evaluated by this tool.',
+            ],
+        ];
+
+        if ($attendanceSessionCount > 0) {
+            $signalsEvaluated[] = 'attendance';
+        } else {
+            $signalsUnavailable[] = [
+                'signal' => 'attendance',
+                'reason' => 'No attendance sessions are recorded for this class.',
+            ];
+        }
+
+        if ($submissionRecordCount > 0) {
+            $signalsEvaluated[] = 'submissions';
+        } else {
+            $signalsUnavailable[] = [
+                'signal' => 'submissions',
+                'reason' => 'No class post submission records exist for this class.',
+            ];
+        }
+
+        if ($gradedEnrollmentsCount > 0) {
+            $signalsEvaluated[] = 'current_grade_outcome';
+        } else {
+            $signalsUnavailable[] = [
+                'signal' => 'current_grade_outcome',
+                'reason' => 'No enrollment grade outcomes are recorded for this class.',
+            ];
+        }
+
         $atRisk = [];
 
-        foreach ($class->class_enrollments as $enrollment) {
+        foreach ($enrollments as $enrollment) {
             $student = $enrollment->student;
-            if (! $student) {
-                continue;
+            $sid = (int) $student->id;
+
+            $hasAttendance = ($attendanceByStudent[$sid]['total'] ?? 0) > 0;
+            $absences = $hasAttendance ? (int) ($attendanceByStudent[$sid]['absent'] ?? 0) : null;
+            $lates = $hasAttendance ? (int) ($attendanceByStudent[$sid]['late'] ?? 0) : null;
+
+            $hasSubmissions = ($submissionsByStudent[$sid]['total'] ?? 0) > 0;
+            $missingSubmissions = $hasSubmissions ? (int) ($submissionsByStudent[$sid]['missing'] ?? 0) : null;
+
+            $gradeOutcome = is_string($enrollment->grade_outcome) && mb_trim($enrollment->grade_outcome) !== ''
+                ? mb_strtolower(mb_trim($enrollment->grade_outcome))
+                : null;
+            $failingGrade = $gradeOutcome !== null ? $gradeOutcome === 'fail' : null;
+
+            $missingSignals = [];
+            if (! $hasAttendance) {
+                $missingSignals[] = 'attendance';
+            }
+            if (! $hasSubmissions) {
+                $missingSignals[] = 'submissions';
+            }
+            if ($gradeOutcome === null) {
+                $missingSignals[] = 'current_grade_outcome';
             }
 
-            $absences = ClassAttendanceRecord::query()
-                ->where('student_id', $student->id)
-                ->whereHas('session', fn ($q) => $q->where('class_id', $class->id))
-                ->where('status', 'absent')
-                ->count();
-
-            $lates = ClassAttendanceRecord::query()
-                ->where('student_id', $student->id)
-                ->whereHas('session', fn ($q) => $q->where('class_id', $class->id))
-                ->where('status', 'late')
-                ->count();
-
-            $missingSubmissions = ClassPostSubmission::query()
-                ->where('student_id', $student->id)
-                ->whereHas('classPost', fn ($q) => $q->where('class_id', $class->id))
-                ->where('status', 'missing')
-                ->count();
-
-            $failingGrade = $enrollment->grade_outcome === 'fail';
             $reasons = [];
-            if ($absences >= $absenceThreshold) {
-                $reasons[] = "{$absences} absences";
+            if ($absences !== null && $absences >= $absenceThreshold) {
+                $reasons[] = "{$absences} absences (threshold: {$absenceThreshold})";
             }
-            if ($lates >= 4) {
-                $reasons[] = "{$lates} lates";
+            if ($lates !== null && $lates >= self::LATE_THRESHOLD) {
+                $reasons[] = "{$lates} lates (threshold: ".self::LATE_THRESHOLD.')';
             }
-            if ($missingSubmissions > 0) {
+            if ($missingSubmissions !== null && $missingSubmissions >= self::MISSING_SUBMISSION_THRESHOLD) {
                 $reasons[] = "{$missingSubmissions} missing submissions";
             }
-            if ($failingGrade) {
+            if ($failingGrade === true) {
                 $reasons[] = 'failing grade standing';
             }
 
             if ($reasons !== []) {
-                $riskScore = min(100, ($absences * 20) + ($missingSubmissions * 20) + ($lates * 5) + ($failingGrade ? 35 : 0));
+                $riskScore = min(
+                    100,
+                    (($absences ?? 0) * 20)
+                    + (($missingSubmissions ?? 0) * 20)
+                    + (($lates ?? 0) * 5)
+                    + ($failingGrade === true ? 35 : 0),
+                );
 
                 $atRisk[] = [
                     'student_id' => $student->id,
                     'student_name' => "{$student->first_name} {$student->last_name}",
-                    'risk_level' => $riskScore >= 75 ? 'Critical' : 'Moderate',
+                    'risk_level' => $riskScore >= self::CRITICAL_RISK_SCORE_THRESHOLD ? 'Critical' : 'Moderate',
                     'risk_score' => $riskScore,
                     'absences' => $absences,
                     'lates' => $lates,
                     'missing_submissions' => $missingSubmissions,
+                    'grade_outcome' => $gradeOutcome,
+                    'missing_signals' => $missingSignals,
                     'reasons' => $reasons,
-                    'recommended_action' => $riskScore >= 75
+                    'recommended_action' => $riskScore >= self::CRITICAL_RISK_SCORE_THRESHOLD
                         ? 'Initiate urgent guidance counselor referral and parent notice.'
                         : 'Schedule 1-on-1 faculty check-in during office hours.',
                 ];
@@ -126,8 +238,23 @@ final class DetectAtRiskStudentsTool implements Tool
         return json_encode([
             'class_id' => $class->id,
             'class_title' => $class->class_subject_title ?? "Class #{$class->id}",
-            'total_students' => $class->class_enrollments->count(),
+            'total_students' => $enrollments->count(),
             'at_risk_count' => count($atRisk),
+            'rules_applied' => [
+                'absence_threshold' => $absenceThreshold,
+                'late_threshold' => self::LATE_THRESHOLD,
+                'missing_submission_threshold' => self::MISSING_SUBMISSION_THRESHOLD,
+                'failing_grade_outcome' => 'fail',
+                'critical_risk_score_threshold' => self::CRITICAL_RISK_SCORE_THRESHOLD,
+                'scoring_note' => 'Heuristic weighted sum over observed signals only; missing signals are reported separately and never treated as negative findings.',
+            ],
+            'data_availability' => [
+                'attendance_sessions' => $attendanceSessionCount,
+                'submission_records' => $submissionRecordCount,
+                'graded_enrollments' => $gradedEnrollmentsCount,
+            ],
+            'signals_evaluated' => $signalsEvaluated,
+            'signals_unavailable' => $signalsUnavailable,
             'students' => $atRisk,
         ], JSON_PRETTY_PRINT);
     }

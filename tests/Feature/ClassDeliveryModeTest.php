@@ -439,11 +439,12 @@ it('normalizes direct linked pattern updates with a stale loaded parent', functi
 });
 
 it('allows faculty to retain roomless sessions without reassigning rooms', function (string $mode): void {
-    $faculty = Faculty::factory()->create();
+    $school = School::query()->first() ?? School::factory()->create();
+    $faculty = Faculty::factory()->create(['school_id' => $school->id]);
     $this->actingAs(User::factory()->create([
-        'role' => UserRole::Instructor, 'email' => $faculty->email, 'faculty_id_number' => 'F-ONLINE',
+        'role' => UserRole::Instructor, 'email' => $faculty->email, 'faculty_id_number' => 'F-ONLINE', 'school_id' => $school->id,
     ]));
-    $class = deliveryModeClass(['delivery_mode' => $mode, 'faculty_id' => $faculty->id]);
+    $class = deliveryModeClass(['delivery_mode' => $mode, 'faculty_id' => $faculty->id, 'school_id' => $school->id]);
     $schedule = deliveryModeBlock($class);
 
     $this->put(route('faculty.classes.schedules.update', $class), [

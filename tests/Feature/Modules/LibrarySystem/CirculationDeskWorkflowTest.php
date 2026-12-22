@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
@@ -28,17 +29,20 @@ beforeEach(function (): void {
 });
 
 it('resolves a patron via Digital ID QR URL or Student ID and looks up items by copy barcode', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $user = User::factory()->create([
         'name' => 'Maria Clara',
         'email' => 'maria.clara@school.test',
         'role' => UserRole::Student,
+        'school_id' => $school->id,
     ]);
     $student = Student::factory()->create([
         'first_name' => 'Maria',
         'last_name' => 'Clara',
         'email' => 'maria.clara@school.test',
         'student_id' => '2026-0042',
+        'school_id' => $school->id,
     ]);
 
     $qrToken = Crypt::encryptString(json_encode([
@@ -63,7 +67,7 @@ it('resolves a patron via Digital ID QR URL or Student ID and looks up items by 
         ->assertSuccessful()
         ->assertJsonPath('patron.user.id', $user->id);
 
-    $book = Book::factory()->create(['title' => 'Clean Architecture', 'isbn' => '978-0134494166']);
+    $book = Book::factory()->create(['school_id' => $school->id, 'title' => 'Clean Architecture', 'isbn' => '978-0134494166']);
     $copy = $book->copies()->create([
         'accession_number' => 'CA-2026-001',
         'barcode' => 'BC-CLEAN-01',
@@ -80,12 +84,13 @@ it('resolves a patron via Digital ID QR URL or Student ID and looks up items by 
 });
 
 it('runs full checkout, renew, policy override, overdue checkin with auto-fine, and mark lost flows', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
-    $book = Book::factory()->create(['title' => 'Operating Systems', 'total_copies' => 2, 'available_copies' => 2]);
-    $copy1 = $book->copies()->create(['accession_number' => 'OS-001', 'barcode' => 'BC-OS-01', 'replacement_cost' => 800.00]);
-    $copy2 = $book->copies()->create(['accession_number' => 'OS-002', 'barcode' => 'BC-OS-02', 'replacement_cost' => 800.00]);
+    $book = Book::factory()->create(['school_id' => $school->id, 'title' => 'Operating Systems', 'total_copies' => 2, 'available_copies' => 2]);
+    $copy1 = $book->copies()->create(['school_id' => $school->id, 'accession_number' => 'OS-001', 'barcode' => 'BC-OS-01', 'replacement_cost' => 800.00]);
+    $copy2 = $book->copies()->create(['school_id' => $school->id, 'accession_number' => 'OS-002', 'barcode' => 'BC-OS-02', 'replacement_cost' => 800.00]);
     $book->syncInventoryCountsFromCopies();
 
     // 1. Checkout copy1
@@ -163,10 +168,12 @@ it('runs full checkout, renew, policy override, overdue checkin with auto-fine, 
 });
 
 it('blocks reference-only titles from being checked out without override', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
     $refBook = Book::factory()->create([
+        'school_id' => $school->id,
         'material_type' => MaterialType::Reference,
         'total_copies' => 1,
         'available_copies' => 1,

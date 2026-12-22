@@ -8,6 +8,7 @@ use App\Jobs\SendFinancialDocumentJob;
 use App\Jobs\SendTransactionReceiptJob;
 use App\Mail\TransactionReceiptMail;
 use App\Models\FinancialDocumentIssuance;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentTransaction;
 use App\Models\Transaction;
@@ -24,6 +25,11 @@ use Spatie\Permission\Models\Role;
 
 function grantFinancePermission(User $user): void
 {
+    if ($user->school_id === null) {
+        $school = School::query()->first() ?? School::factory()->create();
+        $user->forceFill(['school_id' => $school->id])->save();
+    }
+
     Permission::findOrCreate('View:Cashier', 'web');
 
     $role = Role::findOrCreate($user->role->value, 'web');
@@ -281,6 +287,7 @@ it('protects student transaction history from users without cashier access', fun
     $instructor = User::factory()->create([
         'role' => UserRole::Instructor,
         'faculty_id_number' => 'FAC-LEDGER-101',
+        'school_id' => $student->school_id,
     ]);
 
     $this->actingAs($instructor)

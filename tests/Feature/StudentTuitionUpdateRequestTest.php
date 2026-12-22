@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Enums\UserRole;
 use App\Features\Toggles\StudentTuition as StudentTuitionFeature;
 use App\Models\Course;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTransaction;
@@ -30,10 +31,11 @@ beforeEach(function (): void {
 /** @return array{0: User, 1: Student, 2: StudentEnrollment, 3: StudentTuition} */
 function tuitionRequestStudent(): array
 {
-    $user = User::factory()->create(['role' => UserRole::Student]);
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'course_id' => $course->id]);
-    $enrollment = StudentEnrollment::factory()->create(['student_id' => $student->id, 'course_id' => $course->id, 'school_year' => '2026 - 2027', 'semester' => 1, 'academic_year' => 1]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['school_id' => $school->id]);
+    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'course_id' => $course->id, 'school_id' => $school->id]);
+    $enrollment = StudentEnrollment::factory()->create(['student_id' => $student->id, 'course_id' => $course->id, 'school_id' => $school->id, 'school_year' => '2026 - 2027', 'semester' => 1, 'academic_year' => 1]);
     $tuition = StudentTuition::query()->create([
         'student_id' => $student->id, 'enrollment_id' => $enrollment->id, 'school_year' => '2026 - 2027', 'semester' => 1, 'academic_year' => 1,
         'total_tuition' => 10000, 'total_lectures' => 10000, 'total_laboratory' => 0, 'total_miscelaneous_fees' => 0,
@@ -45,7 +47,8 @@ function tuitionRequestStudent(): array
 
 function tuitionRequestFinanceUser(): User
 {
-    $user = User::factory()->create(['role' => UserRole::AccountingOfficer]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::AccountingOfficer, 'school_id' => $school->id]);
     foreach (['view_tuition_fees', 'manage_tuition_fees'] as $permission) {
         Permission::findOrCreate($permission, 'web');
     }
@@ -112,7 +115,7 @@ it('falls back to an available academic period for an invalid selection', functi
 it('preserves a valid older academic period and confirms submission for that period', function (): void {
     [$user, $student, $enrollment] = tuitionRequestStudent();
     StudentEnrollment::factory()->create([
-        'student_id' => $student->id, 'course_id' => $enrollment->course_id,
+        'student_id' => $student->id, 'course_id' => $enrollment->course_id, 'school_id' => $student->school_id,
         'school_year' => '2025 - 2026', 'semester' => 2, 'academic_year' => 1,
     ]);
     $url = route('student.tuition.update-requests.index', ['school_year' => '2025 - 2026', 'semester' => 2]);
@@ -143,8 +146,9 @@ it('discards receipt data for nonpayment concerns', function (string $concern): 
 })->with(['discount', 'subject_change', 'other']);
 
 it('returns an empty period list for a student without academic records', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Student]);
-    Student::factory()->create(['user_id' => $user->id, 'email' => $user->email]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'school_id' => $school->id]);
 
     $this->actingAs($user)->get(route('student.tuition.update-requests.index'))
         ->assertOk()->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page

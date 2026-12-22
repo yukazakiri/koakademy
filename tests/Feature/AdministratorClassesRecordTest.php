@@ -63,10 +63,12 @@ it('marks an archived class on the class record', function (): void {
 });
 
 it('withholds the class management capabilities from a user without the permissions', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $this->actingAs($librarian);
 
     $class = classRecord();
+    $class->update(['school_id' => $school->id]);
 
     $this->get(route('administrators.classes.show', ['class' => $class->id]))
         ->assertOk()
@@ -174,10 +176,12 @@ it('filters the class list down to the classes that need a faculty member', func
 });
 
 it('refuses to update a class without the update permission', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $this->actingAs($librarian);
 
     $class = classRecord();
+    $class->update(['school_id' => $school->id]);
 
     $this->patch(route('administrators.classes.update', ['class' => $class->id]), [
         'section' => 'B',
@@ -188,13 +192,15 @@ it('refuses to update a class without the update permission', function (): void 
 
 it('lets a user with the update permission change a class', function (): void {
     $permission = Permission::findOrCreate('Update:Classes', 'web');
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
 
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     $librarian->givePermissionTo($permission);
 
     $this->actingAs($librarian);
 
     $class = classRecord();
+    $class->update(['school_id' => $school->id]);
 
     $this->patch(route('administrators.classes.update', ['class' => $class->id]), [
         'section' => 'B',

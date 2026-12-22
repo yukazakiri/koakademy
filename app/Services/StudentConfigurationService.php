@@ -379,9 +379,13 @@ final class StudentConfigurationService
         if ($tenant->getCurrentSchoolId() !== null) {
             return;
         }
+        $user = \Illuminate\Support\Facades\Auth::user();
         $schools = \App\Models\School::query()->where('is_active', true)->orderBy('id')->limit(2)->get();
         if ($schools->count() === 1) {
-            $tenant->setCurrentSchool($schools->first());
+            $school = $schools->first();
+            if ($school !== null && (! $user instanceof \App\Models\User || $tenant->canAccessOrganization($school))) {
+                $tenant->setCurrentSchool($school);
+            }
 
             return;
         }
@@ -389,7 +393,7 @@ final class StudentConfigurationService
             $course = \App\Models\Course::withoutSchoolScope()->with('department')->find($courseId);
             $schoolId = $course?->school_id ?? $course?->department?->school_id;
             $school = $schoolId !== null ? \App\Models\School::query()->where('is_active', true)->find($schoolId) : null;
-            if ($school !== null) {
+            if ($school !== null && (! $user instanceof \App\Models\User || $tenant->canAccessOrganization($school))) {
                 $tenant->setCurrentSchool($school);
             }
         }

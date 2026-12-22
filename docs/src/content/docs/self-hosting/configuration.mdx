@@ -136,19 +136,86 @@ not auto-discovered or implied to be supported. See the [Regulatory Report
 Provider guide](https://github.com/yukazakiri/koakademy/blob/master/docs/src/content/docs/development/regulatory-report-providers.mdx)
 for the adapter, scope, route, frontend, and test requirements.
 
-## External avatars
+## External fonts
 
-External avatar lookups are disabled by default so self-hosted schools do not send user data to third-party avatar hosts:
+Self-hosted portals do not request third-party fonts by default. The Inertia
+application shell uses full local/system font fallback stacks in
+`resources/css/app.css` and keeps `GOOGLE_FONTS_ENABLED` disabled unless an
+operator explicitly opts in:
 
 ```dotenv
-GRAVATAR_ENABLED=false
+GOOGLE_FONTS_ENABLED=false
 ```
 
-When `GRAVATAR_ENABLED` is unset or `false`, KoAkademy renders local initials/SVG placeholders (or returns `null` from API/digital ID avatar fallbacks so the UI renders its built-in fallback) and emits no `gravatar.com` or `ui-avatars.com` URLs. Explicitly uploaded or stored photos (`avatar_url`, `photo_url`, and student pictures) are always preserved regardless of this setting.
+- **Default behavior (`false`):** No `fonts.googleapis.com` or
+  `fonts.gstatic.com` preconnect or stylesheet tags are rendered on public or
+  authenticated Inertia pages, and compiled Vite CSS (`public/build/assets/*.css`)
+  contains no remote font `@import`. Filament `/admin` and `/portal` panels use
+  Filament's `LocalFontProvider` with bundled `Inter Variable` assets, and PDF
+  generation uses Gotenberg with local/system fonts.
+- **Opt-in behavior (`true`):** Setting `GOOGLE_FONTS_ENABLED=true` causes
+  browsers rendering Inertia pages to connect to `fonts.googleapis.com` and
+  `fonts.gstatic.com` (disclosing visitor IP addresses and network metadata to
+  Google). Under FrankenPHP, restart the workers so the updated environment
+  value takes effect.
+- **Compose vs. Swarm:** `compose.production.yaml` passes
+  `${KOAKADEMY_ENV_FILE:-.env}` via `env_file` to `app`, `horizon`, and
+  `scheduler`. `scripts/swarm-stack.yml` and `scripts/swarm-stack-direct.yml`
+  use explicit `environment:` allowlists that do not currently pass
+  `GOOGLE_FONTS_ENABLED` through, so Swarm deployments remain safely disabled
+  unless those stack templates are extended.
 
-Set `GRAVATAR_ENABLED=true` and restart the application workers (under FrankenPHP, env changes do not apply until workers restart) only if you want to opt in to Gravatar lookups. When enabled, browsers and clients that render fallback avatars send the MD5 hash of the normalized (trimmed, lowercase) email address along with the viewer's IP address and network metadata to `www.gravatar.com`. An email hash is not anonymous: a known or guessable email address can be checked against it.
+### Font redistribution licenses
 
-This setting applies to Compose and directly environment-injected deployments (`compose.production.yaml` loads `.env` via `env_file` for `app`, `horizon`, and `scheduler`). The Docker Swarm stack templates (`scripts/swarm-stack.yml` and `scripts/swarm-stack-direct.yml`) use explicit `environment:` allowlists that do not currently pass `GRAVATAR_ENABLED` through, so Swarm deployments remain disabled by default unless those stack templates are extended.
+- **Portal default:** Uses system font stacks; no new bundled font files are
+  added to the repository.
+- **Filament panels:** Serve bundled `Inter Variable` `.woff2` assets from
+  `public/fonts/filament/filament/inter/` (published from upstream MIT-licensed
+  `vendor/filament/filament`; `Inter` is licensed under SIL OFL 1.1). No
+  standalone `OFL.txt` file is shipped inside that directory upstream.
+- **Documentation site (`docs/`):** Self-hosts `@fontsource/inter` and
+  `@fontsource/jetbrains-mono` (`OFL-1.1`).
+
+### Remaining external assets
+
+Other optional, non-font, or externally maintained assets remain outside the
+core portal font toggle:
+
+- **Gravatar avatars (`www.gravatar.com`):** Referenced unconditionally in
+  `app/Models/User.php`, `app/Models/Faculty.php`,
+  `app/Filament/Resources/Users/Schemas/UserInfolist.php`, and
+  `app/Filament/Resources/Users/Tables/UsersTable.php`. Opt-in gating is
+  tracked separately in `#665` (`DCC-126`).
+- **Sentry browser SDK (`browser.sentry-cdn.com`):** Opt-in and inert by
+  default (`SENTRY_FRONTEND_ENABLED=false` with an empty DSN).
+- **Analytics snippets:** Opt-in and disabled by default (`analytics_enabled`
+  is `false`).
+- **Module Marketplace registry (`MODULE_REGISTRY_URL`):** Server-side fetch to
+  `https://yukazakiri.github.io/koakademy-modules/registry.json` (enabled in
+  `.env.production.example` and Swarm templates; disabled in `.env.example`).
+- **Active `via.placeholder.com` image fallbacks:**
+  `resources/views/infolists/components/signature-view.blade.php` (line 3,
+  `150x150` fallback when signature state is null) and
+  `app/Filament/Resources/Students/Schemas/StudentInfolist.php` (line 63 for
+  `picture_1x1` and lines 474, 483, 492, 501, 510, and 519 for 6 document
+  placeholders).
+- **External `vendor/koakademy/*` Composer packages (separate repositories):**
+  Five module `components/layouts/master.blade.php` layouts (`announcement`,
+  `cashier`, `library-system`, `notification-center`, and
+  `student-medical-records`) link `fonts.bunny.net` (reachable via the
+  `cashier::index` and `studentmedicalrecords::index` routes), and 12
+  `koakademy/notification-center` outbound email templates link
+  `fonts.googleapis.com` and `fonts.gstatic.com`.
+- **Laravel operations dashboards:** `vendor/laravel/pulse`,
+  `vendor/laravel/horizon`, and `vendor/laravel/telescope` Blade layouts link
+  `fonts.bunny.net` (`figtree`).
+- **MCP UI app CDN libraries:** `cdn.tailwindcss.com` and `cdn.jsdelivr.net`
+  (declared via `vendor/laravel/mcp/src/Server/Ui/Enums/Library.php` for the
+  four apps in `app/Mcp/Resources/Apps/`, loaded only inside MCP UI hosts).
+- **Unreferenced UI example files:** `resources/js/components/onboarding-panel.tsx`
+  (`i.pravatar.cc`) and `resources/js/components/examples/c-data-grid-1.tsx`
+  (`images.unsplash.com`, `flagcdn.com`) have no imports in `app/`,
+  `resources/`, or `Modules/`.
 
 ## Application and routing
 

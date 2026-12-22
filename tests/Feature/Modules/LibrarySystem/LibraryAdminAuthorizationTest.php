@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Modules\LibrarySystem\Models\Author;
@@ -25,22 +26,25 @@ beforeEach(function (): void {
 });
 
 it('forbids non-librarian administrative staff from accessing admin library endpoints', function (UserRole $role): void {
-    $staff = User::factory()->create(['role' => $role]);
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $author = Author::factory()->create();
-    $category = Category::factory()->create();
+    $school = School::factory()->create();
+    $staff = User::factory()->create(['role' => $role, 'school_id' => $school->id]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $author = Author::factory()->create(['school_id' => $school->id]);
+    $category = Category::factory()->create(['school_id' => $school->id]);
     $book = Book::factory()->create([
+        'school_id' => $school->id,
         'author_id' => $author->id,
         'category_id' => $category->id,
     ]);
     $borrowRecord = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book->id,
         'user_id' => $student->id,
         'borrowed_at' => now(),
         'due_date' => now()->addDays(7),
         'status' => 'borrowed',
     ]);
-    $researchPaper = ResearchPaper::factory()->create();
+    $researchPaper = ResearchPaper::factory()->create(['school_id' => $school->id]);
 
     actingAs($staff)->get(route('administrators.library.index'))->assertForbidden();
 

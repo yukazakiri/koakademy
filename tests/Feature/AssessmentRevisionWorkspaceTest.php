@@ -34,7 +34,8 @@ function assessmentTestUser(string $role = 'Accounting Officer'): User
         'Cashier' => UserRole::Cashier,
         default => UserRole::AccountingOfficer,
     };
-    $user = User::factory()->create(['role' => $enumRole]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $user = User::factory()->create(['role' => $enumRole, 'school_id' => $school->id]);
     foreach (['view_tuition_fees', 'manage_tuition_fees', 'View:Cashier'] as $perm) {
         Permission::findOrCreate($perm, 'web');
     }
@@ -80,11 +81,13 @@ it('calculates discounts on lecture fees only without double discounting upon ad
 
     // Apply through TuitionAdjustmentService
     $actor = assessmentTestUser();
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['course_id' => $course->id, 'student_type' => 'college']);
+    $school = School::query()->firstOrFail();
+    $course = Course::factory()->create(['school_id' => $school->id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id, 'student_type' => 'college']);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
         'academic_year' => 1,
@@ -237,11 +240,12 @@ it('records durable payment allocations for mixed items and multi-semester tuiti
 
 it('rejects stale rows when concurrent cashier payment occurs during revision', function (): void {
     $actor = assessmentTestUser();
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['course_id' => $course->id]);
+    $course = Course::factory()->create(['school_id' => $actor->school_id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $actor->school_id]);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $actor->school_id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
     ]);
@@ -413,11 +417,12 @@ it('unifies balance, paid, and credit totals across billing, SOA, and adjustment
 
 it('previews differences and retrieves revision history via endpoints', function (): void {
     $actor = assessmentTestUser();
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['course_id' => $course->id]);
+    $course = Course::factory()->create(['school_id' => $actor->school_id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $actor->school_id]);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $actor->school_id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
     ]);
@@ -604,13 +609,14 @@ it('forbids unauthorized users and rejects ambiguous enrollment resolution', fun
 
 it('supports deliberate previous-semester corrections and ensures revision idempotency', function (): void {
     $actor = assessmentTestUser();
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['course_id' => $course->id]);
+    $course = Course::factory()->create(['school_id' => $actor->school_id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $actor->school_id]);
 
     // Deliberate previous semester enrollment
     $pastEnrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $actor->school_id,
         'school_year' => '2025 - 2026',
         'semester' => 2,
     ]);

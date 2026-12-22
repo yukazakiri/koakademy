@@ -37,9 +37,10 @@ it('resolves the configured school portal logo through its public disk URL', fun
 it('generates an immutable official statement for the authenticated student', function (): void {
     Bus::fake();
     GeneralSetting::factory()->create();
-    $user = User::factory()->create(['role' => UserRole::Student->value]);
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'course_id' => $course->id]);
+    $school = School::query()->firstOrFail();
+    $user = User::factory()->create(['role' => UserRole::Student->value, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['school_id' => $school->id]);
+    $student = Student::factory()->create(['user_id' => $user->id, 'email' => $user->email, 'course_id' => $course->id, 'school_id' => $school->id]);
     StudentTuition::query()->create([
         'student_id' => $student->id,
         'semester' => 1,
@@ -70,10 +71,11 @@ it('generates an immutable official statement for the authenticated student', fu
 
 it('does not allow a student to inspect another students issuance', function (): void {
     GeneralSetting::factory()->create();
-    $owner = User::factory()->create(['role' => UserRole::Student->value]);
-    $otherUser = User::factory()->create(['role' => UserRole::Student->value]);
-    $ownerStudent = Student::factory()->create(['user_id' => $owner->id, 'email' => $owner->email]);
-    Student::factory()->create(['user_id' => $otherUser->id, 'email' => $otherUser->email]);
+    $school = School::query()->firstOrFail();
+    $owner = User::factory()->create(['role' => UserRole::Student->value, 'school_id' => $school->id]);
+    $otherUser = User::factory()->create(['role' => UserRole::Student->value, 'school_id' => $school->id]);
+    $ownerStudent = Student::factory()->create(['user_id' => $owner->id, 'email' => $owner->email, 'school_id' => $school->id]);
+    Student::factory()->create(['user_id' => $otherUser->id, 'email' => $otherUser->email, 'school_id' => $school->id]);
     $snapshot = ['student' => ['name' => 'Owner Student']];
     $issuance = StatementOfAccountIssuance::query()->create([
         'uuid' => fake()->uuid(), 'student_id' => $ownerStudent->id, 'issued_by' => $owner->id,

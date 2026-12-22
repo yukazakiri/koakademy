@@ -319,10 +319,10 @@ final class AdminPanelProvider extends PanelProvider
                 AuthenticateSession::class,
                 ShareErrorsFromSession::class,
                 VerifyCsrfToken::class,
+                SetTenantContext::class,
                 SubstituteBindings::class,
                 DisableBladeIconComponents::class,
                 DispatchServingFilamentEvent::class,
-                SetTenantContext::class,
                 \App\Http\Middleware\SecurityHeaders::class,
             ])
             ->authMiddleware([

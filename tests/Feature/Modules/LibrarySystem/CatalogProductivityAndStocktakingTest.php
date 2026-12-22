@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Config;
@@ -25,7 +26,8 @@ beforeEach(function (): void {
 });
 
 it('auto-catalogs book metadata via ISBN lookup with Open Library and Google Books fallback', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
     Http::fake([
         'openlibrary.org/*' => Http::response([
@@ -50,7 +52,8 @@ it('auto-catalogs book metadata via ISBN lookup with Open Library and Google Boo
 });
 
 it('imports CSV catalog with generated copies and exports CSV and valid MARC21 records', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
     $csvBody = implode("\n", [
         'title,isbn,call_number,author,category,publisher,publication_year,pages,total_copies,location',
@@ -92,22 +95,26 @@ it('imports CSV catalog with generated copies and exports CSV and valid MARC21 r
 });
 
 it('runs shelf stocktaking audit scans, detects discrepancies, and marks unscanned copies lost when completed', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
-    $book = Book::factory()->create(['title' => 'Systems Engineering', 'location' => 'Shelf B-2']);
+    $book = Book::factory()->create(['school_id' => $school->id, 'title' => 'Systems Engineering', 'location' => 'Shelf B-2']);
     $copyPresent = $book->copies()->create([
+        'school_id' => $school->id,
         'accession_number' => 'SYS-001',
         'barcode' => 'BC-SYS-001',
         'shelf_location' => 'Shelf B-2',
         'status' => CopyStatus::Available,
     ]);
     $copyMissing = $book->copies()->create([
+        'school_id' => $school->id,
         'accession_number' => 'SYS-002',
         'barcode' => 'BC-SYS-002',
         'shelf_location' => 'Shelf B-2',
         'status' => CopyStatus::Available,
     ]);
     $copyBorrowed = $book->copies()->create([
+        'school_id' => $school->id,
         'accession_number' => 'SYS-003',
         'barcode' => 'BC-SYS-003',
         'shelf_location' => 'Shelf B-2',

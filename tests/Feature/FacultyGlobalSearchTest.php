@@ -41,9 +41,10 @@ function facultyPortalUser(string $email = 'professor@example.test'): array
         'role' => UserRole::Professor,
         'email' => $email,
         'faculty_id_number' => 'FAC-'.mb_strtoupper(mb_substr(md5($email), 0, 6)),
+        'school_id' => 1,
     ]);
 
-    $faculty = Faculty::factory()->create(['email' => $email]);
+    $faculty = Faculty::factory()->create(['email' => $email, 'school_id' => 1]);
 
     return [$user, $faculty];
 }
@@ -51,8 +52,8 @@ function facultyPortalUser(string $email = 'professor@example.test'): array
 it('serves the faculty search endpoints at their prefixed URLs for every faculty role', function (): void {
     [$user, $faculty] = facultyPortalUser();
 
-    $subject = Subject::factory()->create(['code' => 'IT501', 'title' => 'Systems Integration']);
-    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BSIT']);
+    $subject = Subject::factory()->create(['code' => 'IT501', 'title' => 'Systems Integration', 'school_id' => 1]);
+    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BSIT', 'school_id' => 1]);
 
     $class = Classes::factory()->create([
         'subject_id' => $subject->id,
@@ -62,6 +63,7 @@ it('serves the faculty search endpoints at their prefixed URLs for every faculty
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'faculty_id' => $faculty->id,
+        'school_id' => 1,
         'course_codes' => [(string) $course->id],
     ]);
 
@@ -76,6 +78,7 @@ it('serves the faculty search endpoints at their prefixed URLs for every faculty
     ClassEnrollment::factory()->create([
         'class_id' => $class->id,
         'student_id' => $student->id,
+        'school_id' => 1,
     ]);
 
     actingAs($user);
@@ -94,8 +97,8 @@ it('only returns classes and students the faculty actually teaches', function ()
     [$user, $faculty] = facultyPortalUser('owner@example.test');
     [, $otherFaculty] = facultyPortalUser('other@example.test');
 
-    $ownSubject = Subject::factory()->create(['code' => 'IT601', 'title' => 'Shared Keyword Class']);
-    $otherSubject = Subject::factory()->create(['code' => 'IT602', 'title' => 'Shared Keyword Class']);
+    $ownSubject = Subject::factory()->create(['code' => 'IT601', 'title' => 'Shared Keyword Class', 'school_id' => 1]);
+    $otherSubject = Subject::factory()->create(['code' => 'IT602', 'title' => 'Shared Keyword Class', 'school_id' => 1]);
 
     $ownClass = Classes::factory()->create([
         'subject_id' => $ownSubject->id,
@@ -105,6 +108,7 @@ it('only returns classes and students the faculty actually teaches', function ()
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'faculty_id' => $faculty->id,
+        'school_id' => 1,
     ]);
 
     $otherClass = Classes::factory()->create([
@@ -115,6 +119,7 @@ it('only returns classes and students the faculty actually teaches', function ()
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'faculty_id' => $otherFaculty->id,
+        'school_id' => 1,
     ]);
 
     $mine = Student::factory()->create([
@@ -131,8 +136,8 @@ it('only returns classes and students the faculty actually teaches', function ()
         'institution_id' => 1,
     ]);
 
-    ClassEnrollment::factory()->create(['class_id' => $ownClass->id, 'student_id' => $mine->id]);
-    ClassEnrollment::factory()->create(['class_id' => $otherClass->id, 'student_id' => $theirs->id]);
+    ClassEnrollment::factory()->create(['class_id' => $ownClass->id, 'student_id' => $mine->id, 'school_id' => 1]);
+    ClassEnrollment::factory()->create(['class_id' => $otherClass->id, 'student_id' => $theirs->id, 'school_id' => 1]);
 
     actingAs($user);
 
@@ -158,8 +163,8 @@ it('renders the faculty results page with a destination per row', function (): v
 
     [$user, $faculty] = facultyPortalUser();
 
-    $subject = Subject::factory()->create(['code' => 'IT801', 'title' => 'Paginated Subject']);
-    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BSIT']);
+    $subject = Subject::factory()->create(['code' => 'IT801', 'title' => 'Paginated Subject', 'school_id' => 1]);
+    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BSIT', 'school_id' => 1]);
 
     $class = Classes::factory()->create([
         'subject_id' => $subject->id,
@@ -169,6 +174,7 @@ it('renders the faculty results page with a destination per row', function (): v
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'faculty_id' => $faculty->id,
+        'school_id' => 1,
         'course_codes' => [(string) $course->id],
     ]);
 

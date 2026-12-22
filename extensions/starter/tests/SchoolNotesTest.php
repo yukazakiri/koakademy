@@ -68,14 +68,21 @@ it('denies insufficient permissions and validates submitted notes', function ():
     $this->assertDatabaseCount('school_notes_extension_notes', 0);
 });
 
-it('rejects a tenant context outside the users organizations', function (): void {
+it('reconciles a tenant context outside the users organizations to the authorized school', function (): void {
     $school = School::factory()->create();
     $other = School::factory()->create();
     $user = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $school->id]);
     $user->givePermissionTo('school-notes.view');
+    SchoolNote::query()->create(['school_id' => $other->id, 'created_by' => $user->id, 'body' => 'Other school secret note']);
+    SchoolNote::query()->create(['school_id' => $school->id, 'created_by' => $user->id, 'body' => 'Authorized school note']);
     app(TenantContext::class)->setCurrentSchool($other);
 
-    $this->actingAs($user)->get(route('administrators.school-notes.index'))->assertForbidden();
+    $this->actingAs($user)->get(route('administrators.school-notes.index'))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page) => $page->component('SchoolNotes/Index', false)
+            ->has('notes', 1)->where('notes.0.body', 'Authorized school note'));
+
+    expect(app(TenantContext::class)->getCurrentSchoolId())->toBe($school->id);
 });
 
 it('blocks direct read and write routes when the extension is disabled', function (): void {

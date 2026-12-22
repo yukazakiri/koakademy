@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Storage;
@@ -25,19 +26,22 @@ beforeEach(function (): void {
 });
 
 it('lists soft-deleted records, restores books, and cleans up files on permanent force delete', function (): void {
-    $admin = User::factory()->create(['role' => UserRole::Admin]);
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
 
     Storage::disk('library')->put('library/research/documents/purge-me.pdf', "%PDF-1.4\nPurge");
     Storage::disk('public')->put('library/covers/keep-until-force.jpg', 'jpg-bytes');
 
     $book = Book::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Accidentally Deleted Book',
         'cover_image_path' => 'library/covers/keep-until-force.jpg',
     ]);
     $book->delete();
 
     $paper = ResearchPaper::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Purgeable Research Paper',
         'document_path' => 'library/research/documents/purge-me.pdf',
     ]);

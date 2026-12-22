@@ -11,6 +11,7 @@ use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Faculty;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use App\Services\GeneralSettingsService;
@@ -33,12 +34,14 @@ final class AttendanceRouteTest extends TestCase
     {
         parent::setUp();
 
+        $school = School::factory()->create();
         $this->user = User::factory()->create([
             'role' => \App\Enums\UserRole::Instructor,
             'faculty_id_number' => 'FAC-12345',
+            'school_id' => $school->id,
         ]);
-        $this->faculty = Faculty::factory()->create(['email' => $this->user->email]);
-        $this->class = Classes::factory()->create(['faculty_id' => $this->faculty->id]);
+        $this->faculty = Faculty::factory()->create(['email' => $this->user->email, 'school_id' => $school->id]);
+        $this->class = Classes::factory()->create(['faculty_id' => $this->faculty->id, 'school_id' => $school->id]);
     }
 
     public function test_can_create_attendance_session()

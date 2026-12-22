@@ -7,6 +7,7 @@ use App\Enums\StudentType;
 use App\Enums\UserRole;
 use App\Models\Classes;
 use App\Models\Faculty;
+use App\Models\School;
 use App\Models\ShsStrand;
 use App\Models\Student;
 use App\Models\User;
@@ -21,19 +22,23 @@ beforeEach(function (): void {
 });
 
 it('creates an SHS student with enrolled status', function (): void {
+    $school = School::factory()->create();
     $user = User::factory()->create([
         'role' => UserRole::Instructor,
         'faculty_id_number' => 'FAC-TEST-001',
+        'school_id' => $school->id,
     ]);
 
     $faculty = Faculty::factory()->create([
         'email' => $user->email,
+        'school_id' => $school->id,
     ]);
 
     $strand = ShsStrand::factory()->create();
 
     $class = Classes::factory()->create([
         'faculty_id' => $faculty->id,
+        'school_id' => $school->id,
         'classification' => 'shs',
         'shs_track_id' => $strand->track_id,
         'shs_strand_id' => $strand->id,
@@ -82,10 +87,11 @@ it('creates an SHS student with enrolled status', function (): void {
 });
 
 it('does not create a faculty SHS student when the school requires an unsupported institution field', function (): void {
-    $user = User::factory()->create(['role' => UserRole::Instructor, 'faculty_id_number' => 'FAC-TEST-002']);
-    $faculty = Faculty::factory()->create(['email' => $user->email]);
+    $school = School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::Instructor, 'faculty_id_number' => 'FAC-TEST-002', 'school_id' => $school->id]);
+    $faculty = Faculty::factory()->create(['email' => $user->email, 'school_id' => $school->id]);
     $strand = ShsStrand::factory()->create();
-    $class = Classes::factory()->create(['faculty_id' => $faculty->id, 'classification' => 'shs', 'shs_track_id' => $strand->track_id, 'shs_strand_id' => $strand->id]);
+    $class = Classes::factory()->create(['faculty_id' => $faculty->id, 'school_id' => $school->id, 'classification' => 'shs', 'shs_track_id' => $strand->track_id, 'shs_strand_id' => $strand->id]);
     $settings = App\Services\StudentConfigurationService::defaults(legacy: true);
     $settings['custom_fields'] = [['key' => 'custom_1', 'label' => 'Cohort', 'type' => 'text', 'active' => true, 'required' => true, 'options' => []]];
     app(App\Services\StudentConfigurationService::class)->update($settings, $class->school_id);

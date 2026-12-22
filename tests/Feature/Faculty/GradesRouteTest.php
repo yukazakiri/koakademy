@@ -9,6 +9,7 @@ use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Faculty;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use App\Services\GeneralSettingsService;
@@ -37,16 +38,19 @@ final class GradesRouteTest extends TestCase
             'semester' => 1,
         ]);
 
+        $school = School::factory()->create();
         $this->user = User::factory()->create([
             'role' => \App\Enums\UserRole::Instructor,
             'faculty_id_number' => 'FAC-12345',
+            'school_id' => $school->id,
         ]);
-        $this->faculty = Faculty::factory()->create(['email' => $this->user->email]);
+        $this->faculty = Faculty::factory()->create(['email' => $this->user->email, 'school_id' => $school->id]);
 
         $settingsService = app(GeneralSettingsService::class);
 
         $this->class = Classes::factory()->create([
             'faculty_id' => $this->faculty->id,
+            'school_id' => $school->id,
             'school_year' => $settingsService->getCurrentSchoolYearString(),
             'semester' => $settingsService->getCurrentSemester(),
             'section' => 'A',
@@ -89,10 +93,11 @@ final class GradesRouteTest extends TestCase
 
     public function test_can_save_grades()
     {
-        $student = Student::factory()->create();
+        $student = Student::factory()->create(['school_id' => $this->class->school_id]);
         $enrollment = ClassEnrollment::factory()->create([
             'class_id' => $this->class->id,
             'student_id' => $student->id,
+            'school_id' => $this->class->school_id,
         ]);
 
         $response = $this->actingAs($this->user)
@@ -132,7 +137,7 @@ final class GradesRouteTest extends TestCase
 
     public function test_can_submit_grades_without_term()
     {
-        $school = \App\Models\School::factory()->create();
+        $school = School::factory()->create();
         $this->user->update(['school_id' => $school->id]);
         $this->faculty->update(['school_id' => $school->id]);
         $this->class->update(['school_id' => $school->id]);
@@ -159,7 +164,7 @@ final class GradesRouteTest extends TestCase
 
     public function test_can_save_grades_under_symbolic_policy()
     {
-        $school = \App\Models\School::factory()->create();
+        $school = School::factory()->create();
         $this->user->update(['school_id' => $school->id]);
         $this->faculty->update(['school_id' => $school->id]);
         $this->class->update(['school_id' => $school->id]);

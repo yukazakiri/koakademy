@@ -406,24 +406,28 @@ it('regenerates a fresh assessment PDF on SendClassChangeNotificationJob instead
 it('allows a student to download only their own assessment PDF from the student portal', function (): void {
     Storage::fake(PrivateExportStorage::disk());
 
-    $course = Course::factory()->create(['code' => 'BSN']);
-    $ownerUser = User::factory()->create(['role' => UserRole::Student, 'email' => 'owner.student@example.com']);
-    $otherUser = User::factory()->create(['role' => UserRole::Student, 'email' => 'other.student@example.com']);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $course = Course::factory()->create(['code' => 'BSN', 'school_id' => $school->id]);
+    $ownerUser = User::factory()->create(['role' => UserRole::Student, 'email' => 'owner.student@example.com', 'school_id' => $school->id]);
+    $otherUser = User::factory()->create(['role' => UserRole::Student, 'email' => 'other.student@example.com', 'school_id' => $school->id]);
 
     $ownerStudent = Student::factory()->create([
         'user_id' => $ownerUser->id,
         'email' => $ownerUser->email,
         'course_id' => $course->id,
+        'school_id' => $school->id,
     ]);
     Student::factory()->create([
         'user_id' => $otherUser->id,
         'email' => $otherUser->email,
         'course_id' => $course->id,
+        'school_id' => $school->id,
     ]);
 
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $ownerStudent->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
         'status' => EnrollStat::VerifiedByCashier->value,

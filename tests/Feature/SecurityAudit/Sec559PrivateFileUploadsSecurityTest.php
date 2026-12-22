@@ -42,6 +42,7 @@ it('stores student tuition receipts privately and blocks unauthorized users from
     $ownerUser = User::factory()->create([
         'role' => UserRole::Student,
         'email' => $ownerStudent->email,
+        'school_id' => $ownerStudent->school_id,
     ]);
     $ownerStudent->forceFill(['user_id' => $ownerUser->id])->save();
 
@@ -49,6 +50,7 @@ it('stores student tuition receipts privately and blocks unauthorized users from
     $otherUser = User::factory()->create([
         'role' => UserRole::Student,
         'email' => $otherStudent->email,
+        'school_id' => $otherStudent->school_id,
     ]);
     $otherStudent->forceFill(['user_id' => $otherUser->id])->save();
 
@@ -122,9 +124,9 @@ it('stores student signatures on the private disk and blocks guests and non-admi
     Storage::fake($privateDisk);
     Storage::fake('public');
 
-    $admin = User::factory()->create(['role' => UserRole::Admin]);
-    $studentUser = User::factory()->create(['role' => UserRole::Student]);
     $student = Student::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $student->school_id]);
+    $studentUser = User::factory()->create(['role' => UserRole::Student, 'school_id' => $student->school_id]);
 
     $this->actingAs($admin)
         ->post(route('administrators.students.signature.update', $student), [

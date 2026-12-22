@@ -28,6 +28,7 @@ import {
     Mail,
     MailCheck,
     Palette,
+    Scale,
     Search,
     Settings2,
     Share2,
@@ -172,6 +173,15 @@ export const systemSettingsItems: SystemSettingsItem[] = [
         href: "/administrators/system-management/enrollment-pipeline",
         keywords: ["admissions", "enrollment", "blueprint", "workflow", "policy"],
         icon: List,
+    },
+    {
+        key: "legal_notices",
+        group: "institution",
+        label: "Legal Notices",
+        description: "Configure reviewed privacy policy, terms of service, and enrollment consent wording.",
+        href: "/administrators/system-management/legal-notices",
+        keywords: ["legal", "privacy", "terms", "consent", "dpo", "policy", "compliance"],
+        icon: Scale,
     },
     {
         key: "grading",

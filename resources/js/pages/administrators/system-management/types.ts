@@ -1,4 +1,5 @@
 import type { AnalyticsConfig, AnalyticsProviderDefinition, AnalyticsProviderInstance } from "@/types/analytics";
+import type { LegalNoticeEditorPayload, LegalNoticeScopeOption } from "@/types/legal-notices";
 import type { StudentConfiguration, StudentIdentifierPolicy } from "@/types/student-configuration";
 import type { User } from "@/types/user";
 
@@ -21,6 +22,7 @@ export type SystemManagementSectionKey =
     | "grading"
     | "identifiers"
     | "student_configuration"
+    | "legal_notices"
     | "faculty_fields"
     | "pulse"
     | "observability"
@@ -1027,5 +1029,10 @@ export interface SystemManagementPageProps {
     available_semesters?: Record<number, string>;
     available_school_years?: Record<number, string>;
     registrar_reporting: RegistrarReportingSettings;
+    legal_notices_editor?: LegalNoticeEditorPayload;
+    legal_notice_scopes?: {
+        can_manage_installation: boolean;
+        schools: LegalNoticeScopeOption[];
+    };
     [key: string]: unknown;
 }

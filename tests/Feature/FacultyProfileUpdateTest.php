@@ -185,6 +185,7 @@ it('validates email uniqueness when updating faculty details', function (): void
     // Create the current user's faculty record
     Faculty::factory()->create([
         'email' => 'faculty@example.com',
+        'school_id' => $this->school->id,
     ]);
 
     $response = $this

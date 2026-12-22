@@ -93,6 +93,7 @@ it('provides authorized bounded async search endpoints for borrowers, physical b
     ]);
 
     Book::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Algorithms Ebook Only',
         'isbn' => '978-0-9992829-9-9',
         'format' => BookFormat::Ebook,

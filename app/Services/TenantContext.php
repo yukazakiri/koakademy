@@ -101,7 +101,7 @@ final class TenantContext
         }
 
         $user = Auth::user();
-        $currentUserId = $user instanceof User ? (int) $user->getAuthIdentifier() : null;
+        $currentUserId = $user instanceof User ? $this->userId($user) : null;
 
         if ($this->resolved && ($this->apiRequest || $this->resolvedForUserId === $currentUserId)) {
             return $this->currentSchool;
@@ -404,7 +404,18 @@ final class TenantContext
     {
         $user = Auth::user();
 
-        return $user instanceof User ? (int) $user->getAuthIdentifier() : null;
+        return $user instanceof User ? $this->userId($user) : null;
+    }
+
+    private function userId(User $user): ?int
+    {
+        $identifier = $user->getAuthIdentifier();
+
+        if (is_int($identifier)) {
+            return $identifier;
+        }
+
+        return is_string($identifier) && ctype_digit($identifier) ? (int) $identifier : null;
     }
 
     private function isActiveSchool(School|int $school, int $schoolId): bool
@@ -432,11 +443,13 @@ final class TenantContext
             }
         }
 
-        return $user->organizations()
+        $membership = $user->organizations()
             ->wherePivot('is_active', true)
             ->where('schools.is_active', true)
             ->orderByDesc('organization_user.is_primary')
             ->orderBy('schools.name')
             ->first();
+
+        return $membership instanceof School ? $membership : null;
     }
 }

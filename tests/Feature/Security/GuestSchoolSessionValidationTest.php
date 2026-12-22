@@ -12,6 +12,7 @@ use App\Models\Student;
 use App\Models\User;
 use App\Models\UserSetting;
 use App\Services\GeneralSettingsService;
+use App\Services\SettingsShareService;
 use App\Services\TenantContext;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Session;
@@ -473,4 +474,32 @@ it('clears tenant context on impersonation enter and leave events', function ():
 
     event(new LeaveImpersonation($admin, $this->registrarB));
     expect(Session::has('current_school_id'))->toBeFalse();
+});
+
+it('shares the resolved tenant as activeSchoolId when stored preference is rejected and user has no primary school_id', function (): void {
+    $schoolZ = School::factory()->create(['name' => 'Zeta Campus', 'code' => 'ZETA', 'is_active' => true]);
+
+    $multiOrgUser = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => null,
+        'email' => 'multiorg@test.edu',
+    ]);
+    $multiOrgUser->givePermissionTo(['ViewAny:Student']);
+    $multiOrgUser->addToOrganization($this->schoolB, ['is_primary' => false, 'is_active' => true]);
+    $multiOrgUser->addToOrganization($schoolZ, ['is_primary' => true, 'is_active' => true]);
+
+    UserSetting::query()->create([
+        'user_id' => $multiOrgUser->id,
+        'active_school_id' => $this->schoolA->id,
+    ]);
+
+    $this->actingAs($multiOrgUser)
+        ->get(route('administrators.students.index'))
+        ->assertOk()
+        ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
+            ->where('settings.activeSchoolId', $schoolZ->id));
+
+    expect(app(TenantContext::class)->getCurrentSchoolId())->toBe($schoolZ->id)
+        ->and(app(GeneralSettingsService::class)->getActiveSchoolId())->toBeNull()
+        ->and(app(SettingsShareService::class)->getSettings($multiOrgUser)['activeSchoolId'])->toBe($schoolZ->id);
 });

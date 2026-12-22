@@ -191,10 +191,11 @@ it('prevents non-finance roles from tampering with client fees or discounts on u
         'academic_year' => 1,
     ]);
 
-    SubjectEnrollment::query()->create([
+    $originalSubjectEnrollment = SubjectEnrollment::query()->create([
         'enrollment_id' => $enrollment->id,
         'student_id' => $student->id,
         'subject_id' => $subject->id,
+        'school_id' => $school->id,
         'academic_year' => 1,
         'school_year' => '2025 - 2026',
         'semester' => 1,
@@ -245,10 +246,11 @@ it('prevents non-finance roles from tampering with client fees or discounts on u
         ->assertRedirect();
 
     $tuition = $enrollment->studentTuition()->firstOrFail();
-    $se = $enrollment->subjectsEnrolled()->firstOrFail();
+    $se = $originalSubjectEnrollment->refresh();
 
     expect((float) $se->lecture_fee)->toBe(750.0)
         ->and((bool) $se->exclude_from_tuition)->toBeFalse()
+        ->and($enrollment->subjectsEnrolled()->count())->toBe(1)
         ->and((int) $tuition->discount)->toBe(0)
         ->and((float) $tuition->total_miscelaneous_fees)->toBe(3500.0)
         ->and((float) $tuition->overall_tuition)->toBe(4250.0);

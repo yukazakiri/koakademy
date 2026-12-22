@@ -58,6 +58,7 @@ it('only surfaces classes the student is enrolled in', function (): void {
     $foreignClass = Classes::factory()->create([
         'subject_id' => $otherSubject->id,
         'subject_code' => $otherSubject->code,
+        'school_id' => 1,
         'section' => 'A',
         'classification' => 'college',
         'school_year' => '2025 - 2026',
@@ -100,6 +101,7 @@ it('keeps enrollment results limited to the signed in student', function (): voi
     $foreign = StudentEnrollment::factory()->create([
         'student_id' => $otherStudent->id,
         'course_id' => $course->id,
+        'school_id' => 1,
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'academic_year' => 1,

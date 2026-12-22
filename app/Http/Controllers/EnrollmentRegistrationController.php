@@ -30,6 +30,7 @@ use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
 use App\Services\LegalNoticeSettingsService;
+use App\Services\StudentConfigurationService;
 use App\Settings\SiteSettings;
 use BackedEnum;
 use Exception;
@@ -80,7 +81,7 @@ final class EnrollmentRegistrationController extends Controller
             $tenantContext->setApiSchool($requestedSchool);
             $shouldResetTenantContext = true;
         } else {
-            app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool();
+            app(StudentConfigurationService::class)->resolvePublicSchool();
         }
         try {
             if ($tenantContext->getCurrentSchoolId() === null && School::query()->where('is_active', true)->count() > 1) {
@@ -95,9 +96,9 @@ final class EnrollmentRegistrationController extends Controller
 
             $collegeEnabled = Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
             $tesdaEnabled = Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class);
-            $studentConfiguration = app(\App\Services\StudentConfigurationService::class)->get();
+            $studentConfiguration = app(StudentConfigurationService::class)->get();
             $identifiers = app(\App\Services\IdentifierGenerator::class)->studentPolicy();
-            $configuration = app(\App\Services\StudentConfigurationService::class);
+            $configuration = app(StudentConfigurationService::class);
             $requiresInstitutionFields = collect($studentConfiguration['custom_fields'])->contains(fn (array $field): bool => $field['active'] && $field['required']);
             if ($requiresInstitutionFields) {
                 return Inertia::render('enrollment/closed', [
@@ -574,7 +575,7 @@ final class EnrollmentRegistrationController extends Controller
                 'is_magna_carta' => $payload['is_magna_carta'] ?? false,
                 'is_underprivileged' => $payload['is_underprivileged'] ?? false,
                 'is_first_generation' => $payload['is_first_generation'] ?? false,
-                'income_bracket_mode' => $usesSameParentIncome ? 'annual' : ($payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual')),
+                'income_bracket_mode' => $payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
                 'use_same_parent_income' => $usesSameParentIncome,
                 'family_income_bracket' => $usesSameParentIncome ? ($payload['family_income_bracket'] ?? null) : null,
                 'father_income_bracket' => $usesSameParentIncome ? null : ($payload['father_income_bracket'] ?? null),

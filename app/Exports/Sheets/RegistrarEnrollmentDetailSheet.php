@@ -75,6 +75,7 @@ final readonly class RegistrarEnrollmentDetailSheet implements FromArray, Should
                     ->map(fn (array $field): string => $this->workbook->displayValue(
                         $field['key'],
                         $profileValues[$field['key']] ?? null,
+                        isset($profileValues['income_bracket_mode']) ? (string) $profileValues['income_bracket_mode'] : null,
                     ))
                     ->all(),
             ];

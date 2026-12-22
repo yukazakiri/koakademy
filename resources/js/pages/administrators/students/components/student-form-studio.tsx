@@ -1751,24 +1751,126 @@ export function StudentFormStudio({
                                         </Select>
                                     </div>
                                     <div className="space-y-1.5">
-                                        <Label className="text-xs font-medium">Family Income Bracket</Label>
+                                        <Label className="text-xs font-medium">Income Basis</Label>
                                         <Select
-                                            value={data.family_income_bracket || "__none__"}
-                                            onValueChange={(v) => setData("family_income_bracket", v === "__none__" ? "" : v)}
+                                            value={data.income_bracket_mode}
+                                            onValueChange={(v) => {
+                                                setData((prev) => ({
+                                                    ...prev,
+                                                    income_bracket_mode: v,
+                                                    family_income_bracket: "",
+                                                    father_income_bracket: "",
+                                                    mother_income_bracket: "",
+                                                }));
+                                            }}
                                         >
                                             <SelectTrigger className="h-9 text-xs">
-                                                <SelectValue placeholder="Select income bracket" />
+                                                <SelectValue placeholder="Select income basis" />
                                             </SelectTrigger>
                                             <SelectContent>
-                                                <SelectItem value="__none__">Not specified</SelectItem>
-                                                {activeIncomeBrackets.map((b) => (
-                                                    <SelectItem key={b.value} value={b.value}>
-                                                        {b.label}
+                                                {options.income_modes.map((m) => (
+                                                    <SelectItem key={m.value} value={m.value}>
+                                                        {m.label}
                                                     </SelectItem>
                                                 ))}
                                             </SelectContent>
                                         </Select>
                                     </div>
+                                </div>
+
+                                <div className="space-y-3">
+                                    <label className="border-border/70 flex w-fit items-center gap-2 rounded-lg border px-3 py-2 text-xs">
+                                        <Checkbox
+                                            checked={Boolean(data.use_same_parent_income)}
+                                            onCheckedChange={(checked) => {
+                                                const useSame = Boolean(checked);
+                                                setData((prev) => ({
+                                                    ...prev,
+                                                    use_same_parent_income: useSame,
+                                                    ...(useSame
+                                                        ? { father_income_bracket: "", mother_income_bracket: "" }
+                                                        : { family_income_bracket: "" }),
+                                                }));
+                                            }}
+                                        />
+                                        <span>Use a single shared household income bracket</span>
+                                    </label>
+
+                                    {(data.use_same_parent_income
+                                        ? Boolean(data.family_income_bracket) &&
+                                          !activeIncomeBrackets.some((b) => b.value === data.family_income_bracket)
+                                        : (Boolean(data.father_income_bracket) &&
+                                              !activeIncomeBrackets.some((b) => b.value === data.father_income_bracket)) ||
+                                          (Boolean(data.mother_income_bracket) &&
+                                              !activeIncomeBrackets.some((b) => b.value === data.mother_income_bracket))) && (
+                                        <p className="rounded-md border border-amber-300/70 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200">
+                                            The stored income bracket key does not match the selected income basis. Please review and
+                                            select the correct income basis and bracket before saving.
+                                        </p>
+                                    )}
+
+                                    {data.use_same_parent_income ? (
+                                        <div className="space-y-1.5 sm:max-w-sm">
+                                            <Label className="text-xs font-medium">Family Income Bracket</Label>
+                                            <Select
+                                                value={data.family_income_bracket || "__none__"}
+                                                onValueChange={(v) => setData("family_income_bracket", v === "__none__" ? "" : v)}
+                                            >
+                                                <SelectTrigger className="h-9 text-xs">
+                                                    <SelectValue placeholder="Select income bracket" />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="__none__">Not specified</SelectItem>
+                                                    {activeIncomeBrackets.map((b) => (
+                                                        <SelectItem key={b.value} value={b.value}>
+                                                            {b.label}
+                                                        </SelectItem>
+                                                    ))}
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                    ) : (
+                                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs font-medium">Father Income Bracket</Label>
+                                                <Select
+                                                    value={data.father_income_bracket || "__none__"}
+                                                    onValueChange={(v) => setData("father_income_bracket", v === "__none__" ? "" : v)}
+                                                >
+                                                    <SelectTrigger className="h-9 text-xs">
+                                                        <SelectValue placeholder="Select father income bracket" />
+                                                    </SelectTrigger>
+                                                    <SelectContent>
+                                                        <SelectItem value="__none__">Not specified</SelectItem>
+                                                        {activeIncomeBrackets.map((b) => (
+                                                            <SelectItem key={b.value} value={b.value}>
+                                                                {b.label}
+                                                            </SelectItem>
+                                                        ))}
+                                                    </SelectContent>
+                                                </Select>
+                                            </div>
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs font-medium">Mother Income Bracket</Label>
+                                                <Select
+                                                    value={data.mother_income_bracket || "__none__"}
+                                                    onValueChange={(v) => setData("mother_income_bracket", v === "__none__" ? "" : v)}
+                                                >
+                                                    <SelectTrigger className="h-9 text-xs">
+                                                        <SelectValue placeholder="Select mother income bracket" />
+                                                    </SelectTrigger>
+                                                    <SelectContent>
+                                                        <SelectItem value="__none__">Not specified</SelectItem>
+                                                        {activeIncomeBrackets.map((b) => (
+                                                            <SelectItem key={b.value} value={b.value}>
+                                                                {b.label}
+                                                            </SelectItem>
+                                                        ))}
+                                                    </SelectContent>
+                                                </Select>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             </CardContent>
                         </Card>

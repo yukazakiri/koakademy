@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\ConfirmAdminPasskeyPasswordController;
+use App\Http\Controllers\OpenContinuingEnrollmentController;
 use App\Models\StudentEnrollment;
 use App\Services\AssessmentPdfDownloadService;
 use Illuminate\Support\Facades\Auth;
@@ -34,6 +35,11 @@ $registerAdminRoutes = function () use ($adminHost): void {
     Route::post('/admin/passkeys/confirm-password', ConfirmAdminPasskeyPasswordController::class)
         ->middleware(['auth:web', 'throttle:6,1,admin-passkey-confirmation'])
         ->name('admin.passkeys.confirm-password');
+
+    Route::get('/admin/student-enrollments/{record}/open', OpenContinuingEnrollmentController::class)
+        ->whereNumber('record')
+        ->middleware(['auth:web'])
+        ->name('admin.student-enrollments.open');
 
     // Assessment download route - accessible from admin domain
     Route::get('assessment/download/{record}', function (

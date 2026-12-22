@@ -1267,7 +1267,7 @@ final class EnrollmentRegistrationController extends Controller
 
                 if ($recipients->isNotEmpty()) {
                     $enrollmentUrl = route(
-                        'filament.admin.resources.student-enrollments.view',
+                        'admin.student-enrollments.open',
                         ['record' => $enrollment->id],
                         false
                     );

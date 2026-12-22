@@ -345,7 +345,7 @@ it('notifies only active authorized same-school staff and unscoped platform over
             $fixture['schoolYear'],
         ))
         ->and($decodedPayload['actions'][0]['url'] ?? null)->toBe(
-            route('filament.admin.resources.student-enrollments.view', ['record' => $enrollment->id], false)
+            route('admin.student-enrollments.open', ['record' => $enrollment->id], false)
         )
         ->and($samplePayload)
         ->not->toContain('Maria')
@@ -459,4 +459,228 @@ it('scopes mobile continuing enrollment notifications to authorized same-school 
         ->not->toContain('Maria')
         ->not->toContain('Confidentialia')
         ->not->toContain('2026998877');
+});
+
+it('excludes SuperAdmin accounts bound only to soft-deleted schools from unscoped platform oversight', function (): void {
+    $fixture = makeContinuingNotificationFixture();
+    $schoolA = $fixture['schoolA'];
+
+    $enrollment = StudentEnrollment::withoutSchoolScope()->create([
+        'school_id' => $schoolA->id,
+        'student_id' => $fixture['studentA']->id,
+        'course_id' => $fixture['courseA']->id,
+        'semester' => 1,
+        'academic_year' => 2,
+        'school_year' => $fixture['schoolYear'],
+        'status' => 'Pending',
+    ]);
+
+    $deletedSchool = School::factory()->create(['is_active' => true]);
+    $deletedSchoolActiveMember = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+    $deletedSchoolActiveMember->addToOrganization($deletedSchool, ['is_active' => true]);
+
+    $deletedSchoolInactiveMember = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+    $deletedSchoolInactiveMember->addToOrganization($deletedSchool, ['is_active' => false]);
+
+    $unscopedSuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+
+    $deletedSchool->delete();
+
+    $service = app(EnrollmentNotificationRecipientService::class);
+    $recipientIds = $service->continuingEnrollmentRecipients($enrollment)
+        ->pluck('id')
+        ->all();
+
+    expect($recipientIds)->toBe([$unscopedSuperAdmin->id])
+        ->and($service->canOpenContinuingEnrollment($deletedSchoolActiveMember, $enrollment))->toBeFalse()
+        ->and($service->canOpenContinuingEnrollment($deletedSchoolInactiveMember, $enrollment))->toBeFalse()
+        ->and($service->canOpenContinuingEnrollment($unscopedSuperAdmin, $enrollment))->toBeTrue();
+});
+
+it('excludes SecurityGuard and MaintenanceStaff from continuing enrollment recipients even with View permission', function (): void {
+    $fixture = makeContinuingNotificationFixture();
+    $schoolA = $fixture['schoolA'];
+
+    $enrollment = StudentEnrollment::withoutSchoolScope()->create([
+        'school_id' => $schoolA->id,
+        'student_id' => $fixture['studentA']->id,
+        'course_id' => $fixture['courseA']->id,
+        'semester' => 1,
+        'academic_year' => 2,
+        'school_year' => $fixture['schoolYear'],
+        'status' => 'Pending',
+    ]);
+
+    $securityGuardRole = Role::firstOrCreate(['name' => UserRole::SecurityGuard->value, 'guard_name' => 'web']);
+    $maintenanceRole = Role::firstOrCreate(['name' => UserRole::MaintenanceStaff->value, 'guard_name' => 'web']);
+    $registrarRole = Role::firstOrCreate(['name' => UserRole::Registrar->value, 'guard_name' => 'web']);
+
+    $securityGuard = User::factory()->create([
+        'role' => UserRole::SecurityGuard,
+        'school_id' => $schoolA->id,
+    ]);
+    $securityGuard->givePermissionTo('View:StudentEnrollment');
+
+    $spatieSecurityGuard = User::factory()->create([
+        'role' => UserRole::User,
+        'school_id' => $schoolA->id,
+    ]);
+    $spatieSecurityGuard->assignRole($securityGuardRole);
+    $spatieSecurityGuard->givePermissionTo('View:StudentEnrollment');
+
+    $maintenanceStaff = User::factory()->create([
+        'role' => UserRole::MaintenanceStaff,
+        'school_id' => $schoolA->id,
+    ]);
+    $maintenanceStaff->givePermissionTo('View:StudentEnrollment');
+
+    $spatieMaintenanceStaff = User::factory()->create([
+        'role' => UserRole::User,
+        'school_id' => $schoolA->id,
+    ]);
+    $spatieMaintenanceStaff->assignRole($maintenanceRole);
+    $spatieMaintenanceStaff->givePermissionTo('View:StudentEnrollment');
+
+    $spatieRegistrar = User::factory()->create([
+        'role' => UserRole::User,
+        'school_id' => $schoolA->id,
+    ]);
+    $spatieRegistrar->assignRole($registrarRole);
+    $spatieRegistrar->givePermissionTo('View:StudentEnrollment');
+
+    $service = app(EnrollmentNotificationRecipientService::class);
+    $recipientIds = $service->continuingEnrollmentRecipients($enrollment)
+        ->pluck('id')
+        ->all();
+
+    expect($recipientIds)->toBe([$spatieRegistrar->id])
+        ->and($service->canOpenContinuingEnrollment($securityGuard, $enrollment))->toBeFalse()
+        ->and($service->canOpenContinuingEnrollment($spatieSecurityGuard, $enrollment))->toBeFalse()
+        ->and($service->canOpenContinuingEnrollment($maintenanceStaff, $enrollment))->toBeFalse()
+        ->and($service->canOpenContinuingEnrollment($spatieMaintenanceStaff, $enrollment))->toBeFalse();
+});
+
+it('switches session school when an authorized multi-school recipient opens the notification link', function (): void {
+    $fixture = makeContinuingNotificationFixture();
+    $schoolA = $fixture['schoolA'];
+    $schoolB = $fixture['schoolB'];
+
+    $enrollment = StudentEnrollment::withoutSchoolScope()->create([
+        'school_id' => $schoolA->id,
+        'student_id' => $fixture['studentA']->id,
+        'course_id' => $fixture['courseA']->id,
+        'semester' => 1,
+        'academic_year' => 2,
+        'school_year' => $fixture['schoolYear'],
+        'status' => 'Pending',
+    ]);
+
+    $multiSchoolRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $multiSchoolRegistrar->givePermissionTo(['ViewAny:StudentEnrollment', 'View:StudentEnrollment']);
+    $multiSchoolRegistrar->addToOrganization($schoolA, ['is_active' => true]);
+
+    $openUrl = route('admin.student-enrollments.open', ['record' => $enrollment->id], false);
+    $viewUrl = route('filament.admin.resources.student-enrollments.view', ['record' => $enrollment->id], false);
+
+    // Direct Filament link under school B session fails closed with 404.
+    app(TenantContext::class)->reset();
+    $this->actingAs($multiSchoolRegistrar)
+        ->withSession(['current_school_id' => $schoolB->id])
+        ->get($viewUrl)
+        ->assertNotFound();
+
+    // Notification link switches session to school A before redirecting to the view page.
+    app(TenantContext::class)->reset();
+    $redirectResponse = $this->actingAs($multiSchoolRegistrar)
+        ->withSession(['current_school_id' => $schoolB->id])
+        ->get($openUrl);
+
+    $redirectResponse->assertRedirect($viewUrl);
+    $redirectResponse->assertSessionHas('current_school_id', $schoolA->id);
+
+    app(TenantContext::class)->reset();
+    $this->actingAs($multiSchoolRegistrar)
+        ->withSession(['current_school_id' => $schoolA->id])
+        ->get($viewUrl)
+        ->assertSuccessful();
+});
+
+it('switches session school for unscoped SuperAdmin and denies unauthorized users without mutating session', function (): void {
+    $fixture = makeContinuingNotificationFixture();
+    $schoolA = $fixture['schoolA'];
+    $schoolB = $fixture['schoolB'];
+
+    $enrollment = StudentEnrollment::withoutSchoolScope()->create([
+        'school_id' => $schoolA->id,
+        'student_id' => $fixture['studentA']->id,
+        'course_id' => $fixture['courseA']->id,
+        'semester' => 1,
+        'academic_year' => 2,
+        'school_year' => $fixture['schoolYear'],
+        'status' => 'Pending',
+    ]);
+
+    $openUrl = route('admin.student-enrollments.open', ['record' => $enrollment->id], false);
+    $viewUrl = route('filament.admin.resources.student-enrollments.view', ['record' => $enrollment->id], false);
+
+    $unscopedSuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => null,
+    ]);
+
+    app(TenantContext::class)->reset();
+    $this->actingAs($unscopedSuperAdmin)
+        ->withSession(['current_school_id' => $schoolB->id])
+        ->get($openUrl)
+        ->assertRedirect($viewUrl)
+        ->assertSessionHas('current_school_id', $schoolA->id);
+
+    $otherSchoolRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $otherSchoolRegistrar->givePermissionTo('View:StudentEnrollment');
+
+    $revokedMultiSchoolRegistrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $schoolB->id,
+    ]);
+    $revokedMultiSchoolRegistrar->givePermissionTo('View:StudentEnrollment');
+    $revokedMultiSchoolRegistrar->addToOrganization($schoolA, ['is_active' => false]);
+
+    $schoolBSuperAdmin = User::factory()->create([
+        'role' => UserRole::SuperAdmin,
+        'school_id' => $schoolB->id,
+    ]);
+
+    $securityGuard = User::factory()->create([
+        'role' => UserRole::SecurityGuard,
+        'school_id' => $schoolA->id,
+    ]);
+    $securityGuard->givePermissionTo('View:StudentEnrollment');
+
+    foreach ([$otherSchoolRegistrar, $revokedMultiSchoolRegistrar, $schoolBSuperAdmin, $securityGuard] as $unauthorizedUser) {
+        app(TenantContext::class)->reset();
+        $this->actingAs($unauthorizedUser)
+            ->withSession(['current_school_id' => $schoolB->id])
+            ->get($openUrl)
+            ->assertNotFound()
+            ->assertSessionHas('current_school_id', $schoolB->id);
+    }
+
+    auth()->logout();
+    app(TenantContext::class)->reset();
+    $this->get($openUrl)->assertRedirect(route('login'));
 });

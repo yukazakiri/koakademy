@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Storage;
@@ -29,10 +30,12 @@ beforeEach(function (): void {
 });
 
 it('syncs study notes in the digital reader and enforces strict per-user ownership', function (): void {
-    $studentA = User::factory()->create(['role' => UserRole::Student]);
-    $studentB = User::factory()->create(['role' => UserRole::Student]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $studentA = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $studentB = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
     $book = Book::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Quantum Computing Primer',
         'format' => BookFormat::Ebook,
     ]);

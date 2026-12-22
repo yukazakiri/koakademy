@@ -1,6 +1,3 @@
-/* Google Fonts - must be at top before any CSS rules */
-@import url("https://fonts.googleapis.com/css2?family=Antic&family=Architects+Daughter&family=DM+Sans:wght@400;500;600;700&family=Fira+Code:wght@400;500&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Libre+Baskerville&family=Lora&family=Montserrat&family=Nunito&family=PT+Serif&family=Poppins:wght@400;500;600;700&family=Sorts+Mill+Goudy&family=Source+Serif+4&display=swap");
-
 @import "tailwindcss";
 
 @import "tw-animate-css";
@@ -43,7 +40,9 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme {
-    --font-sans: "Antic", ui-sans-serif, system-ui, sans-serif;
+    --font-sans:
+        "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
+        "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
 
     --radius-lg: var(--radius);
     --radius-md: calc(var(--radius) - 2px);
@@ -127,9 +126,11 @@
     --sidebar-accent-foreground: oklch(0.3012 0 0);
     --sidebar-border: oklch(0.8434 0.0231 87.1621);
     --sidebar-ring: oklch(0.3012 0 0);
-    --font-sans: "Inter", sans-serif;
-    --font-serif: "Playfair Display", serif;
-    --font-mono: "JetBrains Mono", monospace;
+    --font-sans:
+        "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
+        "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
     --shadow-color: #000000;
     --shadow-opacity: 0.1;
     --shadow-blur: 10px;
@@ -217,9 +218,11 @@
     --sidebar-border: oklch(0.2931 0 0);
     --sidebar-ring: oklch(0.852 0.0205 100.6306);
     --radius: 0.5rem;
-    --font-sans: "Inter", sans-serif;
-    --font-serif: "Playfair Display", serif;
-    --font-mono: "JetBrains Mono", monospace;
+    --font-sans:
+        "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif,
+        "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+    --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
     --shadow-color: #000000;
     --shadow-opacity: 0.3;
     --shadow-blur: 15px;

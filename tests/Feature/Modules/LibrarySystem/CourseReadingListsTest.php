@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Enums\UserRole;
 use App\Models\Course;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Subject;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
@@ -25,10 +26,12 @@ beforeEach(function (): void {
 });
 
 it('manages course reading lists and exposes published reserves with live availability on OPAC', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $course = Course::factory()->create(['code' => 'BSCS', 'title' => 'Computer Science']);
-    $subject = Subject::factory()->create(['code' => 'CS201', 'title' => 'Data Structures']);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['school_id' => $school->id, 'code' => 'BSCS', 'title' => 'Computer Science']);
+    $subject = Subject::factory()->create(['school_id' => $school->id, 'code' => 'CS201', 'title' => 'Data Structures']);
     $book = Book::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Introduction to Algorithms',
         'total_copies' => 3,
         'available_copies' => 2,

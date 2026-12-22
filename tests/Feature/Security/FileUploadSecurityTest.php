@@ -242,6 +242,7 @@ it('rejects html in class post submissions and stores files privately with secur
     $facultyUser = User::factory()->create([
         'role' => UserRole::Professor,
         'faculty_id_number' => 'FAC-12345',
+        'school_id' => $school->id,
     ]);
     $faculty = Faculty::factory()->create([
         'school_id' => $school->id,
@@ -250,7 +251,7 @@ it('rejects html in class post submissions and stores files privately with secur
         'faculty_id_number' => 'FAC-12345',
     ]);
 
-    $studentUser = User::factory()->create(['role' => UserRole::Student]);
+    $studentUser = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
     $student = Student::factory()->create([
         'school_id' => $school->id,
         'course_id' => $course->id,
@@ -267,6 +268,7 @@ it('rejects html in class post submissions and stores files privately with secur
     $enrollment = ClassEnrollment::factory()->create([
         'class_id' => $class->id,
         'student_id' => $student->id,
+        'school_id' => $school->id,
     ]);
 
     // Faculty attempting to attach HTML in class post
@@ -352,7 +354,7 @@ it('rejects html in class post submissions and stores files privately with secur
         ->assertHeader('X-Content-Type-Options', 'nosniff');
 
     // Other student forbidden
-    $otherStudentUser = User::factory()->create(['role' => UserRole::Student]);
+    $otherStudentUser = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
     actingAs($otherStudentUser)
         ->get(route('classes.posts.submissions.attachments.download', [
             'class' => $class->id,

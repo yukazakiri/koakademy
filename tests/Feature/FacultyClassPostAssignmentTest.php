@@ -15,14 +15,17 @@ use Illuminate\Support\Str;
 
 function createFacultyClassContext(): array
 {
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     $user = User::factory()->create([
         'role' => UserRole::Instructor,
         'email' => 'faculty-assignment@example.com',
         'faculty_id_number' => 'FAC-90001',
+        'school_id' => $school->id,
     ]);
 
     $faculty = Faculty::create([
         'id' => (string) Str::uuid(),
+        'school_id' => $school->id,
         'first_name' => 'Test',
         'last_name' => 'Faculty',
         'email' => $user->email,
@@ -32,6 +35,7 @@ function createFacultyClassContext(): array
     ]);
 
     $class = Classes::create([
+        'school_id' => $school->id,
         'subject_code' => 'CS201',
         'section' => 'B1',
         'faculty_id' => $faculty->id,
@@ -86,10 +90,11 @@ it('stores assignment audience, instruction, rubric, and file attachments', func
 
     [$user, $faculty, $class] = createFacultyClassContext();
 
-    $student = Student::factory()->create();
+    $student = Student::factory()->create(['school_id' => $class->school_id]);
     $enrollment = ClassEnrollment::create([
         'class_id' => $class->id,
         'student_id' => $student->id,
+        'school_id' => $class->school_id,
         'status' => true,
     ]);
 

@@ -12,7 +12,6 @@ use App\Http\Controllers\SocialAuthController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
-use Inertia\Inertia;
 
 /*
 |--------------------------------------------------------------------------
@@ -113,8 +112,8 @@ Route::middleware('auth')->group(function (): void {
 Broadcast::routes(['middleware' => ['web', 'auth']]);
 
 // Legal pages (public)
-Route::get('/terms-of-service', fn () => Inertia::render('terms-of-service'))->name('terms-of-service');
-Route::get('/privacy-policy', fn () => Inertia::render('privacy-policy'))->name('privacy-policy');
+Route::get('/terms-of-service', [App\Http\Controllers\LegalNoticeController::class, 'terms'])->name('terms-of-service');
+Route::get('/privacy-policy', [App\Http\Controllers\LegalNoticeController::class, 'privacy'])->name('privacy-policy');
 
 // Faculty verification (authenticated faculty not yet verified)
 Route::middleware(['auth', 'faculty.only'])->group(function (): void {

@@ -80,6 +80,10 @@ final class SystemManagementPermissions
                 'view' => 'View:SystemManagementStudentConfiguration',
                 'update' => 'Update:SystemManagementStudentConfiguration',
             ],
+            'legal_notices' => [
+                'view' => 'View:SystemManagementLegalNotices',
+                'update' => 'Update:SystemManagementLegalNotices',
+            ],
             'faculty_fields' => [
                 'view' => 'View:SystemManagementFacultyFields',
                 'update' => 'Update:SystemManagementFacultyFields',

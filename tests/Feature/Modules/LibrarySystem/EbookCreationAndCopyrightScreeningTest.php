@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -32,6 +33,7 @@ beforeEach(function (): void {
     ]);
     Storage::fake('library-test');
 
+    $this->school = School::factory()->create();
     GeneralSetting::factory()->create([
         'library_module_enabled' => true,
         'is_setup' => true,
@@ -97,9 +99,9 @@ it('creates an ebook-only book without physical copies and excludes it from phys
 });
 
 it('creates a book and draft digital edition in one step and redirects to the digital edition review panel', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $author = Author::factory()->create(['name' => 'Grace Hopper']);
-    $category = Category::factory()->create(['name' => 'Engineering']);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id, 'name' => 'Grace Hopper']);
+    $category = Category::factory()->create(['school_id' => $this->school->id, 'name' => 'Engineering']);
 
     $pdfBytes = buildValidTestPdf(
         'OpenStax Calculus Volume 1. Licensed under Creative Commons CC BY 4.0 https://creativecommons.org/licenses/by/4.0/',
@@ -141,8 +143,8 @@ it('creates a book and draft digital edition in one step and redirects to the di
 });
 
 it('inspects uploaded PDFs for metadata, missing fields, and open-license signals', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $author = Author::factory()->create(['name' => 'Maria Clara']);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id, 'name' => 'Maria Clara']);
 
     $richPdf = buildValidTestPdf(
         "Published by OpenStax in 2023. ISBN 978-1-947172-13-5.\nCreative Commons CC BY 4.0 https://creativecommons.org/licenses/by/4.0/",
@@ -189,7 +191,7 @@ it('inspects uploaded PDFs for metadata, missing fields, and open-license signal
         ->assertUnprocessable();
 
     // Unauthorized role forbidden
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
     actingAs($student)
         ->postJson(route('administrators.library.books.inspect-pdf'), [
             'pdf' => UploadedFile::fake()->createWithContent('principles.pdf', $richPdf),
@@ -198,9 +200,9 @@ it('inspects uploaded PDFs for metadata, missing fields, and open-license signal
 });
 
 it('hard-blocks publishing and public access when a piracy-site watermark is detected', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $author = Author::factory()->create();
-    $category = Category::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id]);
+    $category = Category::factory()->create(['school_id' => $this->school->id]);
 
     $piratedPdf = buildValidTestPdf(
         'OceanofPDF.com - Downloaded from Z-Library. All rights reserved.',
@@ -254,9 +256,9 @@ it('hard-blocks publishing and public access when a piracy-site watermark is det
 });
 
 it('requires documented permission notes before publishing PDFs flagged with copyright notices or public-domain year conflicts', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $author = Author::factory()->create();
-    $category = Category::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id]);
+    $category = Category::factory()->create(['school_id' => $this->school->id]);
 
     $copyrightedPdf = buildValidTestPdf(
         'Copyright 2022 Pearson Education. All rights reserved. No part of this publication may be reproduced without prior written permission.',
@@ -324,8 +326,8 @@ it('requires documented permission notes before publishing PDFs flagged with cop
 });
 
 it('extracts author, category, journal publisher, abstract, and excludes References pages from commercial publisher false positives', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $businessCategory = Category::factory()->create(['name' => 'Business Administration']);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $businessCategory = Category::factory()->create(['school_id' => $this->school->id, 'name' => 'Business Administration']);
 
     $academicPdf = buildMultiPageTestPdf([
         [
@@ -381,9 +383,9 @@ it('extracts author, category, journal publisher, abstract, and excludes Referen
 });
 
 it('utilizes Laravel AI structured output to match author and category and surface copyright decision reasoning', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $author = Author::factory()->create(['name' => 'Timothy R. Mcilveene']);
-    $category = Category::factory()->create(['name' => 'Business & Management']);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id, 'name' => 'Timothy R. Mcilveene']);
+    $category = Category::factory()->create(['school_id' => $this->school->id, 'name' => 'Business & Management']);
 
     LibraryDocumentCatalogAgent::fake([
         [
@@ -438,7 +440,7 @@ it('utilizes Laravel AI structured output to match author and category and surfa
 });
 
 it('never allows Laravel AI to override deterministic piracy hard-blocks', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
 
     LibraryDocumentCatalogAgent::fake([
         [
@@ -481,9 +483,9 @@ it('never allows Laravel AI to override deterministic piracy hard-blocks', funct
 });
 
 it('allows administrators to configure digital edition visibility and filter account-required ebooks', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $author = Author::factory()->create(['name' => 'Katherine Johnson']);
-    $category = Category::factory()->create(['name' => 'Mathematics']);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id, 'name' => 'Katherine Johnson']);
+    $category = Category::factory()->create(['school_id' => $this->school->id, 'name' => 'Mathematics']);
 
     $openPdf = buildValidTestPdf(
         'Open Textbook. Creative Commons CC BY 4.0 https://creativecommons.org/licenses/by/4.0/',
@@ -537,6 +539,7 @@ it('allows administrators to configure digital edition visibility and filter acc
 
     // Create a second public eBook to confirm the account_required filter excludes it
     $publicBook = Book::factory()->create([
+        'school_id' => $this->school->id,
         'title' => 'Open Public Guide',
         'format' => BookFormat::Ebook,
         'author_id' => $author->id,
@@ -578,9 +581,9 @@ it('allows administrators to configure digital edition visibility and filter acc
 });
 
 it('enforces public, authenticated, and members_only visibility across catalog, show, reader, and PDF stream', function (): void {
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $author = Author::factory()->create(['name' => 'Marie Curie']);
-    $category = Category::factory()->create(['name' => 'Physics']);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $this->school->id]);
+    $author = Author::factory()->create(['school_id' => $this->school->id, 'name' => 'Marie Curie']);
+    $category = Category::factory()->create(['school_id' => $this->school->id, 'name' => 'Physics']);
 
     $pdfBytes = buildValidTestPdf('Sample published digital edition content.', ['Title' => 'Physics Monograph']);
 
@@ -590,6 +593,7 @@ it('enforces public, authenticated, and members_only visibility across catalog, 
         BookFormat $format = BookFormat::Ebook,
     ) use ($author, $category, $pdfBytes): Book {
         $book = Book::factory()->create([
+            'school_id' => $this->school->id,
             'title' => $title,
             'format' => $format,
             'author_id' => $author->id,

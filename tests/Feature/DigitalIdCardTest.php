@@ -49,10 +49,12 @@ test('digital id card service generates correct data for faculty', function () {
 });
 
 test('digital id card endpoint returns data for authenticated student', function () {
-    $user = User::factory()->create(['role' => 'student']);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $user = User::factory()->create(['role' => 'student', 'school_id' => $school->id]);
     $student = Student::factory()->create([
         'user_id' => $user->id,
         'email' => $user->email,
+        'school_id' => $school->id,
     ]);
 
     $this->actingAs($user)

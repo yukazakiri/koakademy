@@ -8,6 +8,7 @@ use App\Models\ConnectedAccount;
 use App\Models\Faculty;
 use App\Models\GeneralSetting;
 use App\Models\Schedule;
+use App\Models\School;
 use App\Models\User;
 use App\Services\CalendarScheduleService;
 use Carbon\Carbon;
@@ -49,9 +50,15 @@ function addCalendarSchedule(User $user): Classes
         ]);
     }
 
-    $faculty = Faculty::factory()->create(['email' => $user->email]);
+    $school = School::query()->first() ?? School::factory()->create();
+    if ($user->school_id === null) {
+        $user->forceFill(['school_id' => $school->id])->save();
+    }
+
+    $faculty = Faculty::factory()->create(['email' => $user->email, 'school_id' => $user->school_id]);
     $class = Classes::factory()->create([
         'faculty_id' => $faculty->id,
+        'school_id' => $user->school_id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
     ]);

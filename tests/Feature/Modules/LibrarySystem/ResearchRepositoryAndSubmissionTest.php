@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
@@ -85,15 +86,18 @@ it('lists only approved public research papers on the repository and streams PDF
 it('supports student self-submission on private disk and librarian revision/approval workflow', function (): void {
     Queue::fake();
 
+    $school = School::query()->first() ?? School::factory()->create();
     $studentUser = User::factory()->create([
         'name' => 'Ana Reyes',
         'email' => 'ana.reyes@school.test',
         'role' => UserRole::Student,
+        'school_id' => $school->id,
     ]);
-    $otherStudent = User::factory()->create(['role' => UserRole::Student]);
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $otherStudent = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
     Student::factory()->create([
+        'school_id' => $school->id,
         'first_name' => 'Ana',
         'last_name' => 'Reyes',
         'email' => 'ana.reyes@school.test',

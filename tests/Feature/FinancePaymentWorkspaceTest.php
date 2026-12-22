@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\AdminTransaction;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTransaction;
@@ -19,7 +20,8 @@ use Spatie\Permission\Models\Role;
 
 function paymentWorkspaceCashier(): User
 {
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
     Permission::findOrCreate('View:Cashier', 'web');
 
     $role = Role::findOrCreate($cashier->role->value, 'web');
@@ -34,6 +36,7 @@ function paymentWorkspaceTuition(Student $student, float $balance = 100.00): arr
 {
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
+        'school_id' => $student->school_id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
         'academic_year' => 1,

@@ -31,8 +31,12 @@ final class LegalNoticeSettingsController extends Controller
 
         $canManageInstallation = $user->can('viewLegalNoticeScope', [GeneralSetting::class, 'installation', null]);
         $authorizedSchoolsQuery = School::query()->orderBy('name');
-        if (! $canManageInstallation && $user->school_id !== null) {
-            $authorizedSchoolsQuery->whereKey((int) $user->school_id);
+        if (! $canManageInstallation) {
+            if ($user->school_id !== null) {
+                $authorizedSchoolsQuery->whereKey((int) $user->school_id);
+            } else {
+                $authorizedSchoolsQuery->whereRaw('1 = 0');
+            }
         }
         $authorizedSchools = $authorizedSchoolsQuery->get(['id', 'name', 'code', 'country_code', 'is_active']);
 

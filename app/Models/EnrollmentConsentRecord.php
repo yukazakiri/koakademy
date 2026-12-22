@@ -7,6 +7,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use LogicException;
 use Override;
 
 /**
@@ -94,6 +95,18 @@ final class EnrollmentConsentRecord extends Model
     public function noticeConfiguration(): BelongsTo
     {
         return $this->belongsTo(LegalNoticeConfiguration::class, 'notice_configuration_id');
+    }
+
+    #[Override]
+    protected static function booted(): void
+    {
+        self::updating(static function (): never {
+            throw new LogicException('Enrollment consent records are append-only and cannot be modified.');
+        });
+
+        self::deleting(static function (): never {
+            throw new LogicException('Enrollment consent records are append-only and cannot be deleted.');
+        });
     }
 
     /**

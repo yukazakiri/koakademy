@@ -275,12 +275,13 @@ final class GeneralSettingPolicy
 
     private function canAccessLegalNoticeScope(User $user, string $scopeType, ?int $schoolId): bool
     {
-        if ($this->hasFullSystemManagementAccess($user) || $user->school_id === null) {
+        if ($this->hasFullSystemManagementAccess($user) || app(\App\Services\TenantContext::class)->canAccessAllOrganizations()) {
             return true;
         }
 
         return $scopeType === 'school'
             && $schoolId !== null
+            && $user->school_id !== null
             && $schoolId === (int) $user->school_id;
     }
 

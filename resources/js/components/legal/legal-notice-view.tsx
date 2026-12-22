@@ -44,14 +44,15 @@ export function LegalNoticeView({
     const safeExternalUrl = document.mode === "external_url" ? sanitizeLegalUrl(document.external_url) : null;
     const safeOtherUrl = sanitizeLegalUrl(otherNoticeUrl, { allowRelative: true }) ?? (documentType === "privacy" ? "/terms-of-service" : "/privacy-policy");
 
-    const hasContact =
-        Boolean(document.contact_name?.trim()) ||
-        Boolean(document.contact_email?.trim()) ||
-        Boolean(document.contact_phone?.trim()) ||
-        Boolean(document.contact_address?.trim());
-
     const safeContactEmail = document.contact_email?.trim() ? document.contact_email.trim() : null;
     const safeContactMailto = safeContactEmail ? sanitizeLegalUrl(`mailto:${safeContactEmail}`, { allowMailto: true }) : null;
+
+    const hasContact =
+        document.mode !== "unconfigured" &&
+        (Boolean(document.contact_name?.trim()) ||
+            Boolean(safeContactMailto) ||
+            Boolean(document.contact_phone?.trim()) ||
+            Boolean(document.contact_address?.trim()));
 
     return (
         <>

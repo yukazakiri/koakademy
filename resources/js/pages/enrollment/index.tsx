@@ -411,7 +411,8 @@ export default function EnrollmentCreate({
     const termsMode = legal_notice?.terms.mode ?? "unconfigured";
     const privacyVersion = legal_notice?.privacy.version && legal_notice.privacy.version !== "unconfigured" ? legal_notice.privacy.version : null;
     const privacyEffectiveDate = legal_notice?.privacy.effective_date ?? null;
-    const privacyContactEmail = legal_notice?.privacy.contact_email?.trim() ? legal_notice.privacy.contact_email.trim() : null;
+    const privacyContactEmail =
+        privacyMode !== "unconfigured" && legal_notice?.privacy.contact_email?.trim() ? legal_notice.privacy.contact_email.trim() : null;
     const privacyContactMailto = privacyContactEmail ? sanitizeLegalUrl(`mailto:${privacyContactEmail}`, { allowMailto: true }) : null;
     const noticeHash = legal_notice?.notice_hash ?? "";
     const consentHeading =
@@ -433,6 +434,7 @@ export default function EnrollmentCreate({
     const [successData, setSuccessData] = useState<SuccessData | null>(null);
     const [privacyGateCompleted, setPrivacyGateCompleted] = useState(false);
     const [staleNoticeError, setStaleNoticeError] = useState<string | null>(null);
+    const staleNoticeAlertRef = useRef<HTMLDivElement>(null);
     const [uploadedDocuments, setUploadedDocuments] = useState<DocumentFile[]>([]);
     const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -940,6 +942,7 @@ export default function EnrollmentCreate({
                     setStaleNoticeError(errors.legal_notice_hash);
                     setData("consent", false);
                     setPrivacyGateCompleted(false);
+                    requestAnimationFrame(() => staleNoticeAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
                 }
                 const errorMessages = Object.values(errors);
                 if (errorMessages.length > 0) {
@@ -1367,6 +1370,7 @@ export default function EnrollmentCreate({
                         setStaleNoticeError(errs.legal_notice_hash);
                         setData("consent", false);
                         setPrivacyGateCompleted(false);
+                        requestAnimationFrame(() => staleNoticeAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
                     }
                     const first = Object.values(errs)[0];
                     if (typeof first === "string") {
@@ -1382,7 +1386,7 @@ export default function EnrollmentCreate({
 
     const handlePrivacyContinue = () => {
         if (!data.consent) {
-            toast.error("Please agree to the required Data Privacy Notice before continuing.");
+            toast.error(`Please agree to the required ${consentHeading} before continuing.`);
             return;
         }
 
@@ -1438,6 +1442,7 @@ export default function EnrollmentCreate({
 
                     {staleNoticeError && (
                         <div
+                            ref={staleNoticeAlertRef}
                             role="alert"
                             className="border-destructive/40 bg-destructive/10 text-destructive flex flex-col gap-3 rounded-lg border p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
                         >
@@ -1450,8 +1455,10 @@ export default function EnrollmentCreate({
                                 variant="outline"
                                 size="sm"
                                 onClick={() => {
-                                    setStaleNoticeError(null);
-                                    router.reload({ only: ["legal_notice"] });
+                                    router.reload({
+                                        only: ["legal_notice"],
+                                        onFinish: () => setStaleNoticeError(null),
+                                    });
                                 }}
                             >
                                 Reload latest notice
@@ -1468,7 +1475,7 @@ export default function EnrollmentCreate({
                                         {privacyEffectiveDate && <Badge variant="secondary">Effective: {privacyEffectiveDate}</Badge>}
                                         {legal_notice?.privacy.template_key && (
                                             <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
-                                                Example template — operator reviewed
+                                                Example template — review required
                                             </Badge>
                                         )}
                                     </div>
@@ -1572,15 +1579,17 @@ export default function EnrollmentCreate({
                                     <span className="text-muted-foreground mt-1 block text-xs leading-relaxed sm:text-sm">
                                         {marketingLabel ??
                                             `I consent to receive optional marketing communications, updates, and newsletters from ${displaySchoolName}.`}{" "}
-                                        <a
-                                            href={safePrivacyUrl}
-                                            target={privacyIsExternal ? "_blank" : undefined}
-                                            rel={privacyIsExternal ? "noopener noreferrer" : undefined}
-                                            onClick={(event) => event.stopPropagation()}
-                                            className="text-primary underline underline-offset-4"
-                                        >
-                                            Privacy Notice
-                                        </a>
+                                        {(!marketingLabel || !/privacy\s+(policy|notice)/i.test(marketingLabel)) && (
+                                            <a
+                                                href={safePrivacyUrl}
+                                                target={privacyIsExternal ? "_blank" : undefined}
+                                                rel={privacyIsExternal ? "noopener noreferrer" : undefined}
+                                                onClick={(event) => event.stopPropagation()}
+                                                className="text-primary underline underline-offset-4"
+                                            >
+                                                Privacy Notice
+                                            </a>
+                                        )}
                                     </span>
                                 </span>
                             </label>

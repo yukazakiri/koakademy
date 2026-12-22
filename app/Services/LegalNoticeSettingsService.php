@@ -53,7 +53,7 @@ final class LegalNoticeSettingsService
             return null;
         }
 
-        $trimmed = mb_trim($value);
+        $trimmed = preg_replace('/^[\p{Z}\s]+|[\p{Z}\s]+$/u', '', $value) ?? mb_trim($value);
         if ($trimmed === '') {
             return null;
         }
@@ -70,8 +70,16 @@ final class LegalNoticeSettingsService
             return null;
         }
 
+        if (preg_match('/^https?:\/\/[^\/\s]/i', $trimmed) !== 1) {
+            return null;
+        }
+
         $parts = parse_url($trimmed);
         if (! is_array($parts)) {
+            return null;
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
             return null;
         }
 
@@ -372,12 +380,12 @@ final class LegalNoticeSettingsService
      */
     public function assertNoticeHashMatches(array $resolved, ?string $submittedHash): void
     {
-        if ($submittedHash === null || $submittedHash === '') {
+        if ($submittedHash === null) {
             return;
         }
 
         $expectedHash = (string) ($resolved['notice_hash'] ?? '');
-        if ($expectedHash === '' || ! hash_equals($expectedHash, $submittedHash)) {
+        if ($submittedHash === '' || $expectedHash === '' || ! hash_equals($expectedHash, $submittedHash)) {
             throw ValidationException::withMessages([
                 'legal_notice_hash' => 'The legal notice was updated while you were completing this form. Please reload the page and review the current notice before submitting.',
             ]);
@@ -486,21 +494,23 @@ final class LegalNoticeSettingsService
         $summary = $this->cleanNullableString($raw['summary'] ?? null, self::MAX_SUMMARY_LENGTH, preserveNewlines: true);
         $templateKey = $this->cleanNullableString($raw['template_key'] ?? null, 64);
 
+        $isUnconfigured = $mode === self::MODE_UNCONFIGURED;
+
         return [
             'mode' => $mode,
             'title' => $title,
-            'version' => $mode === self::MODE_UNCONFIGURED ? 'unconfigured' : $version,
-            'effective_date' => $effectiveDate,
-            'last_updated' => $lastUpdated,
+            'version' => $isUnconfigured ? 'unconfigured' : $version,
+            'effective_date' => $isUnconfigured ? null : $effectiveDate,
+            'last_updated' => $isUnconfigured ? null : $lastUpdated,
             'external_url' => $mode === self::MODE_EXTERNAL_URL ? $externalUrl : null,
             'body' => $mode === self::MODE_CUSTOM ? $body : null,
-            'summary' => $summary,
-            'template_key' => $mode === self::MODE_UNCONFIGURED ? null : $templateKey,
-            'contact_name' => $this->cleanNullableString($raw['contact_name'] ?? null, 160),
-            'contact_email' => $this->cleanNullableString($raw['contact_email'] ?? null, 255),
-            'contact_phone' => $this->cleanNullableString($raw['contact_phone'] ?? null, 64),
-            'contact_address' => $this->cleanNullableString($raw['contact_address'] ?? null, 500, preserveNewlines: true),
-            'regulator_info' => $this->cleanNullableString($raw['regulator_info'] ?? null, self::MAX_SUMMARY_LENGTH, preserveNewlines: true),
+            'summary' => $mode === self::MODE_EXTERNAL_URL ? $summary : null,
+            'template_key' => $isUnconfigured ? null : $templateKey,
+            'contact_name' => $isUnconfigured ? null : $this->cleanNullableString($raw['contact_name'] ?? null, 160),
+            'contact_email' => $isUnconfigured ? null : $this->cleanNullableString($raw['contact_email'] ?? null, 255),
+            'contact_phone' => $isUnconfigured ? null : $this->cleanNullableString($raw['contact_phone'] ?? null, 64),
+            'contact_address' => $isUnconfigured ? null : $this->cleanNullableString($raw['contact_address'] ?? null, 500, preserveNewlines: true),
+            'regulator_info' => $isUnconfigured ? null : $this->cleanNullableString($raw['regulator_info'] ?? null, self::MAX_SUMMARY_LENGTH, preserveNewlines: true),
         ];
     }
 
@@ -603,7 +613,7 @@ final class LegalNoticeSettingsService
         }
 
         $normalized = $preserveNewlines
-            ? str_replace(["\r\n", "\r"], "\n", $value)
+            ? preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', str_replace(["\r\n", "\r"], "\n", $value))
             : preg_replace('/[\x00-\x1F\x7F]/', '', $value);
 
         $trimmed = mb_trim((string) $normalized);
@@ -621,7 +631,11 @@ final class LegalNoticeSettingsService
         }
 
         $trimmed = mb_trim($value);
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed) !== 1) {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $trimmed, $matches) !== 1) {
+            return null;
+        }
+
+        if (! checkdate((int) $matches[2], (int) $matches[3], (int) $matches[1])) {
             return null;
         }
 

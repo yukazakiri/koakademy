@@ -14,7 +14,7 @@ interface SafeLegalMarkdownProps {
  */
 export function SafeLegalMarkdown({ content, className }: SafeLegalMarkdownProps) {
     return (
-        <div className={cn("prose prose-slate dark:prose-invert max-w-none space-y-4 text-sm leading-7 sm:text-base", className)}>
+        <div className={cn("max-w-none space-y-4 text-sm leading-7 sm:text-base", className)}>
             <ReactMarkdown
                 remarkPlugins={[remarkBreaks]}
                 urlTransform={(url) => sanitizeLegalUrl(url, { allowRelative: true, allowMailto: true }) ?? ""}
@@ -32,6 +32,8 @@ export function SafeLegalMarkdown({ content, className }: SafeLegalMarkdownProps
                         </blockquote>
                     ),
                     strong: ({ children }) => <strong className="text-foreground font-semibold">{children}</strong>,
+                    img: ({ alt }) =>
+                        alt ? <span className="text-muted-foreground italic">[Image omitted: {alt}]</span> : null,
                     a: ({ href, children }) => {
                         const safeHref = sanitizeLegalUrl(href, { allowRelative: true, allowMailto: true });
                         if (!safeHref) {

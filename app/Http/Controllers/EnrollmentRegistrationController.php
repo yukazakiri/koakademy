@@ -53,6 +53,8 @@ final class EnrollmentRegistrationController extends Controller
 {
     public function create(Request $request, CurriculumCapabilityResolver $capabilityResolver): Response
     {
+        $tenantContext = app(\App\Services\TenantContext::class);
+        $shouldResetTenantContext = false;
         $requestedSchoolParam = $request->query->has('school') ? $request->query('school') : null;
         $hasSchoolQueryParam = $requestedSchoolParam !== null && $requestedSchoolParam !== '';
         if ($hasSchoolQueryParam) {
@@ -65,219 +67,226 @@ final class EnrollmentRegistrationController extends Controller
                     'message' => 'The requested school is unavailable for online enrollment. Contact the school office for its enrollment link.',
                 ]);
             }
-            app(\App\Services\TenantContext::class)->setCurrentSchool($requestedSchool);
+            $tenantContext->setApiSchool($requestedSchool);
+            $shouldResetTenantContext = true;
         } else {
             app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool();
         }
-        if (app(\App\Services\TenantContext::class)->getCurrentSchoolId() === null && School::query()->where('is_active', true)->count() > 1) {
-            return Inertia::render('enrollment/closed', ['message' => 'Choose an active school before registering. Contact the school office for its enrollment link.']);
-        }
-        $generalSettings = app(GeneralSettingsService::class)->getGlobalSettingsModel();
-        $configuredEnrollmentCourseIds = collect($generalSettings?->enrollment_courses ?? [])
-            ->map(fn (mixed $courseId): int => (int) $courseId)
-            ->filter(fn (int $courseId): bool => $courseId > 0)
-            ->unique()
-            ->values();
-
-        $collegeEnabled = Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
-        $tesdaEnabled = Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class);
-        $studentConfiguration = app(\App\Services\StudentConfigurationService::class)->get();
-        $identifiers = app(\App\Services\IdentifierGenerator::class)->studentPolicy();
-        $configuration = app(\App\Services\StudentConfigurationService::class);
-        $requiresInstitutionFields = collect($studentConfiguration['custom_fields'])->contains(fn (array $field): bool => $field['active'] && $field['required']);
-        if ($requiresInstitutionFields) {
-            return Inertia::render('enrollment/closed', [
-                'message' => 'This institution collects additional information that cannot be submitted online. Please contact the school office to register.',
-            ]);
-        }
-        $collegeEnabled = $collegeEnabled && $identifiers['assignment_mode'] !== 'manual' && ! $configuration->usesExternal('college') && in_array('college', $studentConfiguration['enabled_types'], true);
-        $tesdaEnabled = $tesdaEnabled && $identifiers['assignment_mode'] !== 'manual' && ! $configuration->usesExternal('tesda') && in_array('tesda', $studentConfiguration['enabled_types'], true);
-
-        if (! $collegeEnabled && ! $tesdaEnabled) {
-            return Inertia::render('enrollment/closed', [
-                'message' => 'Online enrollment is currently unavailable. Please check back later or visit the registrar\'s office.',
-            ]);
-        }
-
-        $tesdaCourseFilter = function ($query): void {
-            $query->where(function ($query): void {
-                $query->where('curriculum_kind', 'tesda_qualification')
-                    ->orWhere(function ($legacyQuery): void {
-                        $legacyQuery
-                            ->where(function ($kindQuery): void {
-                                $kindQuery->whereIn('curriculum_kind', ['legacy', ''])->orWhereNull('curriculum_kind');
-                            })
-                            ->whereHas('department', fn ($departmentQuery) => $departmentQuery->whereRaw('UPPER(TRIM(code)) = ?', ['TESDA']));
-                    });
-            });
-        };
-
-        $collegeCourseFilter = function ($query): void {
-            $query->where(function ($query): void {
-                $query->where('curriculum_kind', 'program')
-                    ->orWhere(function ($legacyQuery): void {
-                        $legacyQuery
-                            ->where(function ($kindQuery): void {
-                                $kindQuery->whereIn('curriculum_kind', ['legacy', ''])->orWhereNull('curriculum_kind');
-                            })
-                            ->where(function ($departmentQuery): void {
-                                $departmentQuery
-                                    ->whereNull('department_id')
-                                    ->orWhereHas('department', fn ($query) => $query->whereRaw('UPPER(TRIM(code)) != ?', ['TESDA']));
-                            });
-                    });
-            });
-        };
-
-        $courses = Course::query()
-            ->where('is_active', true)
-            ->with('department')
-            ->when(
-                $configuredEnrollmentCourseIds->isNotEmpty(),
-                fn ($query) => $query->whereIn('id', $configuredEnrollmentCourseIds)
-            )
-            ->where(function ($query) use ($collegeCourseFilter, $tesdaCourseFilter): void {
-                $collegeCourseFilter($query);
-                $query->orWhere(fn ($query) => $tesdaCourseFilter($query));
-            })
-            ->when(! $tesdaEnabled, fn ($query) => $query->where(fn ($query) => $collegeCourseFilter($query)))
-            ->when(! $collegeEnabled, fn ($query) => $query->where(fn ($query) => $tesdaCourseFilter($query)))
-            ->orderBy('title')
-            ->get();
-
-        $departments = Department::query()
-            ->where('is_active', true)
-            ->orderBy('name')
-            ->get()
-            ->map(fn (Department $dept): array => [
-                'code' => $dept->code,
-                'label' => $dept->name,
-                'description' => $dept->description,
-            ])
-            ->values()
-            ->all();
-
-        $currencySymbol = app(SiteSettings::class)->getCurrency() === 'PHP' ? '₱' : (app(SiteSettings::class)->getCurrency() === 'USD' ? '$' : app(SiteSettings::class)->getCurrency());
-        $resolvedTenantSchoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
-        $legalNotice = app(LegalNoticeSettingsService::class)->resolveForSchoolId(
-            $resolvedTenantSchoolId,
-            includeSchoolQueryParam: $hasSchoolQueryParam,
-        );
-        $schoolName = app(\App\Services\TenantContext::class)->getCurrentSchool()?->name
-            ?? School::query()->active()->orderBy('id')->value('name')
-            ?? School::query()->orderBy('id')->value('name')
-            ?? (app(SiteSettings::class)->organization_name ?: 'the institution');
-
-        $incomeModes = collect(config('income_brackets.modes', []))
-            ->map(function (array $modeConfig, string $modeKey) use ($currencySymbol): array {
-                $brackets = collect($modeConfig['brackets'] ?? [])
-                    ->map(fn (array $bracket, string $key): array => [
-                        'value' => $key,
-                        'label' => str_replace('{symbol}', $currencySymbol, (string) ($bracket['label'] ?? '')),
-                    ])
-                    ->values()
-                    ->all();
-
-                return [
-                    'value' => $modeKey,
-                    'label' => (string) ($modeConfig['label'] ?? ucfirst($modeKey)),
-                    'brackets' => $brackets,
-                ];
-            })
-            ->values()
-            ->all();
-
-        $requestedType = mb_strtolower(mb_trim((string) $request->query('type', '')));
-        $requestedCourse = mb_trim((string) $request->query('course', ''));
-        $requestedProgram = mb_trim((string) $request->query('program', ''));
-
-        $normalizeTitle = static function (string $value): string {
-            $stripped = preg_replace('/\([^)]*\)/', '', $value) ?? $value;
-
-            return mb_strtolower(mb_trim((string) preg_replace('/[^a-zA-Z0-9]+/', ' ', $stripped)));
-        };
-
-        $matchedCourse = null;
-        if ($requestedCourse !== '' || $requestedProgram !== '') {
-            $normalizedRequestedCourse = $requestedCourse !== '' ? $normalizeTitle($requestedCourse) : '';
-            $normalizedRequestedProgram = $requestedProgram !== '' ? $normalizeTitle($requestedProgram) : '';
-
-            $matchedCourse = $courses->first(function (Course $course) use (
-                $requestedCourse,
-                $normalizedRequestedCourse,
-                $normalizedRequestedProgram,
-                $normalizeTitle
-            ): bool {
-                if ($requestedCourse !== '') {
-                    if (strcasecmp($course->code, $requestedCourse) === 0 || (string) $course->id === $requestedCourse) {
-                        return true;
-                    }
-                    if ($normalizedRequestedCourse !== '' && $normalizeTitle($course->title) === $normalizedRequestedCourse) {
-                        return true;
-                    }
-                }
-
-                if ($normalizedRequestedProgram !== '' && $normalizeTitle($course->title) === $normalizedRequestedProgram) {
-                    return true;
-                }
-
-                return false;
-            });
-        }
-
-        $initialStudentType = null;
-        if ($matchedCourse instanceof Course) {
-            $kind = $capabilityResolver->kindForCourse($matchedCourse);
-            if ($kind === 'tesda_qualification' && $tesdaEnabled) {
-                $initialStudentType = 'tesda';
-            } elseif ($kind !== 'tesda_qualification' && $collegeEnabled) {
-                $initialStudentType = 'college';
+        try {
+            if ($tenantContext->getCurrentSchoolId() === null && School::query()->where('is_active', true)->count() > 1) {
+                return Inertia::render('enrollment/closed', ['message' => 'Choose an active school before registering. Contact the school office for its enrollment link.']);
             }
-        } elseif ($requestedType === 'college' && $collegeEnabled) {
-            $initialStudentType = 'college';
-        } elseif ($requestedType === 'tesda' && $tesdaEnabled) {
-            $initialStudentType = 'tesda';
+            $generalSettings = app(GeneralSettingsService::class)->getGlobalSettingsModel();
+            $configuredEnrollmentCourseIds = collect($generalSettings?->enrollment_courses ?? [])
+                ->map(fn (mixed $courseId): int => (int) $courseId)
+                ->filter(fn (int $courseId): bool => $courseId > 0)
+                ->unique()
+                ->values();
+
+            $collegeEnabled = Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
+            $tesdaEnabled = Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class);
+            $studentConfiguration = app(\App\Services\StudentConfigurationService::class)->get();
+            $identifiers = app(\App\Services\IdentifierGenerator::class)->studentPolicy();
+            $configuration = app(\App\Services\StudentConfigurationService::class);
+            $requiresInstitutionFields = collect($studentConfiguration['custom_fields'])->contains(fn (array $field): bool => $field['active'] && $field['required']);
+            if ($requiresInstitutionFields) {
+                return Inertia::render('enrollment/closed', [
+                    'message' => 'This institution collects additional information that cannot be submitted online. Please contact the school office to register.',
+                ]);
+            }
+            $collegeEnabled = $collegeEnabled && $identifiers['assignment_mode'] !== 'manual' && ! $configuration->usesExternal('college') && in_array('college', $studentConfiguration['enabled_types'], true);
+            $tesdaEnabled = $tesdaEnabled && $identifiers['assignment_mode'] !== 'manual' && ! $configuration->usesExternal('tesda') && in_array('tesda', $studentConfiguration['enabled_types'], true);
+
+            if (! $collegeEnabled && ! $tesdaEnabled) {
+                return Inertia::render('enrollment/closed', [
+                    'message' => 'Online enrollment is currently unavailable. Please check back later or visit the registrar\'s office.',
+                ]);
+            }
+
+            $tesdaCourseFilter = function ($query): void {
+                $query->where(function ($query): void {
+                    $query->where('curriculum_kind', 'tesda_qualification')
+                        ->orWhere(function ($legacyQuery): void {
+                            $legacyQuery
+                                ->where(function ($kindQuery): void {
+                                    $kindQuery->whereIn('curriculum_kind', ['legacy', ''])->orWhereNull('curriculum_kind');
+                                })
+                                ->whereHas('department', fn ($departmentQuery) => $departmentQuery->whereRaw('UPPER(TRIM(code)) = ?', ['TESDA']));
+                        });
+                });
+            };
+
+            $collegeCourseFilter = function ($query): void {
+                $query->where(function ($query): void {
+                    $query->where('curriculum_kind', 'program')
+                        ->orWhere(function ($legacyQuery): void {
+                            $legacyQuery
+                                ->where(function ($kindQuery): void {
+                                    $kindQuery->whereIn('curriculum_kind', ['legacy', ''])->orWhereNull('curriculum_kind');
+                                })
+                                ->where(function ($departmentQuery): void {
+                                    $departmentQuery
+                                        ->whereNull('department_id')
+                                        ->orWhereHas('department', fn ($query) => $query->whereRaw('UPPER(TRIM(code)) != ?', ['TESDA']));
+                                });
+                        });
+                });
+            };
+
+            $courses = Course::query()
+                ->where('is_active', true)
+                ->with('department')
+                ->when(
+                    $configuredEnrollmentCourseIds->isNotEmpty(),
+                    fn ($query) => $query->whereIn('id', $configuredEnrollmentCourseIds)
+                )
+                ->where(function ($query) use ($collegeCourseFilter, $tesdaCourseFilter): void {
+                    $collegeCourseFilter($query);
+                    $query->orWhere(fn ($query) => $tesdaCourseFilter($query));
+                })
+                ->when(! $tesdaEnabled, fn ($query) => $query->where(fn ($query) => $collegeCourseFilter($query)))
+                ->when(! $collegeEnabled, fn ($query) => $query->where(fn ($query) => $tesdaCourseFilter($query)))
+                ->orderBy('title')
+                ->get();
+
+            $departments = Department::query()
+                ->where('is_active', true)
+                ->orderBy('name')
+                ->get()
+                ->map(fn (Department $dept): array => [
+                    'code' => $dept->code,
+                    'label' => $dept->name,
+                    'description' => $dept->description,
+                ])
+                ->values()
+                ->all();
+
+            $currencySymbol = app(SiteSettings::class)->getCurrency() === 'PHP' ? '₱' : (app(SiteSettings::class)->getCurrency() === 'USD' ? '$' : app(SiteSettings::class)->getCurrency());
+            $resolvedTenantSchoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+            $legalNotice = app(LegalNoticeSettingsService::class)->resolveForSchoolId(
+                $resolvedTenantSchoolId,
+                includeSchoolQueryParam: $hasSchoolQueryParam,
+            );
+            $schoolName = app(\App\Services\TenantContext::class)->getCurrentSchool()?->name
+                ?? School::query()->active()->orderBy('id')->value('name')
+                ?? School::query()->orderBy('id')->value('name')
+                ?? (app(SiteSettings::class)->organization_name ?: 'the institution');
+
+            $incomeModes = collect(config('income_brackets.modes', []))
+                ->map(function (array $modeConfig, string $modeKey) use ($currencySymbol): array {
+                    $brackets = collect($modeConfig['brackets'] ?? [])
+                        ->map(fn (array $bracket, string $key): array => [
+                            'value' => $key,
+                            'label' => str_replace('{symbol}', $currencySymbol, (string) ($bracket['label'] ?? '')),
+                        ])
+                        ->values()
+                        ->all();
+
+                    return [
+                        'value' => $modeKey,
+                        'label' => (string) ($modeConfig['label'] ?? ucfirst($modeKey)),
+                        'brackets' => $brackets,
+                    ];
+                })
+                ->values()
+                ->all();
+
+            $requestedType = mb_strtolower(mb_trim((string) $request->query('type', '')));
+            $requestedCourse = mb_trim((string) $request->query('course', ''));
+            $requestedProgram = mb_trim((string) $request->query('program', ''));
+
+            $normalizeTitle = static function (string $value): string {
+                $stripped = preg_replace('/\([^)]*\)/', '', $value) ?? $value;
+
+                return mb_strtolower(mb_trim((string) preg_replace('/[^a-zA-Z0-9]+/', ' ', $stripped)));
+            };
+
+            $matchedCourse = null;
+            if ($requestedCourse !== '' || $requestedProgram !== '') {
+                $normalizedRequestedCourse = $requestedCourse !== '' ? $normalizeTitle($requestedCourse) : '';
+                $normalizedRequestedProgram = $requestedProgram !== '' ? $normalizeTitle($requestedProgram) : '';
+
+                $matchedCourse = $courses->first(function (Course $course) use (
+                    $requestedCourse,
+                    $normalizedRequestedCourse,
+                    $normalizedRequestedProgram,
+                    $normalizeTitle
+                ): bool {
+                    if ($requestedCourse !== '') {
+                        if (strcasecmp($course->code, $requestedCourse) === 0 || (string) $course->id === $requestedCourse) {
+                            return true;
+                        }
+                        if ($normalizedRequestedCourse !== '' && $normalizeTitle($course->title) === $normalizedRequestedCourse) {
+                            return true;
+                        }
+                    }
+
+                    if ($normalizedRequestedProgram !== '' && $normalizeTitle($course->title) === $normalizedRequestedProgram) {
+                        return true;
+                    }
+
+                    return false;
+                });
+            }
+
+            $initialStudentType = null;
+            if ($matchedCourse instanceof Course) {
+                $kind = $capabilityResolver->kindForCourse($matchedCourse);
+                if ($kind === 'tesda_qualification' && $tesdaEnabled) {
+                    $initialStudentType = 'tesda';
+                } elseif ($kind !== 'tesda_qualification' && $collegeEnabled) {
+                    $initialStudentType = 'college';
+                }
+            } elseif ($requestedType === 'college' && $collegeEnabled) {
+                $initialStudentType = 'college';
+            } elseif ($requestedType === 'tesda' && $tesdaEnabled) {
+                $initialStudentType = 'tesda';
+            }
+
+            $initialSelection = [
+                'student_type' => $initialStudentType,
+                'course_id' => $matchedCourse instanceof Course ? (string) $matchedCourse->id : null,
+                'course_code' => $matchedCourse instanceof Course ? $matchedCourse->code : null,
+                'course_title' => $matchedCourse instanceof Course ? $matchedCourse->title : null,
+                'department' => $matchedCourse instanceof Course ? $matchedCourse->department?->code : null,
+            ];
+
+            return Inertia::render('enrollment/index', [
+                'departments' => $departments,
+                'courses' => $courses->map(fn (Course $course): array => [
+                    'id' => $course->id,
+                    'code' => $course->code,
+                    'title' => $course->title,
+                    'department' => $course->department?->code,
+                    'department_name' => $course->department?->name,
+                    'description' => $course->description,
+                    'curriculum_kind' => $capabilityResolver->kindForCourse($course),
+                    'curriculum_stage' => $course->curriculum_stage,
+                    'curriculum_framework' => $course->curriculum_framework,
+                    'qualification_level' => $course->qualification_level,
+                    'duration_hours' => $course->duration_hours,
+                    'tesda_program_type' => $course->tesda_program_type,
+                    'duration_years' => $course->duration_years,
+                    'internship_hours' => $course->internship_hours,
+                    'bundled_qualifications' => $course->bundled_qualifications,
+                    'advanced_topics' => $course->advanced_topics,
+                ])->all(),
+                'flash' => session('flash'),
+                'college_enrollment_enabled' => $collegeEnabled,
+                'tesda_enrollment_enabled' => $tesdaEnabled,
+                'initial_selection' => $initialSelection,
+                'income_modes' => $incomeModes,
+                'default_income_mode' => (string) config('income_brackets.default_mode', 'annual'),
+                'student_configuration' => $studentConfiguration,
+                'currency_symbol' => $currencySymbol,
+                'school_name' => $schoolName,
+                'legal_notice' => $legalNotice,
+            ]);
+        } finally {
+            if ($shouldResetTenantContext) {
+                $tenantContext->reset();
+            }
         }
-
-        $initialSelection = [
-            'student_type' => $initialStudentType,
-            'course_id' => $matchedCourse instanceof Course ? (string) $matchedCourse->id : null,
-            'course_code' => $matchedCourse instanceof Course ? $matchedCourse->code : null,
-            'course_title' => $matchedCourse instanceof Course ? $matchedCourse->title : null,
-            'department' => $matchedCourse instanceof Course ? $matchedCourse->department?->code : null,
-        ];
-
-        return Inertia::render('enrollment/index', [
-            'departments' => $departments,
-            'courses' => $courses->map(fn (Course $course): array => [
-                'id' => $course->id,
-                'code' => $course->code,
-                'title' => $course->title,
-                'department' => $course->department?->code,
-                'department_name' => $course->department?->name,
-                'description' => $course->description,
-                'curriculum_kind' => $capabilityResolver->kindForCourse($course),
-                'curriculum_stage' => $course->curriculum_stage,
-                'curriculum_framework' => $course->curriculum_framework,
-                'qualification_level' => $course->qualification_level,
-                'duration_hours' => $course->duration_hours,
-                'tesda_program_type' => $course->tesda_program_type,
-                'duration_years' => $course->duration_years,
-                'internship_hours' => $course->internship_hours,
-                'bundled_qualifications' => $course->bundled_qualifications,
-                'advanced_topics' => $course->advanced_topics,
-            ])->all(),
-            'flash' => session('flash'),
-            'college_enrollment_enabled' => $collegeEnabled,
-            'tesda_enrollment_enabled' => $tesdaEnabled,
-            'initial_selection' => $initialSelection,
-            'income_modes' => $incomeModes,
-            'default_income_mode' => (string) config('income_brackets.default_mode', 'annual'),
-            'student_configuration' => $studentConfiguration,
-            'currency_symbol' => $currencySymbol,
-            'school_name' => $schoolName,
-            'legal_notice' => $legalNotice,
-        ]);
     }
 
     public function store(StoreEnrollmentRegistrationRequest $request, GeneralSettingsService $settings, EnrollmentWorkflowCoordinator $workflowCoordinator, CurriculumCapabilityResolver $capabilityResolver): RedirectResponse
@@ -304,7 +313,7 @@ final class EnrollmentRegistrationController extends Controller
         };
 
         $courseId = (int) $payload['course_id'];
-        $course = Course::query()->with('department')->findOrFail($courseId);
+        $course = Course::withoutSchoolScope()->with('department')->findOrFail($courseId);
         $courseKind = $capabilityResolver->kindForCourse($course);
 
         if ($studentTypeValue === 'tesda' && $courseKind !== 'tesda_qualification') {
@@ -394,7 +403,9 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $legalNotices = app(LegalNoticeSettingsService::class);
-        $resolvedSchoolId = $this->resolveSiteSchoolId();
+        $resolvedSchoolId = $course->school_id !== null
+            ? (int) $course->school_id
+            : ($course->department?->school_id !== null ? (int) $course->department->school_id : $this->resolveSiteSchoolId());
         $resolvedNotice = $legalNotices->resolveForSchoolId($resolvedSchoolId);
         $legalNotices->assertNoticeHashMatches(
             $resolvedNotice,

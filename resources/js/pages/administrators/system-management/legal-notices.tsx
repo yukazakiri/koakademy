@@ -190,7 +190,6 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                 </FrameDescription>
                             </div>
                             <Button
-                                type="button"
                                 variant="outline"
                                 size="sm"
                                 render={<a href={publicPreviewHref} target="_blank" rel="noopener noreferrer" />}
@@ -205,10 +204,23 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                         {doc.template_key && doc.mode !== "unconfigured" && (
                             <Alert className="border-amber-500/40 bg-amber-500/10">
                                 <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                                <AlertTitle>Example Template Loaded ({doc.template_key})</AlertTitle>
-                                <AlertDescription>
-                                    Replace all bracketed placeholders, add your institution&apos;s contact email and effective dates, and review with
-                                    legal counsel before publishing.
+                                <AlertTitle>Example Template Loaded ({doc.template_key}) — Review Required</AlertTitle>
+                                <AlertDescription className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                    <span>
+                                        Replace all bracketed placeholders, add your institution&apos;s contact email and effective dates, and
+                                        review with legal counsel before publishing.
+                                    </span>
+                                    {canUpdate && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            onClick={() => updateDocumentField(section, "template_key", null)}
+                                            className="shrink-0"
+                                        >
+                                            Mark as reviewed (clear label)
+                                        </Button>
+                                    )}
                                 </AlertDescription>
                             </Alert>
                         )}
@@ -383,6 +395,9 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                         placeholder="e.g. Privacy Office / Data Protection Officer"
                                         disabled={!canUpdate}
                                     />
+                                    {errorFor(`${section}.contact_name`) && (
+                                        <p className="text-destructive text-xs">{errorFor(`${section}.contact_name`)}</p>
+                                    )}
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor={`${section}-contact-email`}>Contact Email</Label>
@@ -406,6 +421,9 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                         onChange={(event) => updateDocumentField(section, "contact_phone", event.target.value || null)}
                                         disabled={!canUpdate}
                                     />
+                                    {errorFor(`${section}.contact_phone`) && (
+                                        <p className="text-destructive text-xs">{errorFor(`${section}.contact_phone`)}</p>
+                                    )}
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor={`${section}-contact-address`}>Postal Address</Label>
@@ -416,6 +434,9 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                         onChange={(event) => updateDocumentField(section, "contact_address", event.target.value || null)}
                                         disabled={!canUpdate}
                                     />
+                                    {errorFor(`${section}.contact_address`) && (
+                                        <p className="text-destructive text-xs">{errorFor(`${section}.contact_address`)}</p>
+                                    )}
                                 </div>
                             </div>
                             <div className="space-y-1.5">
@@ -428,6 +449,9 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                     placeholder="Optional regulator or complaints office applicable to your institution's jurisdiction."
                                     disabled={!canUpdate}
                                 />
+                                {errorFor(`${section}.regulator_info`) && (
+                                    <p className="text-destructive text-xs">{errorFor(`${section}.regulator_info`)}</p>
+                                )}
                             </div>
                         </div>
                     </div>
@@ -443,6 +467,7 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
             activeSection="legal_notices"
             heading="Legal Notices"
             description="Configure deployment-specific privacy notices, terms of service, and enrollment consent wording."
+            allowReadOnlyInteractions
         >
             <form onSubmit={handleSubmit} className="space-y-6">
                 <Alert className="border-border bg-muted/40">
@@ -473,6 +498,8 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                         ))}
                                     </SelectContent>
                                 </Select>
+                                {errorFor("scope_type") && <p className="text-destructive text-xs">{errorFor("scope_type")}</p>}
+                                {errorFor("school_id") && <p className="text-destructive text-xs">{errorFor("school_id")}</p>}
                                 {editor?.inherits_installation && (
                                     <p className="text-muted-foreground text-xs">
                                         This school currently has no school-specific override and inherits the installation default (revision{" "}
@@ -500,7 +527,7 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                             className="gap-1.5"
                                         >
                                             <Scale className="h-3.5 w-3.5" />
-                                            Load Philippine Example Template (Review Required)
+                                            {template.label}
                                         </Button>
                                     ))}
                                 </div>
@@ -590,13 +617,17 @@ export default function LegalNoticesSettingsPage(props: SystemManagementPageProp
                                             placeholder="Optional wording shown on the non-required marketing consent checkbox."
                                             disabled={!canUpdate}
                                         />
+                                        {errorFor("enrollment_consent.marketing_label") && (
+                                            <p className="text-destructive text-xs">{errorFor("enrollment_consent.marketing_label")}</p>
+                                        )}
                                     </div>
 
                                     <div className="flex items-center justify-between gap-4 rounded-lg border p-3.5">
                                         <div>
-                                            <Label htmlFor="consent-terms-ack">Show Terms acknowledgement flag in snapshot</Label>
+                                            <Label htmlFor="consent-terms-ack">Record terms acknowledgement metadata flag</Label>
                                             <p className="text-muted-foreground text-xs">
-                                                Records whether the institution opted to enable terms acknowledgement alongside privacy consent.
+                                                Records a boolean metadata flag in consent snapshots indicating whether terms acknowledgement was
+                                                enabled alongside privacy consent (does not add a separate checkbox).
                                             </p>
                                         </div>
                                         <Switch

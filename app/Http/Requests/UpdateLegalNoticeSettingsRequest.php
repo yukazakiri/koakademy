@@ -25,9 +25,13 @@ final class UpdateLegalNoticeSettingsRequest extends FormRequest
             return false;
         }
 
-        $scopeType = (string) $this->input('scope_type', 'installation');
+        $rawScopeType = $this->input('scope_type', 'installation');
+        if (! is_string($rawScopeType)) {
+            return true; // Let validation return 422 for malformed scope_type
+        }
+        $scopeType = $rawScopeType;
         $rawSchoolId = $this->input('school_id');
-        $schoolId = is_numeric($rawSchoolId) ? (int) $rawSchoolId : null;
+        $schoolId = (is_int($rawSchoolId) || (is_string($rawSchoolId) && ctype_digit($rawSchoolId))) ? (int) $rawSchoolId : null;
 
         if (! in_array($scopeType, ['installation', 'school'], true)) {
             return true; // Let validation return 422 for malformed scope_type
@@ -99,13 +103,17 @@ final class UpdateLegalNoticeSettingsRequest extends FormRequest
         return [
             function (Validator $validator): void {
                 foreach (['privacy', 'terms'] as $section) {
-                    $mode = (string) $this->input("{$section}.mode");
+                    $rawMode = $this->input("{$section}.mode");
+                    if (! is_string($rawMode)) {
+                        continue;
+                    }
+                    $mode = $rawMode;
                     if ($mode === LegalNoticeSettingsService::MODE_UNCONFIGURED) {
                         continue;
                     }
 
-                    $title = mb_trim((string) $this->input("{$section}.title", ''));
-                    $version = mb_trim((string) $this->input("{$section}.version", ''));
+                    $title = is_string($this->input("{$section}.title")) ? mb_trim($this->input("{$section}.title")) : '';
+                    $version = is_string($this->input("{$section}.version")) ? mb_trim($this->input("{$section}.version")) : '';
 
                     if ($title === '') {
                         $validator->errors()->add("{$section}.title", 'A document title is required when publishing this notice.');
@@ -116,14 +124,18 @@ final class UpdateLegalNoticeSettingsRequest extends FormRequest
                     }
 
                     if ($mode === LegalNoticeSettingsService::MODE_CUSTOM) {
-                        $body = mb_trim((string) $this->input("{$section}.body", ''));
+                        $rawBody = $this->input("{$section}.body");
+                        $body = is_string($rawBody) ? mb_trim($rawBody) : '';
                         if ($body === '') {
                             $validator->errors()->add("{$section}.body", 'Notice content is required when using custom inline content.');
+                        } elseif (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $body) === 1) {
+                            $validator->errors()->add("{$section}.body", 'Notice content must not contain control characters.');
                         }
                     }
 
                     if ($mode === LegalNoticeSettingsService::MODE_EXTERNAL_URL) {
-                        $externalUrl = mb_trim((string) $this->input("{$section}.external_url", ''));
+                        $rawExternalUrl = $this->input("{$section}.external_url");
+                        $externalUrl = is_string($rawExternalUrl) ? mb_trim($rawExternalUrl) : '';
                         if ($externalUrl === '') {
                             $validator->errors()->add("{$section}.external_url", 'An https:// or http:// external URL is required when using external link mode.');
                         }

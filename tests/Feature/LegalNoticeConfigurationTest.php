@@ -601,3 +601,170 @@ it('rejects stale legal_notice_hash on applicant and continuing enrollment and p
         ->and($student->marketing_consent)->toBeFalse()
         ->and($student->marketing_consent_at)->toBeNull();
 });
+
+it('preserves immutable enrollment_consent_records when force-deleting a school', function (): void {
+    $superAdmin = User::factory()->create(['role' => UserRole::SuperAdmin, 'school_id' => null]);
+    School::factory()->create(['name' => 'Keep Me Campus', 'code' => 'KMC']);
+    $school = School::factory()->create(['name' => 'Delete Me Campus', 'code' => 'DMC']);
+    $settingsService = app(LegalNoticeSettingsService::class);
+    $settingsService->update('school', $school->id, validLegalNoticeUpdatePayload('school', $school->id));
+    $resolved = $settingsService->resolveForSchoolId($school->id);
+
+    $record = $settingsService->recordEnrollmentConsent(
+        resolved: $resolved,
+        flow: EnrollmentConsentRecord::FLOW_PUBLIC_APPLICANT,
+        student: null,
+        studentEnrollmentId: null,
+        marketingConsented: false,
+    );
+
+    expect($record->school_id)->toBe($school->id);
+
+    actingAs($superAdmin)
+        ->delete(route('administrators.system-management.schools.force-destroy', $school))
+        ->assertRedirect()
+        ->assertSessionHas('success');
+
+    expect(School::withTrashed()->find($school->id))->toBeNull();
+
+    $persisted = EnrollmentConsentRecord::query()->find($record->id);
+    expect($persisted)->not->toBeNull()
+        ->and($persisted->school_id)->toBeNull();
+
+    expect(fn () => $persisted->update(['marketing_consented' => true]))->toThrow(LogicException::class)
+        ->and(fn () => $persisted->delete())->toThrow(LogicException::class);
+});
+
+it('does not overwrite authenticated session school on GET /enrollment?school= and resolves POST from course school', function (): void {
+    Feature::activate(OnlineCollegeEnrollment::class);
+    $schoolA = School::factory()->create(['name' => 'Campus A', 'code' => 'CMPA', 'is_active' => true]);
+    $schoolB = School::factory()->create(['name' => 'Campus B', 'code' => 'CMPB', 'is_active' => true]);
+    $departmentB = App\Models\Department::factory()->create(['school_id' => $schoolB->id, 'code' => 'CITE', 'is_active' => true]);
+    $user = User::factory()->create(['role' => UserRole::Student, 'school_id' => $schoolA->id]);
+
+    $settingsService = app(LegalNoticeSettingsService::class);
+    $settingsService->update('school', $schoolA->id, validLegalNoticeUpdatePayload('school', $schoolA->id, [
+        'privacy' => ['mode' => 'custom', 'title' => 'School A Privacy', 'version' => 'A1', 'body' => 'School A body'],
+    ]));
+    $settingsService->update('school', $schoolB->id, validLegalNoticeUpdatePayload('school', $schoolB->id, [
+        'privacy' => ['mode' => 'custom', 'title' => 'School B Privacy', 'version' => 'B1', 'body' => 'School B body'],
+    ]));
+
+    $courseB = Course::factory()->create([
+        'school_id' => $schoolB->id,
+        'department_id' => $departmentB->id,
+        'curriculum_kind' => 'program',
+        'is_active' => true,
+    ]);
+    $resolvedA = $settingsService->resolveForSchoolId($schoolA->id);
+    $resolvedB = $settingsService->resolveForSchoolId($schoolB->id);
+
+    actingAs($user)
+        ->withSession(['current_school_id' => $schoolA->id])
+        ->get('/enrollment?school='.$schoolB->id)
+        ->assertOk()
+        ->assertSessionHas('current_school_id', $schoolA->id);
+
+    // Submitting a course belonging to School B with stale session pointing to School A rejects School A's hash
+    actingAs($user)
+        ->withSession(['current_school_id' => $schoolA->id])
+        ->post(route('enrollment.store'), validApplicantPayload($courseB, [
+            'student_type' => 'college',
+            'department' => $departmentB->code,
+            'academic_year' => 1,
+            'email' => 'cross-school-bad@example.edu',
+            'legal_notice_hash' => $resolvedA['notice_hash'],
+        ]))->assertSessionHasErrors('legal_notice_hash');
+
+    // Submitting with School B's hash succeeds and attributes both student and consent record to School B
+    actingAs($user)
+        ->withSession(['current_school_id' => $schoolA->id])
+        ->post(route('enrollment.store'), validApplicantPayload($courseB, [
+            'student_type' => 'college',
+            'department' => $departmentB->code,
+            'academic_year' => 1,
+            'email' => 'cross-school-good@example.edu',
+            'legal_notice_hash' => $resolvedB['notice_hash'],
+        ]))->assertRedirect();
+
+    $student = Student::withoutSchoolScope()->where('email', 'cross-school-good@example.edu')->firstOrFail();
+    $consent = EnrollmentConsentRecord::query()->where('student_id', $student->id)->sole();
+    expect($student->school_id)->toBe($schoolB->id)
+        ->and($consent->school_id)->toBe($schoolB->id)
+        ->and($consent->notice_version)->toBe('B1');
+});
+
+it('denies null-school non-admin legal notice access, handles array scope_type without 500, and strips stale metadata', function (): void {
+    $school = School::factory()->create(['name' => 'Scoped School', 'code' => 'SCP']);
+    $itSupport = User::factory()->create(['role' => UserRole::ITSupport, 'school_id' => null]);
+    grantLegalNoticePermissions($itSupport);
+
+    actingAs($itSupport)
+        ->get(route('administrators.system-management.legal-notices.index'))
+        ->assertForbidden();
+
+    actingAs($itSupport)
+        ->put(route('administrators.system-management.legal-notices.update'), validLegalNoticeUpdatePayload('school', $school->id))
+        ->assertForbidden();
+
+    $superAdmin = User::factory()->create(['role' => UserRole::SuperAdmin, 'school_id' => null]);
+    actingAs($superAdmin)
+        ->put(
+            route('administrators.system-management.legal-notices.update'),
+            array_merge(validLegalNoticeUpdatePayload('installation', null), ['scope_type' => ['school']]),
+        )
+        ->assertSessionHasErrors('scope_type');
+
+    // Custom -> clearing template_key -> unconfigured strips stale metadata
+    $settingsService = app(LegalNoticeSettingsService::class);
+    $custom = $settingsService->update('installation', null, validLegalNoticeUpdatePayload('installation', null, [
+        'privacy' => [
+            'mode' => 'custom',
+            'title' => 'Custom Privacy',
+            'version' => '2026.1',
+            'effective_date' => '2026-02-30', // invalid calendar date must be dropped
+            'body' => "Body line 1\x00\nBody line 2",
+            'summary' => 'Should be cleared in custom mode',
+            'template_key' => LegalNoticeTemplates::PHILIPPINES_TEMPLATE_KEY,
+            'contact_name' => 'Privacy Office',
+            'contact_email' => 'privacy@example.edu',
+            'regulator_info' => 'Example Regulator',
+        ],
+    ]));
+
+    $savedCustom = $settingsService->normalizeConfiguration($custom->configuration)['privacy'];
+    expect($savedCustom['effective_date'])->toBeNull()
+        ->and($savedCustom['summary'])->toBeNull()
+        ->and($savedCustom['body'])->toBe("Body line 1\nBody line 2")
+        ->and($savedCustom['template_key'])->toBe(LegalNoticeTemplates::PHILIPPINES_TEMPLATE_KEY);
+
+    $clearedTemplate = $settingsService->update('installation', null, validLegalNoticeUpdatePayload('installation', null, [
+        'privacy' => ['mode' => 'custom', 'template_key' => null, 'body' => 'Reviewed text'],
+    ]));
+    expect($settingsService->normalizeConfiguration($clearedTemplate->configuration)['privacy']['template_key'])->toBeNull();
+
+    $resetUnconfigured = $settingsService->update('installation', null, [
+        'privacy' => array_merge($savedCustom, ['mode' => 'unconfigured']),
+        'terms' => ['mode' => 'unconfigured'],
+        'enrollment_consent' => ['heading' => 'Privacy Notice & Enrollment Consent'],
+    ]);
+    $unconfPrivacy = $settingsService->normalizeConfiguration($resetUnconfigured->configuration)['privacy'];
+    expect($unconfPrivacy['effective_date'])->toBeNull()
+        ->and($unconfPrivacy['contact_email'])->toBeNull()
+        ->and($unconfPrivacy['contact_name'])->toBeNull()
+        ->and($unconfPrivacy['regulator_info'])->toBeNull()
+        ->and($unconfPrivacy['summary'])->toBeNull()
+        ->and($unconfPrivacy['body'])->toBeNull()
+        ->and($unconfPrivacy['template_key'])->toBeNull();
+
+    // URL and empty-hash hardening
+    expect(LegalNoticeSettingsService::sanitizeExternalUrl('https:evil.example'))->toBeNull()
+        ->and(LegalNoticeSettingsService::sanitizeExternalUrl('https:///path'))->toBeNull()
+        ->and(LegalNoticeSettingsService::sanitizeExternalUrl('https://school.edu@evil.example/p'))->toBeNull()
+        ->and(LegalNoticeSettingsService::sanitizeExternalUrl('https://school.edu/\\evil'))->toBeNull()
+        ->and(LegalNoticeSettingsService::sanitizeExternalUrl('https://school.edu/privacy'))->toBe('https://school.edu/privacy');
+
+    $resolved = $settingsService->resolveForSchoolId(null);
+    expect(fn () => $settingsService->assertNoticeHashMatches($resolved, ''))
+        ->toThrow(Illuminate\Validation\ValidationException::class);
+});

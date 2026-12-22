@@ -61,9 +61,18 @@ export function sanitizeLegalUrl(
         return null;
     }
 
+    if (!/^https?:\/\/[^/\s]/i.test(trimmed)) {
+        return null;
+    }
+
     try {
         const parsed = new URL(trimmed);
-        if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.hostname === "") {
+        if (
+            (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+            parsed.hostname === "" ||
+            parsed.username !== "" ||
+            parsed.password !== ""
+        ) {
             return null;
         }
         return trimmed;
@@ -73,5 +82,6 @@ export function sanitizeLegalUrl(
 }
 
 export function isExternalHttpUrl(url: string): boolean {
-    return /^https?:\/\//i.test(url);
+    const safe = sanitizeLegalUrl(url);
+    return safe !== null && /^https?:\/\//i.test(safe);
 }

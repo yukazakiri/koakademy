@@ -10,12 +10,16 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
+import { resolveBranding } from "@/lib/branding";
+import { sanitizeLegalUrl } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
+import type { ResolvedLegalNotice } from "@/types/legal-notices";
 import type { StudentConfiguration } from "@/types/student-configuration";
 import { Head, router, useForm, usePage } from "@inertiajs/react";
 import axios from "axios";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+    AlertTriangle,
     ArrowRight,
     BookOpen,
     Calendar,
@@ -234,6 +238,7 @@ interface EnrollmentCreateProps {
     default_income_mode?: string;
     currency_symbol?: string;
     school_name?: string;
+    legal_notice?: ResolvedLegalNotice;
 }
 
 const steps = [
@@ -385,17 +390,49 @@ export default function EnrollmentCreate({
     income_modes = [],
     default_income_mode = "annual",
     currency_symbol = "₱",
-    school_name = "KoAkademy",
+    school_name,
+    legal_notice,
 }: EnrollmentCreateProps) {
     const { props } = usePage<{ branding?: Branding }>();
-    const appName = props.branding?.appName || "School Portal";
-    const orgShortName = props.branding?.organizationShortName || "UNI";
+    const resolvedBranding = resolveBranding(props.branding);
+    const appName = resolvedBranding.appName;
+    const orgShortName = resolvedBranding.organizationShortName;
+    const displaySchoolName =
+        (legal_notice?.institution_name && legal_notice.institution_name.trim() !== "" ? legal_notice.institution_name.trim() : null) ??
+        (school_name && school_name.trim() !== "" ? school_name.trim() : null) ??
+        (resolvedBranding.organizationName && resolvedBranding.organizationName !== "Portal" ? resolvedBranding.organizationName : "this institution");
+    const safePrivacyUrl =
+        sanitizeLegalUrl(legal_notice?.privacy_url ?? "/privacy-policy", { allowRelative: true }) ?? "/privacy-policy";
+    const safeTermsUrl =
+        sanitizeLegalUrl(legal_notice?.terms_url ?? "/terms-of-service", { allowRelative: true }) ?? "/terms-of-service";
+    const privacyIsExternal = Boolean(legal_notice?.privacy_external && /^https?:\/\//i.test(safePrivacyUrl));
+    const termsIsExternal = Boolean(legal_notice?.terms_external && /^https?:\/\//i.test(safeTermsUrl));
+    const privacyMode = legal_notice?.privacy.mode ?? "unconfigured";
+    const termsMode = legal_notice?.terms.mode ?? "unconfigured";
+    const privacyVersion = legal_notice?.privacy.version && legal_notice.privacy.version !== "unconfigured" ? legal_notice.privacy.version : null;
+    const privacyEffectiveDate = legal_notice?.privacy.effective_date ?? null;
+    const privacyContactEmail = legal_notice?.privacy.contact_email?.trim() ? legal_notice.privacy.contact_email.trim() : null;
+    const privacyContactMailto = privacyContactEmail ? sanitizeLegalUrl(`mailto:${privacyContactEmail}`, { allowMailto: true }) : null;
+    const noticeHash = legal_notice?.notice_hash ?? "";
+    const consentHeading =
+        legal_notice?.enrollment_consent.heading && legal_notice.enrollment_consent.heading.trim() !== ""
+            ? legal_notice.enrollment_consent.heading.trim()
+            : "Privacy Notice & Enrollment Consent";
+    const consentStatement =
+        legal_notice?.enrollment_consent.statement && legal_notice.enrollment_consent.statement.trim() !== ""
+            ? legal_notice.enrollment_consent.statement.trim()
+            : null;
+    const marketingLabel =
+        legal_notice?.enrollment_consent.marketing_label && legal_notice.enrollment_consent.marketing_label.trim() !== ""
+            ? legal_notice.enrollment_consent.marketing_label.trim()
+            : null;
 
     const [currentStep, setCurrentStep] = useState(0);
     const [direction, setDirection] = useState(0);
     const [showSuccess, setShowSuccess] = useState(false);
     const [successData, setSuccessData] = useState<SuccessData | null>(null);
     const [privacyGateCompleted, setPrivacyGateCompleted] = useState(false);
+    const [staleNoticeError, setStaleNoticeError] = useState<string | null>(null);
     const [uploadedDocuments, setUploadedDocuments] = useState<DocumentFile[]>([]);
     const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -871,6 +908,9 @@ export default function EnrollmentCreate({
         formData.append("remarks", data.remarks);
         formData.append("consent", data.consent ? "1" : "0");
         formData.append("marketing_consent", data.marketing_consent ? "1" : "0");
+        if (noticeHash) {
+            formData.append("legal_notice_hash", noticeHash);
+        }
 
         // Add nested objects
         Object.entries(data.contacts).forEach(([key, value]) => {
@@ -896,6 +936,11 @@ export default function EnrollmentCreate({
             preserveScroll: true,
             forceFormData: true,
             onError: (errors) => {
+                if (typeof errors.legal_notice_hash === "string") {
+                    setStaleNoticeError(errors.legal_notice_hash);
+                    setData("consent", false);
+                    setPrivacyGateCompleted(false);
+                }
                 const errorMessages = Object.values(errors);
                 if (errorMessages.length > 0) {
                     toast.error(errorMessages[0] as string);
@@ -1313,10 +1358,16 @@ export default function EnrollmentCreate({
                 })),
                 consent: data.consent,
                 marketing_consent: data.marketing_consent,
+                ...(noticeHash ? { legal_notice_hash: noticeHash } : {}),
             },
             {
                 preserveScroll: true,
                 onError: (errs) => {
+                    if (typeof errs.legal_notice_hash === "string") {
+                        setStaleNoticeError(errs.legal_notice_hash);
+                        setData("consent", false);
+                        setPrivacyGateCompleted(false);
+                    }
                     const first = Object.values(errs)[0];
                     if (typeof first === "string") {
                         toast.error(first);
@@ -1378,32 +1429,97 @@ export default function EnrollmentCreate({
                                     </span>
                                 </div>
                             )}
-                            <h2 className="text-foreground text-2xl font-bold sm:text-3xl">Data Privacy Notice</h2>
+                            <h2 className="text-foreground text-2xl font-bold sm:text-3xl">{consentHeading}</h2>
                             <p className="text-muted-foreground mt-2 text-sm leading-relaxed sm:text-base">
-                                When you submit this form, it will not automatically collect your details like name and email address unless you
-                                provide them yourself.
+                                Review the institution&apos;s privacy notice before submitting your enrollment details.
                             </p>
                         </div>
                     </div>
 
+                    {staleNoticeError && (
+                        <div
+                            role="alert"
+                            className="border-destructive/40 bg-destructive/10 text-destructive flex flex-col gap-3 rounded-lg border p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+                        >
+                            <div className="flex items-start gap-2.5">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                                <span>{staleNoticeError}</span>
+                            </div>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    setStaleNoticeError(null);
+                                    router.reload({ only: ["legal_notice"] });
+                                }}
+                            >
+                                Reload latest notice
+                            </Button>
+                        </div>
+                    )}
+
                     <Card className="overflow-hidden border-2 shadow-sm">
                         <CardContent className="space-y-6 p-5 sm:p-7">
-                            <div className="space-y-3">
-                                <p className="text-foreground text-sm leading-7 sm:text-base">
-                                    {school_name} believes in the sanctity of personal information and the rights of individuals to Data Privacy per
-                                    Republic Act 10173 - Data Privacy Act of 2012. Thus,
-                                    {school_name} is committed to the protection and responsible usage of such information.
-                                    {school_name} will only collect, use, and disclose your personal information with your knowledge and consent.
-                                </p>
-                                <a
-                                    href="https://privacy.gov.ph/data-privacy-act/"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="text-primary inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
-                                >
-                                    View the complete Data Privacy Act of 2012
-                                    <ExternalLink className="h-3.5 w-3.5" />
-                                </a>
+                            <div className="space-y-4">
+                                {privacyMode !== "unconfigured" && (privacyVersion || privacyEffectiveDate || legal_notice?.privacy.template_key) && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {privacyVersion && <Badge variant="outline">Version {privacyVersion}</Badge>}
+                                        {privacyEffectiveDate && <Badge variant="secondary">Effective: {privacyEffectiveDate}</Badge>}
+                                        {legal_notice?.privacy.template_key && (
+                                            <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                                Example template — operator reviewed
+                                            </Badge>
+                                        )}
+                                    </div>
+                                )}
+
+                                {privacyMode === "unconfigured" ? (
+                                    <div className="border-border bg-muted/40 space-y-2 rounded-lg border p-4">
+                                        <p className="text-foreground text-sm font-semibold">No reviewed privacy notice has been published yet</p>
+                                        <p className="text-muted-foreground text-xs leading-relaxed sm:text-sm">
+                                            {consentStatement ??
+                                                `${displaySchoolName} has not yet published a reviewed privacy notice for this deployment. Legal sufficiency of published notices and consent wording remains the operator's responsibility.`}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <p className="text-foreground text-sm leading-7 whitespace-pre-line sm:text-base">
+                                        {consentStatement ??
+                                            `${displaySchoolName} collects and processes the personal information you submit in this form for admissions, enrollment, and academic records in accordance with its published Privacy Notice.`}
+                                    </p>
+                                )}
+
+                                {privacyContactEmail && privacyContactMailto && (
+                                    <p className="text-muted-foreground text-xs sm:text-sm">
+                                        Privacy inquiries:{" "}
+                                        <a href={privacyContactMailto} className="text-primary underline underline-offset-4">
+                                            {privacyContactEmail}
+                                        </a>
+                                    </p>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-4">
+                                    <a
+                                        href={safePrivacyUrl}
+                                        target={privacyIsExternal ? "_blank" : undefined}
+                                        rel={privacyIsExternal ? "noopener noreferrer" : undefined}
+                                        className="text-primary inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+                                    >
+                                        View Privacy Notice
+                                        {privacyIsExternal && <ExternalLink className="h-3.5 w-3.5" />}
+                                    </a>
+                                    {termsMode !== "unconfigured" && (
+                                        <a
+                                            href={safeTermsUrl}
+                                            target={termsIsExternal ? "_blank" : undefined}
+                                            rel={termsIsExternal ? "noopener noreferrer" : undefined}
+                                            className="text-primary inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+                                        >
+                                            View Terms of Service
+                                            {termsIsExternal && <ExternalLink className="h-3.5 w-3.5" />}
+                                        </a>
+                                    )}
+                                </div>
                             </div>
 
                             <Separator />
@@ -1429,8 +1545,8 @@ export default function EnrollmentCreate({
                                         </span>
                                     </span>
                                     <span className="text-muted-foreground mt-1 block text-xs leading-relaxed sm:text-sm">
-                                        I have read the Data Privacy Notice and consent to the collection and processing of the information I provide
-                                        for enrollment.
+                                        I have read the notice presented above and consent to the collection and processing of the information I
+                                        provide for enrollment.
                                     </span>
                                 </span>
                             </label>
@@ -1454,16 +1570,17 @@ export default function EnrollmentCreate({
                                         <Badge variant="outline">Optional</Badge>
                                     </span>
                                     <span className="text-muted-foreground mt-1 block text-xs leading-relaxed sm:text-sm">
-                                        I consent to receive marketing communications, updates, and newsletters from {school_name}. I understand my
-                                        data will be handled in accordance with the{" "}
+                                        {marketingLabel ??
+                                            `I consent to receive optional marketing communications, updates, and newsletters from ${displaySchoolName}.`}{" "}
                                         <a
-                                            href="/privacy-policy"
+                                            href={safePrivacyUrl}
+                                            target={privacyIsExternal ? "_blank" : undefined}
+                                            rel={privacyIsExternal ? "noopener noreferrer" : undefined}
                                             onClick={(event) => event.stopPropagation()}
                                             className="text-primary underline underline-offset-4"
                                         >
-                                            Privacy Policy
+                                            Privacy Notice
                                         </a>
-                                        .
                                     </span>
                                 </span>
                             </label>
@@ -2100,7 +2217,8 @@ export default function EnrollmentCreate({
                                             <div>
                                                 <p className="text-foreground font-medium">Privacy consent recorded</p>
                                                 <p className="text-muted-foreground mt-0.5 text-xs">
-                                                    Marketing communications: {data.marketing_consent ? "Accepted" : "Not accepted"}
+                                                    Notice: {privacyVersion ? `v${privacyVersion}` : "Unconfigured"} &middot; Marketing communications:{" "}
+                                                    {data.marketing_consent ? "Accepted" : "Not accepted"}
                                                 </p>
                                             </div>
                                         </div>
@@ -4317,7 +4435,8 @@ export default function EnrollmentCreate({
                                                 <div className="space-y-1">
                                                     <p className="text-sm font-semibold sm:text-base">Privacy consent recorded</p>
                                                     <p className="text-muted-foreground text-xs leading-relaxed">
-                                                        Marketing communications: {data.marketing_consent ? "Accepted" : "Not accepted"}
+                                                        Notice: {privacyVersion ? `v${privacyVersion}` : "Unconfigured"} &middot; Marketing
+                                                        communications: {data.marketing_consent ? "Accepted" : "Not accepted"}
                                                     </p>
                                                 </div>
                                             </div>

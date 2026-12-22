@@ -17,6 +17,7 @@ use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Department;
 use App\Models\DocumentLocation;
+use App\Models\EnrollmentConsentRecord;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
@@ -27,6 +28,7 @@ use App\Services\CurriculumCapabilityResolver;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
+use App\Services\LegalNoticeSettingsService;
 use App\Settings\SiteSettings;
 use BackedEnum;
 use Exception;
@@ -51,7 +53,22 @@ final class EnrollmentRegistrationController extends Controller
 {
     public function create(Request $request, CurriculumCapabilityResolver $capabilityResolver): Response
     {
-        app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool();
+        $requestedSchoolParam = $request->query->has('school') ? $request->query('school') : null;
+        $hasSchoolQueryParam = $requestedSchoolParam !== null && $requestedSchoolParam !== '';
+        if ($hasSchoolQueryParam) {
+            $schoolString = is_scalar($requestedSchoolParam) ? mb_trim((string) $requestedSchoolParam) : '';
+            $requestedSchool = (ctype_digit($schoolString) && (int) $schoolString > 0)
+                ? School::query()->where('is_active', true)->find((int) $schoolString)
+                : null;
+            if (! $requestedSchool instanceof School) {
+                return Inertia::render('enrollment/closed', [
+                    'message' => 'The requested school is unavailable for online enrollment. Contact the school office for its enrollment link.',
+                ]);
+            }
+            app(\App\Services\TenantContext::class)->setCurrentSchool($requestedSchool);
+        } else {
+            app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool();
+        }
         if (app(\App\Services\TenantContext::class)->getCurrentSchoolId() === null && School::query()->where('is_active', true)->count() > 1) {
             return Inertia::render('enrollment/closed', ['message' => 'Choose an active school before registering. Contact the school office for its enrollment link.']);
         }
@@ -141,10 +158,15 @@ final class EnrollmentRegistrationController extends Controller
             ->all();
 
         $currencySymbol = app(SiteSettings::class)->getCurrency() === 'PHP' ? '₱' : (app(SiteSettings::class)->getCurrency() === 'USD' ? '$' : app(SiteSettings::class)->getCurrency());
+        $resolvedTenantSchoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+        $legalNotice = app(LegalNoticeSettingsService::class)->resolveForSchoolId(
+            $resolvedTenantSchoolId,
+            includeSchoolQueryParam: $hasSchoolQueryParam,
+        );
         $schoolName = app(\App\Services\TenantContext::class)->getCurrentSchool()?->name
             ?? School::query()->active()->orderBy('id')->value('name')
             ?? School::query()->orderBy('id')->value('name')
-            ?? 'KoAkademy';
+            ?? (app(SiteSettings::class)->organization_name ?: 'the institution');
 
         $incomeModes = collect(config('income_brackets.modes', []))
             ->map(function (array $modeConfig, string $modeKey) use ($currencySymbol): array {
@@ -254,6 +276,7 @@ final class EnrollmentRegistrationController extends Controller
             'student_configuration' => $studentConfiguration,
             'currency_symbol' => $currencySymbol,
             'school_name' => $schoolName,
+            'legal_notice' => $legalNotice,
         ]);
     }
 
@@ -370,8 +393,16 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
+        $legalNotices = app(LegalNoticeSettingsService::class);
+        $resolvedSchoolId = $this->resolveSiteSchoolId();
+        $resolvedNotice = $legalNotices->resolveForSchoolId($resolvedSchoolId);
+        $legalNotices->assertNoticeHashMatches(
+            $resolvedNotice,
+            isset($payload['legal_notice_hash']) ? (string) $payload['legal_notice_hash'] : null,
+        );
+
         /** @var Student $student */
-        $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator): Student {
+        $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice): Student {
             app(\App\Services\IdentifierGenerator::class)->sequenceFor('student', lock: true);
             $configuration = app(\App\Services\StudentConfigurationService::class);
             $configuration->forget();
@@ -479,8 +510,10 @@ final class EnrollmentRegistrationController extends Controller
             ], static fn ($value): bool => $value !== null && $value !== '');
 
             $usesSameParentIncome = (bool) ($payload['use_same_parent_income'] ?? true);
+            $consentTimestamp = now();
+            $marketingConsent = (bool) ($payload['marketing_consent'] ?? false);
             $student = Student::query()->create([
-                'school_id' => $this->resolveSiteSchoolId(),
+                'school_id' => $resolvedSchoolId,
                 'student_id' => $studentId,
                 'student_type' => $studentType,
                 'lrn' => null,
@@ -506,9 +539,9 @@ final class EnrollmentRegistrationController extends Controller
                 'student_personal_id' => $studentPersonalInfoId,
                 'status' => StudentStatus::Applicant,
                 'contacts' => $contacts,
-                'privacy_consent_at' => now(),
-                'marketing_consent' => (bool) ($payload['marketing_consent'] ?? false),
-                'marketing_consent_at' => ($payload['marketing_consent'] ?? false) ? now() : null,
+                'privacy_consent_at' => $consentTimestamp,
+                'marketing_consent' => $marketingConsent,
+                'marketing_consent_at' => $marketingConsent ? $consentTimestamp : null,
                 'ethnicity' => $payload['ethnicity'] ?? null,
                 'city_of_origin' => $payload['city_of_origin'] ?? null,
                 'province_of_origin' => $payload['province_of_origin'] ?? null,
@@ -544,6 +577,20 @@ final class EnrollmentRegistrationController extends Controller
                     uploadedDocuments: $uploadedDocuments,
                 );
             }
+
+            $createdEnrollmentId = StudentEnrollment::withoutSchoolScope()
+                ->where('student_id', $student->id)
+                ->latest('id')
+                ->value('id');
+
+            $legalNotices->recordEnrollmentConsent(
+                resolved: $resolvedNotice,
+                flow: EnrollmentConsentRecord::FLOW_PUBLIC_APPLICANT,
+                student: $student,
+                studentEnrollmentId: $createdEnrollmentId !== null ? (int) $createdEnrollmentId : null,
+                marketingConsented: $marketingConsent,
+                consentedAt: $consentTimestamp,
+            );
 
             return $student;
         });
@@ -993,6 +1040,7 @@ final class EnrollmentRegistrationController extends Controller
             'subjects.*.is_modular' => ['sometimes', 'boolean'],
             'consent' => ['accepted'],
             'marketing_consent' => ['sometimes', 'boolean'],
+            'legal_notice_hash' => ['nullable', 'string', 'size:64'],
         ], [
             'consent.accepted' => 'You must confirm that the information is accurate and you agree to the data privacy notice.',
             'subjects.required' => 'Please select at least one subject to enroll in.',
@@ -1194,15 +1242,22 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
-        try {
-            [$enrollment, $tuition] = DB::transaction(function () use ($validated, $computedSubjects, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator): array {
-                $schoolId = $this->resolveSiteSchoolId($student);
+        $legalNotices = app(LegalNoticeSettingsService::class);
+        $schoolId = $this->resolveSiteSchoolId($student);
+        $resolvedNotice = $legalNotices->resolveForSchoolId($schoolId);
+        $legalNotices->assertNoticeHashMatches(
+            $resolvedNotice,
+            isset($validated['legal_notice_hash']) ? (string) $validated['legal_notice_hash'] : null,
+        );
 
+        try {
+            [$enrollment, $tuition] = DB::transaction(function () use ($validated, $computedSubjects, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator, $legalNotices, $schoolId, $resolvedNotice): array {
+                $consentTimestamp = now();
                 $marketingConsent = (bool) ($validated['marketing_consent'] ?? false);
                 $student->update([
-                    'privacy_consent_at' => now(),
+                    'privacy_consent_at' => $consentTimestamp,
                     'marketing_consent' => $marketingConsent,
-                    'marketing_consent_at' => $marketingConsent ? now() : null,
+                    'marketing_consent_at' => $marketingConsent ? $consentTimestamp : null,
                 ]);
 
                 $priorCancelledAttempts = StudentEnrollment::withTrashed()
@@ -1256,6 +1311,15 @@ final class EnrollmentRegistrationController extends Controller
                     },
                 );
                 $tuition = $enrollment->studentTuition;
+
+                $legalNotices->recordEnrollmentConsent(
+                    resolved: $resolvedNotice,
+                    flow: EnrollmentConsentRecord::FLOW_CONTINUING_ENROLLMENT,
+                    student: $student,
+                    studentEnrollmentId: $enrollment->id,
+                    marketingConsented: $marketingConsent,
+                    consentedAt: $consentTimestamp,
+                );
 
                 return [$enrollment, $tuition];
             });

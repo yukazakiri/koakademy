@@ -210,6 +210,34 @@ final class GeneralSettingPolicy
         return $this->canUpdateSection($user, 'student_configuration');
     }
 
+    public function viewLegalNotices(User $user): bool
+    {
+        return $this->canViewSection($user, 'legal_notices');
+    }
+
+    public function updateLegalNotices(User $user): bool
+    {
+        return $this->canUpdateSection($user, 'legal_notices');
+    }
+
+    public function viewLegalNoticeScope(User $user, string $scopeType, ?int $schoolId): bool
+    {
+        if (! $this->viewLegalNotices($user)) {
+            return false;
+        }
+
+        return $this->canAccessLegalNoticeScope($user, $scopeType, $schoolId);
+    }
+
+    public function manageLegalNoticeScope(User $user, string $scopeType, ?int $schoolId): bool
+    {
+        if (! $this->updateLegalNotices($user)) {
+            return false;
+        }
+
+        return $this->canAccessLegalNoticeScope($user, $scopeType, $schoolId);
+    }
+
     public function updateIdentifiers(User $user): bool
     {
         return $this->canUpdateSection($user, 'identifiers');
@@ -243,6 +271,17 @@ final class GeneralSettingPolicy
     public function updateIntegrations(User $user): bool
     {
         return $this->canUpdateSection($user, 'integrations');
+    }
+
+    private function canAccessLegalNoticeScope(User $user, string $scopeType, ?int $schoolId): bool
+    {
+        if ($this->hasFullSystemManagementAccess($user) || $user->school_id === null) {
+            return true;
+        }
+
+        return $scopeType === 'school'
+            && $schoolId !== null
+            && $schoolId === (int) $user->school_id;
     }
 
     private function canViewSection(User $user, string $section): bool

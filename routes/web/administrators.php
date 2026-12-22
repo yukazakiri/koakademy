@@ -671,6 +671,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::get('/system-management/identifiers', [App\Http\Controllers\AdministratorSystemManagementController::class, 'identifiers'])->name('system-management.identifiers.index');
         Route::get('/system-management/student-configuration', [App\Http\Controllers\AdministratorSystemManagementController::class, 'studentConfiguration'])->name('system-management.student-configuration.index');
         Route::put('/system-management/student-configuration', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateStudentConfiguration'])->name('system-management.student-configuration.update');
+        Route::get('/system-management/legal-notices', [App\Http\Controllers\Administrators\LegalNoticeSettingsController::class, 'index'])->name('system-management.legal-notices.index');
+        Route::put('/system-management/legal-notices', [App\Http\Controllers\Administrators\LegalNoticeSettingsController::class, 'update'])->name('system-management.legal-notices.update');
         Route::get('/system-management/faculty-fields', [App\Http\Controllers\AdministratorSystemManagementController::class, 'facultyFields'])->name('system-management.faculty-fields.index');
         Route::post('/system-management/school', [App\Http\Controllers\AdministratorSystemManagementController::class, 'storeSchool'])->name('system-management.school.store');
         Route::put('/system-management/school', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateSchool'])->name('system-management.school.update');

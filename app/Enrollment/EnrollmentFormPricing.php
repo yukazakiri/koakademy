@@ -27,7 +27,10 @@ final readonly class EnrollmentFormPricing
     {
         if ($enrollment?->exists) {
             $configuration = $this->policies->forEnrollment($enrollment);
-            $configuration['course_miscellaneous_fee'] ??= $configuration['miscellaneous_fee_override'] ?? $enrollment->course?->getMiscellaneousFee() ?? $configuration['miscellaneous_fee_fallback'];
+            $configuration['course_miscellaneous_fee'] = EnrollmentFeeCalculator::resolveMiscellaneousFee(
+                $configuration,
+                $enrollment->course?->getMiscellaneousFee(),
+            );
 
             return $configuration;
         }
@@ -49,7 +52,10 @@ final readonly class EnrollmentFormPricing
             ...array_filter($configuration, static fn (mixed $value): bool => $value !== null),
             'course_lecture_rate_per_unit' => (float) ($student?->Course?->lec_per_unit ?? 0),
             'course_laboratory_rate_per_unit' => (float) ($student?->Course?->lab_per_unit ?? 0),
-            'course_miscellaneous_fee' => (float) ($configuration['miscellaneous_fee_override'] ?? $student?->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+            'course_miscellaneous_fee' => EnrollmentFeeCalculator::resolveMiscellaneousFee(
+                $configuration,
+                $student?->Course?->getMiscellaneousFee(),
+            ),
         ];
     }
 

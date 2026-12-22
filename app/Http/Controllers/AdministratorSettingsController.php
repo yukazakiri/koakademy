@@ -85,6 +85,8 @@ final class AdministratorSettingsController extends Controller
             'scheduling.check_synchronous_online_conflicts' => ['sometimes', 'boolean'],
             'scheduling.check_asynchronous_online_conflicts' => ['sometimes', 'boolean'],
             'scheduling.allow_sunday_scheduling' => ['sometimes', 'boolean'],
+            'scheduling.operating_hours_start' => ['sometimes', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'scheduling.operating_hours_end' => ['sometimes', 'regex:/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/'],
         ]);
 
         $schedulingAttributes = is_array($validated['scheduling'] ?? null) ? $validated['scheduling'] : null;

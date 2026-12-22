@@ -85,6 +85,16 @@ export type UtilizationSummary = {
     unassigned_room_sessions_count: number;
     average_room_utilization_pct: number;
     peak_hour: HeatmapCell | null;
+    range_start_hour?: number;
+    range_end_hour?: number;
+    configured_start_hour?: number;
+    configured_end_hour?: number;
+    expanded_beyond_configured?: boolean;
+    is_partial_range?: boolean;
+    outside_range_sessions_count?: number;
+    partial_overlap_sessions_count?: number;
+    stats_scope?: string;
+    stats_scope_label?: string;
     heatmap: HeatmapCell[];
 };
 

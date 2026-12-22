@@ -1108,6 +1108,44 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
+        $featureSchoolId = $this->resolveSiteSchoolId($student);
+        $rawStudentType = $student->student_type instanceof BackedEnum
+            ? (string) $student->student_type->value
+            : (is_string($student->student_type) ? $student->student_type : '');
+        $studentTypeValue = mb_strtolower(mb_trim($rawStudentType));
+        if ($studentTypeValue === '' && $student->Course instanceof Course) {
+            $courseKind = app(CurriculumCapabilityResolver::class)->kindForCourse($student->Course);
+            $studentTypeValue = $courseKind === 'tesda_qualification' ? 'tesda' : 'college';
+        }
+        $isTesdaPath = $studentTypeValue === 'tesda'
+            || ($studentTypeValue !== 'college'
+                && $student->Course instanceof Course
+                && app(CurriculumCapabilityResolver::class)->kindForCourse($student->Course) === 'tesda_qualification');
+
+        $tenantContext = app(\App\Services\TenantContext::class);
+        $previousSchoolId = $tenantContext->getCurrentSchoolId();
+        $switchedTenant = $featureSchoolId !== null && $previousSchoolId !== $featureSchoolId;
+        if ($switchedTenant) {
+            $tenantContext->setCurrentSchoolId($featureSchoolId);
+        }
+        try {
+            $typeFeatureActive = $isTesdaPath
+                ? Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class)
+                : Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
+        } finally {
+            if ($switchedTenant) {
+                $tenantContext->setCurrentSchoolId($previousSchoolId);
+            }
+        }
+
+        if (! $typeFeatureActive) {
+            return back()->with('flash', [
+                'error' => $isTesdaPath
+                    ? 'TESDA online enrollment is currently unavailable. Please contact the registrar.'
+                    : 'College online enrollment is currently unavailable. Please contact the registrar.',
+            ]);
+        }
+
         $blockingHolds = app(\App\Services\StudentHoldService::class)
             ->blockingEnrollmentHoldsForStudent((int) $student->id);
         if ($blockingHolds->isNotEmpty()) {

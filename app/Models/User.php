@@ -523,11 +523,14 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
      */
     public function hasAccessToOrganization(School|int $school): bool
     {
-        $schoolId = $school instanceof School ? $school->id : $school;
+        $schoolId = (int) ($school instanceof School ? $school->id : $school);
 
-        // Check primary school
-        if ($this->school_id === $schoolId) {
-            return true;
+        // Check primary school unless explicitly revoked on the pivot table.
+        if ($this->school_id !== null && (int) $this->school_id === $schoolId) {
+            return ! $this->organizations()
+                ->where('schools.id', $schoolId)
+                ->wherePivot('is_active', false)
+                ->exists();
         }
 
         // Check organization memberships

@@ -602,3 +602,43 @@ it('excludes schoolless classes from the global query branch to match canAccessC
         ->and($policy->canAccessClass($globalAdmin, $schoollessClass))->toBeFalse()
         ->and($policy->view($globalAdmin, $schoollessPost))->toBeFalse();
 });
+
+it('rejects class-post API reads and mutations when the primary-school membership pivot is inactive', function (): void {
+    $registrar = User::factory()->create([
+        'role' => UserRole::Registrar,
+        'school_id' => $this->schoolA->id,
+    ]);
+
+    // Fallback when no pivot row exists: primary school remains accessible.
+    expect($registrar->hasAccessToOrganization($this->schoolA))->toBeTrue();
+
+    // Explicitly deactivating the primary-school pivot revokes access.
+    $registrar->addToOrganization($this->schoolA, ['is_primary' => true, 'is_active' => false]);
+
+    expect($registrar->fresh()->hasAccessToOrganization($this->schoolA))->toBeFalse();
+
+    Sanctum::actingAs($registrar, ['*']);
+
+    $this->getJson('/api/class-posts')->assertForbidden();
+    $this->getJson("/api/class-posts/{$this->postA->id}")->assertForbidden();
+    $this->postJson('/api/class-posts', [
+        'class_id' => $this->classA->id,
+        'title' => 'Revoked Membership Post',
+        'type' => ClassPostType::Announcement->value,
+    ])->assertForbidden();
+    $this->putJson("/api/class-posts/{$this->postA->id}", [
+        'title' => 'Revoked Update',
+        'class_id' => $this->classA->id,
+    ])->assertForbidden();
+    $this->deleteJson("/api/class-posts/{$this->postA->id}")->assertForbidden();
+
+    expect($this->postA->fresh()->title)->toBe('School A Post');
+
+    $policy = app(ClassPostPolicy::class);
+    app(TenantContext::class)->setCurrentSchool($this->schoolA);
+    $query = ClassPost::query();
+    $policy->scopeToAccessibleSchool($query, $registrar->fresh());
+
+    expect($query->count())->toBe(0)
+        ->and($policy->canAccessClass($registrar->fresh(), $this->classA))->toBeFalse();
+});

@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "da44cdedf1e1fdb090b850791f1dac6a",
+    "content-hash": "901bc5e6f254f47e59338be0db51f2d1",
     "packages": [
         {
             "name": "achyutn/filament-log-viewer",

@@ -342,6 +342,8 @@ it('rejects cross-school and cross-action proofs', function (): void {
     $subject = $ctx['subject'];
 
     // Request under School A context.
+    $this->withSession(['current_school_id' => $schoolA->id]);
+    session()->save();
     app(TenantContext::class)->setCurrentSchool($schoolA);
     $statusOtp = requestOtpFor($this, $student, EnrollmentIdentityProofService::ACTION_STATUS_LOOKUP);
     $continuingOtp = requestOtpFor($this, $student, EnrollmentIdentityProofService::ACTION_CONTINUING_LOOKUP);
@@ -360,6 +362,8 @@ it('rejects cross-school and cross-action proofs', function (): void {
     ])->assertForbidden()->assertJsonPath('found', false);
 
     // Cross-school: proof issued for School A rejected under School B context.
+    session()->put('current_school_id', $schoolB->id);
+    session()->save();
     app(TenantContext::class)->setCurrentSchool($schoolB);
     $this->postJson(route('enrollment.lookup'), [
         'email' => $student->email,
@@ -368,6 +372,8 @@ it('rejects cross-school and cross-action proofs', function (): void {
     ])->assertForbidden()->assertJsonPath('matched', false);
 
     // Back in School A: exchange continuing OTP for scoped action proofs.
+    session()->put('current_school_id', $schoolA->id);
+    session()->save();
     app(TenantContext::class)->setCurrentSchool($schoolA);
     $lookup = $this->postJson(route('enrollment.lookup'), [
         'email' => $student->email,
@@ -392,6 +398,8 @@ it('rejects cross-school and cross-action proofs', function (): void {
     ])->assertForbidden();
 
     // Cross-school: submit_proof issued for School A fails if tenant switches to School B.
+    session()->put('current_school_id', $schoolB->id);
+    session()->save();
     app(TenantContext::class)->setCurrentSchool($schoolB);
     $this->post(route('enrollment.continuing.store'), [
         'email' => $student->email,
@@ -402,6 +410,8 @@ it('rejects cross-school and cross-action proofs', function (): void {
         'consent' => true,
     ])->assertForbidden();
 
+    session()->forget('current_school_id');
+    session()->save();
     app(TenantContext::class)->setCurrentSchool(null);
     expect(StudentEnrollment::query()->withoutSchoolScope()->where('student_id', $student->id)->exists())->toBeFalse();
 });
@@ -716,20 +726,27 @@ it('returns an explicit re-verification state after a rolled-back continuing sub
 
     $submitProof = (string) $lookup->json('submit_proof');
 
-    $this->mock(\App\Services\Enrollment\EnrollmentWorkflowCoordinator::class, function ($mock): void {
-        $mock->shouldReceive('submit')->once()->andThrow(new RuntimeException('Simulated DB failure'));
+    $shouldFail = true;
+    StudentEnrollment::creating(static function () use (&$shouldFail): void {
+        if ($shouldFail) {
+            throw new RuntimeException('Simulated DB failure');
+        }
     });
 
-    $this->post(route('enrollment.continuing.store'), [
-        'email' => $student->email,
-        'student_id' => (string) $student->student_id,
-        'proof_token' => $submitProof,
-        'academic_year' => 2,
-        'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
-        'consent' => true,
-    ])
-        ->assertRedirect()
-        ->assertSessionHasErrors('identity_proof');
+    try {
+        $this->post(route('enrollment.continuing.store'), [
+            'email' => $student->email,
+            'student_id' => (string) $student->student_id,
+            'proof_token' => $submitProof,
+            'academic_year' => 2,
+            'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
+            'consent' => true,
+        ])
+            ->assertRedirect()
+            ->assertSessionHasErrors('identity_proof');
+    } finally {
+        $shouldFail = false;
+    }
 
     // Proof was already consumed and must not be replayable after rollback.
     $this->post(route('enrollment.continuing.store'), [

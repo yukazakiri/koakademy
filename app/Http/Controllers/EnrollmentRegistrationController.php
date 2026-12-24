@@ -9,6 +9,7 @@ use App\Data\Enrollment\EnrollmentSubmissionData;
 use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
+use App\Enrollment\PublicApplicantContextResolver;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Http\Requests\StoreEnrollmentRegistrationRequest;
@@ -325,7 +326,9 @@ final class EnrollmentRegistrationController extends Controller
         };
 
         $courseId = (int) $payload['course_id'];
-        $course = Course::withoutSchoolScope()->with('department')->findOrFail($courseId);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => static fn ($query) => $query->withoutSchoolScope()])
+            ->findOrFail($courseId);
         $courseKind = $capabilityResolver->kindForCourse($course);
 
         if ($studentTypeValue === 'tesda' && $courseKind !== 'tesda_qualification') {
@@ -340,15 +343,13 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
         if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class)) {
-            $compiled = app(EnrollmentPolicyResolver::class)->resolve(new EnrollmentContext(
-                schoolId: $course->school_id === null ? $this->resolveSiteSchoolId() : (int) $course->school_id,
+            $publicContext = app(PublicApplicantContextResolver::class)->resolve(
+                course: $course,
                 studentType: (string) $payload['student_type'],
-                courseId: $courseId,
-                schoolYear: $settings->getCurrentSchoolYearString(),
-                semester: $settings->getCurrentSemester(),
-                yearLevel: isset($payload['academic_year']) ? (int) $payload['academic_year'] : null,
-                channel: 'public',
-            ));
+                submittedAcademicYear: isset($payload['academic_year']) && $payload['academic_year'] !== '' ? (int) $payload['academic_year'] : null,
+                preferFirstYear: $this->shouldDefaultApplicantToFirstYear(),
+            );
+            $compiled = app(EnrollmentPolicyResolver::class)->resolve($publicContext);
             $allowedRequirementKeys = collect($compiled->configuration['requirements'] ?? [])
                 ->filter(fn (mixed $requirement): bool => is_array($requirement) && ($requirement['enabled'] ?? true) !== false)
                 ->pluck('key')
@@ -948,8 +949,8 @@ final class EnrollmentRegistrationController extends Controller
             return response()->json([], 404);
         }
 
-        $schoolYear = $settings->getCurrentSchoolYearString();
-        $semester = $settings->getCurrentSemester();
+        $schoolYear = $settings->getSystemDefaultSchoolYearString();
+        $semester = $settings->getSystemDefaultSemester();
 
         // Determine which subject codes have at least one class open this period
         // (mirrors the admin searchSubjects logic so the ⭐ indicator works).
@@ -1631,11 +1632,22 @@ final class EnrollmentRegistrationController extends Controller
         EnrollmentWorkflowCoordinator $workflowCoordinator,
         array $uploadedDocuments = [],
     ): void {
-        $schoolYearStart = $settings->getSystemDefaultSchoolYearStart();
-        $schoolYear = $schoolYearStart.' - '.($schoolYearStart + 1);
-        $semester = $settings->getSystemDefaultSemester();
-        $schoolId = $this->resolveSiteSchoolId($student);
-        $targetAcademicYear = $preferFirstYearSubjects ? 1 : ($academicYear ?: 1);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => static fn ($query) => $query->withoutSchoolScope()])
+            ->find($student->course_id);
+        $contextResolver = app(PublicApplicantContextResolver::class);
+        $publicContext = $course instanceof Course
+            ? $contextResolver->resolve(
+                course: $course,
+                studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (string) $student->student_type,
+                submittedAcademicYear: $academicYear,
+                preferFirstYear: $preferFirstYearSubjects,
+            )
+            : null;
+        $schoolYear = $publicContext?->schoolYear ?? $settings->getSystemDefaultSchoolYearString();
+        $semester = $publicContext?->semester ?? $settings->getSystemDefaultSemester();
+        $schoolId = $publicContext?->schoolId ?? $this->resolveSiteSchoolId($student);
+        $targetAcademicYear = $publicContext?->yearLevel ?? $contextResolver->resolveYearLevel($academicYear, $preferFirstYearSubjects);
 
         $enrollment = StudentEnrollment::query()->where([
             'student_id' => $student->id,

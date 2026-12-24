@@ -539,6 +539,17 @@ final class GeneralSettingsService
     }
 
     /**
+     * Get the system default school year display string (from global settings).
+     * e.g., "2025 - 2026"
+     */
+    public function getSystemDefaultSchoolYearString(): string
+    {
+        $startYear = $this->getSystemDefaultSchoolYearStart();
+
+        return $startYear.' - '.($startYear + 1);
+    }
+
+    /**
      * Get available semesters (can be extended if semesters become dynamic).
      */
     public function getAvailableSemesters(): array

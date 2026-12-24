@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Data\Enrollment\EnrollmentContext;
 use App\Data\Enrollment\EnrollmentSubmissionData;
 use App\Enrollment\EnrollmentFeeCalculator;
+use App\Enrollment\EnrollmentFeePolicy;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\StudentStatus;
@@ -1648,7 +1649,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $subjects = ! Feature::active(\App\Features\DynamicEnrollmentPolicies::class) && $shouldAutoAssignSubjects
-            ? Subject::query()
+            ? Subject::withoutSchoolScope()
                 ->where('course_id', $student->course_id)
                 ->where('academic_year', $targetAcademicYear)
                 ->where('semester', $semester)
@@ -1656,25 +1657,16 @@ final class EnrollmentRegistrationController extends Controller
                 ->get()
             : collect();
 
-        $course = Course::query()->find($student->course_id);
-        $lecturePerUnit = (float) ($course?->lec_per_unit ?? 0);
-        $laboratoryPerUnit = (float) ($course?->lab_per_unit ?? 0);
+        $course = Course::withoutSchoolScope()->find($student->course_id);
         $feeCalculator = app(EnrollmentFeeCalculator::class);
-        $feeConfiguration = [
-            ...EnrollmentFeeCalculator::Defaults,
-            'course_lecture_rate_per_unit' => $lecturePerUnit,
-            'course_laboratory_rate_per_unit' => $laboratoryPerUnit,
-        ];
+        $feePolicy = app(EnrollmentFeePolicy::class);
 
         $subjectPayloads = [];
         $classAssignments = [];
         foreach ($subjects as $subject) {
-            $computedFees = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
             $subjectPayloads[] = [
                 'subject_id' => $subject->id,
                 'is_modular' => false,
-                'lecture_fee' => $computedFees['lecture_fee'],
-                'laboratory_fee' => $computedFees['laboratory_fee'],
                 'enrolled_lecture_units' => (int) $subject->lecture,
                 'enrolled_laboratory_units' => (int) $subject->laboratory,
             ];
@@ -1713,6 +1705,10 @@ final class EnrollmentRegistrationController extends Controller
         );
 
         $workflowCoordinator->submit($submission, function (StudentEnrollment $legacyEnrollment) use (
+            $subjects,
+            $course,
+            $feeCalculator,
+            $feePolicy,
             $subjectPayloads,
             $classAssignments,
             $schoolId,
@@ -1724,10 +1720,24 @@ final class EnrollmentRegistrationController extends Controller
             if ($subjectPayloads === []) {
                 return;
             }
-            foreach ($subjectPayloads as $subject) {
-                $classId = data_get(collect($classAssignments)->firstWhere('subject_id', $subject['subject_id']), 'class_id');
+
+            if ($course instanceof Course && ! $legacyEnrollment->relationLoaded('course')) {
+                $legacyEnrollment->setRelation('course', $course);
+            }
+
+            $feeConfiguration = $feePolicy->forEnrollment($legacyEnrollment);
+            $subjectsById = $subjects->keyBy('id');
+
+            foreach ($subjectPayloads as $subjectPayload) {
+                $subjectModel = $subjectsById->get($subjectPayload['subject_id']);
+                $computedFees = $subjectModel instanceof Subject
+                    ? $feeCalculator->subject($subjectModel->toArray(), $feeConfiguration, (bool) ($subjectPayload['is_modular'] ?? false))
+                    : ['lecture_fee' => 0.0, 'laboratory_fee' => 0.0];
+                $classId = data_get(collect($classAssignments)->firstWhere('subject_id', $subjectPayload['subject_id']), 'class_id');
                 $legacyEnrollment->subjectsEnrolled()->create([
-                    ...$subject,
+                    ...$subjectPayload,
+                    'lecture_fee' => $computedFees['lecture_fee'],
+                    'laboratory_fee' => $computedFees['laboratory_fee'],
                     'class_id' => $classId,
                     'student_id' => $student->id,
                     'school_id' => $schoolId,

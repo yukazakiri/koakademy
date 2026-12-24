@@ -234,6 +234,7 @@ final class ProfileController extends Controller
                 'two_factor_enabled' => ! is_null($user->app_authentication_secret),
                 'email_two_factor_enabled' => $user->hasEmailAuthentication(),
                 'has_password' => $user->hasProvisionedPassword(),
+                'passkey_reauth_methods' => app(\App\Services\Auth\PasskeyReauthenticationService::class)->availableMethods($user),
                 'recovery_codes_count' => is_array($user->app_authentication_recovery_codes)
                     ? count($user->app_authentication_recovery_codes)
                     : 0,
@@ -1491,6 +1492,8 @@ final class ProfileController extends Controller
             'mfa_challenges_enabled' => '2FA login protection enabled',
             'mfa_challenges_paused' => '2FA login protection paused',
             'mfa_recovery_codes_regenerated' => 'Recovery codes regenerated',
+            'passkey_reauth_succeeded' => 'Passkey identity check passed',
+            'passkey_reauth_failed' => 'Passkey identity check failed',
             'passkey_added' => 'Passkey added',
             'passkey_deleted' => 'Passkey removed',
             'password_changed' => 'Password changed',
@@ -1602,6 +1605,8 @@ final class ProfileController extends Controller
             'password_update' => $basePath.'/password',
             'passkeys' => $basePath.'/passkeys',
             'passkeys_options' => $basePath.'/passkeys/options',
+            'passkeys_reauth' => $basePath.'/passkeys/reauth',
+            'passkeys_reauth_code' => $basePath.'/passkeys/reauth/code',
             'two_factor_enable' => $basePath.'/two-factor-authentication/enable',
             'two_factor_confirm' => $basePath.'/two-factor-authentication/confirm',
             'two_factor_disable' => $basePath.'/two-factor-authentication',

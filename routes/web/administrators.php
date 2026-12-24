@@ -87,8 +87,18 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/settings/two-factor-authentication/recovery-codes', [App\Http\Controllers\ProfileController::class, 'regenerateRecoveryCodes'])->name('settings.two-factor.recovery-codes');
         Route::delete('/settings/other-browser-sessions', [App\Http\Controllers\ProfileController::class, 'logoutOtherBrowserSessions'])->name('settings.browser-sessions.logout');
 
-        Route::post('/settings/passkeys/options', [App\Http\Controllers\PasskeyController::class, 'generateRegistrationOptions'])->name('settings.passkeys.options');
-        Route::post('/settings/passkeys', [App\Http\Controllers\PasskeyController::class, 'store'])->name('settings.passkeys.store');
+        Route::post('/settings/passkeys/reauth/code', [App\Http\Controllers\PasskeyController::class, 'sendReauthCode'])
+            ->middleware('throttle:passkey-reauth-email')
+            ->name('settings.passkeys.reauth.code');
+        Route::post('/settings/passkeys/reauth', [App\Http\Controllers\PasskeyController::class, 'reauthenticate'])
+            ->middleware('throttle:passkey-reauth')
+            ->name('settings.passkeys.reauth');
+        Route::post('/settings/passkeys/options', [App\Http\Controllers\PasskeyController::class, 'generateRegistrationOptions'])
+            ->middleware('passkey.reauth')
+            ->name('settings.passkeys.options');
+        Route::post('/settings/passkeys', [App\Http\Controllers\PasskeyController::class, 'store'])
+            ->middleware('passkey.reauth')
+            ->name('settings.passkeys.store');
         Route::delete('/settings/passkeys/{id}', [App\Http\Controllers\PasskeyController::class, 'destroy'])->name('settings.passkeys.destroy');
         Route::get('/settings/passkeys', [App\Http\Controllers\PasskeyController::class, 'index'])->name('settings.passkeys.index');
 

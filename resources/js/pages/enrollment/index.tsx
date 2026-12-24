@@ -576,7 +576,7 @@ export default function EnrollmentCreate({
 
         personal_info: {
             birthplace: "",
-            citizenship: "Filipino",
+            citizenship: configuration.defaults.citizenship ?? "",
             weight: "",
             height: "",
             current_address: "",
@@ -884,7 +884,9 @@ export default function EnrollmentCreate({
         formData.append("birth_date", data.birth_date);
         formData.append("gender", data.gender);
         formData.append("civil_status", data.civil_status);
-        formData.append("nationality", data.nationality);
+        if (configuration.fields.nationality?.visible !== false) {
+            formData.append("nationality", data.nationality);
+        }
         formData.append("religion", data.religion);
         formData.append("ethnicity", data.ethnicity);
         formData.append("email", data.email);
@@ -925,6 +927,9 @@ export default function EnrollmentCreate({
             formData.append(`education[${key}]`, value);
         });
         Object.entries(data.personal_info).forEach(([key, value]) => {
+            if (key === "citizenship" && configuration.fields.citizenship?.visible === false) {
+                return;
+            }
             formData.append(`personal_info[${key}]`, value);
         });
 
@@ -3016,7 +3021,7 @@ export default function EnrollmentCreate({
                                                             onChange={(e) =>
                                                                 setData("personal_info", { ...data.personal_info, citizenship: e.target.value })
                                                             }
-                                                            placeholder="e.g. Filipino"
+                                                            placeholder="Citizenship"
                                                         />
                                                     </ConfiguredStudentField>
                                                     <ConfiguredStudentField name="religion" policy={configuration.fields.religion}>

@@ -11,6 +11,7 @@ use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
+use App\Exceptions\LegacyTuitionCreationException;
 use App\Http\Requests\StoreEnrollmentRegistrationRequest;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
@@ -21,6 +22,7 @@ use App\Models\EnrollmentConsentRecord;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
@@ -422,199 +424,211 @@ final class EnrollmentRegistrationController extends Controller
             isset($payload['legal_notice_hash']) ? (string) $payload['legal_notice_hash'] : null,
         );
 
-        /** @var Student $student */
-        $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice): Student {
-            app(\App\Services\IdentifierGenerator::class)->sequenceFor('student', lock: true);
-            $configuration = app(StudentConfigurationService::class);
-            $configuration->forget();
-            $configuration->assertRequiredFieldsSupported(['email', 'phone', 'civil_status', 'nationality', 'citizenship', 'religion', 'height', 'weight', 'birthplace', 'current_address', 'permanent_address']);
-            $studentId = app(\App\Services\IdentifierGenerator::class)->assign($studentType, null, 'automatic');
+        try {
+            /** @var Student $student */
+            $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice): Student {
+                app(\App\Services\IdentifierGenerator::class)->sequenceFor('student', lock: true);
+                $configuration = app(StudentConfigurationService::class);
+                $configuration->forget();
+                $configuration->assertRequiredFieldsSupported(['email', 'phone', 'civil_status', 'nationality', 'citizenship', 'religion', 'height', 'weight', 'birthplace', 'current_address', 'permanent_address']);
+                $studentId = app(\App\Services\IdentifierGenerator::class)->assign($studentType, null, 'automatic');
 
-            $studentContactId = null;
-            $studentContactAttributes = $this->onlyExistingColumns('student_contacts', [
-                'personal_contact' => $payload['contacts']['personal_contact'] ?? null,
-                'facebook_contact' => $payload['contacts']['facebook'] ?? null,
-                'facebook' => $payload['contacts']['facebook'] ?? null,
-                'twitter' => $payload['contacts']['twitter'] ?? null,
-                'instagram' => $payload['contacts']['instagram'] ?? null,
-                'linkedin' => $payload['contacts']['linkedin'] ?? null,
-                'emergency_contact_name' => $payload['contacts']['emergency_contact_name'] ?? null,
-                'emergency_contact_phone' => $payload['contacts']['emergency_contact_phone'] ?? null,
-                'emergency_contact_relationship' => $payload['contacts']['emergency_contact_relationship'] ?? null,
-            ]);
+                $studentContactId = null;
+                $studentContactAttributes = $this->onlyExistingColumns('student_contacts', [
+                    'personal_contact' => $payload['contacts']['personal_contact'] ?? null,
+                    'facebook_contact' => $payload['contacts']['facebook'] ?? null,
+                    'facebook' => $payload['contacts']['facebook'] ?? null,
+                    'twitter' => $payload['contacts']['twitter'] ?? null,
+                    'instagram' => $payload['contacts']['instagram'] ?? null,
+                    'linkedin' => $payload['contacts']['linkedin'] ?? null,
+                    'emergency_contact_name' => $payload['contacts']['emergency_contact_name'] ?? null,
+                    'emergency_contact_phone' => $payload['contacts']['emergency_contact_phone'] ?? null,
+                    'emergency_contact_relationship' => $payload['contacts']['emergency_contact_relationship'] ?? null,
+                ]);
 
-            if ($studentContactAttributes !== []) {
-                $studentContactId = (int) DB::table('student_contacts')->insertGetId($studentContactAttributes);
-            }
+                if ($studentContactAttributes !== []) {
+                    $studentContactId = (int) DB::table('student_contacts')->insertGetId($studentContactAttributes);
+                }
 
-            $studentParentInfoId = null;
-            $studentParentInfoAttributes = $this->onlyExistingColumns('student_parents_info', [
-                'father_name' => $payload['parents']['father_name'] ?? ($payload['parents']['fathers_name'] ?? null),
-                'fathers_name' => $payload['parents']['father_name'] ?? ($payload['parents']['fathers_name'] ?? null),
-                'father_occupation' => $payload['parents']['father_occupation'] ?? null,
-                'father_contact' => $payload['parents']['father_contact'] ?? null,
-                'father_email' => $payload['parents']['father_email'] ?? null,
-                'mother_name' => $payload['parents']['mother_name'] ?? ($payload['parents']['mothers_name'] ?? null),
-                'mothers_name' => $payload['parents']['mother_name'] ?? ($payload['parents']['mothers_name'] ?? null),
-                'mother_occupation' => $payload['parents']['mother_occupation'] ?? null,
-                'mother_contact' => $payload['parents']['mother_contact'] ?? null,
-                'mother_email' => $payload['parents']['mother_email'] ?? null,
-                'guardian_name' => $payload['parents']['guardian_name'] ?? null,
-                'guardian_relationship' => $payload['parents']['guardian_relationship'] ?? null,
-                'guardian_contact' => $payload['parents']['guardian_contact'] ?? null,
-                'guardian_email' => $payload['parents']['guardian_email'] ?? null,
-                'family_address' => $payload['parents']['family_address'] ?? null,
-            ]);
+                $studentParentInfoId = null;
+                $studentParentInfoAttributes = $this->onlyExistingColumns('student_parents_info', [
+                    'father_name' => $payload['parents']['father_name'] ?? ($payload['parents']['fathers_name'] ?? null),
+                    'fathers_name' => $payload['parents']['father_name'] ?? ($payload['parents']['fathers_name'] ?? null),
+                    'father_occupation' => $payload['parents']['father_occupation'] ?? null,
+                    'father_contact' => $payload['parents']['father_contact'] ?? null,
+                    'father_email' => $payload['parents']['father_email'] ?? null,
+                    'mother_name' => $payload['parents']['mother_name'] ?? ($payload['parents']['mothers_name'] ?? null),
+                    'mothers_name' => $payload['parents']['mother_name'] ?? ($payload['parents']['mothers_name'] ?? null),
+                    'mother_occupation' => $payload['parents']['mother_occupation'] ?? null,
+                    'mother_contact' => $payload['parents']['mother_contact'] ?? null,
+                    'mother_email' => $payload['parents']['mother_email'] ?? null,
+                    'guardian_name' => $payload['parents']['guardian_name'] ?? null,
+                    'guardian_relationship' => $payload['parents']['guardian_relationship'] ?? null,
+                    'guardian_contact' => $payload['parents']['guardian_contact'] ?? null,
+                    'guardian_email' => $payload['parents']['guardian_email'] ?? null,
+                    'family_address' => $payload['parents']['family_address'] ?? null,
+                ]);
 
-            if ($studentParentInfoAttributes !== []) {
-                $studentParentInfoId = (int) DB::table('student_parents_info')->insertGetId($studentParentInfoAttributes);
-            }
+                if ($studentParentInfoAttributes !== []) {
+                    $studentParentInfoId = (int) DB::table('student_parents_info')->insertGetId($studentParentInfoAttributes);
+                }
 
-            $studentEducationInfoId = null;
-            $studentEducationInfoAttributes = $this->onlyExistingColumns('student_education_info', [
-                'elementary_school' => $payload['education']['elementary_school'] ?? null,
-                'elementary_graduate_year' => $payload['education']['elementary_year_graduated'] ?? ($payload['education']['elementary_graduate_year'] ?? null),
-                'elementary_year_graduated' => $payload['education']['elementary_year_graduated'] ?? null,
-                'junior_high_school_name' => $payload['education']['high_school'] ?? ($payload['education']['junior_high_school_name'] ?? null),
-                'high_school' => $payload['education']['high_school'] ?? null,
-                'junior_high_graduation_year' => $payload['education']['high_school_year_graduated'] ?? ($payload['education']['junior_high_graduation_year'] ?? null),
-                'high_school_year_graduated' => $payload['education']['high_school_year_graduated'] ?? null,
-                'senior_high_name' => $payload['education']['senior_high_school'] ?? ($payload['education']['senior_high_name'] ?? null),
-                'senior_high_school' => $payload['education']['senior_high_school'] ?? null,
-                'senior_high_graduate_year' => $payload['education']['senior_high_year_graduated'] ?? ($payload['education']['senior_high_graduate_year'] ?? null),
-                'senior_high_year_graduated' => $payload['education']['senior_high_year_graduated'] ?? null,
-                'college_school' => $payload['education']['college_school'] ?? null,
-                'college_course' => $payload['education']['college_course'] ?? null,
-                'college_year_graduated' => $payload['education']['college_year_graduated'] ?? null,
-                'vocational_school' => $payload['education']['vocational_school'] ?? null,
-                'vocational_course' => $payload['education']['vocational_course'] ?? null,
-                'vocational_year_graduated' => $payload['education']['vocational_year_graduated'] ?? null,
-            ]);
+                $studentEducationInfoId = null;
+                $studentEducationInfoAttributes = $this->onlyExistingColumns('student_education_info', [
+                    'elementary_school' => $payload['education']['elementary_school'] ?? null,
+                    'elementary_graduate_year' => $payload['education']['elementary_year_graduated'] ?? ($payload['education']['elementary_graduate_year'] ?? null),
+                    'elementary_year_graduated' => $payload['education']['elementary_year_graduated'] ?? null,
+                    'junior_high_school_name' => $payload['education']['high_school'] ?? ($payload['education']['junior_high_school_name'] ?? null),
+                    'high_school' => $payload['education']['high_school'] ?? null,
+                    'junior_high_graduation_year' => $payload['education']['high_school_year_graduated'] ?? ($payload['education']['junior_high_graduation_year'] ?? null),
+                    'high_school_year_graduated' => $payload['education']['high_school_year_graduated'] ?? null,
+                    'senior_high_name' => $payload['education']['senior_high_school'] ?? ($payload['education']['senior_high_name'] ?? null),
+                    'senior_high_school' => $payload['education']['senior_high_school'] ?? null,
+                    'senior_high_graduate_year' => $payload['education']['senior_high_year_graduated'] ?? ($payload['education']['senior_high_graduate_year'] ?? null),
+                    'senior_high_year_graduated' => $payload['education']['senior_high_year_graduated'] ?? null,
+                    'college_school' => $payload['education']['college_school'] ?? null,
+                    'college_course' => $payload['education']['college_course'] ?? null,
+                    'college_year_graduated' => $payload['education']['college_year_graduated'] ?? null,
+                    'vocational_school' => $payload['education']['vocational_school'] ?? null,
+                    'vocational_course' => $payload['education']['vocational_course'] ?? null,
+                    'vocational_year_graduated' => $payload['education']['vocational_year_graduated'] ?? null,
+                ]);
 
-            if ($studentEducationInfoAttributes !== []) {
-                $studentEducationInfoId = (int) DB::table('student_education_info')->insertGetId($studentEducationInfoAttributes);
-            }
+                if ($studentEducationInfoAttributes !== []) {
+                    $studentEducationInfoId = (int) DB::table('student_education_info')->insertGetId($studentEducationInfoAttributes);
+                }
 
-            $studentPersonalInfoId = null;
-            $studentPersonalInfoAttributes = $this->onlyExistingColumns('students_personal_info', [
-                'birthplace' => $payload['personal_info']['birthplace'] ?? ($payload['birthplace'] ?? null),
-                'civil_status' => $payload['personal_info']['civil_status'] ?? ($payload['civil_status'] ?? null),
-                'citizenship' => $payload['personal_info']['citizenship'] ?? ($payload['citizenship'] ?? null),
-                'religion' => $payload['personal_info']['religion'] ?? ($payload['religion'] ?? null),
-                'weight' => $payload['personal_info']['weight'] ?? null,
-                'height' => $payload['personal_info']['height'] ?? null,
-                'current_adress' => $payload['personal_info']['current_address'] ?? null,
-                'permanent_address' => $payload['personal_info']['permanent_address'] ?? null,
-            ]);
+                $studentPersonalInfoId = null;
+                $studentPersonalInfoAttributes = $this->onlyExistingColumns('students_personal_info', [
+                    'birthplace' => $payload['personal_info']['birthplace'] ?? ($payload['birthplace'] ?? null),
+                    'civil_status' => $payload['personal_info']['civil_status'] ?? ($payload['civil_status'] ?? null),
+                    'citizenship' => $payload['personal_info']['citizenship'] ?? ($payload['citizenship'] ?? null),
+                    'religion' => $payload['personal_info']['religion'] ?? ($payload['religion'] ?? null),
+                    'weight' => $payload['personal_info']['weight'] ?? null,
+                    'height' => $payload['personal_info']['height'] ?? null,
+                    'current_adress' => $payload['personal_info']['current_address'] ?? null,
+                    'permanent_address' => $payload['personal_info']['permanent_address'] ?? null,
+                ]);
 
-            if ($studentPersonalInfoAttributes !== []) {
-                $studentPersonalInfoId = (int) DB::table('students_personal_info')->insertGetId($studentPersonalInfoAttributes);
-            }
+                if ($studentPersonalInfoAttributes !== []) {
+                    $studentPersonalInfoId = (int) DB::table('students_personal_info')->insertGetId($studentPersonalInfoAttributes);
+                }
 
-            // Process uploaded documents
-            $uploadedDocuments = $this->processDocumentUploads($request, (string) $studentId);
+                // Process uploaded documents
+                $uploadedDocuments = $this->processDocumentUploads($request, (string) $studentId);
 
-            $contacts = array_filter([
-                'personal_contact' => $payload['contacts']['personal_contact'] ?? null,
-                'facebook' => $payload['contacts']['facebook'] ?? null,
-                'twitter' => $payload['contacts']['twitter'] ?? null,
-                'instagram' => $payload['contacts']['instagram'] ?? null,
-                'linkedin' => $payload['contacts']['linkedin'] ?? null,
-                'emergency_contact_name' => $payload['contacts']['emergency_contact_name'] ?? null,
-                'emergency_contact_phone' => $payload['contacts']['emergency_contact_phone'] ?? null,
-                'emergency_contact_relationship' => $payload['contacts']['emergency_contact_relationship'] ?? null,
-                'parents' => $payload['parents'] ?? null,
-                'education' => $payload['education'] ?? null,
-                'personal_info' => $payload['personal_info'] ?? null,
-                'consent' => true,
-                'documents' => $uploadedDocuments !== [] ? $uploadedDocuments : null,
-            ], static fn ($value): bool => $value !== null && $value !== '');
+                $contacts = array_filter([
+                    'personal_contact' => $payload['contacts']['personal_contact'] ?? null,
+                    'facebook' => $payload['contacts']['facebook'] ?? null,
+                    'twitter' => $payload['contacts']['twitter'] ?? null,
+                    'instagram' => $payload['contacts']['instagram'] ?? null,
+                    'linkedin' => $payload['contacts']['linkedin'] ?? null,
+                    'emergency_contact_name' => $payload['contacts']['emergency_contact_name'] ?? null,
+                    'emergency_contact_phone' => $payload['contacts']['emergency_contact_phone'] ?? null,
+                    'emergency_contact_relationship' => $payload['contacts']['emergency_contact_relationship'] ?? null,
+                    'parents' => $payload['parents'] ?? null,
+                    'education' => $payload['education'] ?? null,
+                    'personal_info' => $payload['personal_info'] ?? null,
+                    'consent' => true,
+                    'documents' => $uploadedDocuments !== [] ? $uploadedDocuments : null,
+                ], static fn ($value): bool => $value !== null && $value !== '');
 
-            $usesSameParentIncome = (bool) ($payload['use_same_parent_income'] ?? true);
-            $consentTimestamp = now();
-            $marketingConsent = (bool) ($payload['marketing_consent'] ?? false);
-            $student = Student::query()->create([
-                'school_id' => $resolvedSchoolId,
-                'student_id' => $studentId,
-                'student_type' => $studentType,
-                'lrn' => null,
-                'first_name' => $payload['first_name'],
-                'middle_name' => $payload['middle_name'] ?? null,
-                'last_name' => $payload['last_name'],
-                'suffix' => $payload['suffix'] ?? null,
-                'email' => $payload['email'] ?? null,
-                'phone' => $payload['phone'] ?? null,
-                'birth_date' => $birthDate,
-                'age' => (int) $birthDate->diffInYears(now()),
-                'gender' => $payload['gender'],
-                'civil_status' => $payload['civil_status'] ?? null,
-                'nationality' => $payload['nationality'] ?? null,
-                'religion' => $payload['religion'] ?? null,
-                'address' => $payload['address'] ?? null,
-                'emergency_contact' => $payload['contacts']['emergency_contact_phone'] ?? null,
-                'course_id' => $courseId,
-                'academic_year' => $academicYear,
-                'student_contact_id' => $studentContactId,
-                'student_parent_info' => $studentParentInfoId,
-                'student_education_id' => $studentEducationInfoId,
-                'student_personal_id' => $studentPersonalInfoId,
-                'status' => StudentStatus::Applicant,
-                'contacts' => $contacts,
-                'privacy_consent_at' => $consentTimestamp,
-                'marketing_consent' => $marketingConsent,
-                'marketing_consent_at' => $marketingConsent ? $consentTimestamp : null,
-                'ethnicity' => $payload['ethnicity'] ?? null,
-                'city_of_origin' => $payload['city_of_origin'] ?? null,
-                'province_of_origin' => $payload['province_of_origin'] ?? null,
-                'region_of_origin' => $payload['region_of_origin'] ?? null,
-                'is_indigenous_person' => $payload['is_indigenous_person'] ?? false,
-                'indigenous_group' => $payload['indigenous_group'] ?? null,
-                'is_pwd' => $payload['is_pwd'] ?? false,
-                'pwd_type' => $payload['pwd_type'] ?? null,
-                'is_solo_parent' => $payload['is_solo_parent'] ?? false,
-                'is_senior_citizen' => $payload['is_senior_citizen'] ?? false,
-                'is_magna_carta' => $payload['is_magna_carta'] ?? false,
-                'is_underprivileged' => $payload['is_underprivileged'] ?? false,
-                'is_first_generation' => $payload['is_first_generation'] ?? false,
-                'income_bracket_mode' => $payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
-                'use_same_parent_income' => $usesSameParentIncome,
-                'family_income_bracket' => $usesSameParentIncome ? ($payload['family_income_bracket'] ?? null) : null,
-                'father_income_bracket' => $usesSameParentIncome ? null : ($payload['father_income_bracket'] ?? null),
-                'mother_income_bracket' => $usesSameParentIncome ? null : ($payload['mother_income_bracket'] ?? null),
-                'remarks' => $payload['remarks'] ?? null,
-                'scholarship_type' => null, // Explicitly not a scholar yet
-            ]);
+                $usesSameParentIncome = (bool) ($payload['use_same_parent_income'] ?? true);
+                $consentTimestamp = now();
+                $marketingConsent = (bool) ($payload['marketing_consent'] ?? false);
+                $student = Student::query()->create([
+                    'school_id' => $resolvedSchoolId,
+                    'student_id' => $studentId,
+                    'student_type' => $studentType,
+                    'lrn' => null,
+                    'first_name' => $payload['first_name'],
+                    'middle_name' => $payload['middle_name'] ?? null,
+                    'last_name' => $payload['last_name'],
+                    'suffix' => $payload['suffix'] ?? null,
+                    'email' => $payload['email'] ?? null,
+                    'phone' => $payload['phone'] ?? null,
+                    'birth_date' => $birthDate,
+                    'age' => (int) $birthDate->diffInYears(now()),
+                    'gender' => $payload['gender'],
+                    'civil_status' => $payload['civil_status'] ?? null,
+                    'nationality' => $payload['nationality'] ?? null,
+                    'religion' => $payload['religion'] ?? null,
+                    'address' => $payload['address'] ?? null,
+                    'emergency_contact' => $payload['contacts']['emergency_contact_phone'] ?? null,
+                    'course_id' => $courseId,
+                    'academic_year' => $academicYear,
+                    'student_contact_id' => $studentContactId,
+                    'student_parent_info' => $studentParentInfoId,
+                    'student_education_id' => $studentEducationInfoId,
+                    'student_personal_id' => $studentPersonalInfoId,
+                    'status' => StudentStatus::Applicant,
+                    'contacts' => $contacts,
+                    'privacy_consent_at' => $consentTimestamp,
+                    'marketing_consent' => $marketingConsent,
+                    'marketing_consent_at' => $marketingConsent ? $consentTimestamp : null,
+                    'ethnicity' => $payload['ethnicity'] ?? null,
+                    'city_of_origin' => $payload['city_of_origin'] ?? null,
+                    'province_of_origin' => $payload['province_of_origin'] ?? null,
+                    'region_of_origin' => $payload['region_of_origin'] ?? null,
+                    'is_indigenous_person' => $payload['is_indigenous_person'] ?? false,
+                    'indigenous_group' => $payload['indigenous_group'] ?? null,
+                    'is_pwd' => $payload['is_pwd'] ?? false,
+                    'pwd_type' => $payload['pwd_type'] ?? null,
+                    'is_solo_parent' => $payload['is_solo_parent'] ?? false,
+                    'is_senior_citizen' => $payload['is_senior_citizen'] ?? false,
+                    'is_magna_carta' => $payload['is_magna_carta'] ?? false,
+                    'is_underprivileged' => $payload['is_underprivileged'] ?? false,
+                    'is_first_generation' => $payload['is_first_generation'] ?? false,
+                    'income_bracket_mode' => $payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
+                    'use_same_parent_income' => $usesSameParentIncome,
+                    'family_income_bracket' => $usesSameParentIncome ? ($payload['family_income_bracket'] ?? null) : null,
+                    'father_income_bracket' => $usesSameParentIncome ? null : ($payload['father_income_bracket'] ?? null),
+                    'mother_income_bracket' => $usesSameParentIncome ? null : ($payload['mother_income_bracket'] ?? null),
+                    'remarks' => $payload['remarks'] ?? null,
+                    'scholarship_type' => null, // Explicitly not a scholar yet
+                ]);
 
-            $this->syncApplicantDocumentsToLocation($student, $uploadedDocuments);
+                $this->syncApplicantDocumentsToLocation($student, $uploadedDocuments);
 
-            if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class) || $this->shouldAutoCreateStudentEnrollment()) {
-                $this->createApplicantEnrollmentRecords(
+                if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class) || $this->shouldAutoCreateStudentEnrollment()) {
+                    $this->createApplicantEnrollmentRecords(
+                        student: $student,
+                        academicYear: $academicYear,
+                        settings: $settings,
+                        preferFirstYearSubjects: $this->shouldDefaultApplicantToFirstYear(),
+                        shouldAutoAssignSubjects: $this->shouldAutoAssignSubjects(),
+                        workflowCoordinator: $workflowCoordinator,
+                        uploadedDocuments: $uploadedDocuments,
+                    );
+                }
+
+                $createdEnrollmentId = StudentEnrollment::withoutSchoolScope()
+                    ->where('student_id', $student->id)
+                    ->latest('id')
+                    ->value('id');
+
+                $legalNotices->recordEnrollmentConsent(
+                    resolved: $resolvedNotice,
+                    flow: EnrollmentConsentRecord::FLOW_PUBLIC_APPLICANT,
                     student: $student,
-                    academicYear: $academicYear,
-                    settings: $settings,
-                    preferFirstYearSubjects: $this->shouldDefaultApplicantToFirstYear(),
-                    shouldAutoAssignSubjects: $this->shouldAutoAssignSubjects(),
-                    workflowCoordinator: $workflowCoordinator,
-                    uploadedDocuments: $uploadedDocuments,
+                    studentEnrollmentId: $createdEnrollmentId !== null ? (int) $createdEnrollmentId : null,
+                    marketingConsented: $marketingConsent,
+                    consentedAt: $consentTimestamp,
                 );
-            }
 
-            $createdEnrollmentId = StudentEnrollment::withoutSchoolScope()
-                ->where('student_id', $student->id)
-                ->latest('id')
-                ->value('id');
+                return $student;
+            });
+        } catch (LegacyTuitionCreationException $exception) {
+            Log::error('Public applicant enrollment rolled back because legacy tuition creation failed.', [
+                'course_id' => $courseId,
+                'school_id' => $resolvedSchoolId,
+                'error' => $exception->getMessage(),
+            ]);
 
-            $legalNotices->recordEnrollmentConsent(
-                resolved: $resolvedNotice,
-                flow: EnrollmentConsentRecord::FLOW_PUBLIC_APPLICANT,
-                student: $student,
-                studentEnrollmentId: $createdEnrollmentId !== null ? (int) $createdEnrollmentId : null,
-                marketingConsented: $marketingConsent,
-                consentedAt: $consentTimestamp,
-            );
-
-            return $student;
-        });
+            return redirect()->back()->with('flash', [
+                'error' => 'We could not complete your tuition assessment right now. Your registration was not saved. Please try again or contact the registrar.',
+            ]);
+        }
 
         $systemSchoolYearStart = $settings->getSystemDefaultSchoolYearStart();
         $schoolYear = $systemSchoolYearStart.' - '.($systemSchoolYearStart + 1);
@@ -1360,12 +1374,15 @@ final class EnrollmentRegistrationController extends Controller
                                 'semester' => $semester,
                             ]);
                         }
-                        $enrollmentService->createStudentTuition($legacyEnrollment, [
+                        $tuition = $enrollmentService->createStudentTuition($legacyEnrollment, [
                             'subjectsEnrolled' => $computedSubjects,
                             'discount' => 0,
                             'downpayment' => 0,
                             'additionalFees' => [],
                         ]);
+                        if (! $tuition instanceof StudentTuition) {
+                            throw new LegacyTuitionCreationException('Failed to create the tuition assessment for continuing enrollment.');
+                        }
                     },
                 );
                 $tuition = $enrollment->studentTuition;
@@ -1742,12 +1759,15 @@ final class EnrollmentRegistrationController extends Controller
                     );
                 }
             }
-            app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
+            $tuition = app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
                 'subjectsEnrolled' => $subjectPayloads,
                 'discount' => 0,
                 'downpayment' => 0,
                 'additionalFees' => [],
             ]);
+            if (! $tuition instanceof StudentTuition) {
+                throw new LegacyTuitionCreationException('Failed to create the tuition assessment for applicant enrollment.');
+            }
         });
     }
 

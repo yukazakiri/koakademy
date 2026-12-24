@@ -104,7 +104,7 @@ final class ManageStudentTool implements Approvable, Tool
                 ->required()
                 ->description('The operation to perform on student records.'),
             'students' => $schema->array()
-                ->description('Array of student records for batch_upsert.')
+                ->description('Array of student records for batch_upsert. New students require first_name, last_name, email, and a verified birth_date (YYYY-MM-DD, before today); existing students may omit birth_date to keep their stored value.')
                 ->items(
                     $schema->object(fn ($s) => [
                         'student_id' => $s->string()->description('Student ID, student number, or LRN to update if existing.'),
@@ -118,7 +118,7 @@ final class ManageStudentTool implements Approvable, Tool
                         'status' => $s->string()->description('Student status (enrolled, applicant, etc.).'),
                         'gender' => $s->string()->description('Gender: Male, Female, Other.'),
                         'student_type' => $s->string()->description('college, shs, tesda, or dhrt.'),
-                        'birth_date' => $s->string()->description('YYYY-MM-DD birth date.'),
+                        'birth_date' => $s->string()->description('Verified date of birth in YYYY-MM-DD format (before today). Required when creating a new student; optional when updating an existing student.'),
                     ])
                 ),
             'student_id' => $schema->string()
@@ -142,7 +142,7 @@ final class ManageStudentTool implements Approvable, Tool
             'lrn' => $schema->string()->description('External identifier when enabled by the school.'),
             'status' => $schema->string()->enum(['enrolled', 'applicant', 'graduated', 'on_leave', 'dropped'])->description('Student status.'),
             'gender' => $schema->string()->enum(['Male', 'Female', 'Other'])->description('Student gender.'),
-            'birth_date' => $schema->string()->description('Date of birth in YYYY-MM-DD format.'),
+            'birth_date' => $schema->string()->description('Verified date of birth in YYYY-MM-DD format (before today). Required for create; optional for update (omitting preserves the existing birth_date and age).'),
             'reason' => $schema->string()->description('Reason for status change, archiving, soft delete, or transfer.'),
         ];
     }
@@ -233,7 +233,7 @@ final class ManageStudentTool implements Approvable, Tool
             'student_type' => 'nullable|string|in:college,shs,tesda,dhrt',
             'lrn' => 'nullable|string|max:32',
             'gender' => 'nullable|string|in:Male,Female,Other',
-            'birth_date' => 'nullable|date',
+            'birth_date' => 'required|date|before:today',
             'status' => 'nullable|string',
         ]);
 
@@ -256,16 +256,14 @@ final class ManageStudentTool implements Approvable, Tool
         }
 
         $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($schoolId)['default_type']);
+        $birthDate = Carbon::parse((string) $validated['birth_date']);
 
         try {
-            return DB::transaction(function () use ($validated, $courseId, $studentType, $schoolId) {
+            return DB::transaction(function () use ($validated, $courseId, $studentType, $schoolId, $birthDate) {
                 $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                     ...$validated, 'student_type' => $studentType->value,
                     'academic_year' => $validated['academic_year'] ?? 1,
                 ], $schoolId);
-                $birthDate = filled($validated['birth_date'] ?? null)
-                    ? Carbon::parse($validated['birth_date'])
-                    : now()->subYears(18);
 
                 $student = Student::query()->create([
                     'student_id' => $newStudentId,
@@ -296,6 +294,8 @@ final class ManageStudentTool implements Approvable, Tool
                         'email' => $student->email,
                         'program_id' => $student->course_id,
                         'status' => $student->status,
+                        'birth_date' => $student->birth_date?->format('Y-m-d'),
+                        'age' => $student->age,
                     ],
                 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             });
@@ -317,6 +317,7 @@ final class ManageStudentTool implements Approvable, Tool
             'academic_year' => 'nullable|integer|between:1,99',
             'status' => 'nullable|string',
             'gender' => 'nullable|string',
+            'birth_date' => 'nullable|date|before:today',
         ]);
 
         $student = $this->resolveStudent((string) $validated['student_id']);
@@ -339,6 +340,10 @@ final class ManageStudentTool implements Approvable, Tool
             }
         }
 
+        $birthDate = filled($validated['birth_date'] ?? null)
+            ? Carbon::parse((string) $validated['birth_date'])
+            : null;
+
         $updates = array_filter([
             'first_name' => $validated['first_name'] ?? null,
             'last_name' => $validated['last_name'] ?? null,
@@ -348,6 +353,8 @@ final class ManageStudentTool implements Approvable, Tool
             'academic_year' => $validated['academic_year'] ?? null,
             'status' => $validated['status'] ?? null,
             'gender' => $validated['gender'] ?? null,
+            'birth_date' => $birthDate?->format('Y-m-d'),
+            'age' => $birthDate?->age,
         ], fn ($val) => $val !== null);
 
         if (empty($updates)) {
@@ -356,6 +363,7 @@ final class ManageStudentTool implements Approvable, Tool
 
         app(\App\Services\StudentConfigurationService::class)->validatePartialUpdate($updates, $student);
         $student->update($updates);
+        $student->refresh();
 
         return json_encode([
             'success' => true,
@@ -369,6 +377,8 @@ final class ManageStudentTool implements Approvable, Tool
                 'email' => $student->email,
                 'status' => $student->status,
                 'academic_year' => $student->academic_year,
+                'birth_date' => $student->birth_date?->format('Y-m-d'),
+                'age' => $student->age,
             ],
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
@@ -419,7 +429,7 @@ final class ManageStudentTool implements Approvable, Tool
             'students.*.academic_year' => 'nullable|integer|between:1,99',
             'students.*.student_type' => 'nullable|string|in:college,shs,tesda,dhrt',
             'students.*.gender' => 'nullable|string|in:Male,Female,Other',
-            'students.*.birth_date' => 'nullable|date',
+            'students.*.birth_date' => 'nullable|date|before:today',
             'students.*.status' => 'nullable|string',
         ]);
 
@@ -462,6 +472,10 @@ final class ManageStudentTool implements Approvable, Tool
                             $courseId = $defaultCourse?->id ?? 1;
                         }
 
+                        $birthDate = filled($sData['birth_date'] ?? null)
+                            ? Carbon::parse((string) $sData['birth_date'])
+                            : null;
+
                         if ($existing instanceof Student) {
                             $updates = array_filter([
                                 'first_name' => $sData['first_name'] ?? null,
@@ -472,11 +486,14 @@ final class ManageStudentTool implements Approvable, Tool
                                 'academic_year' => $sData['academic_year'] ?? null,
                                 'status' => $sData['status'] ?? null,
                                 'gender' => $sData['gender'] ?? null,
+                                'birth_date' => $birthDate?->format('Y-m-d'),
+                                'age' => $birthDate?->age,
                             ], fn ($val) => $val !== null);
 
                             if (! empty($updates)) {
                                 app(\App\Services\StudentConfigurationService::class)->validatePartialUpdate($updates, $existing);
                                 $existing->update($updates);
+                                $existing->refresh();
                             }
 
                             $updated[] = [
@@ -485,17 +502,20 @@ final class ManageStudentTool implements Approvable, Tool
                                 'name' => $existing->full_name,
                                 'email' => $existing->email,
                                 'status' => $existing->status,
+                                'birth_date' => $existing->birth_date?->format('Y-m-d'),
+                                'age' => $existing->age,
                             ];
                         } else {
+                            if (! $birthDate instanceof Carbon) {
+                                throw new InvalidArgumentException('birth_date (YYYY-MM-DD, before today) is required when creating a new student.');
+                            }
+
                             $studentType = StudentType::from($sData['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($schoolId)['default_type']);
 
                             $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                                 ...$sData, 'student_type' => $studentType->value,
                                 'academic_year' => $sData['academic_year'] ?? 1,
                             ], $schoolId);
-                            $birthDate = filled($sData['birth_date'] ?? null)
-                                ? Carbon::parse($sData['birth_date'])
-                                : now()->subYears(18);
 
                             $newStudent = Student::query()->create([
                                 'student_id' => $newStudentId,
@@ -521,6 +541,8 @@ final class ManageStudentTool implements Approvable, Tool
                                 'name' => $newStudent->full_name,
                                 'email' => $newStudent->email,
                                 'status' => $newStudent->status,
+                                'birth_date' => $newStudent->birth_date?->format('Y-m-d'),
+                                'age' => $newStudent->age,
                             ];
                         }
                     } catch (AuthorizationException $authEx) {
@@ -534,16 +556,28 @@ final class ManageStudentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => $authEx->getMessage()]);
         }
 
-        return json_encode([
-            'success' => true,
+        $totalProcessed = count($created) + count($updated);
+        $errorCount = count($errors);
+        $allFailed = $totalProcessed === 0 && $errorCount > 0;
+
+        $payload = [
+            'success' => ! $allFailed,
             'action' => 'batch_upsert',
             'created_count' => count($created),
             'updated_count' => count($updated),
-            'total_processed' => count($created) + count($updated),
+            'error_count' => $errorCount,
+            'total_processed' => $totalProcessed,
             'created' => $created,
             'updated' => $updated,
             'errors' => $errors,
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        ];
+
+        if ($allFailed) {
+            $payload['error'] = true;
+            $payload['message'] = 'Batch upsert failed: none of the requested student row(s) could be processed.';
+        }
+
+        return json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
 
     private function handleSoftDelete(Request $request): string
@@ -683,6 +717,7 @@ final class ManageStudentTool implements Approvable, Tool
             'year_level' => $student->academic_year,
             'gender' => $student->gender,
             'birth_date' => $student->birth_date?->format('Y-m-d'),
+            'age' => $student->age,
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
 

@@ -13,6 +13,8 @@ use App\Services\Auth\SignupOtpService;
 use App\Services\FacultySignupService;
 use App\Services\StudentOrganizationAssignmentService;
 use Exception;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -174,7 +176,13 @@ final class SignupController extends Controller
 
         $otp = mb_str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
 
-        $this->signupOtps->issue($email, $otp);
+        try {
+            $this->signupOtps->issue($email, $otp);
+        } catch (LockTimeoutException) {
+            return response()->json([
+                'message' => 'Verification code request is temporarily busy. Please try again.',
+            ], 429);
+        }
 
         try {
             Mail::to($email)->send(new SignupOtpMail($otp));
@@ -250,51 +258,84 @@ final class SignupController extends Controller
         }
 
         $otp = preg_replace('/[\s-]+/', '', (string) $request->otp) ?? '';
-        if (! $this->signupOtps->verify($email, $otp)) {
+        try {
+            $otpResult = $this->signupOtps->verifyWithStatus($email, $otp);
+        } catch (LockTimeoutException) {
             return response()->json([
-                'message' => $this->signupOtpError($email),
-                'errors' => ['otp' => [$this->signupOtpError($email)]],
+                'message' => 'Verification is temporarily busy. Please try again.',
+                'errors' => ['otp' => ['Verification is temporarily busy. Please try again.']],
+            ], 429);
+        }
+
+        if (! $otpResult['verified']) {
+            $message = $this->signupOtpError($otpResult['exhausted']);
+
+            return response()->json([
+                'message' => $message,
+                'errors' => ['otp' => [$message]],
             ], 422);
         }
 
+        $otpChallengeId = $otpResult['challenge_id'];
+
         $resolvedStudentType = null;
-        $user = DB::transaction(function () use ($request, $studentType, $email, $identifierField, &$resolvedStudentType): User {
-            $student = $this->studentOrganizations->resolveForSignup(
-                email: $email,
-                studentType: filled($studentType) ? StudentType::from((string) $studentType) : null,
-                identifier: $request->string($identifierField)->toString(),
-                recordId: $request->input('record_id'),
-                lockForUpdate: true,
-                inputField: $identifierField,
-            );
+        try {
+            $user = DB::transaction(function () use ($request, $studentType, $email, $identifierField, &$resolvedStudentType): User {
+                if (User::whereRaw('LOWER(email) = ?', [$email])->lockForUpdate()->exists()) {
+                    throw ValidationException::withMessages([
+                        'email' => ['An account with this email already exists.'],
+                    ]);
+                }
 
-            $resolvedStudentType = $student->student_type?->value ?? (string) $studentType;
-            $role = $student->student_type === StudentType::SeniorHighSchool
-                ? UserRole::ShsStudent
-                : UserRole::Student;
+                $student = $this->studentOrganizations->resolveForSignup(
+                    email: $email,
+                    studentType: filled($studentType) ? StudentType::from((string) $studentType) : null,
+                    identifier: $request->string($identifierField)->toString(),
+                    recordId: $request->input('record_id'),
+                    lockForUpdate: true,
+                    inputField: $identifierField,
+                );
 
-            $spatieRole = Role::firstOrCreate(
-                ['name' => $role->value, 'guard_name' => 'web'],
-                ['name' => $role->value, 'guard_name' => 'web'],
-            );
+                $resolvedStudentType = $student->student_type?->value ?? (string) $studentType;
+                $role = $student->student_type === StudentType::SeniorHighSchool
+                    ? UserRole::ShsStudent
+                    : UserRole::Student;
 
-            $user = User::create([
-                'name' => $request->name,
-                'email' => $email,
-                'password' => Hash::make($request->password),
-                'role' => $role,
-                'record_id' => $student->id,
-                'school_id' => $student->school_id,
-                'email_verified_at' => now(),
-            ]);
+                $spatieRole = Role::firstOrCreate(
+                    ['name' => $role->value, 'guard_name' => 'web'],
+                    ['name' => $role->value, 'guard_name' => 'web'],
+                );
 
-            $user->assignRole($spatieRole);
-            $this->studentOrganizations->assign($user, $student);
+                $user = User::create([
+                    'name' => $request->name,
+                    'email' => $email,
+                    'password' => Hash::make($request->password),
+                    'role' => $role,
+                    'record_id' => $student->id,
+                    'school_id' => $student->school_id,
+                    'email_verified_at' => now(),
+                ]);
 
-            return $user;
-        });
+                $user->assignRole($spatieRole);
+                $this->studentOrganizations->assign($user, $student);
 
-        $this->signupOtps->forget($email);
+                return $user;
+            });
+        } catch (ValidationException $exception) {
+            return response()->json([
+                'message' => 'Validation failed.',
+                'errors' => $exception->errors(),
+            ], 422);
+        } catch (UniqueConstraintViolationException) {
+            return response()->json([
+                'message' => 'An account with this email already exists.',
+                'errors' => ['email' => ['An account with this email already exists.']],
+            ], 422);
+        }
+
+        if ($otpChallengeId !== null) {
+            $this->forgetConsumedOtp($email, $otpChallengeId);
+        }
 
         $token = $user->createToken(
             'auth_token',
@@ -348,15 +389,34 @@ final class SignupController extends Controller
         }
 
         $otp = preg_replace('/[\s-]+/', '', (string) $request->otp) ?? '';
-        if (! $this->signupOtps->verify($email, $otp)) {
+        try {
+            $otpResult = $this->signupOtps->verifyWithStatus($email, $otp);
+        } catch (LockTimeoutException) {
             return response()->json([
-                'message' => $this->signupOtpError($email),
-                'errors' => ['otp' => [$this->signupOtpError($email)]],
+                'message' => 'Verification is temporarily busy. Please try again.',
+                'errors' => ['otp' => ['Verification is temporarily busy. Please try again.']],
+            ], 429);
+        }
+
+        if (! $otpResult['verified']) {
+            $message = $this->signupOtpError($otpResult['exhausted']);
+
+            return response()->json([
+                'message' => $message,
+                'errors' => ['otp' => [$message]],
             ], 422);
         }
 
+        $otpChallengeId = $otpResult['challenge_id'];
+
         try {
             $user = DB::transaction(function () use ($request, $email): User {
+                if (User::whereRaw('LOWER(email) = ?', [$email])->lockForUpdate()->exists()) {
+                    throw ValidationException::withMessages([
+                        'email' => ['An account with this email already exists.'],
+                    ]);
+                }
+
                 // The record is resolved inside the transaction so the roster row stays
                 // locked while the account is written against it.
                 $faculty = $this->facultySignups->resolveForSignup(
@@ -392,9 +452,16 @@ final class SignupController extends Controller
                 'message' => 'Validation failed.',
                 'errors' => $exception->errors(),
             ], 422);
+        } catch (UniqueConstraintViolationException) {
+            return response()->json([
+                'message' => 'An account with this email already exists.',
+                'errors' => ['email' => ['An account with this email already exists.']],
+            ], 422);
         }
 
-        $this->signupOtps->forget($email);
+        if ($otpChallengeId !== null) {
+            $this->forgetConsumedOtp($email, $otpChallengeId);
+        }
 
         $token = $user->createToken(
             'auth_token',
@@ -421,13 +488,27 @@ final class SignupController extends Controller
     /**
      * The message shown when a signup verification code is not accepted.
      */
-    private function signupOtpError(string $email): string
+    private function signupOtpError(bool $exhausted): string
     {
-        if ($this->signupOtps->exhausted($email)) {
+        if ($exhausted) {
             return 'Too many incorrect verification codes. Please request a new code.';
         }
 
         return 'Invalid or expired verification code.';
+    }
+
+    /**
+     * Clear the consumed OTP challenge after the account transaction commits.
+     */
+    private function forgetConsumedOtp(string $email, string $challengeId): void
+    {
+        try {
+            $this->signupOtps->forget($email, $challengeId);
+        } catch (LockTimeoutException) {
+            Log::warning('Timed out clearing consumed signup OTP challenge.', [
+                'challenge_id' => $challengeId,
+            ]);
+        }
     }
 
     /**

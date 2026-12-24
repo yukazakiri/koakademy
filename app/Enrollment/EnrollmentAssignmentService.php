@@ -17,6 +17,7 @@ use App\Models\SubjectEnrollment;
 use App\Services\ClassEnrollmentService;
 use App\Support\ScheduleDelivery;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 
@@ -73,17 +74,14 @@ final readonly class EnrollmentAssignmentService
         if (! $course instanceof Course) {
             return ActionResult::failure('Subject assignment requires a valid enrollment program.');
         }
-        $lectureRate = (float) data_get(
-            $context->pinnedPolicyConfiguration,
-            'billing.configuration.course_lecture_rate_per_unit',
-            $course->lec_per_unit ?? 0,
-        );
-        $laboratoryRate = (float) data_get(
-            $context->pinnedPolicyConfiguration,
-            'billing.configuration.course_laboratory_rate_per_unit',
-            $course->lab_per_unit ?? 0,
-        );
+        $rawBillingConfiguration = data_get($context->pinnedPolicyConfiguration, 'billing.configuration', []);
+        $billingConfiguration = is_array($rawBillingConfiguration)
+            ? array_filter($rawBillingConfiguration, static fn (mixed $value): bool => $value !== null)
+            : [];
+        $lectureRate = (float) ($billingConfiguration['course_lecture_rate_per_unit'] ?? $course->lec_per_unit ?? 0);
+        $laboratoryRate = (float) ($billingConfiguration['course_laboratory_rate_per_unit'] ?? $course->lab_per_unit ?? 0);
         $allowCrossProgram = (bool) ($configuration['allow_cross_program_subjects'] ?? false);
+        $stripAssessedFeeOverrides = in_array($context->channel, ['public', 'continuing'], true);
         $created = [];
         foreach ($subjects as $item) {
             $subject = $item['subject'];
@@ -91,11 +89,15 @@ final readonly class EnrollmentAssignmentService
                 return ActionResult::failure("Subject [{$subject->code}] does not belong to the enrollment program.");
             }
 
+            $assessedOverrides = $stripAssessedFeeOverrides
+                ? Arr::except($item, ['lecture_fee', 'laboratory_fee'])
+                : $item;
+
             $fees = $this->fees->subject($subject->toArray(), [
-                ...data_get($context->pinnedPolicyConfiguration, 'billing.configuration', []),
+                ...$billingConfiguration,
                 'course_lecture_rate_per_unit' => $lectureRate,
                 'course_laboratory_rate_per_unit' => $laboratoryRate,
-            ], (bool) ($item['is_modular'] ?? false), $item);
+            ], (bool) ($item['is_modular'] ?? false), $assessedOverrides);
 
             $record = $enrollment->subjectsEnrolled()->firstOrCreate(
                 ['subject_id' => $subject->id],

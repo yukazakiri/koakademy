@@ -52,3 +52,66 @@ it('uses configurable code matching or disables it', function (string $marker, f
 
     expect($fees['lecture_fee'])->toBe($expected);
 })->with(['custom marker' => ['community', 75.0], 'disabled' => ['', 300.0], 'nonmatching' => ['NSTP', 300.0]]);
+
+it('ignores null configuration keys so defaults apply while preserving explicit zero and empty string values', function (): void {
+    $calculator = new EnrollmentFeeCalculator;
+
+    $withNulls = $calculator->subject(
+        ['code' => 'NSTP-101', 'lecture' => 3, 'laboratory' => 1],
+        [
+            'course_lecture_rate_per_unit' => 100,
+            'course_laboratory_rate_per_unit' => 2000,
+            'lecture_fee_basis' => null,
+            'laboratory_fee_basis' => null,
+            'nstp_code_marker' => null,
+            'nstp_lecture_multiplier' => null,
+            'modular_laboratory_multiplier' => null,
+            'modular_fee' => null,
+        ],
+        true,
+    );
+
+    expect($withNulls)->toBe([
+        'lecture_fee' => 200.0,
+        'laboratory_fee' => 2000.0,
+        'modular_fee' => 2400.0,
+    ]);
+
+    $withExplicitZerosAndEmptyMarker = $calculator->subject(
+        ['code' => 'NSTP-101', 'lecture' => 3, 'laboratory' => 1],
+        [
+            'course_lecture_rate_per_unit' => 100,
+            'course_laboratory_rate_per_unit' => 2000,
+            'nstp_code_marker' => '',
+            'nstp_lecture_multiplier' => 0.0,
+            'modular_laboratory_multiplier' => 0.0,
+            'modular_fee' => 0,
+        ],
+        true,
+    );
+
+    expect($withExplicitZerosAndEmptyMarker)->toBe([
+        'lecture_fee' => 400.0,
+        'laboratory_fee' => 0.0,
+        'modular_fee' => 0.0,
+    ]);
+
+    $withZeroRatesAndZeroNstp = $calculator->subject(
+        ['code' => 'NSTP-101', 'lecture' => 3, 'laboratory' => 1],
+        [
+            'course_lecture_rate_per_unit' => 0,
+            'course_laboratory_rate_per_unit' => 0,
+            'nstp_code_marker' => 'NSTP',
+            'nstp_lecture_multiplier' => 0,
+            'modular_laboratory_multiplier' => 0,
+            'modular_fee' => 0,
+        ],
+        true,
+    );
+
+    expect($withZeroRatesAndZeroNstp)->toBe([
+        'lecture_fee' => 0.0,
+        'laboratory_fee' => 0.0,
+        'modular_fee' => 0.0,
+    ]);
+});

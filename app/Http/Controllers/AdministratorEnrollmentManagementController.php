@@ -3095,7 +3095,8 @@ final class AdministratorEnrollmentManagementController extends Controller
                     'scholarship_label' => $enrollment->student->scholarship_type?->getLabel(),
                     'academic_year' => $enrollment->student->academic_year,
                     'formatted_academic_year' => $enrollment->student->formatted_academic_year,
-                    'miscellaneous_fee' => $studentCourse?->getMiscellaneousFee() ?? 3500,
+                    'miscellaneous_fee' => $studentCourse?->getMiscellaneousFee(),
+                    'miscellaneous_fee_configured' => $studentCourse?->getMiscellaneousFee() !== null,
                 ],
                 'subjects' => $enrollment->subjectsEnrolled->map(function ($subjectEnrollment) use ($subjectClassMap, $subjectsWithClasses, $checklistBySubjectId): array {
                     $hasGrades = $subjectEnrollment->grade !== null
@@ -3177,8 +3178,12 @@ final class AdministratorEnrollmentManagementController extends Controller
             $validated['discount'] = $existingTuition?->discount ?? 0;
             $validated['discount_id'] = $existingTuition?->discount_id;
             $validated['miscellaneous_fee'] = $existingTuition?->total_miscelaneous_fees
-                ?? $enrollment->course?->getMiscellaneousFee()
-                ?? 3500;
+                ?? $enrollment->course?->getMiscellaneousFee();
+            if ($validated['miscellaneous_fee'] === null) {
+                throw ValidationException::withMessages([
+                    'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or assessment. Configure an explicit fee before updating.',
+                ]);
+            }
             $validated['downpayment'] = $existingTuition?->downpayment ?? $enrollment->downpayment ?? 0;
             $validated['additional_fees'] = $enrollment->additionalFees
                 ->map(fn (AdditionalFee $fee): array => [
@@ -3526,15 +3531,21 @@ final class AdministratorEnrollmentManagementController extends Controller
                     $validated['additional_fees'] ?? [],
                 );
 
+                $resolvedMiscellaneousFee = $validated['miscellaneous_fee']
+                    ?? $enrollment->studentTuition?->total_miscelaneous_fees
+                    ?? $enrollment->course?->getMiscellaneousFee();
+                if ($resolvedMiscellaneousFee === null) {
+                    throw ValidationException::withMessages([
+                        'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or assessment. Configure an explicit fee (including 0 if waived).',
+                    ]);
+                }
+
                 $this->updateEnrollmentTuition(
                     $enrollment,
                     $normalizedSubjects,
                     $validated['discount'],
                     $validated['discount_id'],
-                    (float) ($validated['miscellaneous_fee']
-                        ?? $enrollment->studentTuition?->total_miscelaneous_fees
-                        ?? $enrollment->course?->getMiscellaneousFee()
-                        ?? 3500),
+                    (float) $resolvedMiscellaneousFee,
                     (float) ($validated['downpayment'] ?? 0),
                     $reconciledFees
                 );
@@ -3812,9 +3823,14 @@ final class AdministratorEnrollmentManagementController extends Controller
                     ])
                     ->values()
                     ->all();
-                $miscellaneousFee = isset($validated['miscellaneous_fee'])
-                    ? (float) $validated['miscellaneous_fee']
-                    : (float) ($student->Course?->getMiscellaneousFee() ?? 3500);
+                $miscellaneousFee = isset($validated['miscellaneous_fee']) && $validated['miscellaneous_fee'] !== ''
+                    ? round((float) $validated['miscellaneous_fee'], 2)
+                    : $student->Course?->getMiscellaneousFee();
+                if ($miscellaneousFee === null) {
+                    throw ValidationException::withMessages([
+                        'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or enrollment policy. Enter an explicit fee (including 0 if waived).',
+                    ]);
+                }
                 $submission = new EnrollmentSubmissionData(
                     enrollmentAttributes: [
                         'student_id' => $student->id,
@@ -4311,7 +4327,8 @@ final class AdministratorEnrollmentManagementController extends Controller
             'scholarship_label' => $student->scholarship_type?->getLabel(),
             'academic_year' => $student->academic_year,
             'formatted_academic_year' => $student->formatted_academic_year,
-            'miscellaneous_fee' => $feeConfiguration['miscellaneous_fee_override'] ?? $student->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback'],
+            'miscellaneous_fee' => EnrollmentFeeCalculator::resolveMiscellaneousFee($feeConfiguration, $student->Course?->getMiscellaneousFee()),
+            'miscellaneous_fee_configured' => EnrollmentFeeCalculator::resolveMiscellaneousFee($feeConfiguration, $student->Course?->getMiscellaneousFee()) !== null,
             'recommended_unit_cap' => 24,
             'existing_enrollment' => $existingEnrollment ? [
                 'id' => $existingEnrollment->id,

@@ -496,7 +496,8 @@ export default function EnrollmentCreate({
         title: string;
         lec_per_unit: number;
         lab_per_unit: number;
-        miscellaneous: number;
+        miscellaneous: number | null;
+        miscellaneous_fee_configured?: boolean;
     };
 
     const [continuingStep, setContinuingStep] = useState<0 | 1 | 2>(0); // 0=confirm, 1=subjects, 2=review
@@ -1307,8 +1308,11 @@ export default function EnrollmentCreate({
         const modularCount = selectedSubjects.filter((s) => s.is_modular).length;
         const totalModularFee = modularCount * MODULAR_FEE_PER_SUBJECT;
         const totalTuition = totalLectures + totalLaboratory;
-        const miscellaneous = Number(courseInfo?.miscellaneous ?? 3500) || 0;
-        const overallTotal = totalTuition + miscellaneous + totalModularFee;
+        const miscellaneous =
+            courseInfo?.miscellaneous !== null && courseInfo?.miscellaneous !== undefined
+                ? Number(courseInfo.miscellaneous)
+                : null;
+        const overallTotal = miscellaneous !== null ? totalTuition + miscellaneous + totalModularFee : null;
         const totalLectureUnits = selectedSubjects.reduce((sum, s) => sum + Number(s.lecture_units || 0), 0);
         const totalLabUnits = selectedSubjects.reduce((sum, s) => sum + Number(s.laboratory_units || 0), 0);
         return {
@@ -1322,6 +1326,7 @@ export default function EnrollmentCreate({
             totalModularFee,
             totalTuition,
             miscellaneous,
+            miscellaneousConfigured: miscellaneous !== null,
             overallTotal,
         };
     }, [selectedSubjects, courseInfo]);
@@ -2213,12 +2218,18 @@ export default function EnrollmentCreate({
                                         </div>
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">Miscellaneous fees</span>
-                                            <span className="font-mono">{formatPhp(continuingTotals.miscellaneous)}</span>
+                                            <span className="font-mono">
+                                                {continuingTotals.miscellaneous !== null
+                                                    ? formatPhp(continuingTotals.miscellaneous)
+                                                    : "Not configured"}
+                                            </span>
                                         </div>
                                         <Separator className="my-1" />
                                         <div className="text-foreground flex items-center justify-between pt-1 text-base font-bold">
-                                            <span>Estimated total</span>
-                                            <span className="font-mono">{formatPhp(continuingTotals.overallTotal)}</span>
+                                            <span>{continuingTotals.overallTotal !== null ? "Estimated total" : "Tuition subtotal"}</span>
+                                            <span className="font-mono">
+                                                {formatPhp(continuingTotals.overallTotal ?? continuingTotals.totalTuition)}
+                                            </span>
                                         </div>
                                         <p className="text-muted-foreground mt-2 text-xs">
                                             Final assessment (discounts, downpayment, additional fees) is handled by the registrar.

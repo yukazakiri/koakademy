@@ -50,7 +50,7 @@ final class EditStudentEnrollment extends EditRecord
             'total_lectures' => $data['total_lectures'] ?? 0,
             'total_laboratory' => $data['total_laboratory'] ?? 0,
             'total_tuition' => $data['Total_Tuition'] ?? 0,
-            'total_miscelaneous_fees' => $data['miscellaneous'] ?? 3500,
+            'total_miscelaneous_fees' => array_key_exists('miscellaneous', $data) && $data['miscellaneous'] !== null && $data['miscellaneous'] !== '' ? (float) $data['miscellaneous'] : $this->record?->studentTuition?->total_miscelaneous_fees,
             'overall_tuition' => $data['overall_total'] ?? 0,
             'downpayment' => $data['downpayment'] ?? 0,
             'total_balance' => $data['overall_total'] ?? 0,

@@ -11,13 +11,35 @@ final readonly class EnrollmentFeeCalculator
         'nstp_lecture_multiplier' => 0.5,
         'modular_laboratory_multiplier' => 1.0,
         'modular_fee' => 2400.0,
-        'miscellaneous_fee_fallback' => 3500.0,
+        'miscellaneous_fee_fallback' => null,
         'lecture_fee_basis' => 'combined_units',
         'laboratory_fee_basis' => 'flat_subject',
         'nstp_code_marker' => 'NSTP',
         'default_downpayment' => 3500.0,
         'miscellaneous_fee_override' => null,
     ];
+
+    /**
+     * Resolve an explicit miscellaneous fee without inventing historical defaults.
+     * Priority: policy override > pinned course fee > course record > existing assessment > explicit policy fallback.
+     * Explicit zero is valid and preserved; returns null when nothing is configured.
+     *
+     * @param  array<string, mixed>  $configuration
+     */
+    public static function resolveMiscellaneousFee(
+        array $configuration = [],
+        ?float $courseFee = null,
+        ?float $existingAssessedFee = null,
+    ): ?float {
+        $value = $configuration['miscellaneous_fee_override']
+            ?? $configuration['course_miscellaneous_fee']
+            ?? $courseFee
+            ?? $existingAssessedFee
+            ?? $configuration['miscellaneous_fee_fallback']
+            ?? null;
+
+        return $value === null ? null : round((float) $value, 2);
+    }
 
     /**
      * Missing amounts are calculated independently. Explicit zero is a valid override.

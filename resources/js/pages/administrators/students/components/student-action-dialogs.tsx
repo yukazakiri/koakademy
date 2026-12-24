@@ -742,7 +742,7 @@ export function UpdateTuitionDialog({ open, onOpenChange, student }: DialogProps
     const { data, setData, patch, processing, errors, reset } = useForm({
         total_lectures: student.tuition?.total_lectures.replace(/[^0-9.]/g, "") || 0,
         total_laboratory: student.tuition?.total_laboratory.replace(/[^0-9.]/g, "") || 0,
-        total_miscelaneous_fees: student.tuition?.total_miscelaneous_fees.replace(/[^0-9.]/g, "") || 3500,
+        total_miscelaneous_fees: student.tuition?.total_miscelaneous_fees.replace(/[^0-9.]/g, "") || "",
         downpayment: student.tuition?.downpayment.replace(/[^0-9.]/g, "") || 0,
         discount: student.tuition?.discount.replace(/[^0-9.]/g, "") || 0,
         adjustment_note: student.tuition?.adjustment_note || "",

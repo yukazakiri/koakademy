@@ -123,6 +123,7 @@ final class PublicWebsiteController extends Controller
             'lab_per_unit' => $course->lab_per_unit !== null ? (float) $course->lab_per_unit : null,
             'program_fee' => $course->ched_program_fee !== null ? (float) $course->ched_program_fee : null,
             'miscellaneous_fee' => $course->getMiscellaneousFee(),
+            'miscellaneous_fee_configured' => $course->getMiscellaneousFee() !== null,
             'duration_years' => $course->duration_years !== null ? (float) $course->duration_years : null,
             'duration_hours' => $course->duration_hours,
         ])->values()->all();

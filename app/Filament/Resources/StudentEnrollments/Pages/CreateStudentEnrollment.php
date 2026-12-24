@@ -43,7 +43,7 @@ final class CreateStudentEnrollment extends CreateRecord
             'total_lectures' => $data['total_lectures'] ?? 0,
             'total_laboratory' => $data['total_laboratory'] ?? 0,
             'total_tuition' => $data['Total_Tuition'] ?? 0,
-            'total_miscelaneous_fees' => $data['miscellaneous'] ?? 3500,
+            'total_miscelaneous_fees' => array_key_exists('miscellaneous', $data) && $data['miscellaneous'] !== null && $data['miscellaneous'] !== '' ? (float) $data['miscellaneous'] : null,
             'overall_tuition' => $data['overall_total'] ?? 0,
             'downpayment' => $data['downpayment'] ?? 0,
             'total_balance' => $data['overall_total'] ?? ($data['total_balance'] ?? 0),
@@ -99,7 +99,7 @@ final class CreateStudentEnrollment extends CreateRecord
             additionalFees: $additionalFees,
             billingOverrides: [
                 'discount_percentage' => $this->tuitionData['discount'] ?? 0,
-                'miscellaneous_fee' => $this->tuitionData['total_miscelaneous_fees'] ?? 3500,
+                'miscellaneous_fee' => $this->tuitionData['total_miscelaneous_fees'] ?? null,
                 'downpayment' => $this->tuitionData['downpayment'] ?? 0,
                 'overall_total' => $this->tuitionData['overall_tuition'] ?? null,
                 'is_overall_manually_modified' => (bool) ($raw['is_overall_manually_modified'] ?? false),

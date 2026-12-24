@@ -85,12 +85,12 @@ final readonly class EnrollmentTuitionService
         $laboratoryTotal = $discounted['laboratory'];
         $tuitionTotal = $discountedLecture + $laboratoryTotal + $modularTotal;
 
-        $miscellaneous = array_key_exists('miscellaneous_fee', $runtime)
-            ? (float) $runtime['miscellaneous_fee']
-            : (float) ($configuration['miscellaneous_fee_override']
-                ?? $configuration['course_miscellaneous_fee']
-                ?? $configuration['miscellaneous_fee_fallback']
-                ?? $course->getMiscellaneousFee());
+        $miscellaneous = array_key_exists('miscellaneous_fee', $runtime) && $runtime['miscellaneous_fee'] !== null && $runtime['miscellaneous_fee'] !== ''
+            ? round((float) $runtime['miscellaneous_fee'], 2)
+            : EnrollmentFeeCalculator::resolveMiscellaneousFee($configuration, $course->getMiscellaneousFee());
+        if ($miscellaneous === null) {
+            return ActionResult::failure('Miscellaneous fee is not configured for this program or enrollment policy. Configure an explicit fee (including 0 if waived) before calculating tuition.');
+        }
         $additionalFees = (float) $enrollment->additionalFees()->sum('amount');
         $overall = $tuitionTotal + $miscellaneous + $additionalFees;
 
@@ -147,6 +147,24 @@ final readonly class EnrollmentTuitionService
             'course_laboratory_rate_per_unit' => (float) ($enrollment->course?->lab_per_unit ?? 0),
             ...array_filter($configuration, static fn (mixed $value): bool => $value !== null),
         ];
+        $miscellaneous = EnrollmentFeeCalculator::resolveMiscellaneousFee(
+            $configuration,
+            $enrollment->course?->getMiscellaneousFee(),
+            $enrollment->studentTuition?->total_miscelaneous_fees !== null
+                ? (float) $enrollment->studentTuition->total_miscelaneous_fees
+                : null,
+        );
+        if ($miscellaneous === null) {
+            return [
+                'strategy' => 'billing.course_rate',
+                'configuration' => $configuration,
+                'enrollment_id' => $enrollment->id,
+                'estimate_available' => false,
+                'miscellaneous_fee_configured' => false,
+                'missing_configuration' => ['miscellaneous_fee'],
+                'reason' => 'Miscellaneous fee is not configured for this program or enrollment policy. Configure an explicit fee (including 0 if waived) before quoting tuition.',
+            ];
+        }
         $lecture = $laboratory = $modular = 0.0;
         foreach ($enrollment->subjectsEnrolled as $subjectEnrollment) {
             if ($subjectEnrollment->exclude_from_tuition || ! $subjectEnrollment->subject) {
@@ -163,12 +181,13 @@ final readonly class EnrollmentTuitionService
             'configuration' => $configuration,
             'enrollment_id' => $enrollment->id,
             'estimate_available' => $enrollment->subjectsEnrolled->isNotEmpty(),
+            'miscellaneous_fee_configured' => true,
             'estimate_basis' => 'Saved final subject fees; draft modular surcharge. Subject multipliers apply only when quoting new subject fees.',
             'estimate' => $this->assessments->calculateComponents(
                 grossLecture: $lecture,
                 laboratory: $laboratory,
                 modular: $modular,
-                miscellaneous: (float) ($configuration['miscellaneous_fee_override'] ?? $configuration['course_miscellaneous_fee'] ?? $enrollment->course?->getMiscellaneousFee() ?? $configuration['miscellaneous_fee_fallback']),
+                miscellaneous: $miscellaneous,
                 additionalFees: (float) $enrollment->additionalFees->sum('amount'),
                 discountPercentage: (int) ($configuration['discount_percentage'] ?? $enrollment->studentTuition?->discount ?? 0),
                 discountScope: (string) ($configuration['discount_scope'] ?? 'lecture_only'),

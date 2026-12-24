@@ -69,7 +69,7 @@ final class StudentContinuingEnrollmentService
 
         $course = $student->Course;
         $academicYear = max(1, min(6, (int) ($student->academic_year ?: 1)));
-        $miscFee = $course !== null ? (float) $course->getMiscellaneousFee() : 0.0;
+        $miscFee = $course?->getMiscellaneousFee();
 
         $subjects = [];
         $recommendedIds = [];
@@ -172,7 +172,8 @@ final class StudentContinuingEnrollmentService
             ],
             'term' => $state['current_term'],
             'currency' => $currencySymbol,
-            'miscellaneous_fee' => round($miscFee, 2),
+            'miscellaneous_fee' => $miscFee !== null ? round($miscFee, 2) : null,
+            'miscellaneous_fee_configured' => $miscFee !== null,
             'min_units' => self::MIN_UNITS,
             'max_units' => self::MAX_UNITS,
             'recommended_subject_ids' => $recommendedIds,

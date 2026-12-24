@@ -219,20 +219,23 @@ final class StudentEnrollmentForm
                                         // Update miscellaneous fee when course changes
                                         if ($state) {
                                             $course = Course::query()->find($state);
-                                            $miscellaneousFee =
-                                                $course?->getMiscellaneousFee() ?? 3500;
+                                            $miscellaneousFee = $course?->getMiscellaneousFee();
                                             $set('miscellaneous', $miscellaneousFee);
 
-                                            // Recalculate totals
+                                            // Recalculate totals only when miscellaneous fee is configured
                                             $totalTuition =
                                                 (float) ($get('Total_Tuition') ?? 0);
-                                            $overallTotal =
-                                                $totalTuition + $miscellaneousFee;
-                                            $set('overall_total', $overallTotal);
-                                            $set('total_balance', $overallTotal);
+                                            if ($miscellaneousFee !== null) {
+                                                $overallTotal =
+                                                    $totalTuition + $miscellaneousFee;
+                                                $set('overall_total', $overallTotal);
+                                                $set('total_balance', $overallTotal);
+                                            } else {
+                                                $set('overall_total', null);
+                                                $set('total_balance', null);
+                                            }
                                         } else {
-                                            // Reset to default if no course selected
-                                            $set('miscellaneous', 3500);
+                                            $set('miscellaneous', null);
                                         }
                                     }),
                                 Select::make('academic_year')
@@ -303,11 +306,12 @@ final class StudentEnrollmentForm
                                 );
 
                                 $configuration = app(EnrollmentFormPricing::class)->configuration(['student_id' => $student->id, 'academic_year' => $student->academic_year]);
-                                $set('miscellaneous', $configuration['course_miscellaneous_fee']);
+                                $miscFee = $configuration['course_miscellaneous_fee'];
+                                $set('miscellaneous', $miscFee);
                                 $set('downpayment', $configuration['default_downpayment']);
                                 $totalTuition = (float) ($get('Total_Tuition') ?? 0);
-                                $set('overall_total', $totalTuition + $configuration['course_miscellaneous_fee']);
-                                $set('total_balance', $totalTuition + $configuration['course_miscellaneous_fee']);
+                                $set('overall_total', $miscFee !== null ? $totalTuition + $miscFee : null);
+                                $set('total_balance', $miscFee !== null ? $totalTuition + $miscFee : null);
 
                                 // Removed picture_1x1 logic as it's not in the main form state
                             } else {
@@ -316,7 +320,7 @@ final class StudentEnrollmentForm
                                 $set('guest_email', null);
                                 $set('course_id', null);
                                 $set('academic_year', null);
-                                $set('miscellaneous', 3500); // Reset to default
+                                $set('miscellaneous', null);
                             }
                         } else {
                             // Clear fields if student deselected
@@ -324,7 +328,7 @@ final class StudentEnrollmentForm
                             $set('guest_email', null);
                             $set('course_id', null);
                             $set('academic_year', null);
-                            $set('miscellaneous', 3500); // Reset to default
+                            $set('miscellaneous', null);
                         }
                     })
                     ->afterStateHydrated(function (
@@ -1823,7 +1827,7 @@ final class StudentEnrollmentForm
                                 $set('total_lectures', $tuition->total_lectures ?? 0);
                                 $set('total_laboratory', $tuition->total_laboratory ?? 0);
                                 $set('Total_Tuition', $tuition->total_tuition ?? 0);
-                                $set('miscellaneous', $tuition->total_miscelaneous_fees ?? 3500);
+                                $set('miscellaneous', $tuition->total_miscelaneous_fees);
                                 $set('overall_total', $tuition->overall_tuition ?? 0);
                                 $set('downpayment', $tuition->downpayment ?? 0);
                                 $set('total_balance', $tuition->total_balance ?? 0);
@@ -1857,15 +1861,15 @@ final class StudentEnrollmentForm
                                     'error' => $e->getMessage(),
                                 ]);
 
-                                // Set safe default values
+                                // Set safe default values without inventing historical fee amounts
                                 $set('discount', '0');
                                 $set('total_lectures', 0);
                                 $set('total_laboratory', 0);
                                 $set('Total_Tuition', 0);
-                                $set('miscellaneous', 3500);
-                                $set('overall_total', 3500);
+                                $set('miscellaneous', null);
+                                $set('overall_total', null);
                                 $set('downpayment', 0);
-                                $set('total_balance', 3500);
+                                $set('total_balance', null);
                                 $set('original_lecture_amount', 0);
                                 $set('is_manually_modified', false);
                             }
@@ -2020,6 +2024,7 @@ final class StudentEnrollmentForm
                                 // Use the centralized update method that includes additional fees
                                 EnrollmentServiceProvider::updateTotals($get, $set, $record);
                             })
+                            ->helperText('Required when the program or policy has no configured fee. Enter 0 if waived.')
                             ->label('Miscellaneous'),
 
                         // Additional Fees Repeater

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Mcp\Tools;
 
+use App\Enums\Gender;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
@@ -179,7 +180,7 @@ final class ManageStudentTool extends Tool
                     'academic_year' => $s->integer()->description('Configured year or grade level.'),
                     'student_type' => $s->string()->enum(['college', 'shs', 'tesda', 'dhrt'])->description('Supported school student category.'),
                     'status' => $s->string()->description('Status: enrolled, applicant, graduated, on_leave, dropped.'),
-                    'gender' => $s->string()->description('Male, Female, Other, or prefer_not_to_say (case-insensitive).'),
+                    'gender' => $s->string()->enum(Gender::values())->description('Gender: male, female, other, or prefer_not_to_say (case-insensitive legacy values such as Male, Female, M, F, Other, and Prefer not to say are normalized).'),
                     ...$this->equitySchemaFields($s),
                 ])
             ),
@@ -196,7 +197,7 @@ final class ManageStudentTool extends Tool
             'phone' => $schema->string()->description('Contact phone number.'),
             'address' => $schema->string()->description('Mailing / residential address.'),
             'birth_date' => $schema->string()->description('Date of birth (YYYY-MM-DD).'),
-            'gender' => $schema->string()->description('Male, Female, Other, or prefer_not_to_say (case-insensitive).'),
+            'gender' => $schema->string()->enum(Gender::values())->description('Gender: male, female, other, or prefer_not_to_say (case-insensitive legacy values such as Male, Female, M, F, Other, and Prefer not to say are normalized).'),
             'course_code' => $schema->string()->description('Degree program code in the active school (e.g. BSCS).'),
             'course_id' => $schema->integer()->description('Degree program database ID in the active school.'),
             'academic_year' => $schema->integer()->description('Configured year or grade level.'),
@@ -344,7 +345,7 @@ final class ManageStudentTool extends Tool
                 'address' => $validated['address'] ?? null,
                 'course_id' => $courseId,
                 'academic_year' => $validated['academic_year'] ?? 1,
-                'gender' => $gender ?? 'prefer_not_to_say',
+                'gender' => $gender ?? Gender::PreferNotToSay->value,
                 'birth_date' => $birthDate->format('Y-m-d'),
                 'age' => $birthDate->age,
                 'status' => $validated['status'] ?? StudentStatus::Applicant->value,
@@ -710,7 +711,7 @@ final class ManageStudentTool extends Tool
                                 'address' => $sData['address'] ?? null,
                                 'course_id' => $courseId,
                                 'academic_year' => $sData['academic_year'] ?? 1,
-                                'gender' => $gender ?? 'prefer_not_to_say',
+                                'gender' => $gender ?? Gender::PreferNotToSay->value,
                                 'birth_date' => $effectiveBirthDate->format('Y-m-d'),
                                 'age' => $effectiveBirthDate->age,
                                 'status' => $sData['status'] ?? StudentStatus::Applicant->value,
@@ -903,17 +904,7 @@ final class ManageStudentTool extends Tool
 
     private function normalizeGender(mixed $value): ?string
     {
-        if ($value === null || mb_trim((string) $value) === '') {
-            return null;
-        }
-
-        return match (mb_strtolower(mb_trim((string) $value))) {
-            'male', 'm' => 'Male',
-            'female', 'f' => 'Female',
-            'other' => 'Other',
-            'prefer_not_to_say', 'prefer not to say' => 'prefer_not_to_say',
-            default => throw new InvalidArgumentException("Invalid gender '{$value}'. Accepted values: Male, Female, Other, prefer_not_to_say."),
-        };
+        return Gender::normalizeInput($value);
     }
 
     private function handleArchive(Request $request): ResponseFactory

@@ -258,7 +258,7 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
     $katherine = Student::query()->where('email', 'katherine.johnson@school.edu')->firstOrFail();
     expect($katherine->school_id)->toBe($this->school->id)
         ->and($katherine->middle_name)->toBe('Goble')
-        ->and($katherine->gender)->toBe('Female')
+        ->and($katherine->gender)->toBe('female')
         ->and($katherine->phone)->toBe('09171234567')
         ->and($katherine->course_id)->toBe($bscs->id)
         ->and($katherine->region_of_origin)->toBe('CAR')

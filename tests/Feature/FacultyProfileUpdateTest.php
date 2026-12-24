@@ -60,7 +60,7 @@ it('can update user profile information without changing legacy department and p
         ->actingAs($this->user)
         ->put(portalUrlForAdministrators('/faculty/profile'), [
             'name' => 'Updated Name',
-            'email' => 'updated@example.com',
+            'email' => $this->user->email,
             'phone' => '+63 912 345 6789',
             'department' => 'Computer Science',
             'position' => 'Senior Instructor',
@@ -71,7 +71,7 @@ it('can update user profile information without changing legacy department and p
 
     $this->user->refresh();
     expect($this->user->name)->toBe('Updated Name');
-    expect($this->user->email)->toBe('updated@example.com');
+    expect($this->user->email)->toBe('faculty@example.com');
     expect($this->user->phone)->toBe('+63 912 345 6789');
     expect($this->user->department)->toBe('Existing Department');
     expect($this->user->position)->toBe('Existing Position');
@@ -194,6 +194,7 @@ it('validates email uniqueness when updating faculty details', function (): void
             'first_name' => 'John',
             'last_name' => 'Doe',
             'email' => 'existing@example.com', // Try to use existing email
+            'current_password' => 'password',
         ]);
 
     $response->assertSessionHasErrors(['email']);

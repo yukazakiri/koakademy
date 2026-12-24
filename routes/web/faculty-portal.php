@@ -440,6 +440,8 @@ Route::middleware(['auth', 'faculty.verified', 'faculty.only', 'ensure.feature']
         // Profile
         Route::get('/profile', [ProfileController::class, 'index'])->name('profile');
         Route::put('/profile', [ProfileController::class, 'updateUser'])->name('profile.update');
+        Route::post('/profile/email-change/reauth-code', [App\Http\Controllers\EmailChangeController::class, 'sendReauthCode'])->middleware('throttle:3,1')->name('profile.email-change.reauth-code');
+        Route::delete('/profile/email-change', [App\Http\Controllers\EmailChangeController::class, 'cancelPending'])->name('profile.email-change.cancel');
         Route::put('/profile/faculty', [ProfileController::class, 'updateFaculty'])->name('profile.faculty.update');
         Route::get('/profile/password', [ProfileController::class, 'showChangePassword'])->name('profile.password');
         Route::put('/profile/password', [ProfileController::class, 'changePassword'])->name('profile.password.update');

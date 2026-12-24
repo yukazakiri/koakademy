@@ -264,6 +264,11 @@ export default function ProfilePage() {
             id: number;
             name: string;
             email: string;
+            email_verified?: boolean;
+            pending_email_change?: {
+                new_email: string;
+                expires_at: string;
+            } | null;
             avatar_url?: string;
             role: string;
             phone?: string;
@@ -452,6 +457,8 @@ export default function ProfilePage() {
             experimental_features: string;
             browser_sessions_logout: string;
             api_keys: string;
+            email_change_reauth_code?: string;
+            email_change_cancel?: string;
         };
     }>().props;
 
@@ -509,7 +516,11 @@ export default function ProfilePage() {
         experimental_features: endpoints?.experimental_features || "/profile/experimental-features",
         browser_sessions_logout: endpoints?.browser_sessions_logout || "/profile/other-browser-sessions",
         api_keys: endpoints?.api_keys || "/profile/api-keys",
+        email_change_reauth_code: endpoints?.email_change_reauth_code || `${endpoints?.profile_update || "/profile"}/email-change/reauth-code`,
+        email_change_cancel: endpoints?.email_change_cancel || `${endpoints?.profile_update || "/profile"}/email-change`,
     };
+
+    const [sendingEmailChangeCode, setSendingEmailChangeCode] = useState(false);
 
     const userForm = useForm({
         name: user.name || "",
@@ -523,6 +534,9 @@ export default function ProfilePage() {
         bio: user.bio || "",
         website: user.website || "",
         avatar: null as File | null,
+        current_password: "",
+        reauth_code: "",
+        totp_code: "",
     });
 
     const facultyForm = useForm({
@@ -540,6 +554,9 @@ export default function ProfilePage() {
         courses_taught: faculty?.courses_taught || "",
         gender: faculty?.gender || "",
         age: faculty?.age || undefined,
+        current_password: "",
+        reauth_code: "",
+        totp_code: "",
     });
 
     const initialStudentFormData = {
@@ -555,6 +572,9 @@ export default function ProfilePage() {
         emergency_contact: student?.emergency_contact || "",
         birth_date: student?.birth_date || "",
         gender: normalizeStudentGender(student?.gender),
+        current_password: "",
+        reauth_code: "",
+        totp_code: "",
         contacts: {
             emergency_contact_name: student?.contacts?.emergency_contact_name || "",
             emergency_contact_phone: student?.contacts?.emergency_contact_phone || "",
@@ -873,6 +893,42 @@ export default function ProfilePage() {
         avatarInputRef.current?.click();
     };
 
+    const handleSendEmailChangeReauthCode = () => {
+        if (sendingEmailChangeCode) return;
+        setSendingEmailChangeCode(true);
+        router.post(
+            paths.email_change_reauth_code,
+            {},
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    toast.success("Verification code sent to your current email address.");
+                },
+                onError: (errors) => {
+                    toast.error(errors.reauth_code || "Unable to send verification code right now.");
+                },
+                onFinish: () => setSendingEmailChangeCode(false),
+            },
+        );
+    };
+
+    const handleCancelPendingEmailChange = () => {
+        router.delete(paths.email_change_cancel, {
+            preserveScroll: true,
+            onSuccess: () => {
+                toast.success("Pending email change request cancelled.");
+                router.visit(window.location.pathname, {
+                    replace: true,
+                    preserveScroll: true,
+                    only: ["user"],
+                });
+            },
+            onError: () => {
+                toast.error("Unable to cancel pending email change request.");
+            },
+        });
+    };
+
     const handleUserSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         userForm.put(paths.profile_update, {
@@ -880,7 +936,7 @@ export default function ProfilePage() {
             onSuccess: () => {
                 toast.success("Profile updated successfully!");
                 setHasChanges(false);
-                userForm.setData("avatar", null);
+                userForm.setData((prev) => ({ ...prev, avatar: null, current_password: "", reauth_code: "", totp_code: "" }));
                 router.visit(window.location.pathname, {
                     replace: true,
                     only: ["user"],
@@ -899,6 +955,7 @@ export default function ProfilePage() {
             onSuccess: () => {
                 toast.success("Faculty information updated successfully!");
                 setHasChanges(false);
+                facultyForm.setData((prev) => ({ ...prev, current_password: "", reauth_code: "", totp_code: "" }));
                 router.visit(window.location.pathname, {
                     replace: true,
                     preserveScroll: true,
@@ -921,13 +978,14 @@ export default function ProfilePage() {
             onSuccess: () => {
                 toast.success("Student information updated successfully!");
                 setHasChanges(false);
+                studentForm.setData((prev) => ({ ...prev, current_password: "", reauth_code: "", totp_code: "" }));
                 if (studentProfileTab === "reporting") {
                     setReportingConfirmed(true);
                 }
                 router.visit(window.location.pathname, {
                     replace: true,
                     preserveScroll: true,
-                    only: ["student", "student_profile_completion", "announcements", "feature_flags"],
+                    only: ["user", "student", "student_profile_completion", "announcements", "feature_flags"],
                 });
             },
             onError: (errors) => {
@@ -1000,12 +1058,13 @@ export default function ProfilePage() {
                 userForm.put(paths.profile_update, {
                     forceFormData: true,
                     onSuccess: () => {
-                        userForm.setData("avatar", null);
+                        userForm.setData((prev) => ({ ...prev, avatar: null, current_password: "", reauth_code: "", totp_code: "" }));
                         facultyForm.put(paths.faculty_update, {
                             preserveScroll: true,
                             onSuccess: () => {
                                 toast.success("Profile and faculty details saved successfully!");
                                 setHasChanges(false);
+                                facultyForm.setData((prev) => ({ ...prev, current_password: "", reauth_code: "", totp_code: "" }));
                                 router.visit(window.location.pathname, {
                                     replace: true,
                                     preserveScroll: true,
@@ -1029,6 +1088,7 @@ export default function ProfilePage() {
                 onSuccess: () => {
                     toast.success("Faculty details saved successfully!");
                     setHasChanges(false);
+                    facultyForm.setData((prev) => ({ ...prev, current_password: "", reauth_code: "", totp_code: "" }));
                     router.visit(window.location.pathname, {
                         replace: true,
                         preserveScroll: true,
@@ -1047,7 +1107,7 @@ export default function ProfilePage() {
             onSuccess: () => {
                 toast.success("Profile updated successfully!");
                 setHasChanges(false);
-                userForm.setData("avatar", null);
+                userForm.setData((prev) => ({ ...prev, avatar: null, current_password: "", reauth_code: "", totp_code: "" }));
                 router.visit(window.location.pathname, {
                     replace: true,
                     only: ["user"],
@@ -1386,6 +1446,13 @@ export default function ProfilePage() {
                                                     onFacultySubmit={handleFacultySubmit}
                                                     developerModeEnabled={developerModeEnabled}
                                                     defaultCountryCode={branding?.defaultCountryCode}
+                                                    currentAccountEmail={user.email}
+                                                    hasPassword={user.has_password ?? true}
+                                                    twoFactorEnabled={user.two_factor_enabled}
+                                                    pendingEmailChange={user.pending_email_change ?? null}
+                                                    sendingReauthCode={sendingEmailChangeCode}
+                                                    onSendReauthCode={handleSendEmailChangeReauthCode}
+                                                    onCancelPendingEmailChange={handleCancelPendingEmailChange}
                                                 />
                                             </TabsContent>
 
@@ -1409,6 +1476,13 @@ export default function ProfilePage() {
                                                             }}
                                                             onSubmit={handleStudentSubmit}
                                                             defaultCountryCode={branding?.defaultCountryCode}
+                                                            currentAccountEmail={user.email}
+                                                            hasPassword={user.has_password ?? true}
+                                                            twoFactorEnabled={user.two_factor_enabled}
+                                                            pendingEmailChange={user.pending_email_change ?? null}
+                                                            sendingReauthCode={sendingEmailChangeCode}
+                                                            onSendReauthCode={handleSendEmailChangeReauthCode}
+                                                            onCancelPendingEmailChange={handleCancelPendingEmailChange}
                                                         />
                                                     </TabsContent>
                                                     <TabsContent value="family" className="mt-0 min-w-0 outline-none">
@@ -1421,6 +1495,13 @@ export default function ProfilePage() {
                                                             }}
                                                             onSubmit={handleStudentSubmit}
                                                             defaultCountryCode={branding?.defaultCountryCode}
+                                                            currentAccountEmail={user.email}
+                                                            hasPassword={user.has_password ?? true}
+                                                            twoFactorEnabled={user.two_factor_enabled}
+                                                            pendingEmailChange={user.pending_email_change ?? null}
+                                                            sendingReauthCode={sendingEmailChangeCode}
+                                                            onSendReauthCode={handleSendEmailChangeReauthCode}
+                                                            onCancelPendingEmailChange={handleCancelPendingEmailChange}
                                                         />
                                                     </TabsContent>
                                                     <TabsContent value="education" className="mt-0 min-w-0 outline-none">

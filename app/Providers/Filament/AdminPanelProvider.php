@@ -99,7 +99,7 @@ final class AdminPanelProvider extends PanelProvider
                 ->shouldShowThemeColorForm(true)
                 ->shouldShowMultiFactorAuthentication()
                 ->shouldShowSanctumTokens()
-                ->shouldShowEmailForm(true)
+                ->shouldShowEmailForm(false)
                 ->customProfileComponents([
                     \App\Livewire\PasskeyForm::class,
                 ]),
@@ -360,7 +360,7 @@ final class AdminPanelProvider extends PanelProvider
             })
             ->sidebarCollapsibleOnDesktop()
             ->databaseTransactions()
-            ->profile()
+            ->profile(\App\Filament\Auth\EditProfile::class)
             ->multiFactorAuthentication([
                 SecurityAwareAppAuthentication::make()
                     ->recoverable(),

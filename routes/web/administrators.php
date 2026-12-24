@@ -76,6 +76,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::get('/settings', [App\Http\Controllers\ProfileController::class, 'index'])->name('settings.index');
         Route::get('/settings/newsletter', [App\Http\Controllers\AdministratorSystemManagementController::class, 'newsletter'])->name('settings.newsletter.index');
         Route::put('/settings', [App\Http\Controllers\ProfileController::class, 'updateUser'])->name('settings.update');
+        Route::post('/settings/email-change/reauth-code', [App\Http\Controllers\EmailChangeController::class, 'sendReauthCode'])->middleware('throttle:3,1')->name('settings.email-change.reauth-code');
+        Route::delete('/settings/email-change', [App\Http\Controllers\EmailChangeController::class, 'cancelPending'])->name('settings.email-change.cancel');
         Route::put('/settings/payment-workspace', [App\Http\Controllers\ProfileController::class, 'updatePaymentWorkspace'])->name('settings.payment-workspace.update');
         Route::put('/settings/faculty', [App\Http\Controllers\ProfileController::class, 'updateFaculty'])->name('settings.faculty.update');
         Route::put('/settings/password', [App\Http\Controllers\ProfileController::class, 'changePassword'])->name('settings.password.update');

@@ -30,6 +30,7 @@ use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
 use App\Services\LegalNoticeSettingsService;
+use App\Services\StudentConfigurationService;
 use App\Settings\SiteSettings;
 use BackedEnum;
 use Exception;
@@ -80,7 +81,7 @@ final class EnrollmentRegistrationController extends Controller
             $tenantContext->setApiSchool($requestedSchool);
             $shouldResetTenantContext = true;
         } else {
-            app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool();
+            app(StudentConfigurationService::class)->resolvePublicSchool();
         }
         try {
             if ($tenantContext->getCurrentSchoolId() === null && School::query()->where('is_active', true)->count() > 1) {
@@ -95,9 +96,9 @@ final class EnrollmentRegistrationController extends Controller
 
             $collegeEnabled = Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
             $tesdaEnabled = Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class);
-            $studentConfiguration = app(\App\Services\StudentConfigurationService::class)->get();
+            $studentConfiguration = app(StudentConfigurationService::class)->get();
             $identifiers = app(\App\Services\IdentifierGenerator::class)->studentPolicy();
-            $configuration = app(\App\Services\StudentConfigurationService::class);
+            $configuration = app(StudentConfigurationService::class);
             $requiresInstitutionFields = collect($studentConfiguration['custom_fields'])->contains(fn (array $field): bool => $field['active'] && $field['required']);
             if ($requiresInstitutionFields) {
                 return Inertia::render('enrollment/closed', [
@@ -1109,7 +1110,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $blockingHolds = app(\App\Services\StudentHoldService::class)
-            ->blockingEnrollmentHoldsForStudent((int) $student->id);
+            ->blockingEnrollmentHoldsForStudentRecord($student);
         if ($blockingHolds->isNotEmpty()) {
             return back()->with('flash', [
                 'error' => 'You currently have an active clearance/account hold that prevents online re-enrollment. Please settle it with the registrar or finance office.',

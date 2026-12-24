@@ -106,9 +106,17 @@ beforeEach(function (): void {
 
 function continuingFeaturePayload(Student $student, Subject $subject, array $overrides = []): array
 {
+    $proofToken = app(App\Services\Enrollment\EnrollmentIdentityProofService::class)->issueActionProof(
+        action: App\Services\Enrollment\EnrollmentIdentityProofService::ACTION_CONTINUING_SUBMIT,
+        student: $student,
+        email: (string) $student->email,
+        studentNumber: (string) $student->student_id,
+    );
+
     return [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofToken,
         'academic_year' => 2,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
         'consent' => true,

@@ -281,7 +281,18 @@ it('surfaces missing miscellaneous fee in batch preview, transfer quote, and pub
         ->and($quote['new_tuition_total'])->toBeNull()
         ->and($quote['fee_delta'])->toBeNull();
 
-    $this->postJson(route('enrollment.subjects'), ['email' => $student->email, 'student_id' => (string) $student->student_id])
+    $subjectsProof = app(App\Services\Enrollment\EnrollmentIdentityProofService::class)->issueActionProof(
+        action: App\Services\Enrollment\EnrollmentIdentityProofService::ACTION_CONTINUING_SUBJECTS,
+        student: $student,
+        email: (string) $student->email,
+        studentNumber: (string) $student->student_id,
+    );
+
+    $this->postJson(route('enrollment.subjects'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'proof_token' => $subjectsProof,
+    ])
         ->assertSuccessful()
         ->assertJsonPath('course.miscellaneous', null)
         ->assertJsonPath('course.miscellaneous_fee_configured', false);

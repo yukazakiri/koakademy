@@ -700,7 +700,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                     ->orWhereJsonContains('course_codes', (string) $courseId);
             })
             ->with(['Faculty', 'schedules.room'])
-            ->withCount(['class_enrollments' => static fn ($query) => $query->where('status', true)])
+            ->withCount(['class_enrollments' => static fn ($query) => $query->activeSeat()])
             ->get();
 
         $sections = $classes->map(function (Classes $class): array {
@@ -1116,6 +1116,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                     $lockedClasses = Classes::query()
                         ->with('schedules')
                         ->whereIn('id', $selectedClassIds)
+                        ->orderBy('id')
                         ->lockForUpdate()
                         ->get()
                         ->values();
@@ -1125,7 +1126,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                             $enrolledCount = ClassEnrollment::query()
                                 ->where('class_id', $lockedClass->id)
                                 ->where('student_id', '!=', $student->id)
-                                ->where('status', true)
+                                ->activeSeat()
                                 ->count();
                             if ($enrolledCount >= $lockedClass->maximum_slots) {
                                 throw new RuntimeException(sprintf(
@@ -1498,6 +1499,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                     $lockedClasses = Classes::query()
                         ->with('schedules')
                         ->whereIn('id', $selectedClassIds)
+                        ->orderBy('id')
                         ->lockForUpdate()
                         ->get()
                         ->values();
@@ -1507,7 +1509,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                             $enrolledCount = ClassEnrollment::query()
                                 ->where('class_id', $lockedClass->id)
                                 ->where('student_id', '!=', $enrollment->student_id)
-                                ->where('status', true)
+                                ->activeSeat()
                                 ->count();
                             if ($enrolledCount >= $lockedClass->maximum_slots) {
                                 throw new RuntimeException(sprintf(
@@ -1886,7 +1888,7 @@ final class AdminEnrollmentManagementApiController extends Controller
                         $enrolledCount = ClassEnrollment::query()
                             ->where('class_id', $targetClass->id)
                             ->where('student_id', '!=', $enrollment->student_id)
-                            ->where('status', true)
+                            ->activeSeat()
                             ->count();
                         if ($enrolledCount >= $targetClass->maximum_slots) {
                             throw new RuntimeException("Section {$targetClass->section} is full ({$enrolledCount}/{$targetClass->maximum_slots}). Enable force overload to override.");
@@ -3226,7 +3228,7 @@ final class AdminEnrollmentManagementApiController extends Controller
         $activeClassEnrollments = $enr->student instanceof Student && $enr->student->exists
             ? $enr->student->classEnrollments()
                 ->with(['class'])
-                ->where('status', true)
+                ->activeSeat()
                 ->whereHas('class', static function ($query) use ($enr): void {
                     $query->where('school_year', $enr->school_year)
                         ->where('semester', $enr->semester);

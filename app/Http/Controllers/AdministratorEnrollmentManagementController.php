@@ -6009,6 +6009,7 @@ final class AdministratorEnrollmentManagementController extends Controller
 
         $classes = Classes::query()
             ->whereIn('id', $classIds)
+            ->orderBy('id')
             ->lockForUpdate()
             ->get()
             ->keyBy('id');
@@ -6022,7 +6023,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             $enrolledCount = ClassEnrollment::query()
                 ->where('class_id', $classId)
                 ->where('student_id', '!=', $studentId)
-                ->where('status', true)
+                ->activeSeat()
                 ->count();
 
             if ($enrolledCount >= $class->maximum_slots) {

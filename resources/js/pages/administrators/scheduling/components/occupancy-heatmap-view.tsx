@@ -3,13 +3,11 @@ import { AlertTriangle, Building2, Flame, Monitor } from "lucide-react";
 import { useMemo } from "react";
 import type { HeatmapCell } from "../../components/scheduling-types";
 import type { ScheduleStudioController } from "../hooks/use-schedule-studio";
-import { minutesToShortHour } from "../lib/time-geometry";
+import { computePlannerTimeRange, minutesToShortHour } from "../lib/time-geometry";
 
 type OccupancyHeatmapViewProps = {
     studio: ScheduleStudioController;
 };
-
-const HOURS = Array.from({ length: 14 }, (_, i) => i + 7); // 7 AM .. 8 PM
 
 function heatTileClass(cell: HeatmapCell | undefined): string {
     if (!cell || cell.active_sessions === 0) {
@@ -34,6 +32,20 @@ function heatTileClass(cell: HeatmapCell | undefined): string {
 export default function OccupancyHeatmapView({ studio }: OccupancyHeatmapViewProps) {
     const util = studio.utilization;
     const days = studio.visibleDays;
+
+    const hours = useMemo(() => {
+        if (
+            util?.range_start_hour !== undefined &&
+            util?.range_end_hour !== undefined &&
+            util.range_end_hour > util.range_start_hour
+        ) {
+            return Array.from(
+                { length: util.range_end_hour - util.range_start_hour },
+                (_, i) => i + (util.range_start_hour as number),
+            );
+        }
+        return computePlannerTimeRange(studio.policy, studio.classes).hours;
+    }, [util?.range_start_hour, util?.range_end_hour, studio.policy, studio.classes]);
 
     const cellMap = useMemo(() => {
         const map = new Map<string, HeatmapCell>();
@@ -93,6 +105,23 @@ export default function OccupancyHeatmapView({ studio }: OccupancyHeatmapViewPro
                             Peak: {util.peak_hour.day} {minutesToShortHour(util.peak_hour.hour)} ({util.peak_hour.active_sessions} sessions)
                         </Badge>
                     )}
+                    {util.stats_scope_label && (
+                        <Badge
+                            variant="outline"
+                            className={
+                                util.is_partial_range
+                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-800 tabular-nums dark:text-amber-300"
+                                    : "tabular-nums"
+                            }
+                        >
+                            {util.stats_scope_label}
+                        </Badge>
+                    )}
+                    {util.expanded_beyond_configured && (
+                        <Badge variant="outline" className="border-sky-500/40 bg-sky-500/10 text-sky-800 tabular-nums dark:text-sky-300">
+                            Expanded to show out-of-hours sessions
+                        </Badge>
+                    )}
                     {util.unassigned_room_sessions_count > 0 && (
                         <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-800 tabular-nums dark:text-amber-300">
                             {util.unassigned_room_sessions_count} sessions without room
@@ -125,7 +154,7 @@ export default function OccupancyHeatmapView({ studio }: OccupancyHeatmapViewPro
 
                     {/* Hour Rows */}
                     <div className="space-y-1.5">
-                        {HOURS.map((hour) => (
+                        {hours.map((hour) => (
                             <div
                                 key={hour}
                                 className="grid items-stretch gap-1.5"

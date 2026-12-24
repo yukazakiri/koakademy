@@ -8,8 +8,7 @@ import { simulatePlacementConflicts, type SimulationResult } from "../lib/confli
 import { resolveBlockColor } from "../lib/schedule-colors";
 import {
     clampMinutes,
-    DEFAULT_END_HOUR,
-    DEFAULT_START_HOUR,
+    computePlannerTimeRange,
     formatTimeRange,
     MIN_DURATION_MINUTES,
     minutesToApiTime,
@@ -59,11 +58,6 @@ type ActiveMatrixDrag = {
     targetEndMin: number;
 };
 
-const START_MIN = DEFAULT_START_HOUR * 60;
-const END_MIN = DEFAULT_END_HOUR * 60;
-const TOTAL_MINS = END_MIN - START_MIN;
-const HOURS = Array.from({ length: DEFAULT_END_HOUR - DEFAULT_START_HOUR }, (_, i) => i + DEFAULT_START_HOUR);
-
 const PIVOTS: Array<{ value: MatrixPivot; label: string; icon: typeof Building2 }> = [
     { value: "room", label: "By Room", icon: Building2 },
     { value: "faculty", label: "By Instructor", icon: UserCheck },
@@ -73,6 +67,15 @@ const PIVOTS: Array<{ value: MatrixPivot; label: string; icon: typeof Building2 
 export default function ResourceMatrixView({ studio, rooms, faculty }: ResourceMatrixViewProps) {
     const timelineRef = useRef<HTMLDivElement | null>(null);
     const [activeDrag, setActiveDrag] = useState<ActiveMatrixDrag | null>(null);
+
+    const timeRange = useMemo(
+        () => computePlannerTimeRange(studio.policy, studio.classes),
+        [studio.policy, studio.classes],
+    );
+    const START_MIN = timeRange.startMin;
+    const END_MIN = timeRange.endMin;
+    const TOTAL_MINS = timeRange.totalMinutes;
+    const HOURS = timeRange.hours;
 
     const days = studio.visibleDays;
     const activeDay = days.includes(studio.matrixDay) ? studio.matrixDay : days[0];
@@ -94,7 +97,7 @@ export default function ResourceMatrixView({ studio, rooms, faculty }: ResourceM
         return counts;
     }, [days, studio.visibleClasses, studio.conflictScheduleIdSet]);
 
-    // Build rows based on active pivot
+    // Build rows based on active pivot (never clamping saved times)
     const rows: MatrixRow[] = useMemo(() => {
         const daySessions: Array<{
             key: string;
@@ -107,8 +110,9 @@ export default function ResourceMatrixView({ studio, rooms, faculty }: ResourceM
         for (const classItem of studio.visibleClasses) {
             for (const session of classItem.schedules) {
                 if (session.day_of_week !== activeDay) continue;
-                const startMin = clampMinutes(parseTimeToMinutes(session.start_time), START_MIN, END_MIN - MIN_DURATION_MINUTES);
-                const endMin = clampMinutes(parseTimeToMinutes(session.end_time), startMin + MIN_DURATION_MINUTES, END_MIN);
+                const startMin = parseTimeToMinutes(session.start_time);
+                const parsedEnd = parseTimeToMinutes(session.end_time);
+                const endMin = Math.max(startMin + MIN_DURATION_MINUTES, parsedEnd);
                 daySessions.push({
                     key: `${classItem.id}:${session.id ?? startMin}`,
                     classItem,
@@ -321,7 +325,7 @@ export default function ResourceMatrixView({ studio, rooms, faculty }: ResourceM
             window.removeEventListener("pointermove", handlePointerMove);
             window.removeEventListener("pointerup", handlePointerUp);
         };
-    }, [activeDrag, activeDay, resolveRowAtY, studio]);
+    }, [activeDrag, activeDay, resolveRowAtY, studio, START_MIN, END_MIN, TOTAL_MINS]);
 
     const startDrag = (
         event: React.PointerEvent,
@@ -445,6 +449,11 @@ export default function ResourceMatrixView({ studio, rooms, faculty }: ResourceM
                                   : `Cohorts (${rows.length})`}
                         </div>
                         <div className="relative grid" style={{ gridTemplateColumns: `repeat(${HOURS.length}, minmax(0, 1fr))` }}>
+                            {timeRange.expandedBeyondConfigured && (
+                                <span className="sr-only">
+                                    Expanded from configured hours to display {minutesToShortHour(timeRange.startHour)} to {minutesToShortHour(timeRange.endHour)}
+                                </span>
+                            )}
                             {HOURS.map((hour) => (
                                 <div
                                     key={hour}

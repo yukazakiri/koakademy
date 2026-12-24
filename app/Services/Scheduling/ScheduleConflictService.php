@@ -320,14 +320,19 @@ final class ScheduleConflictService
      * @param  iterable<int, Classes>  $classes
      * @param  Collection<int, Room>  $rooms
      * @param  array<int, array<string, mixed>>|null  $precomputedConflicts
+     * @param  array<string, mixed>|null  $policy
      * @return array<string, mixed>
      */
     public function computeUtilizationSummary(
         iterable $classes,
         Collection $rooms,
         ?array $precomputedConflicts = null,
+        ?array $policy = null,
+        ?int $startHour = null,
+        ?int $endHour = null,
     ): array {
-        $conflicts = $precomputedConflicts ?? $this->detectConflictsForClasses($classes);
+        $resolvedPolicy = ScheduleDelivery::policy($policy);
+        $conflicts = $precomputedConflicts ?? $this->detectConflictsForClasses($classes, policy: $resolvedPolicy);
         $conflictScheduleIds = collect($conflicts)
             ->flatMap(fn (array $conflict): array => [
                 $conflict['schedule_1_id'] ?? null,
@@ -337,10 +342,38 @@ final class ScheduleConflictService
             ->unique()
             ->flip();
 
+        $allSchedules = [];
+        foreach ($classes as $class) {
+            $schedules = $class->relationLoaded('Schedule')
+                ? $class->Schedule
+                : ($class->relationLoaded('schedules') ? $class->schedules : collect());
+            foreach ($schedules as $schedule) {
+                if ($schedule instanceof Schedule && $schedule->start_time && $schedule->end_time) {
+                    $allSchedules[] = $schedule;
+                }
+            }
+        }
+
+        $configuredRange = ScheduleDelivery::operatingHourRange($resolvedPolicy, []);
+        $effectiveRange = ($startHour !== null || $endHour !== null)
+            ? [
+                'start_hour' => max(0, min(23, $startHour ?? $configuredRange['start_hour'])),
+                'end_hour' => max(max(0, min(23, $startHour ?? $configuredRange['start_hour'])) + 1, min(24, $endHour ?? $configuredRange['end_hour'])),
+                'configured_start' => $configuredRange['configured_start'],
+                'configured_end' => $configuredRange['configured_end'],
+                'expanded_beyond_configured' => false,
+            ]
+            : ScheduleDelivery::operatingHourRange($resolvedPolicy, $allSchedules);
+
+        $rangeStartHour = $effectiveRange['start_hour'];
+        $rangeEndHour = $effectiveRange['end_hour'];
+        $rangeStartMin = $rangeStartHour * 60;
+        $rangeEndMin = $rangeEndHour * 60;
+
         $roomsById = $rooms->keyBy('id');
         $totalActiveRooms = max(0, $rooms->count());
         $days = ScheduleDelivery::ALL_DAYS;
-        $hours = range(7, 20);
+        $hours = range($rangeStartHour, max($rangeStartHour, $rangeEndHour - 1));
 
         $cells = [];
         foreach ($days as $day) {
@@ -359,6 +392,8 @@ final class ScheduleConflictService
         $overcrowdedCount = 0;
         $unassignedRoomSessions = 0;
         $totalScheduledSessions = 0;
+        $outsideRangeSessions = 0;
+        $partialOverlapSessions = 0;
 
         foreach ($classes as $class) {
             $schedules = $class->relationLoaded('Schedule')
@@ -389,6 +424,15 @@ final class ScheduleConflictService
                 $startMin = (int) $schedule->start_time->format('H') * 60 + (int) $schedule->start_time->format('i');
                 $endMin = (int) $schedule->end_time->format('H') * 60 + (int) $schedule->end_time->format('i');
                 $isConflicting = $conflictScheduleIds->has($schedule->id);
+
+                $completelyOutside = $endMin <= $rangeStartMin || $startMin >= $rangeEndMin;
+                $partiallyOutside = ! $completelyOutside && ($startMin < $rangeStartMin || $endMin > $rangeEndMin);
+                if ($completelyOutside || $partiallyOutside) {
+                    $outsideRangeSessions++;
+                }
+                if ($partiallyOutside) {
+                    $partialOverlapSessions++;
+                }
 
                 foreach ($hours as $hour) {
                     $hourStart = $hour * 60;
@@ -449,6 +493,9 @@ final class ScheduleConflictService
             }
         }
 
+        $isPartialRange = $outsideRangeSessions > 0;
+        $rangeLabel = sprintf('%02d:00–%02d:00', $rangeStartHour, $rangeEndHour);
+
         return [
             'total_active_rooms' => $totalActiveRooms,
             'total_scheduled_sessions' => $totalScheduledSessions,
@@ -456,6 +503,18 @@ final class ScheduleConflictService
             'unassigned_room_sessions_count' => $unassignedRoomSessions,
             'average_room_utilization_pct' => $activeCellCount > 0 ? (int) round($occupiedSum / $activeCellCount) : 0,
             'peak_hour' => $peakCell && $peakCell['active_sessions'] > 0 ? $peakCell : null,
+            'range_start_hour' => $rangeStartHour,
+            'range_end_hour' => $rangeEndHour,
+            'configured_start_hour' => $configuredRange['start_hour'],
+            'configured_end_hour' => $configuredRange['end_hour'],
+            'expanded_beyond_configured' => (bool) ($effectiveRange['expanded_beyond_configured'] ?? false),
+            'is_partial_range' => $isPartialRange,
+            'outside_range_sessions_count' => $outsideRangeSessions,
+            'partial_overlap_sessions_count' => $partialOverlapSessions,
+            'stats_scope' => $isPartialRange ? "partial_range:{$rangeLabel}" : "full_schedule:{$rangeLabel}",
+            'stats_scope_label' => $isPartialRange
+                ? "Partial range ({$rangeLabel}; {$outsideRangeSessions} session(s) extend outside)"
+                : "Full range ({$rangeLabel})",
             'heatmap' => $heatmap,
         ];
     }
@@ -604,13 +663,31 @@ final class ScheduleConflictService
             $allowedDays
         )));
 
+        $rangeSchedules = [$schedule];
+        foreach ($otherBlocks as $block) {
+            if ($block['schedule'] instanceof Schedule) {
+                $rangeSchedules[] = $block['schedule'];
+            }
+        }
+        $hourRange = ScheduleDelivery::operatingHourRange($resolvedPolicy, $rangeSchedules);
+        $windowStartMin = $hourRange['start_minutes'];
+        $windowEndMin = $hourRange['end_minutes'];
+        $increment = ($startMin % 30 !== 0 || $windowStartMin % 30 !== 0) ? 15 : 30;
+        $firstCandidateStart = $windowStartMin;
+        if ($increment === 15 && ($startMin % 15 !== $windowStartMin % 15)) {
+            $increment = 5;
+        }
+
         $candidateSlots = [];
-        $candidateStarts = range(7 * 60, 20 * 60, 30);
+        $latestStart = $windowEndMin - $duration;
+        $candidateStarts = $latestStart >= $firstCandidateStart
+            ? range($firstCandidateStart, $latestStart, $increment)
+            : [];
 
         foreach ($orderedDays as $dayIndex => $day) {
             foreach ($candidateStarts as $candStart) {
                 $candEnd = $candStart + $duration;
-                if ($candEnd > 21 * 60) {
+                if ($candEnd > $windowEndMin) {
                     continue;
                 }
                 if ($day === $schedule->day_of_week && $candStart === $startMin) {

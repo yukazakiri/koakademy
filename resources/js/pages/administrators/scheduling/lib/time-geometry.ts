@@ -77,6 +77,92 @@ export function getVisibleDays(allowSunday: boolean, hasSundaySchedules: boolean
     return allowSunday || hasSundaySchedules ? [...ALL_DAYS] : [...WEEKDAYS_MON_SAT];
 }
 
+export type PlannerTimeRange = {
+    startHour: number;
+    endHour: number;
+    startMin: number;
+    endMin: number;
+    totalMinutes: number;
+    hours: number[];
+    configuredStartHour: number;
+    configuredEndHour: number;
+    expandedBeyondConfigured: boolean;
+    hasOutOfRangeSessions: boolean;
+};
+
+/**
+ * Compute planner visible hours from institution operating-hour policy,
+ * expanding automatically whenever saved meetings fall before start or after end
+ * so real sessions are never clipped, hidden, or rewritten during drag/resize.
+ */
+export function computePlannerTimeRange(
+    policy: { operating_hours_start?: string | null; operating_hours_end?: string | null } | null | undefined,
+    classes: Array<{ schedules: Array<{ start_time?: string | null; end_time?: string | null }> }>,
+    overrides?: { startHour?: number; endHour?: number },
+): PlannerTimeRange {
+    const rawConfigStart = policy?.operating_hours_start ? parseTimeToMinutes(policy.operating_hours_start) : DEFAULT_START_HOUR * 60;
+    const rawConfigEnd =
+        policy?.operating_hours_end === "24:00"
+            ? 24 * 60
+            : policy?.operating_hours_end
+              ? parseTimeToMinutes(policy.operating_hours_end)
+              : DEFAULT_END_HOUR * 60;
+    const validConfig = rawConfigEnd > rawConfigStart;
+    const configuredStartMin = validConfig ? Math.max(0, Math.min(23 * 60, rawConfigStart)) : DEFAULT_START_HOUR * 60;
+    const configuredEndMin = validConfig ? Math.max(configuredStartMin + 60, Math.min(24 * 60, rawConfigEnd)) : DEFAULT_END_HOUR * 60;
+    const configuredStartHour = Math.floor(configuredStartMin / 60);
+    const configuredEndHour = Math.min(24, Math.ceil(configuredEndMin / 60));
+
+    let minMin = configuredStartMin;
+    let maxMin = configuredEndMin;
+    let expandedBeyondConfigured = false;
+    let hasOutOfRangeSessions = false;
+
+    for (const cls of classes) {
+        for (const session of cls.schedules ?? []) {
+            if (!session.start_time || !session.end_time) continue;
+            const sStart = parseTimeToMinutes(session.start_time);
+            const sEnd = parseTimeToMinutes(session.end_time);
+            if (sEnd <= sStart) continue;
+            if (sStart < configuredStartMin || sEnd > configuredEndMin) {
+                hasOutOfRangeSessions = true;
+            }
+            if (overrides?.startHour === undefined && sStart < minMin) {
+                minMin = sStart;
+                expandedBeyondConfigured = true;
+            }
+            if (overrides?.endHour === undefined && sEnd > maxMin) {
+                maxMin = sEnd;
+                expandedBeyondConfigured = true;
+            }
+        }
+    }
+
+    const startHour =
+        overrides?.startHour !== undefined
+            ? Math.max(0, Math.min(23, overrides.startHour))
+            : Math.max(0, Math.min(23, Math.floor(minMin / 60)));
+    const endHour =
+        overrides?.endHour !== undefined
+            ? Math.max(startHour + 1, Math.min(24, overrides.endHour))
+            : Math.max(startHour + 1, Math.min(24, Math.ceil(maxMin / 60)));
+    const startMin = startHour * 60;
+    const endMin = endHour * 60;
+
+    return {
+        startHour,
+        endHour,
+        startMin,
+        endMin,
+        totalMinutes: endMin - startMin,
+        hours: Array.from({ length: endHour - startHour }, (_, i) => i + startHour),
+        configuredStartHour,
+        configuredEndHour,
+        expandedBeyondConfigured,
+        hasOutOfRangeSessions,
+    };
+}
+
 export type TimeBlockInput = {
     key: string;
     startMin: number;

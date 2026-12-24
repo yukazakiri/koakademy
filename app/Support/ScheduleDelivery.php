@@ -68,7 +68,9 @@ final class ScheduleDelivery
      *     check_student_cohort_conflicts: bool,
      *     check_synchronous_online_conflicts: bool,
      *     check_asynchronous_online_conflicts: bool,
-     *     allow_sunday_scheduling: bool
+     *     allow_sunday_scheduling: bool,
+     *     operating_hours_start: string,
+     *     operating_hours_end: string
      * } */
     public const array DEFAULT_POLICY = [
         'default_online_delivery_mode' => Classes::DELIVERY_ONLINE,
@@ -78,6 +80,8 @@ final class ScheduleDelivery
         'check_synchronous_online_conflicts' => true,
         'check_asynchronous_online_conflicts' => false,
         'allow_sunday_scheduling' => false,
+        'operating_hours_start' => '07:00',
+        'operating_hours_end' => '21:00',
     ];
 
     public static function canonicalize(mixed $mode, string $fallback = Classes::DELIVERY_FACE_TO_FACE): string
@@ -245,7 +249,9 @@ final class ScheduleDelivery
      *     check_student_cohort_conflicts: bool,
      *     check_synchronous_online_conflicts: bool,
      *     check_asynchronous_online_conflicts: bool,
-     *     allow_sunday_scheduling: bool
+     *     allow_sunday_scheduling: bool,
+     *     operating_hours_start: string,
+     *     operating_hours_end: string
      * }
      */
     public static function sanitizePolicy(array $attributes): array
@@ -255,6 +261,18 @@ final class ScheduleDelivery
             ? Classes::DELIVERY_ONLINE_SYNCHRONOUS
             : Classes::DELIVERY_ONLINE;
 
+        $start = self::normalizeHourMinute($attributes['operating_hours_start'] ?? null, false)
+            ?? self::DEFAULT_POLICY['operating_hours_start'];
+        $end = self::normalizeHourMinute($attributes['operating_hours_end'] ?? null, true)
+            ?? self::DEFAULT_POLICY['operating_hours_end'];
+
+        $startMinutes = self::hourMinuteToMinutes($start);
+        $endMinutes = self::hourMinuteToMinutes($end);
+        if ($endMinutes <= $startMinutes) {
+            $start = self::DEFAULT_POLICY['operating_hours_start'];
+            $end = self::DEFAULT_POLICY['operating_hours_end'];
+        }
+
         return [
             'default_online_delivery_mode' => $defaultOnlineMode,
             'check_room_conflicts' => (bool) ($attributes['check_room_conflicts'] ?? self::DEFAULT_POLICY['check_room_conflicts']),
@@ -263,6 +281,71 @@ final class ScheduleDelivery
             'check_synchronous_online_conflicts' => (bool) ($attributes['check_synchronous_online_conflicts'] ?? self::DEFAULT_POLICY['check_synchronous_online_conflicts']),
             'check_asynchronous_online_conflicts' => (bool) ($attributes['check_asynchronous_online_conflicts'] ?? self::DEFAULT_POLICY['check_asynchronous_online_conflicts']),
             'allow_sunday_scheduling' => (bool) ($attributes['allow_sunday_scheduling'] ?? self::DEFAULT_POLICY['allow_sunday_scheduling']),
+            'operating_hours_start' => $start,
+            'operating_hours_end' => $end,
+        ];
+    }
+
+    /**
+     * Resolve effective planner/heatmap hours from institution policy, expanding
+     * whenever saved meetings fall before operating_hours_start or after operating_hours_end.
+     *
+     * @param  array<string, mixed>|null  $policy
+     * @param  iterable<int, \App\Models\Schedule>  $schedules
+     * @return array{
+     *     start_hour: int,
+     *     end_hour: int,
+     *     start_minutes: int,
+     *     end_minutes: int,
+     *     configured_start: string,
+     *     configured_end: string,
+     *     expanded_beyond_configured: bool,
+     *     hours: list<int>
+     * }
+     */
+    public static function operatingHourRange(?array $policy = null, iterable $schedules = []): array
+    {
+        $resolved = self::policy($policy);
+        $configuredStart = $resolved['operating_hours_start'];
+        $configuredEnd = $resolved['operating_hours_end'];
+        $configuredStartMin = self::hourMinuteToMinutes($configuredStart);
+        $configuredEndMin = self::hourMinuteToMinutes($configuredEnd);
+
+        $startMin = $configuredStartMin;
+        $endMin = $configuredEndMin;
+        $expanded = false;
+
+        foreach ($schedules as $schedule) {
+            if (! $schedule instanceof \App\Models\Schedule || ! $schedule->start_time || ! $schedule->end_time) {
+                continue;
+            }
+            $sStart = (int) $schedule->start_time->format('H') * 60 + (int) $schedule->start_time->format('i');
+            $sEnd = (int) $schedule->end_time->format('H') * 60 + (int) $schedule->end_time->format('i');
+            if ($sEnd <= $sStart) {
+                continue;
+            }
+            if ($sStart < $startMin) {
+                $startMin = $sStart;
+                $expanded = true;
+            }
+            if ($sEnd > $endMin) {
+                $endMin = $sEnd;
+                $expanded = true;
+            }
+        }
+
+        $startHour = max(0, min(23, intdiv($startMin, 60)));
+        $endHour = max($startHour + 1, min(24, (int) ceil($endMin / 60)));
+
+        return [
+            'start_hour' => $startHour,
+            'end_hour' => $endHour,
+            'start_minutes' => $startMin,
+            'end_minutes' => $endMin,
+            'configured_start' => $configuredStart,
+            'configured_end' => $configuredEnd,
+            'expanded_beyond_configured' => $expanded,
+            'hours' => range($startHour, $endHour - 1),
         ];
     }
 
@@ -426,5 +509,23 @@ final class ScheduleDelivery
 
             return self::normalizeBlock($block, $previous?->delivery_mode ?? $default);
         }, $schedules);
+    }
+
+    private static function normalizeHourMinute(mixed $value, bool $allow24): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+        $trimmed = mb_trim($value);
+        $pattern = $allow24 ? '/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/' : '/^([01]\d|2[0-3]):[0-5]\d$/';
+
+        return preg_match($pattern, $trimmed) === 1 ? $trimmed : null;
+    }
+
+    private static function hourMinuteToMinutes(string $time): int
+    {
+        [$h, $m] = array_map(intval(...), explode(':', $time));
+
+        return ($h * 60) + $m;
     }
 }

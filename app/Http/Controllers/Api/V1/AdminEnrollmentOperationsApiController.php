@@ -414,7 +414,7 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
         $validated = $request->validate([
             'subject_enrollment_id' => ['required', 'integer', 'exists:subject_enrollments,id'],
-            'preferred_class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'preferred_class_id' => ['nullable', 'integer'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -537,12 +537,17 @@ final class AdminEnrollmentOperationsApiController extends Controller
         }
 
         $validated = $request->validate([
-            'class_id' => ['required', 'integer', 'exists:classes,id'],
+            'class_id' => ['required', 'integer'],
             'force_overload' => ['sometimes', 'boolean'],
         ]);
 
-        /** @var Classes $class */
-        $class = Classes::query()->findOrFail((int) $validated['class_id']);
+        $class = Classes::query()->find((int) $validated['class_id']);
+        if (! $class instanceof Classes) {
+            return response()->json([
+                'error' => true,
+                'message' => EnrollmentWaitlistService::INCOMPATIBLE_CLASS_MESSAGE,
+            ], 422);
+        }
 
         try {
             $this->waitlistService->assignClass(
@@ -568,7 +573,7 @@ final class AdminEnrollmentOperationsApiController extends Controller
         }
 
         $validated = $request->validate([
-            'target_class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'target_class_id' => ['nullable', 'integer'],
             'force_overload' => ['sometimes', 'boolean'],
             'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);

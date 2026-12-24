@@ -3697,6 +3697,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                     'title' => $course->title,
                 ])
                 ->values(),
+            'default_student_gender' => fn (): string => (string) (app(\App\Services\StudentConfigurationService::class)->get(app(TenantContext::class)->getCurrentSchoolId())['defaults']['gender'] ?? ''),
             'flash' => session('flash'),
         ]);
     }

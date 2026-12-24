@@ -2041,6 +2041,7 @@ export default function AdministratorEnrollmentCreate(
                 onOpenChange={setQuickCreateOpen}
                 initialSearch={draft.studentSearch}
                 courses={props.courses ?? []}
+                defaultGender={props.default_student_gender}
                 onStudentCreated={(createdStudent) => {
                     void draft.handleSelectStudent(createdStudent);
                 }}

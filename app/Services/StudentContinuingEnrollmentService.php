@@ -46,6 +46,7 @@ final class StudentContinuingEnrollmentService
         private readonly EnrollmentFeeCalculator $feeCalculator,
         private readonly EnrollmentWorkflowCoordinator $workflowCoordinator,
         private readonly EnrollmentService $enrollmentService,
+        private readonly EnrollmentNotificationRecipientService $notificationRecipients,
     ) {}
 
     /**
@@ -368,7 +369,7 @@ final class StudentContinuingEnrollmentService
             );
         });
 
-        $this->notifyAdminsOfReEnrollment($enrollment, $student, $schoolYear, $semester);
+        $this->notifyAdminsOfReEnrollment($enrollment, $schoolYear, $semester);
 
         $enrollment->loadMissing('studentTuition');
         $tuition = $enrollment->studentTuition;
@@ -647,31 +648,12 @@ final class StudentContinuingEnrollmentService
         ];
     }
 
-    private function notifyAdminsOfReEnrollment(StudentEnrollment $enrollment, Student $student, string $schoolYear, int $semester): void
+    private function notifyAdminsOfReEnrollment(StudentEnrollment $enrollment, string $schoolYear, int $semester): void
     {
         try {
-            $enrollmentSchoolId = $enrollment->school_id;
-            $admins = User::query()
-                ->whereNotNull('role')
-                ->when($enrollmentSchoolId !== null, static function ($query) use ($enrollmentSchoolId): void {
-                    $query->where(static function ($schoolQuery) use ($enrollmentSchoolId): void {
-                        $schoolQuery->where('school_id', $enrollmentSchoolId)
-                            ->orWhereNull('school_id');
-                    });
-                })
-                ->whereIn('role', [
-                    'developer',
-                    'super_admin',
-                    'admin',
-                    'dean',
-                    'department_head',
-                    'program_chair',
-                    'registrar',
-                    'assistant_registrar',
-                ])
-                ->get();
+            $recipients = $this->notificationRecipients->continuingEnrollmentRecipients($enrollment);
 
-            if ($admins->isEmpty()) {
+            if ($recipients->isEmpty()) {
                 return;
             }
 
@@ -685,16 +667,14 @@ final class StudentContinuingEnrollmentService
             FilamentNotification::make()
                 ->title('New Mobile Re-Enrollment Submitted')
                 ->body(sprintf(
-                    '%s %s (ID: %s) submitted a continuing re-enrollment for %s, %s.',
-                    (string) $student->first_name,
-                    (string) $student->last_name,
-                    (string) $student->student_id,
+                    'Mobile continuing enrollment #%d was submitted for %s, %s.',
+                    $enrollment->id,
                     $semLabel,
                     $schoolYear,
                 ))
                 ->icon('heroicon-o-user-plus')
                 ->success()
-                ->sendToDatabase($admins);
+                ->sendToDatabase($recipients);
         } catch (Exception $e) {
             Log::warning('Admin notification failed for mobile continuing enrollment', [
                 'enrollment_id' => $enrollment->id,

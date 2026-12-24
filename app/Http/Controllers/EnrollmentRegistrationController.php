@@ -575,7 +575,7 @@ final class EnrollmentRegistrationController extends Controller
                 'is_magna_carta' => $payload['is_magna_carta'] ?? false,
                 'is_underprivileged' => $payload['is_underprivileged'] ?? false,
                 'is_first_generation' => $payload['is_first_generation'] ?? false,
-                'income_bracket_mode' => $usesSameParentIncome ? 'annual' : ($payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual')),
+                'income_bracket_mode' => $payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
                 'use_same_parent_income' => $usesSameParentIncome,
                 'family_income_bracket' => $usesSameParentIncome ? ($payload['family_income_bracket'] ?? null) : null,
                 'father_income_bracket' => $usesSameParentIncome ? null : ($payload['father_income_bracket'] ?? null),

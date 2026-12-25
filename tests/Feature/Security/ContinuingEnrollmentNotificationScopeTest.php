@@ -259,9 +259,36 @@ it('notifies only active authorized same-school staff and unscoped platform over
     ]);
     $downgradedLegacySuperAdmin->assignRole($librarianRole);
 
+    Illuminate\Support\Facades\Mail::fake();
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => 'maria.confidentialia@example.com',
+        'student_id' => '2026998877',
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $lookup = $this->postJson(route('enrollment.lookup'), [
+        'email' => 'maria.confidentialia@example.com',
+        'student_id' => '2026998877',
+        'verification_code' => $otp,
+    ])->assertOk()->assertJsonPath('matched', true);
+
     $response = $this->post(route('enrollment.continuing.store'), [
         'email' => 'maria.confidentialia@example.com',
         'student_id' => '2026998877',
+        'proof_token' => $lookup->json('submit_proof'),
         'academic_year' => 2,
         'subjects' => [
             [

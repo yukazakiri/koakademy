@@ -955,33 +955,60 @@ final class EnrollmentRegistrationController extends Controller
         // (mirrors the admin searchSubjects logic so the ⭐ indicator works).
         $subjectsWithClasses = collect();
         try {
-            $classesWithSubjects = Classes::query()
+            $courseIdInt = (int) $student->course_id;
+            $courseIdString = (string) $student->course_id;
+            $allSubjectIds = [];
+
+            $classesQuery = Classes::query()
+                ->select(['id', 'subject_code', 'subject_ids', 'course_codes'])
                 ->where('school_year', $schoolYear)
                 ->where('semester', $semester)
-                ->get();
+                ->whereNotNull('course_codes')
+                ->where(function ($query) use ($courseIdInt, $courseIdString): void {
+                    $query->whereJsonContains('course_codes', $courseIdInt)
+                        ->orWhereJsonContains('course_codes', $courseIdString);
+                });
 
-            foreach ($classesWithSubjects as $class) {
-                if (empty($class->course_codes)) {
-                    continue;
-                }
-                if (! is_array($class->course_codes)) {
-                    continue;
-                }
-                $courseCodesAsStrings = array_map(strval(...), $class->course_codes);
-                if (! in_array((string) $student->course_id, $courseCodesAsStrings)) {
-                    continue;
-                }
+            if ($student->school_id !== null) {
+                $classesQuery->where(function ($query) use ($student): void {
+                    $query->where('school_id', $student->school_id)
+                        ->orWhereNull('school_id');
+                });
+            }
 
-                if (! empty($class->subject_ids) && is_array($class->subject_ids)) {
-                    foreach (Subject::query()->whereIn('id', $class->subject_ids)->get() as $subject) {
-                        $subjectsWithClasses->push($subject->code);
+            $classesQuery->chunkById(500, function ($classesChunk) use ($courseIdString, &$allSubjectIds, $subjectsWithClasses): void {
+                foreach ($classesChunk as $class) {
+                    if (! is_array($class->course_codes)) {
+                        continue;
+                    }
+                    $courseCodesAsStrings = array_map(strval(...), $class->course_codes);
+                    if (! in_array($courseIdString, $courseCodesAsStrings, true)) {
+                        continue;
+                    }
+
+                    if (! empty($class->subject_ids) && is_array($class->subject_ids)) {
+                        foreach ($class->subject_ids as $subjectId) {
+                            if (is_numeric($subjectId) && (int) $subjectId > 0) {
+                                $allSubjectIds[(int) $subjectId] = (int) $subjectId;
+                            }
+                        }
+                    }
+
+                    if (! empty($class->subject_code)) {
+                        $codes = array_map(trim(...), explode(',', (string) $class->subject_code));
+                        foreach ($codes as $code) {
+                            if ($code !== '') {
+                                $subjectsWithClasses->push($code);
+                            }
+                        }
                     }
                 }
+            });
 
-                if (! empty($class->subject_code)) {
-                    $codes = array_map(trim(...), explode(',', (string) $class->subject_code));
-                    foreach ($codes as $code) {
-                        if ($code !== '') {
+            if ($allSubjectIds !== []) {
+                foreach (array_chunk(array_values($allSubjectIds), 500) as $idBatch) {
+                    foreach (Subject::query()->whereIn('id', $idBatch)->pluck('code') as $code) {
+                        if (is_string($code) && $code !== '') {
                             $subjectsWithClasses->push($code);
                         }
                     }
@@ -990,7 +1017,7 @@ final class EnrollmentRegistrationController extends Controller
         } catch (Throwable) {
             // If the Classes lookup fails, continue with an empty "has_classes" set.
         }
-        $subjectsWithClasses = $subjectsWithClasses->unique();
+        $subjectsWithClasses = $subjectsWithClasses->unique()->values();
 
         $search = (string) ($validated['search'] ?? '');
 

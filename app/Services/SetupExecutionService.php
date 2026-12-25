@@ -90,11 +90,11 @@ final class SetupExecutionService
         $curriculumYearValue = $input['curriculum_year'] ?? null;
         $startValue = $input['school_starting_date'] ?? null;
         $endValue = $input['school_ending_date'] ?? null;
-        $curriculumYear = is_string($curriculumYearValue) && $curriculumYearValue !== ''
-            ? $curriculumYearValue
-            : ($framework === CurriculumFramework::DepedMatatag
-                ? '2026-2027'
-                : Carbon::parse(is_string($startValue) ? $startValue : 'today')->format('Y').'-'.Carbon::parse(is_string($endValue) ? $endValue : 'today')->format('Y'));
+        $curriculumYear = is_string($curriculumYearValue) && mb_trim($curriculumYearValue) !== ''
+            ? mb_trim($curriculumYearValue)
+            : Carbon::parse(is_string($startValue) && $startValue !== '' ? $startValue : 'today')->format('Y')
+                .'-'
+                .Carbon::parse(is_string($endValue) && $endValue !== '' ? $endValue : 'today')->format('Y');
 
         $curriculumReferenceValue = $input['curriculum_reference'] ?? null;
         $curriculumReference = is_string($curriculumReferenceValue) && $curriculumReferenceValue !== ''

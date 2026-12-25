@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import axios from "axios";
 import { AlertTriangle, ArrowRightLeft, GraduationCap, Layers, Loader2, Lock } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { formatMoney, formatShortDate } from "./enrollment-utils";
 
@@ -183,8 +183,11 @@ export function EnrollmentTransferDialog({
         void loadOptions();
     }, [open, enrollmentId, loadOptions]);
 
+    const previewRequestRef = useRef(0);
+
     // Live preview for section transfer or program shift
     useEffect(() => {
+        const requestId = ++previewRequestRef.current;
         if (!open || !enrollmentId) return;
         setSectionPreview(null);
         setProgramPreview(null);
@@ -204,6 +207,8 @@ export function EnrollmentTransferDialog({
                     force_overload: forceOverload,
                 })
                 .then((res) => {
+                    if (requestId !== previewRequestRef.current) return;
+                    setConfirmFeeChange(false);
                     if (res.data.transfer_type === "section_transfer") {
                         setSectionPreview(res.data);
                     } else {
@@ -211,6 +216,8 @@ export function EnrollmentTransferDialog({
                     }
                 })
                 .catch(() => {
+                    if (requestId !== previewRequestRef.current) return;
+                    setConfirmFeeChange(false);
                     setSectionPreview(null);
                     setProgramPreview(null);
                 });

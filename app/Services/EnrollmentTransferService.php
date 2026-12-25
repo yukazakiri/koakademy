@@ -435,6 +435,7 @@ final readonly class EnrollmentTransferService
             $reason,
             $actor,
         ): EnrollmentTransferLog {
+            StudentEnrollment::query()->whereKey($enrollment->id)->lockForUpdate()->first();
             $enrollment->load(['course', 'student', 'policySnapshot', 'subjectsEnrolled.subject', 'additionalFees']);
             $tuition = StudentTuition::query()
                 ->where('enrollment_id', $enrollment->id)
@@ -503,7 +504,7 @@ final readonly class EnrollmentTransferService
             $previousPolicySnapshotId = $policyPlan['previous_policy_snapshot_id'];
             $newPolicySnapshotId = $previousPolicySnapshotId;
 
-            if ($reconcileCurriculum && $policyPlan['is_policy_v1'] && is_array($policyPlan['snapshot_configuration'])) {
+            if ($reconcileCurriculum && is_array($policyPlan['snapshot_configuration'])) {
                 $newSnapshot = $this->persistPolicySnapshot(
                     schemaVersion: (int) $policyPlan['schema_version'],
                     checksum: (string) $policyPlan['snapshot_checksum'],
@@ -513,12 +514,12 @@ final readonly class EnrollmentTransferService
                 $newPolicySnapshotId = $newSnapshot->id;
             }
 
-            // Update enrollment & student course (preserve workflow_runtime; pin new snapshot for policy_v1 when reconciling)
+            // Update enrollment & student course (preserve workflow_runtime; pin new snapshot when reconciling)
             $enrollmentUpdates = [
                 'course_id' => $targetCourse->id,
                 'academic_year' => $yearLevel,
             ];
-            if ($reconcileCurriculum && $policyPlan['is_policy_v1'] && $newPolicySnapshotId !== null) {
+            if ($reconcileCurriculum && $newPolicySnapshotId !== null) {
                 $enrollmentUpdates['enrollment_policy_snapshot_id'] = $newPolicySnapshotId;
             }
             $enrollment->forceFill($enrollmentUpdates)->save();
@@ -626,10 +627,18 @@ final readonly class EnrollmentTransferService
                         $finalPaymentStatus = (string) $synced->status;
                     } else {
                         if (! $plan['is_revision_frozen']) {
-                            $tuition->forceFill([
+                            $impliedPaid = round((float) ($preview['already_paid'] ?? 0.0), 2);
+                            $tuitionUpdates = [
                                 'total_balance' => (float) $preview['new_balance'],
                                 'status' => (string) $preview['payment_status'],
-                            ])->save();
+                            ];
+                            if ($impliedPaid > 0.0) {
+                                $tuitionUpdates['paid'] = max((float) ($tuition->getRawOriginal('paid') ?? 0.0), $impliedPaid);
+                                if ($tuition->getRawOriginal('paid_transaction_baseline') === null) {
+                                    $tuitionUpdates['paid_transaction_baseline'] = $this->billingService->verifiedPaid($tuition);
+                                }
+                            }
+                            $tuition->forceFill($tuitionUpdates)->save();
                         }
                         $tuition->refresh();
                         $newTotal = round((float) $tuition->overall_tuition, 2);
@@ -639,6 +648,9 @@ final readonly class EnrollmentTransferService
                     }
                 } else {
                     $newTotal = 0.0;
+                    $finalBalance = null;
+                    $finalCredit = null;
+                    $finalPaymentStatus = null;
                 }
 
                 DB::afterCommit(static function () use ($enrollment): void {
@@ -1143,7 +1155,9 @@ final readonly class EnrollmentTransferService
                 'discount_percentage' => $isRevisionFrozen && $tuition instanceof StudentTuition
                     ? (int) ($tuition->discount ?? 0)
                     : $components['discount_percentage'],
-                'discount_amount' => $components['discount_amount'],
+                'discount_amount' => $isRevisionFrozen && $tuition instanceof StudentTuition
+                    ? max(0.0, round((float) ($tuition->gross_lecture ?? $tuition->total_lectures ?? 0) - (float) $preserved['total_lectures'], 2))
+                    : $components['discount_amount'],
                 'discounted_lecture' => round((float) $preserved['total_lectures'], 2),
                 'laboratory' => round((float) $preserved['total_laboratory'], 2),
                 'modular' => $isRevisionFrozen && $tuition instanceof StudentTuition
@@ -1237,6 +1251,9 @@ final readonly class EnrollmentTransferService
                 'course_laboratory_rate_per_unit' => (float) ($targetCourse->lab_per_unit ?? 0),
             ];
 
+            $snapshotConfig = null;
+            $snapshotChecksum = null;
+            $sourceVersionIds = [];
             if ($feeSchedule instanceof FeeScheduleVersion) {
                 $billingConfig = [
                     ...$billingConfig,
@@ -1247,6 +1264,13 @@ final readonly class EnrollmentTransferService
                     'nstp_lecture_multiplier' => (float) $feeSchedule->nstp_multiplier,
                     'modular_laboratory_multiplier' => (float) $feeSchedule->modular_lab_multiplier,
                 ];
+                $snapshotConfig = [
+                    'billing' => [
+                        'configuration' => $billingConfig,
+                    ],
+                ];
+                $snapshotChecksum = hash('sha256', (string) json_encode($snapshotConfig, JSON_THROW_ON_ERROR));
+                $sourceVersionIds = ['fee_schedule_version_id' => $feeSchedule->id];
             }
 
             return [
@@ -1255,10 +1279,10 @@ final readonly class EnrollmentTransferService
                 'previous_policy_snapshot_id' => $previousSnapshotId,
                 'resolved_from_published_policy' => false,
                 'schema_version' => EnrollmentPolicyCompiler::CurrentSchemaVersion,
-                'source_version_ids' => [],
+                'source_version_ids' => $sourceVersionIds,
                 'source_layers' => [],
-                'snapshot_configuration' => null,
-                'snapshot_checksum' => null,
+                'snapshot_configuration' => $snapshotConfig,
+                'snapshot_checksum' => $snapshotChecksum,
                 'billing_configuration' => $billingConfig,
             ];
         }

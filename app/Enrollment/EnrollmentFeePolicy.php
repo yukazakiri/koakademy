@@ -12,9 +12,12 @@ final readonly class EnrollmentFeePolicy
     public function forEnrollment(StudentEnrollment $enrollment): array
     {
         $enrollment->loadMissing(['course', 'policySnapshot']);
-        $configuration = $enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1
-            ? data_get($enrollment->policySnapshot?->configuration, 'billing.configuration', [])
+        $configuration = $enrollment->policySnapshot !== null
+            ? data_get($enrollment->policySnapshot->configuration, 'billing.configuration', [])
             : [];
+        if (! is_array($configuration)) {
+            $configuration = [];
+        }
 
         return [
             ...EnrollmentFeeCalculator::Defaults,

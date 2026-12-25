@@ -229,7 +229,12 @@ final class ClassEnrollmentFormRequest extends FormRequest
                 ->with(['school', 'class.school'])
                 ->find((int) $routeId);
 
-            if ($this->filled('class_id') && is_numeric($this->input('class_id')) && (int) $this->input('class_id') !== (int) $enrollment?->class_id) {
+            if (
+                ! $this->routeIs('*.update-grades')
+                && $this->filled('class_id')
+                && is_numeric($this->input('class_id'))
+                && (int) $this->input('class_id') !== (int) $enrollment?->class_id
+            ) {
                 $destinationClass = Classes::query()->with('school')->find((int) $this->input('class_id'));
                 if ($destinationClass?->school instanceof School) {
                     return $destinationClass->school;

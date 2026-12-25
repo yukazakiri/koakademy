@@ -748,3 +748,165 @@ it('evaluates custom grading_components consistently across single and bulk endp
         ->and($single->fresh()->grading_policy_version_id)->toBe($published['policy_version_id'])
         ->and($single->fresh()->grading_components)->toEqual(['coursework' => 15, 'exam' => 10]);
 });
+
+it('finalizes custom grading_components without requiring legacy term columns and rejects missing custom components', function (): void {
+    app(GradingSystemService::class)->publishForSchool($this->school, [
+        ...GradingSystemService::defaults(),
+        'name' => 'Custom 0-20 Policy',
+        'input_type' => 'numeric',
+        'numeric_min' => 0,
+        'numeric_max' => 20,
+        'decimal_places' => 1,
+        'bands' => [
+            ['id' => 'pass', 'label' => 'Pass', 'min' => 10, 'max' => 20, 'symbol' => 'P', 'outcome' => 'pass', 'quality_points' => 2.0, 'color' => 'success', 'sort_order' => 0],
+            ['id' => 'fail', 'label' => 'Fail', 'min' => 0, 'max' => 9.99, 'symbol' => 'F', 'outcome' => 'fail', 'quality_points' => 0.0, 'color' => 'destructive', 'sort_order' => 1],
+        ],
+        'components' => [
+            ['id' => 'coursework', 'key' => 'coursework', 'label' => 'Coursework', 'weight' => 40, 'required' => true, 'sort_order' => 0],
+            ['id' => 'exam', 'key' => 'exam', 'label' => 'Exam', 'weight' => 60, 'required' => true, 'sort_order' => 1],
+        ],
+    ], author: $this->facultyUser);
+
+    $complete = makeEnrollment($this->school, $this->class);
+    $this->actingAs($this->facultyUser, 'sanctum')
+        ->patchJson("/api/class-enrollments/{$complete->id}/grades", [
+            'grading_components' => ['coursework' => 15, 'exam' => 10],
+        ])
+        ->assertOk();
+
+    $this->actingAs($this->facultyUser, 'sanctum')
+        ->postJson("/api/class-enrollments/{$complete->id}/finalize")
+        ->assertOk();
+
+    expect($complete->fresh()->is_grades_finalized)->toBeTrue()
+        ->and((float) $complete->fresh()->total_average)->toBe(12.0);
+
+    $incomplete = makeEnrollment($this->school, $this->class, [
+        'prelim_grade' => 15,
+        'midterm_grade' => 15,
+        'finals_grade' => 15,
+        'grading_components' => ['coursework' => 15],
+    ]);
+
+    $this->actingAs($this->facultyUser, 'sanctum')
+        ->postJson("/api/class-enrollments/{$incomplete->id}/finalize")
+        ->assertStatus(422);
+
+    expect($incomplete->fresh()->is_grades_finalized)->toBeFalse();
+});
+
+it('rejects duplicate enrollment_id entries in bulk grade updates', function (): void {
+    $enrollment = makeEnrollment($this->school, $this->class);
+
+    $this->actingAs($this->facultyUser, 'sanctum')
+        ->patchJson("/api/class-enrollments/class/{$this->class->id}/bulk-grades", [
+            'grades' => [
+                ['enrollment_id' => $enrollment->id, 'prelim_grade' => 88],
+                ['enrollment_id' => $enrollment->id, 'midterm_grade' => 92],
+            ],
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['grades.0.enrollment_id', 'grades.1.enrollment_id']);
+
+    expect($enrollment->fresh()->prelim_grade)->toBeNull()
+        ->and($enrollment->fresh()->midterm_grade)->toBeNull();
+});
+
+it('rejects retained out-of-range scores on partial updates before recalculating', function (): void {
+    app(GradingSystemService::class)->publishForSchool($this->school, pointScalePolicy(), author: $this->facultyUser);
+
+    $enrollment = makeEnrollment($this->school, $this->class, [
+        'prelim_grade' => 2.0,
+        'midterm_grade' => 90.0,
+        'finals_grade' => 2.0,
+    ]);
+
+    $this->actingAs($this->facultyUser, 'sanctum')
+        ->patchJson("/api/class-enrollments/{$enrollment->id}/grades", [
+            'prelim_grade' => 1.5,
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['midterm_grade']);
+
+    $this->actingAs($this->facultyUser, 'sanctum')
+        ->patchJson("/api/class-enrollments/class/{$this->class->id}/bulk-grades", [
+            'grades' => [[
+                'enrollment_id' => $enrollment->id,
+                'prelim_grade' => 1.5,
+            ]],
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['grades.0.midterm_grade']);
+
+    expect((float) $enrollment->fresh()->prelim_grade)->toBe(2.0);
+});
+
+it('ignores submitted class_id bounds on PATCH update-grades requests', function (): void {
+    app(GradingSystemService::class)->publishForSchool($this->school, pointScalePolicy(), author: $this->facultyUser);
+
+    $otherSchool = School::factory()->create();
+    $otherFaculty = Faculty::factory()->create(['school_id' => $otherSchool->id]);
+    $otherClass = Classes::factory()->create([
+        'faculty_id' => $otherFaculty->id,
+        'school_id' => $otherSchool->id,
+    ]);
+    app(GradingSystemService::class)->publishForSchool($otherSchool, weightedPolicy(), author: $this->platformAdmin);
+
+    $enrollment = makeEnrollment($this->school, $this->class);
+
+    $this->actingAs($this->platformAdmin, 'sanctum')
+        ->patchJson("/api/class-enrollments/{$enrollment->id}/grades", [
+            'class_id' => $otherClass->id,
+            'prelim_grade' => 85,
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['prelim_grade']);
+
+    expect($enrollment->fresh()->prelim_grade)->toBeNull();
+});
+
+it('re-evaluates derived grade fields when moving an enrollment to a class in another school', function (): void {
+    app(GradingSystemService::class)->publishForSchool($this->school, weightedPolicy([
+        'name' => 'Source Weighted',
+        'components' => [
+            ['id' => 'prelim', 'key' => 'prelim', 'label' => 'Prelim', 'weight' => 100, 'required' => true, 'sort_order' => 0],
+            ['id' => 'midterm', 'key' => 'midterm', 'label' => 'Midterm', 'weight' => 0, 'required' => false, 'sort_order' => 1],
+            ['id' => 'final', 'key' => 'final', 'label' => 'Final', 'weight' => 0, 'required' => false, 'sort_order' => 2],
+        ],
+    ]), author: $this->platformAdmin);
+
+    $destSchool = School::factory()->create();
+    $destFaculty = Faculty::factory()->create(['school_id' => $destSchool->id]);
+    $destClass = Classes::factory()->create([
+        'faculty_id' => $destFaculty->id,
+        'school_id' => $destSchool->id,
+    ]);
+    $destPolicy = app(GradingSystemService::class)->publishForSchool($destSchool, weightedPolicy([
+        'name' => 'Dest Weighted',
+        'components' => [
+            ['id' => 'prelim', 'key' => 'prelim', 'label' => 'Prelim', 'weight' => 50, 'required' => true, 'sort_order' => 0],
+            ['id' => 'midterm', 'key' => 'midterm', 'label' => 'Midterm', 'weight' => 50, 'required' => true, 'sort_order' => 1],
+            ['id' => 'final', 'key' => 'final', 'label' => 'Final', 'weight' => 0, 'required' => false, 'sort_order' => 2],
+        ],
+    ]), author: $this->platformAdmin);
+
+    $enrollment = makeEnrollment($this->school, $this->class);
+    $this->actingAs($this->platformAdmin, 'sanctum')
+        ->patchJson("/api/class-enrollments/{$enrollment->id}/grades", [
+            'prelim_grade' => 90,
+            'midterm_grade' => 70,
+        ])
+        ->assertOk();
+
+    expect((float) $enrollment->fresh()->total_average)->toBe(90.0);
+
+    $this->actingAs($this->platformAdmin, 'sanctum')
+        ->putJson("/api/class-enrollments/{$enrollment->id}", [
+            'class_id' => $destClass->id,
+        ])
+        ->assertOk();
+
+    expect($enrollment->fresh()->class_id)->toBe($destClass->id)
+        ->and($enrollment->fresh()->grading_policy_version_id)->toBe($destPolicy['policy_version_id'])
+        ->and((float) $enrollment->fresh()->total_average)->toBe(80.0);
+});

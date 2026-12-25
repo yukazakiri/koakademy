@@ -10,7 +10,6 @@ use App\Http\Requests\Api\V1\UpdateDesktopContextRequest;
 use App\Http\Requests\StoreStudentTuitionUpdateRequest;
 use App\Models\GeneralSetting;
 use App\Models\School;
-use App\Models\StatementOfAccountIssuance;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTuition;
@@ -149,7 +148,7 @@ it('formats term 3 accurately in SOA verification and finance notifications with
     expect($mail->subject)->toContain('Summer / 3rd Term')
         ->and($mail->subject)->not->toContain('2nd Semester');
 
-    $soa = app(\App\Services\StatementOfAccountService::class)->issue($student, $user, '2025 - 2026', 3);
+    $soa = app(App\Services\StatementOfAccountService::class)->issue($student, $user, '2025 - 2026', 3);
     expect($soa['issuance']->snapshot['filters']['semester'])->toBe(3);
 
     $this->get($soa['view_data']['verification_url'])

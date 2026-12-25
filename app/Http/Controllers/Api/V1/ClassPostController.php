@@ -226,14 +226,6 @@ final class ClassPostController extends Controller
         $this->authorize('delete', $post);
 
         try {
-            // Delete associated attachment files
-            if ($post->attachments) {
-                foreach ($post->attachments as $attachment) {
-                    Storage::disk('private')->delete($attachment);
-                    Storage::disk('public')->delete($attachment);
-                }
-            }
-
             $post->delete();
 
             return response()->json([

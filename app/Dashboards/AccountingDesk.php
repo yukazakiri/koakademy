@@ -172,13 +172,19 @@ final class AccountingDesk implements Dashboard
     private function topPayers(DashboardContext $context): array
     {
         return StudentTransaction::query()
-            ->whereHas('transaction', fn ($query) => $query->forAcademicPeriod($context->schoolYear, $context->semester))
-            // student_transactions has no school column of its own; the enrollment it belongs
-            // to does, so constrain through it rather than reporting another school's payers.
-            ->when($context->school?->id !== null, fn ($query) => $query->whereHas(
-                'enrollment',
-                fn ($enrollment) => $enrollment->where('school_id', $context->school->id),
-            ))
+            ->where(static function ($period) use ($context): void {
+                $period->whereHas('enrollment', static function ($enrollment) use ($context): void {
+                    $enrollment->forAcademicPeriod($context->schoolYear, $context->semester)
+                        ->when($context->school?->id !== null, static fn ($q) => $q->where('school_id', $context->school->id));
+                })->orWhere(static function ($unlinked) use ($context): void {
+                    $unlinked->whereNull('student_enrollment_id')
+                        ->whereHas('transaction', static fn ($query) => $query->forCampusAcademicPeriod(
+                            $context->schoolYear,
+                            $context->semester,
+                            $context->school?->id,
+                        ));
+                });
+            })
             ->selectRaw('student_id, sum(amount) as total, count(*) as transactions')
             ->groupBy('student_id')
             ->orderByDesc('total')

@@ -236,6 +236,34 @@ final readonly class RecordFinancePayment
         );
         $resolvedTransactionType = $explicitSource ?? ($allInventoryItems ? 'campus_store' : 'cashier_web');
 
+        $tuitionPeriods = $tuitions
+            ->map(static fn ($tuition): ?array => ($tuition->school_year !== null && $tuition->semester !== null)
+                ? [
+                    'school_year' => \App\Services\GeneralSettingsService::normalizeSchoolYear((string) $tuition->school_year),
+                    'semester' => (int) $tuition->semester,
+                ]
+                : null)
+            ->filter()
+            ->unique(static fn (array $period): string => $period['school_year'].'|'.$period['semester'])
+            ->values();
+
+        $txSchoolYear = null;
+        $txSemester = null;
+        $txPeriodSource = null;
+
+        if ($tuitionPeriods->count() === 1) {
+            $onlyPeriod = $tuitionPeriods->first();
+            $txSchoolYear = $onlyPeriod['school_year'];
+            $txSemester = $onlyPeriod['semester'];
+            $txPeriodSource = Transaction::PERIOD_SOURCE_ALLOCATION;
+        } elseif ($tuitionPeriods->count() > 1) {
+            $txPeriodSource = Transaction::PERIOD_SOURCE_ALLOCATION;
+        } elseif (filled($payload['school_year'] ?? null) && isset($payload['semester']) && in_array((int) $payload['semester'], [1, 2, 3], true)) {
+            $txSchoolYear = \App\Services\GeneralSettingsService::normalizeSchoolYear((string) $payload['school_year']);
+            $txSemester = (int) $payload['semester'];
+            $txPeriodSource = Transaction::PERIOD_SOURCE_EXPLICIT;
+        }
+
         $transaction = Transaction::query()->create([
             'description' => filled($payload['remarks'] ?? null)
                 ? Str::limit((string) $payload['remarks'], 2000)
@@ -244,6 +272,9 @@ final readonly class RecordFinancePayment
             'transaction_type' => $resolvedTransactionType,
             'status' => 'paid',
             'transaction_date' => now(),
+            'school_year' => $txSchoolYear,
+            'semester' => $txSemester,
+            'academic_period_source' => $txPeriodSource,
             'settlements' => $settlements,
             'invoicenumber' => filled($payload['reference_number'] ?? null) ? (string) $payload['reference_number'] : null,
             'user_id' => $cashier->id,

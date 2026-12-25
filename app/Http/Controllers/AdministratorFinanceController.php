@@ -1036,7 +1036,7 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'min_balance' => ['nullable', 'numeric', 'min:0'],
         ]);
 
@@ -1098,7 +1098,7 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();
@@ -1161,7 +1161,7 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();
@@ -1226,7 +1226,7 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();

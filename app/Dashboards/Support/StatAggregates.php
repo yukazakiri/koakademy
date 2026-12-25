@@ -261,14 +261,19 @@ final class StatAggregates
             });
 
         $totalRevenue = (float) StudentTransaction::query()
-            ->whereHas('transaction', function ($query) use ($schoolYear, $semester): void {
-                $query->forAcademicPeriod($schoolYear, $semester);
+            ->where(static function ($period) use ($schoolYear, $semester, $schoolId): void {
+                $period->whereHas('enrollment', static function ($enrollment) use ($schoolYear, $semester, $schoolId): void {
+                    $enrollment->forAcademicPeriod($schoolYear, $semester)
+                        ->when($schoolId !== null, static fn ($q) => $q->where('school_id', $schoolId));
+                })->orWhere(static function ($unlinked) use ($schoolYear, $semester, $schoolId): void {
+                    $unlinked->whereNull('student_enrollment_id')
+                        ->whereHas('transaction', static fn ($query) => $query->forCampusAcademicPeriod(
+                            $schoolYear,
+                            $semester,
+                            $schoolId,
+                        ));
+                });
             })
-            // StudentTransaction has no school scope, so constrain via the enrollment it belongs to.
-            ->when($schoolId !== null, fn ($query) => $query->whereHas(
-                'enrollment',
-                fn ($enrollment) => $enrollment->where('school_id', $schoolId),
-            ))
             ->sum('amount');
 
         $totalAssessed = (float) (clone $periodTuition)->sum('overall_tuition');

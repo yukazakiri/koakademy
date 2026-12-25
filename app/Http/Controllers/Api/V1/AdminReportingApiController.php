@@ -1262,18 +1262,7 @@ final class AdminReportingApiController extends Controller
     private function applyFinanceRange(Builder $query, string $range, string $schoolYear, int $semester): void
     {
         if ($range === 'term') {
-            $compactYear = str_replace(' ', '', GeneralSettingsService::normalizeSchoolYear($schoolYear));
-            $query->where(static function (Builder $nested) use ($schoolYear, $compactYear, $semester): void {
-                $nested->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($schoolYear, $semester): void {
-                    $enrollment->withoutSchoolScope()->forAcademicPeriod($schoolYear, $semester);
-                });
-
-                if (in_array($semester, [1, 2], true)) {
-                    $nested->orWhere(static function (Builder $periodQuery) use ($compactYear, $semester): void {
-                        $periodQuery->forAcademicPeriod($compactYear, $semester);
-                    });
-                }
-            });
+            $query->forAcademicPeriod($schoolYear, $semester);
 
             return;
         }

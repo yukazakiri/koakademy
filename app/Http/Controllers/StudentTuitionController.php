@@ -94,36 +94,40 @@ final class StudentTuitionController extends Controller
         // Fetch Transactions
         $transactions = collect();
 
-        if ($tuition && $tuition->enrollment) {
-            // Use the enrollment's transaction logic which respects GeneralSettings dates
-            // Ensure student relation is loaded to avoid extra query or null error if relying on lazy loading without context
-            if (! $tuition->enrollment->relationLoaded('student')) {
-                $tuition->enrollment->setRelation('student', $student);
+        $resolvedEnrollment = $tuition?->enrollment;
+        if (! $resolvedEnrollment) {
+            $resolvedEnrollment = StudentEnrollment::where('student_id', $student->id)
+                ->forAcademicPeriod($schoolYear, $semester)
+                ->first();
+        }
+
+        if ($resolvedEnrollment) {
+            if (! $resolvedEnrollment->relationLoaded('student')) {
+                $resolvedEnrollment->setRelation('student', $student);
             }
 
-            $transactions = $tuition->enrollment->enrollmentTransactions()
+            $enrollmentTransactions = $resolvedEnrollment->enrollmentTransactions()
                 ->with('transaction')
                 ->get();
-        } else {
-            // Fallback: Try to find enrollment directly
-            $enrollment = StudentEnrollment::where('student_id', $student->id)
-                ->where('semester', $semester)
-                ->where('school_year', $schoolYear)
-                ->first();
 
-            if ($enrollment) {
-                $enrollment->setRelation('student', $student);
-                $transactions = $enrollment->enrollmentTransactions()
-                    ->with('transaction')
-                    ->get();
-            } else {
-                // Last resort: Use simple date range logic from Transaction model
-                $schoolYearForScope = str_replace(' ', '', $schoolYear);
-                $transactions = $student->Transaction()
-                    ->forAcademicPeriod($schoolYearForScope, $semester)
-                    ->orderBy('transactions.created_at', 'desc')
-                    ->get();
-            }
+            $allocatedTransactions = $student->Transaction()
+                ->whereHas('paymentAllocations', static function ($alloc) use ($resolvedEnrollment, $tuition): void {
+                    $alloc->where('student_enrollment_id', $resolvedEnrollment->id)
+                        ->when($tuition !== null, static fn ($q) => $q->orWhere('student_tuition_id', $tuition->id));
+                })
+                ->orderBy('transactions.created_at', 'desc')
+                ->get();
+
+            $seenTxIds = $enrollmentTransactions->pluck('transaction_id')->filter()->all();
+            $extraAllocated = $allocatedTransactions->reject(static fn ($tx): bool => in_array($tx->id, $seenTxIds, true));
+            $transactions = $enrollmentTransactions->concat($extraAllocated)->values();
+        } else {
+            // Last resort: explicit academic period attribution (never overlapping date windows)
+            $schoolYearForScope = str_replace(' ', '', $schoolYear);
+            $transactions = $student->Transaction()
+                ->forAcademicPeriod($schoolYearForScope, $semester)
+                ->orderBy('transactions.created_at', 'desc')
+                ->get();
         }
 
         // Map transactions - handle both StudentTransaction (with nested transaction) and Transaction models

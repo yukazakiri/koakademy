@@ -293,21 +293,39 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                     'course_code' => 'BSIT',
                     'gender' => 'mystery',
                 ],
+                [
+                    'first_name' => 'NonString',
+                    'last_name' => 'Row',
+                    'email' => 'batch.nonstring@example.com',
+                    'course_code' => 'BSIT',
+                    'gender' => 123,
+                ],
+                [
+                    'first_name' => 'TooLong',
+                    'last_name' => 'Row',
+                    'email' => 'batch.toolong@example.com',
+                    'course_code' => 'BSIT',
+                    'gender' => str_repeat('a', 40),
+                ],
             ],
         ])), true);
 
         expect($response['success'] ?? false)->toBeTrue()
             ->and($response['created_count'])->toBe(2)
             ->and($response['updated_count'])->toBe(2)
-            ->and($response['errors'])->toHaveCount(1)
+            ->and($response['errors'])->toHaveCount(3)
             ->and($response['errors'][0])->toContain('Bad Row')
-            ->and($response['errors'][0])->toContain('male, female, other, prefer_not_to_say');
+            ->and($response['errors'][0])->toContain('male, female, other, prefer_not_to_say')
+            ->and($response['errors'][1])->toContain('NonString Row')
+            ->and($response['errors'][2])->toContain('TooLong Row');
 
         expect(Student::query()->where('email', 'batch.new.legacy@example.com')->firstOrFail()->gender)->toBe('female')
             ->and(Student::query()->where('email', 'batch.new.omitted@example.com')->firstOrFail()->gender)->toBe('prefer_not_to_say')
             ->and($existingPreserve->refresh()->gender)->toBe('female')
             ->and($existingUpdate->refresh()->gender)->toBe('prefer_not_to_say')
-            ->and(Student::query()->where('email', 'batch.invalid@example.com')->exists())->toBeFalse();
+            ->and(Student::query()->where('email', 'batch.invalid@example.com')->exists())->toBeFalse()
+            ->and(Student::query()->where('email', 'batch.nonstring@example.com')->exists())->toBeFalse()
+            ->and(Student::query()->where('email', 'batch.toolong@example.com')->exists())->toBeFalse();
     });
 });
 
@@ -599,5 +617,21 @@ describe('student gender normalization migration', function (): void {
             ['gender' => 'Prefer not to say', 'count' => 2],
             ['gender' => 'Unspecified', 'count' => 3],
         ]);
+    });
+
+    it('normalizes late legacy writes via the repeatable students:normalize-gender command', function (): void {
+        $student = Student::factory()->create([
+            'school_id' => $this->school->id,
+            'institution_id' => $this->school->id,
+            'course_id' => $this->course->id,
+            'gender' => 'male',
+        ]);
+        DB::table('students')->where('id', $student->id)->update(['gender' => 'Male']);
+
+        $this->artisan('students:normalize-gender', ['--dry-run' => true])->assertSuccessful();
+        expect(DB::table('students')->where('id', $student->id)->value('gender'))->toBe('Male');
+
+        $this->artisan('students:normalize-gender')->assertSuccessful();
+        expect(DB::table('students')->where('id', $student->id)->value('gender'))->toBe('male');
     });
 });

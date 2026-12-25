@@ -29,6 +29,7 @@ return new class extends Migration
 
                     DB::table('students')
                         ->where('id', $student->id)
+                        ->where('gender', $student->gender)
                         ->update(['gender' => $normalized->value]);
                 }
             });

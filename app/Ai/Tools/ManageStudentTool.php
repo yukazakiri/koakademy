@@ -433,7 +433,7 @@ final class ManageStudentTool implements Approvable, Tool
             'students.*.course_id' => 'nullable|integer',
             'students.*.academic_year' => 'nullable|integer|between:1,99',
             'students.*.student_type' => 'nullable|string|in:college,shs,tesda,dhrt',
-            'students.*.gender' => 'nullable|string|max:32',
+            'students.*.gender' => 'nullable',
             'students.*.birth_date' => 'nullable|date',
             'students.*.status' => 'nullable|string',
         ]);

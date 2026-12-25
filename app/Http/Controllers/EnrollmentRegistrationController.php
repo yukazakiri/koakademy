@@ -184,24 +184,8 @@ final class EnrollmentRegistrationController extends Controller
                 ?? School::query()->orderBy('id')->value('name')
                 ?? (app(SiteSettings::class)->organization_name ?: 'the institution');
 
-            $incomeModes = collect(config('income_brackets.modes', []))
-                ->map(function (array $modeConfig, string $modeKey) use ($currencySymbol): array {
-                    $brackets = collect($modeConfig['brackets'] ?? [])
-                        ->map(fn (array $bracket, string $key): array => [
-                            'value' => $key,
-                            'label' => str_replace('{symbol}', $currencySymbol, (string) ($bracket['label'] ?? '')),
-                        ])
-                        ->values()
-                        ->all();
-
-                    return [
-                        'value' => $modeKey,
-                        'label' => (string) ($modeConfig['label'] ?? ucfirst($modeKey)),
-                        'brackets' => $brackets,
-                    ];
-                })
-                ->values()
-                ->all();
+            $incomePolicyService = app(\App\Services\IncomeBracketPolicyService::class);
+            $incomeModes = $incomePolicyService->modesForForm($resolvedTenantSchoolId);
 
             $requestedType = mb_strtolower(mb_trim((string) $request->query('type', '')));
             $requestedCourse = mb_trim((string) $request->query('course', ''));
@@ -288,7 +272,8 @@ final class EnrollmentRegistrationController extends Controller
                 'tesda_enrollment_enabled' => $tesdaEnabled,
                 'initial_selection' => $initialSelection,
                 'income_modes' => $incomeModes,
-                'default_income_mode' => (string) config('income_brackets.default_mode', 'annual'),
+                'income_collection_enabled' => $incomePolicyService->isEnabled($resolvedTenantSchoolId),
+                'default_income_mode' => $incomePolicyService->defaultMode($resolvedTenantSchoolId),
                 'student_configuration' => $studentConfiguration,
                 'currency_symbol' => $currencySymbol,
                 'school_name' => $schoolName,

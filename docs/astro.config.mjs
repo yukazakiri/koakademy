@@ -99,7 +99,7 @@ export default defineConfig({
                         { slug: "development/authority-code-imports", label: "Authority code imports" },
                         { slug: "maintainers/create-module", label: "Create a module" },
                         { slug: "maintainers/module-registry", label: "Module registry" },
-                        { slug: "maintainers/module-ownership", label: "Module ownership" },
+                        { slug: "maintainers/module-ownership", label: "Package inventory and ownership" },
                         { slug: "development/enterprise-extensions", label: "Enterprise extensions" },
                     ] },
                 ] },
@@ -117,7 +117,7 @@ export default defineConfig({
                     { slug: "maintainers/automation", label: "Repository automation" },
                     { slug: "maintainers/documentation", label: "Maintain the docs" },
                     { slug: "maintainers/oss-documentation", label: "Open-source documentation" },
-                    { slug: "maintainers/oss-hardening", label: "Repository hardening" },
+                    { slug: "maintainers/oss-hardening", label: "Release readiness and hardening" },
                 ] },
             ],
             expressiveCode: {

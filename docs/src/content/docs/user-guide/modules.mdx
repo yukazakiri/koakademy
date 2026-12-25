@@ -1,11 +1,9 @@
 ---
 title: Optional Modules
-description: Bundled and standalone KoAkademy modules, including Announcements, Forms, Cashier, Inventory, Library, Notification Center, and Student Medical Records.
+description: Use installed extensions and understand their availability, permissions and updates.
 ---
 
-# Optional Modules
-
-KoAkademy ships six source-tree modules that extend the platform for institutions that need them. Standalone Composer modules can add further domains without copying source into the core repository. Modules are enabled or disabled per installation by your system administrator; some areas additionally depend on feature toggles in General Settings. If your school does not use a module, its pages and menus are hidden entirely.
+KoAkademy ships community extensions as Composer dependencies. Administrators manage their installation-wide activation; schools and roles may have additional feature and permission restrictions. A catalog listing alone does not mean the extension is installed.
 
 ## Announcements
 
@@ -26,9 +24,7 @@ information updates, and other school workflows.
 - Responses can remain linked to the submitting user and can be mapped to
   approved KoAkademy student fields before an administrator applies changes.
 
-Forms must be installed in the application image with Composer before it can be
-enabled. See [Module Registry](/koakademy/maintainers/module-registry/) for the
-installation and deployment sequence.
+Forms is included in the current standard application dependencies. Ask your administrator to check the installed version and permissions if it is unavailable.
 
 ## Cashier
 
@@ -64,6 +60,15 @@ Template-based messaging to keep the school community informed.
 - **Bulk sending** to selected audiences, processed in the background.
 - Delivered to the recipient's portal Notification Center and by e-mail where configured.
 
+## Online Resources
+
+Organize links to online learning materials, school services and course references.
+
+- Administrators manage school-wide hubs, categories and links.
+- Teachers manage resources for their own classes.
+- Students can browse the resources available to them, subject to school and class visibility.
+- Authorized staff can generate and print QR codes for links or categories.
+
 ## Student Medical Records
 
 Clinic visit records managed by authorized medical staff.
@@ -76,17 +81,10 @@ Clinic visit records managed by authorized medical staff.
 Medical records contain sensitive personal data. Access is limited by role and confidentiality flags — do not grant the medical records permissions to general administrative accounts.
 :::
 
-## Enabling or disabling a module
+## Enable or disable a module
 
-Open **Administrators → Marketplace** to enable or disable an installed module.
-The Marketplace also reports the signed registry catalog and compatibility
-status, but it does not install Composer packages or update a running
-container. A standalone module must be added to the application, included in a
-new image, and migrated before it can be enabled.
+A super administrator opens **Administrators → Extensions & licenses** (the Marketplace). Existing installed modules can be enabled or disabled; supported routes and menus check the new state dynamically. If the action is unavailable, check dependencies, permissions and school feature settings.
 
-Existing module status choices are preserved during upgrades. The six bundled
-modules ship enabled for backward-compatible installations; a newly installed
-standalone module may appear disabled until a super administrator enables it.
-Some areas additionally depend on feature toggles in **General Settings** —
-for example the inventory and library modules, the student portal, online
-enrollment, clearances, signature capture, and QR codes.
+A signed compatible catalog release can be installed or updated when runtime installation is enabled. Otherwise, the hosting operator must deliver it through a Composer/image build. Code changes may require worker reloads; verify the installed version and all workers before relying on it. A module uninstall is not a data-erasure operation.
+
+For the full lifecycle, see [Module Registry](/koakademy/maintainers/module-registry/). For licensed capabilities, see [Enterprise Extensions](/koakademy/development/enterprise-extensions/).

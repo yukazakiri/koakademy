@@ -141,14 +141,14 @@ final class DigitalIdCardService
         $photoUrl = $faculty->photo_url;
 
         // If no faculty photo, try to get from User record
-        if (! $photoUrl) {
+        if (! $photoUrl && mb_trim((string) $faculty->email) !== '') {
             $user = User::where('email', $faculty->email)->first();
             if ($user) {
                 $photoUrl = $user->getFilamentAvatarUrl();
             }
         }
 
-        // Final fallback to Faculty's default (Gravatar)
+        // Final fallback to Faculty's avatar URL (opt-in Gravatar or null)
         if (! $photoUrl) {
             $photoUrl = $faculty->getFilamentAvatarUrl();
         }
@@ -168,9 +168,16 @@ final class DigitalIdCardService
      */
     public function generateIdCardForUser(User $user): ?array
     {
+        $hasEmail = mb_trim((string) $user->email) !== '';
+
         // Check if user is a student
-        $student = Student::where('email', $user->email)
-            ->orWhere('user_id', $user->id)
+        $student = Student::query()
+            ->where(function ($query) use ($user, $hasEmail): void {
+                $query->where('user_id', $user->id);
+                if ($hasEmail) {
+                    $query->orWhere('email', $user->email);
+                }
+            })
             ->first();
 
         if ($student instanceof Student) {
@@ -178,6 +185,10 @@ final class DigitalIdCardService
         }
 
         // Check if user is faculty
+        if (! $hasEmail) {
+            return null;
+        }
+
         $faculty = Faculty::where('email', $user->email)->first();
 
         if ($faculty instanceof Faculty) {

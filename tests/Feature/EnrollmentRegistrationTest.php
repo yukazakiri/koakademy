@@ -561,10 +561,13 @@ it('saves continuing enrollment using first school when no active school exists'
     DB::table('student_configurations')->whereNotNull('school_id')->delete();
     DB::table('schools')->delete();
 
-    School::factory()->inactive()->create();
+    $firstSchool = School::factory()->inactive()->create();
     School::factory()->inactive()->create();
 
+    $department = Department::factory()->forSchool($firstSchool)->create();
     $course = Course::factory()->create([
+        'school_id' => $firstSchool->id,
+        'department_id' => $department->id,
         'is_active' => true,
     ]);
 
@@ -586,17 +589,52 @@ it('saves continuing enrollment using first school when no active school exists'
         'semester' => 1,
     ]);
 
+    Spatie\Permission\Models\Permission::firstOrCreate([
+        'name' => 'View:StudentEnrollment',
+        'guard_name' => 'web',
+    ]);
+
     $admin = User::factory()->create([
         'role' => 'admin',
+        'school_id' => $firstSchool->id,
     ]);
+    $admin->givePermissionTo('View:StudentEnrollment');
 
     $superAdmin = User::factory()->create([
         'role' => 'super_admin',
+        'school_id' => null,
     ]);
+
+    Illuminate\Support\Facades\Mail::fake();
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => 'returning.student@example.com',
+        'student_id' => '200123',
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $lookup = $this->postJson(route('enrollment.lookup'), [
+        'email' => 'returning.student@example.com',
+        'student_id' => '200123',
+        'verification_code' => $otp,
+    ])->assertOk()->assertJsonPath('matched', true);
 
     $response = $this->post(route('enrollment.continuing.store'), [
         'email' => 'returning.student@example.com',
         'student_id' => '200123',
+        'proof_token' => $lookup->json('submit_proof'),
         'academic_year' => 2,
         'subjects' => [
             [

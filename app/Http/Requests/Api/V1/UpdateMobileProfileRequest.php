@@ -4,13 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Models\Faculty;
-use App\Models\Student;
 use App\Models\User;
-use Closure;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
 
 final class UpdateMobileProfileRequest extends FormRequest
 {
@@ -33,62 +28,7 @@ final class UpdateMobileProfileRequest extends FormRequest
             'string',
             'email',
             'max:255',
-            Rule::unique('users', 'email')->ignore($user?->id),
         ];
-
-        if ($user instanceof User) {
-            $studentId = Student::withoutSchoolScope()
-                ->where('user_id', $user->id)
-                ->value('id');
-
-            $emailRules[] = $studentId !== null
-                ? Rule::unique('students', 'email')->ignore($studentId)
-                : Rule::unique('students', 'email');
-            $emailRules[] = static function (string $attribute, mixed $value, Closure $fail) use ($studentId): void {
-                if (! is_string($value) || mb_trim($value) === '') {
-                    return;
-                }
-                $exists = Student::withoutSchoolScope()
-                    ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim($value))])
-                    ->when($studentId !== null, static fn ($q) => $q->where('id', '!=', $studentId))
-                    ->exists();
-                if ($exists) {
-                    $fail('The email has already been taken.');
-                }
-            };
-
-            $facultyId = null;
-            if ($user->isFaculty()) {
-                $facultyQuery = Faculty::withoutSchoolScope();
-                if (filled($user->record_id) && Str::isUuid((string) $user->record_id)) {
-                    $facultyQuery->where('id', (string) $user->record_id);
-                } else {
-                    $facultyQuery->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))]);
-                    if ($user->school_id !== null) {
-                        $facultyQuery->where(static function ($scope) use ($user): void {
-                            $scope->where('school_id', $user->school_id)->orWhereNull('school_id');
-                        });
-                    }
-                }
-                $facultyId = $facultyQuery->value('id');
-            }
-
-            $emailRules[] = $facultyId !== null
-                ? Rule::unique('faculty', 'email')->ignore($facultyId)
-                : Rule::unique('faculty', 'email');
-            $emailRules[] = static function (string $attribute, mixed $value, Closure $fail) use ($facultyId): void {
-                if (! is_string($value) || mb_trim($value) === '') {
-                    return;
-                }
-                $exists = Faculty::withoutSchoolScope()
-                    ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim($value))])
-                    ->when($facultyId !== null, static fn ($q) => $q->where('id', '!=', $facultyId))
-                    ->exists();
-                if ($exists) {
-                    $fail('The email has already been taken.');
-                }
-            };
-        }
 
         return [
             'name' => ['sometimes', 'required', 'string', 'max:255'],

@@ -76,4 +76,18 @@ return [
         'redirect' => env('GOOGLE_REDIRECT_URI', '/auth/google/callback'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Gravatar (Opt-in External Avatar Lookups)
+    |--------------------------------------------------------------------------
+    |
+    | Disabled by default so self-hosted schools do not send MD5 email hashes
+    | or viewer network metadata to a third party. Set GRAVATAR_ENABLED=true
+    | only when operators explicitly opt in to Gravatar lookups.
+    |
+    */
+    'gravatar' => [
+        'enabled' => filter_var(env('GRAVATAR_ENABLED', false), FILTER_VALIDATE_BOOL),
+    ],
+
 ];

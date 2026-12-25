@@ -7,11 +7,12 @@ namespace App\Mcp\Tools;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
-use App\Models\Course;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\StudentConfigurationService;
 use App\Services\StudentDataTransferService;
+use App\Services\StudentProgramResolver;
 use App\Support\RegistrarStudentProfileWorkbook;
 use Carbon\Carbon;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -20,6 +21,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -79,8 +81,10 @@ final class ManageStudentTool extends Tool
 
     public function __construct(
         private ?StudentDataTransferService $transferService = null,
+        private ?StudentProgramResolver $programResolver = null,
     ) {
         $this->transferService ??= app(StudentDataTransferService::class);
+        $this->programResolver ??= app(StudentProgramResolver::class);
     }
 
     public function shouldRegister(): bool
@@ -307,20 +311,22 @@ final class ManageStudentTool extends Tool
         }
 
         $school = $this->school(forMutation: true);
+        $studentConfig = app(StudentConfigurationService::class);
+        $studentType = StudentType::from($validated['student_type'] ?? ($studentConfig->get($school->id)['default_type'] ?? StudentType::College->value));
 
         try {
-            $courseId = $this->resolveSchoolCourseId(
+            $courseId = $this->programResolver->resolveId(
                 $school,
                 $validated['course_id'] ?? null,
                 $validated['course_code'] ?? null,
-                allowDefault: true,
+                $studentType,
+                required: $studentType !== StudentType::SeniorHighSchool,
             );
         } catch (InvalidArgumentException $e) {
             return Response::structured(['error' => true, 'message' => $e->getMessage()]);
         }
 
-        $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($school->id)['default_type']);
-        $student = DB::transaction(function () use ($validated, $courseId, $studentType, $school, $idempotencyKey, $equity, $gender) {
+        $student = DB::transaction(function () use ($validated, $courseId, $studentType, $school, $idempotencyKey, $equity, $gender, $studentConfig) {
             $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                 ...$validated, 'student_type' => $studentType->value,
                 'academic_year' => $validated['academic_year'] ?? 1,
@@ -334,7 +340,7 @@ final class ManageStudentTool extends Tool
                 'institution_id' => $school->id,
                 'school_id' => $school->id,
                 'student_type' => $studentType->value,
-                'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value, $school->id)['enabled'] ? ($validated['lrn'] ?? null) : null,
+                'lrn' => $studentConfig->externalFor($studentType->value, $school->id)['enabled'] ? ($validated['lrn'] ?? null) : null,
                 'first_name' => $validated['first_name'],
                 'last_name' => $validated['last_name'],
                 'middle_name' => $validated['middle_name'] ?? null,
@@ -407,16 +413,27 @@ final class ManageStudentTool extends Tool
             return Response::structured(['error' => true, 'message' => "Student '{$validated['student_id']}' not found."]);
         }
 
+        $studentConfig = app(StudentConfigurationService::class);
+        $currentType = $student->student_type instanceof StudentType ? $student->student_type->value : (string) ($student->student_type ?? StudentType::College->value);
+        $effectiveType = $validated['student_type'] ?? $currentType;
+
         try {
             $gender = array_key_exists('gender', $validated) && $validated['gender'] !== null
                 ? $this->normalizeGender($validated['gender'])
                 : null;
-            $courseId = $this->resolveSchoolCourseId(
+            $courseId = $this->programResolver->resolveId(
                 $school,
                 $validated['course_id'] ?? null,
                 $validated['course_code'] ?? null,
-                allowDefault: false,
+                $effectiveType,
+                required: false,
             );
+            if ($courseId === null && $effectiveType !== $currentType) {
+                if ($student->course_id === null && in_array(mb_strtolower(mb_trim((string) $effectiveType)), ['college', 'tesda'], true)) {
+                    throw new InvalidArgumentException("A valid program is required when changing student_type to '{$effectiveType}'.");
+                }
+                $this->programResolver->assertExistingCourseCompatible($school, $student->course_id, $effectiveType);
+            }
         } catch (InvalidArgumentException $e) {
             return Response::structured(['error' => true, 'message' => $e->getMessage()]);
         }
@@ -430,8 +447,6 @@ final class ManageStudentTool extends Tool
             ? Carbon::parse($validated['birth_date'])
             : null;
 
-        $studentConfig = app(\App\Services\StudentConfigurationService::class);
-        $effectiveType = $validated['student_type'] ?? ($student->student_type instanceof StudentType ? $student->student_type->value : (string) ($student->student_type ?? StudentType::College->value));
         $lrnValue = null;
         if (array_key_exists('lrn', $validated) && $validated['lrn'] !== null && ($studentConfig->externalFor($effectiveType, $school->id)['enabled'] ?? false)) {
             $lrnValue = mb_trim((string) $validated['lrn']);
@@ -527,21 +542,28 @@ final class ManageStudentTool extends Tool
             }
         }
 
-        $studentConfig = app(\App\Services\StudentConfigurationService::class);
+        $studentConfig = app(StudentConfigurationService::class);
         $defaultStudentType = (string) ($studentConfig->get($school->id)['default_type'] ?? StudentType::College->value);
+        // Laravel's wildcard validation populates nested arrays in rule-evaluation order,
+        // so sparse rows (e.g. partial updates missing first_name) can arrive out of index order.
+        $rows = $validated['students'];
+        ksort($rows);
         $created = [];
         $updated = [];
+        $results = [];
         $errors = [];
+        $projectedStates = [];
 
-        foreach ($validated['students'] as $idx => $sData) {
-            $rowLabel = mb_trim((string) (
-                $sData['student_id']
-                ?? $sData['email']
-                ?? $sData['lrn']
-                ?? mb_trim(($sData['first_name'] ?? '').' '.($sData['last_name'] ?? ''))
-            ));
+        foreach ($rows as $idx => $sData) {
+            $rowNumber = $idx + 1;
+            $rowLabel = match (true) {
+                filled($sData['student_id'] ?? null) => mb_trim((string) $sData['student_id']),
+                filled($sData['email'] ?? null) => mb_trim((string) $sData['email']),
+                filled($sData['lrn'] ?? null) => mb_trim((string) $sData['lrn']),
+                default => mb_trim(($sData['first_name'] ?? '').' '.($sData['last_name'] ?? '')),
+            };
             if ($rowLabel === '') {
-                $rowLabel = 'row '.($idx + 1);
+                $rowLabel = 'row '.$rowNumber;
             }
 
             try {
@@ -566,20 +588,31 @@ final class ManageStudentTool extends Tool
                     throw new InvalidArgumentException("Invalid equity values ({$detail}).");
                 }
 
-                $courseId = $this->resolveSchoolCourseId(
-                    $school,
-                    $sData['course_id'] ?? null,
-                    $sData['course_code'] ?? null,
-                    allowDefault: ! $existing instanceof Student,
-                );
-
                 $birthDate = filled($sData['birth_date'] ?? null)
                     ? Carbon::parse($sData['birth_date'])
                     : null;
 
                 if ($existing instanceof Student) {
-                    $effectiveType = $sData['student_type']
+                    $projected = $previewOnly ? ($projectedStates[$existing->id] ?? null) : null;
+                    $currentType = $projected['student_type']
                         ?? ($existing->student_type instanceof StudentType ? $existing->student_type->value : (string) ($existing->student_type ?? $defaultStudentType));
+                    $currentCourseId = $projected !== null && array_key_exists('course_id', $projected)
+                        ? $projected['course_id']
+                        : $existing->course_id;
+                    $effectiveType = $sData['student_type'] ?? $currentType;
+                    $courseId = $this->programResolver->resolveId(
+                        $school,
+                        $sData['course_id'] ?? null,
+                        $sData['course_code'] ?? null,
+                        $effectiveType,
+                        required: false,
+                    );
+                    if ($courseId === null && $effectiveType !== $currentType) {
+                        if ($currentCourseId === null && in_array(mb_strtolower(mb_trim((string) $effectiveType)), ['college', 'tesda'], true)) {
+                            throw new InvalidArgumentException("A valid program is required when changing student_type to '{$effectiveType}'.");
+                        }
+                        $this->programResolver->assertExistingCourseCompatible($school, $currentCourseId, $effectiveType);
+                    }
                     $lrnEnabled = (bool) ($studentConfig->externalFor($effectiveType, $school->id)['enabled'] ?? false);
 
                     $updates = array_filter([
@@ -606,6 +639,10 @@ final class ManageStudentTool extends Tool
                     }
 
                     if ($previewOnly) {
+                        $projectedStates[$existing->id] = [
+                            'student_type' => $effectiveType,
+                            'course_id' => $courseId ?? $currentCourseId,
+                        ];
                         $updated[] = [
                             'id' => $existing->id,
                             'student_number' => (string) $existing->student_id,
@@ -613,6 +650,14 @@ final class ManageStudentTool extends Tool
                             'email' => $updates['email'] ?? $existing->email,
                             'status' => $updates['status'] ?? $existing->status,
                             'would_update_fields' => array_keys($updates),
+                        ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'would_update',
+                            'id' => $existing->id,
+                            'student_number' => (string) $existing->student_id,
+                            'email' => $updates['email'] ?? $existing->email,
                         ];
                     } else {
                         DB::transaction(function () use ($existing, $updates): void {
@@ -630,17 +675,41 @@ final class ManageStudentTool extends Tool
                             'status' => $existing->status,
                             'updated_fields' => array_keys($updates),
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'updated',
+                            'id' => $existing->id,
+                            'student_number' => (string) $existing->student_id,
+                            'email' => $existing->email,
+                            'updated_fields' => array_keys($updates),
+                        ];
                     }
                 } else {
                     if (blank($sData['first_name'] ?? null) || blank($sData['last_name'] ?? null) || blank($sData['email'] ?? null)) {
                         throw new InvalidArgumentException('first_name, last_name, and email are required when creating a new student (no existing student matched student_id/email/lrn in this school).');
                     }
 
-                    $studentType = $sData['student_type'] ?? $defaultStudentType;
-                    $lrnEnabled = (bool) ($studentConfig->externalFor($studentType, $school->id)['enabled'] ?? false);
+                    $studentType = StudentType::from($sData['student_type'] ?? $defaultStudentType);
+                    $courseId = $this->programResolver->resolveId(
+                        $school,
+                        $sData['course_id'] ?? null,
+                        $sData['course_code'] ?? null,
+                        $studentType,
+                        required: $studentType !== StudentType::SeniorHighSchool,
+                    );
                     $effectiveBirthDate = $birthDate ?? now()->subYears(18);
 
                     if ($previewOnly) {
+                        $lrnEnabled = (bool) ($studentConfig->externalFor($studentType->value, $school->id)['enabled'] ?? false);
+                        $normalizedLrn = $lrnEnabled && filled($sData['lrn'] ?? null)
+                            ? mb_trim((string) $sData['lrn'])
+                            : null;
+                        Validator::make(
+                            ['lrn' => $normalizedLrn],
+                            ['lrn' => $studentConfig->rules([], $studentType->value, schoolId: $school->id)['lrn']],
+                        )->validate();
+
                         $created[] = [
                             'name' => mb_trim((string) $sData['first_name']).' '.mb_trim((string) $sData['last_name']),
                             'email' => (string) $sData['email'],
@@ -648,20 +717,28 @@ final class ManageStudentTool extends Tool
                             'academic_year' => (int) ($sData['academic_year'] ?? 1),
                             'status' => $sData['status'] ?? StudentStatus::Applicant->value,
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'would_create',
+                            'email' => (string) $sData['email'],
+                        ];
                     } else {
-                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $lrnEnabled, $courseId, $gender, $effectiveBirthDate, $equity): Student {
-                            $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
+                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $courseId, $gender, $effectiveBirthDate, $equity): Student {
+                            $studentAttributes = [
                                 ...$sData,
-                                'student_type' => $studentType,
+                                'student_type' => $studentType->value,
                                 'academic_year' => $sData['academic_year'] ?? 1,
-                            ], $school->id);
+                            ];
+
+                            $assigned = app(\App\Services\IdentifierGenerator::class)->assignForNewStudentWithExternal($studentAttributes, $school->id);
 
                             return Student::query()->create([
-                                'student_id' => $newStudentId,
+                                'student_id' => $assigned['student_id'],
                                 'school_id' => $school->id,
                                 'institution_id' => $school->id,
-                                'student_type' => $studentType,
-                                'lrn' => $lrnEnabled ? ($sData['lrn'] ?? null) : null,
+                                'student_type' => $studentType->value,
+                                'lrn' => $assigned['lrn'],
                                 'first_name' => $sData['first_name'],
                                 'last_name' => $sData['last_name'],
                                 'middle_name' => $sData['middle_name'] ?? null,
@@ -685,34 +762,83 @@ final class ManageStudentTool extends Tool
                             'email' => $newStudent->email,
                             'status' => $newStudent->status,
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'created',
+                            'id' => $newStudent->id,
+                            'student_number' => (string) $newStudent->student_id,
+                            'email' => $newStudent->email,
+                        ];
                     }
                 }
-            } catch (AuthorizationException $authEx) {
-                throw $authEx;
-            } catch (\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
-                $errors[] = 'Row '.($idx + 1)." ({$rowLabel}): ".$rowEx->getMessage();
+            } catch (AuthorizationException|\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
+                $errorMessage = $rowEx->getMessage();
+                $errors[] = "Row {$rowNumber} ({$rowLabel}): {$errorMessage}";
+                $results[] = [
+                    'row' => $rowNumber,
+                    'identifier' => $rowLabel,
+                    'status' => 'failed',
+                    'error' => $errorMessage,
+                ];
             } catch (Throwable) {
-                $errors[] = 'Row '.($idx + 1)." ({$rowLabel}): Unable to save student record due to a constraint or data error.";
+                $errorMessage = 'Unable to save student record due to a constraint or data error.';
+                $errors[] = "Row {$rowNumber} ({$rowLabel}): {$errorMessage}";
+                $results[] = [
+                    'row' => $rowNumber,
+                    'identifier' => $rowLabel,
+                    'status' => 'failed',
+                    'error' => $errorMessage,
+                ];
             }
         }
 
+        $createdCount = count($created);
+        $updatedCount = count($updated);
+        $errorCount = count($errors);
+        $totalRequested = count($validated['students']);
+        $totalProcessed = $createdCount + $updatedCount;
+        $allFailed = $totalProcessed === 0 && $errorCount > 0;
+        $isPartial = $totalProcessed > 0 && $errorCount > 0;
+        $status = $allFailed ? 'failed' : ($isPartial ? 'partial' : 'completed');
+
         $payload = [
-            'success' => true,
+            'success' => ! $allFailed,
+            'status' => $status,
+            'partial' => $isPartial,
             'action' => $previewOnly ? 'batch_upsert_preview' : 'batch_upsert',
             'preview' => $previewOnly,
             'replayed' => false,
             'idempotency_key' => $idempotencyKey,
-            'created_count' => count($created),
-            'updated_count' => count($updated),
-            'error_count' => count($errors),
-            'total_processed' => count($created) + count($updated),
+            'total_requested' => $totalRequested,
+            'created_count' => $createdCount,
+            'updated_count' => $updatedCount,
+            'error_count' => $errorCount,
+            'failed_count' => $errorCount,
+            'total_processed' => $totalProcessed,
             'created' => $created,
             'updated' => $updated,
+            'results' => $results,
             'errors' => $errors,
         ];
 
-        if (! $previewOnly && filled($idempotencyKey) && ($created !== [] || $updated !== [])) {
+        if ($allFailed) {
+            $payload['error'] = true;
+            $payload['message'] = "Batch upsert failed: none of the {$totalRequested} requested student row(s) could be processed.";
+        }
+
+        if (! $previewOnly && filled($idempotencyKey) && $totalProcessed > 0) {
             Cache::put("mcp:batch-upsert-students:{$school->id}:{$idempotencyKey}", $payload, now()->addHours(24));
+        }
+
+        if ($allFailed) {
+            $previewErrors = array_slice($errors, 0, 5);
+            $extraErrorCount = $errorCount - count($previewErrors);
+            $errorSummary = $payload['message']
+                .' '.implode(' | ', $previewErrors)
+                .($extraErrorCount > 0 ? " (+{$extraErrorCount} more)." : '');
+
+            return Response::make(Response::error($errorSummary))->withStructuredContent($payload);
         }
 
         return Response::structured($payload);
@@ -764,49 +890,6 @@ final class ManageStudentTool extends Tool
             if ($match instanceof Student) {
                 return $match;
             }
-        }
-
-        return null;
-    }
-
-    private function resolveSchoolCourseId(School $school, mixed $courseId, mixed $courseCode, bool $allowDefault): ?int
-    {
-        if ($courseId !== null) {
-            $course = Course::query()
-                ->withoutSchoolScope()
-                ->where('school_id', $school->id)
-                ->find((int) $courseId);
-
-            if (! $course instanceof Course) {
-                throw new InvalidArgumentException('The specified course_id does not belong to the selected school.');
-            }
-
-            return (int) $course->id;
-        }
-
-        if (filled($courseCode)) {
-            $normalizedCode = mb_strtoupper(mb_trim((string) $courseCode));
-            $course = Course::query()
-                ->withoutSchoolScope()
-                ->where('school_id', $school->id)
-                ->whereRaw('UPPER(TRIM(code)) = ?', [$normalizedCode])
-                ->first();
-
-            if (! $course instanceof Course) {
-                throw new InvalidArgumentException("Program code '{$courseCode}' was not found in the selected school.");
-            }
-
-            return (int) $course->id;
-        }
-
-        if ($allowDefault) {
-            $defaultCourse = Course::query()
-                ->withoutSchoolScope()
-                ->where('school_id', $school->id)
-                ->orderBy('id')
-                ->first();
-
-            return $defaultCourse instanceof Course ? (int) $defaultCourse->id : null;
         }
 
         return null;

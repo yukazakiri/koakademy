@@ -287,39 +287,26 @@ final class Course extends Model
     }
 
     /**
-     * Get the appropriate miscellaneous fee based on curriculum year
+     * Get the explicitly configured miscellaneous fee for this course, or null when unset.
      */
-    public function getMiscellaneousFee(): float
+    public function getMiscellaneousFee(): ?float
     {
-        // If the course has a specific miscellaneous fee set, use it
         if ($this->miscelaneous !== null) {
             return round((float) $this->miscelaneous, 2);
         }
 
-        // Determine fee based on curriculum year
-        return $this->getMiscellaneousFeeBasedOnCurriculumYear();
+        return null;
     }
 
     /**
-     * Get miscellaneous fee based on curriculum year
-     * New curriculum (2024-2025): 3700
-     * Old curriculum (2018-2019): 3500
+     * Legacy curriculum-year fee lookup.
+     *
+     * Monetary fees are no longer inferred from curriculum-year text; callers must
+     * require an explicit course fee or applicable enrollment policy value.
      */
-    public function getMiscellaneousFeeBasedOnCurriculumYear(): int
+    public function getMiscellaneousFeeBasedOnCurriculumYear(): ?int
     {
-        if (empty($this->curriculum_year)) {
-            return 3500; // Default to old curriculum fee
-        }
-
-        $curriculumYear = mb_strtolower(mb_trim($this->curriculum_year));
-
-        // Check for new curriculum patterns
-        if (str_contains($curriculumYear, '2024') && str_contains($curriculumYear, '2025')) {
-            return 3700;
-        }
-
-        // Default to old curriculum fee for unrecognized patterns
-        return 3500;
+        return null;
     }
 
     protected static function boot(): void

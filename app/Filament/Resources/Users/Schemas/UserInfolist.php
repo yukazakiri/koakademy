@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Users\Schemas;
 
 use App\Models\User;
+use App\Support\LocalAvatar;
 use Exception;
 use Filament\Infolists\Components\ColorEntry;
 use Filament\Infolists\Components\IconEntry;
@@ -28,7 +29,7 @@ final class UserInfolist
                         ImageEntry::make('avatar_url')
                             ->label('')
                             ->circular()
-                            ->defaultImageUrl(fn (User $record): string => 'https://www.gravatar.com/avatar/'.md5(mb_strtolower(mb_trim($record->email))).'?d=mp&r=g&s=250')
+                            ->defaultImageUrl(fn (User $record): string => LocalAvatar::gravatarUrl($record->email, 250, 'mp') ?? LocalAvatar::dataUri($record->name))
                             ->size(100)
                             ->columnSpan(1),
                         TextEntry::make('name')

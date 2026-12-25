@@ -18,11 +18,18 @@ interface CourseOption {
     title: string;
 }
 
+const ALLOWED_GENDERS = new Set(["male", "female", "other", "prefer_not_to_say"]);
+
+function resolveConfiguredGender(value?: string | null): string {
+    return typeof value === "string" && ALLOWED_GENDERS.has(value) ? value : "";
+}
+
 interface QuickCreateStudentDrawerProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     initialSearch?: string;
     courses: CourseOption[];
+    defaultGender?: string | null;
     onStudentCreated: (student: StudentOption) => void;
 }
 
@@ -31,13 +38,15 @@ export function QuickCreateStudentDrawer({
     onOpenChange,
     initialSearch = "",
     courses,
+    defaultGender,
     onStudentCreated,
 }: QuickCreateStudentDrawerProps) {
+    const configuredGender = resolveConfiguredGender(defaultGender);
     const [studentType, setStudentType] = useState<"college" | "tesda" | "dhrt">("college");
     const [firstName, setFirstName] = useState("");
     const [middleName, setMiddleName] = useState("");
     const [lastName, setLastName] = useState("");
-    const [gender, setGender] = useState("male");
+    const [gender, setGender] = useState(configuredGender);
     const [birthDate, setBirthDate] = useState("");
     const [email, setEmail] = useState("");
     const [phone, setPhone] = useState("");
@@ -52,43 +61,52 @@ export function QuickCreateStudentDrawer({
 
     const wasOpenRef = useRef(false);
 
-    useEffect(() => {
-        const justOpened = open && !wasOpenRef.current;
-        wasOpenRef.current = open;
-        if (!justOpened) return;
-
-        const trimmed = initialSearch.trim();
-        if (trimmed && !/^\d+$/.test(trimmed)) {
-            if (trimmed.includes("@")) {
-                setEmail((prev) => prev || trimmed);
-            } else {
-                const parts = trimmed.split(/\s+/);
-                setFirstName((prev) => prev || parts[0] || "");
-                if (parts.length > 1) {
-                    setLastName((prev) => prev || parts.slice(1).join(" "));
-                }
-            }
-        }
-        if (!courseId && courses[0]) {
-            setCourseId(String(courses[0].id));
-        }
-    }, [open, initialSearch, courses, courseId]);
-
     const resetForm = () => {
+        setStudentType("college");
         setFirstName("");
         setMiddleName("");
         setLastName("");
+        setGender(configuredGender);
         setBirthDate("");
         setEmail("");
         setPhone("");
+        setCourseId(courses[0] ? String(courses[0].id) : "");
+        setAcademicYear("1");
+        setProvisionPortal(true);
+        setSendActivation(true);
         setAllowDuplicate(false);
         setDuplicates([]);
         setErrors({});
     };
 
+    useEffect(() => {
+        const justOpened = open && !wasOpenRef.current;
+        wasOpenRef.current = open;
+        if (!justOpened) return;
+
+        resetForm();
+        const trimmed = initialSearch.trim();
+        if (trimmed && !/^\d+$/.test(trimmed)) {
+            if (trimmed.includes("@")) {
+                setEmail(trimmed);
+            } else {
+                const parts = trimmed.split(/\s+/);
+                setFirstName(parts[0] || "");
+                if (parts.length > 1) {
+                    setLastName(parts.slice(1).join(" "));
+                }
+            }
+        }
+    }, [open, initialSearch, courses, configuredGender]);
+
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
         if (submitting) return;
+        if (!gender) {
+            setErrors({ gender: "Please select a gender." });
+            toast.error("Please select a gender.");
+            return;
+        }
         setSubmitting(true);
         setErrors({});
 
@@ -317,7 +335,7 @@ export function QuickCreateStudentDrawer({
                                 </Label>
                                 <Select value={gender} onValueChange={setGender}>
                                     <SelectTrigger id="qc-gender" className="h-9 text-xs">
-                                        <SelectValue />
+                                        <SelectValue placeholder="Select gender" />
                                     </SelectTrigger>
                                     <SelectContent>
                                         <SelectItem value="male">Male</SelectItem>
@@ -326,6 +344,7 @@ export function QuickCreateStudentDrawer({
                                         <SelectItem value="prefer_not_to_say">Prefer not to say</SelectItem>
                                     </SelectContent>
                                 </Select>
+                                {errors.gender && <p className="text-destructive text-xs">{errors.gender}</p>}
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="qc-birth-date" className="text-xs">

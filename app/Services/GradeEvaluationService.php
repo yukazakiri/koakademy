@@ -90,6 +90,12 @@ final class GradeEvaluationService
         $pointPassing = (float) ($policy['transferee_point_passing_grade'] ?? 3.0);
         $pointDirection = $policy['transferee_point_direction'] ?? 'lower_is_better';
         $conversionMethod = $policy['transferee_conversion_method'] ?? 'formula';
+        $sourcePctMin = (float) ($policy['transferee_source_percentage_min'] ?? 0.0);
+        $sourcePctMax = (float) ($policy['transferee_source_percentage_max'] ?? 100.0);
+        $sourcePctPassing = is_array($context) && is_numeric($context['source_passing_grade'] ?? null)
+            ? (float) $context['source_passing_grade']
+            : (float) ($policy['transferee_source_percentage_passing'] ?? 75.0);
+        $policyVersionId = $policy['policy_version_id'] ?? null;
 
         $isPercentagePolicy = $policyMax >= 50.0;
         // Detect alternate scale using $rawNumeric BEFORE primary scale decimal rounding
@@ -108,9 +114,15 @@ final class GradeEvaluationService
             $instPassing = $passBands->isNotEmpty() ? (float) $passBands->min('min') : 75.0;
             $instMax = $passBands->isNotEmpty() ? (float) $passBands->max('max') : 100.0;
 
-            if ($conversionMethod === 'table') {
-                if ($pointDirection === 'higher_is_better') {
-                    $equivalent = match (true) {
+            $isStandardChedBounds = abs($pointMin - 1.0) < 0.001
+                && abs($pointMax - 5.0) < 0.001
+                && abs($pointPassing - 3.0) < 0.001;
+            $usesChedTable = in_array($conversionMethod, ['table', 'ched_table'], true) && $isStandardChedBounds;
+
+            if ($usesChedTable) {
+                $conversionRule = 'ched_table';
+                $chedBase = $pointDirection === 'higher_is_better'
+                    ? match (true) {
                         $rawNumeric >= 5.00 => 99.0,
                         $rawNumeric >= 4.75 => 96.0,
                         $rawNumeric >= 4.50 => 93.0,
@@ -119,26 +131,36 @@ final class GradeEvaluationService
                         $rawNumeric >= 3.75 => 84.0,
                         $rawNumeric >= 3.50 => 81.0,
                         $rawNumeric >= 3.25 => 78.0,
-                        $rawNumeric >= 3.00 => $instPassing,
-                        $rawNumeric >= 2.00 => max(0.0, $instPassing - 5.0),
-                        default => max(0.0, $instPassing - 10.0),
-                    };
+                        $rawNumeric >= 3.00 => 75.0,
+                        $rawNumeric >= 2.00 => 70.0,
+                        default => 65.0,
+                    }
+                : match (true) {
+                    $rawNumeric <= 1.00 => 99.0,
+                    $rawNumeric <= 1.25 => 96.0,
+                    $rawNumeric <= 1.50 => 93.0,
+                    $rawNumeric <= 1.75 => 90.0,
+                    $rawNumeric <= 2.00 => 87.0,
+                    $rawNumeric <= 2.25 => 84.0,
+                    $rawNumeric <= 2.50 => 81.0,
+                    $rawNumeric <= 2.75 => 78.0,
+                    $rawNumeric <= 3.00 => 75.0,
+                    $rawNumeric <= 4.00 => 70.0,
+                    default => 65.0,
+                };
+
+                if (abs($instPassing - 75.0) < 0.001 && abs($instMax - 100.0) < 0.001) {
+                    $equivalent = $chedBase;
+                } elseif ($chedBase >= 75.0) {
+                    $equivalent = $instPassing + ((($chedBase - 75.0) / 25.0) * ($instMax - $instPassing));
                 } else {
-                    $equivalent = match (true) {
-                        $rawNumeric <= 1.00 => 99.0,
-                        $rawNumeric <= 1.25 => 96.0,
-                        $rawNumeric <= 1.50 => 93.0,
-                        $rawNumeric <= 1.75 => 90.0,
-                        $rawNumeric <= 2.00 => 87.0,
-                        $rawNumeric <= 2.25 => 84.0,
-                        $rawNumeric <= 2.50 => 81.0,
-                        $rawNumeric <= 2.75 => 78.0,
-                        $rawNumeric <= 3.00 => $instPassing,
-                        $rawNumeric <= 4.00 => max(0.0, $instPassing - 5.0),
-                        default => max(0.0, $instPassing - 10.0),
-                    };
+                    $equivalent = max(0.0, $instPassing - (75.0 - $chedBase));
                 }
             } else {
+                $conversionRule = in_array($conversionMethod, ['table', 'ched_table'], true)
+                    ? 'linear_formula_non_ched_bounds'
+                    : 'linear_formula';
+
                 if ($pointDirection === 'higher_is_better') {
                     if ($isPass) {
                         $span = max(0.01, $pointMax - $pointPassing);
@@ -186,25 +208,48 @@ final class GradeEvaluationService
                 'quality_points' => $qualityPoints,
                 'equivalent_percentage' => $equivalent,
                 'band' => $matchingBand,
+                'conversion_rule' => $conversionRule,
+                'policy_version_id' => $policyVersionId,
             ];
         }
 
         // Reverse cross-scale recognition:
-        // When the primary policy is point scale (<= 10.0) and a percentage grade is provided (e.g. 75–100)
+        // When the primary policy is point scale (<= 10.0) and a percentage grade is provided
         $isPointPolicy = $policyMax <= 10.0;
         $isPercentageTransfereeGrade = $isTransferee
             && $transfereeScaleEnabled
             && $isPointPolicy
-            && $rawNumeric > 10.0
-            && $rawNumeric <= 100.0;
+            && $sourcePctMax > $sourcePctMin
+            && $rawNumeric > $policyMax
+            && $rawNumeric >= $sourcePctMin
+            && $rawNumeric <= $sourcePctMax;
 
         if ($isPercentageTransfereeGrade) {
-            $isPass = $rawNumeric >= 75.0;
-            $span = max(0.01, 100.0 - 75.0);
-            $fraction = ($rawNumeric - 75.0) / $span;
-            $equivalent = $isPass
-                ? round($pointPassing - ($fraction * ($pointPassing - $pointMin)), 2)
-                : round($pointPassing + (((75.0 - $rawNumeric) / 75.0) * ($pointMax - $pointPassing)), 2);
+            $passBands = $bands->filter(fn (array $b): bool => ($b['outcome'] ?? null) === 'pass' && is_numeric($b['min'] ?? null) && is_numeric($b['max'] ?? null));
+            $targetDirection = in_array($policy['direction'] ?? null, ['lower_is_better', 'higher_is_better'], true)
+                ? (string) $policy['direction']
+                : $pointDirection;
+            $targetMin = is_numeric($policy['numeric_min'] ?? null) ? (float) $policy['numeric_min'] : $pointMin;
+            $targetMax = is_numeric($policy['numeric_max'] ?? null) ? (float) $policy['numeric_max'] : $pointMax;
+            $targetPassing = $passBands->isNotEmpty()
+                ? ($targetDirection === 'lower_is_better' ? (float) $passBands->max('max') : (float) $passBands->min('min'))
+                : $pointPassing;
+
+            $isPass = $rawNumeric >= $sourcePctPassing;
+            $passSpan = max(0.01, $sourcePctMax - $sourcePctPassing);
+            $failSpan = max(0.01, $sourcePctPassing - $sourcePctMin);
+
+            if ($targetDirection === 'higher_is_better') {
+                $equivalent = $isPass
+                    ? $targetPassing + ((($rawNumeric - $sourcePctPassing) / $passSpan) * ($targetMax - $targetPassing))
+                    : $targetPassing - ((($sourcePctPassing - $rawNumeric) / $failSpan) * ($targetPassing - $targetMin));
+            } else {
+                $equivalent = $isPass
+                    ? $targetPassing - ((($rawNumeric - $sourcePctPassing) / $passSpan) * ($targetPassing - $targetMin))
+                    : $targetPassing + ((($sourcePctPassing - $rawNumeric) / $failSpan) * ($targetMax - $targetPassing));
+            }
+
+            $equivalent = round(max(min($targetMin, $targetMax), min(max($targetMin, $targetMax), $equivalent)), 2);
 
             $targetOutcome = $isPass ? 'pass' : 'fail';
             $matchingBand = $bands->first(function (array $b) use ($equivalent): bool {
@@ -226,7 +271,10 @@ final class GradeEvaluationService
                 'outcome' => $targetOutcome,
                 'quality_points' => $qualityPoints,
                 'equivalent_percentage' => $rawNumeric,
+                'equivalent_point_grade' => $equivalent,
                 'band' => $matchingBand,
+                'conversion_rule' => 'reverse_percentage_to_point',
+                'policy_version_id' => $policyVersionId,
             ];
         }
 
@@ -253,6 +301,7 @@ final class GradeEvaluationService
         $normalized = [];
         $weightedTotal = 0.0;
         $hasMissingRequired = false;
+        $hasAnyScore = false;
 
         foreach ($policy['components'] ?? [] as $component) {
             $key = (string) ($component['key'] ?? '');
@@ -264,16 +313,15 @@ final class GradeEvaluationService
             $score = is_numeric($raw) ? (float) $raw : null;
             $normalized[$key] = $score;
 
-            if ($score === null && ($component['required'] ?? true)) {
-                $hasMissingRequired = true;
-            }
-
             if ($score !== null) {
+                $hasAnyScore = true;
                 $weightedTotal += $score * ((float) ($component['weight'] ?? 0) / 100);
+            } elseif ($component['required'] ?? true) {
+                $hasMissingRequired = true;
             }
         }
 
-        if ($hasMissingRequired) {
+        if ($hasMissingRequired || ! $hasAnyScore) {
             return [...$this->evaluate(null, $policy), 'components' => $normalized];
         }
 

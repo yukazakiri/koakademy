@@ -22,6 +22,9 @@ type StudentDetailsData = {
     religion: string;
     address: string;
     emergency_contact: string;
+    current_password?: string;
+    reauth_code?: string;
+    totp_code?: string;
     personal_info: {
         birthplace: string;
         citizenship: string;
@@ -41,6 +44,13 @@ interface StudentDetailsFormProps {
     };
     onSubmit: (event: React.FormEvent) => void;
     defaultCountryCode?: string;
+    currentAccountEmail?: string;
+    hasPassword?: boolean;
+    twoFactorEnabled?: boolean;
+    pendingEmailChange?: { new_email: string; expires_at: string } | null;
+    sendingReauthCode?: boolean;
+    onSendReauthCode?: () => void;
+    onCancelPendingEmailChange?: () => void;
 }
 
 const civilStatuses = [
@@ -86,8 +96,20 @@ function FieldError({ message }: { message?: string }) {
     return message ? <p className="text-destructive text-sm">{message}</p> : null;
 }
 
-export function StudentDetailsForm({ studentForm, onSubmit, defaultCountryCode }: StudentDetailsFormProps) {
+export function StudentDetailsForm({
+    studentForm,
+    onSubmit,
+    defaultCountryCode,
+    currentAccountEmail = "",
+    hasPassword = true,
+    twoFactorEnabled = false,
+    pendingEmailChange = null,
+    sendingReauthCode = false,
+    onSendReauthCode,
+    onCancelPendingEmailChange,
+}: StudentDetailsFormProps) {
     const student = studentForm.data;
+    const emailChanged = currentAccountEmail.trim() !== "" && student.email.trim().toLowerCase() !== currentAccountEmail.trim().toLowerCase();
     const updatePersonalInfo = (key: keyof StudentDetailsData["personal_info"], value: string) => {
         studentForm.setData("personal_info", { ...student.personal_info, [key]: value });
     };
@@ -107,6 +129,18 @@ export function StudentDetailsForm({ studentForm, onSubmit, defaultCountryCode }
             </CardHeader>
             <CardContent>
                 <form id="student-form" onSubmit={onSubmit} className="space-y-5">
+                    {pendingEmailChange && (
+                        <div className="border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+                            <p className="text-foreground">
+                                Email change pending verification to <strong>{pendingEmailChange.new_email}</strong>. Your current address stays active until confirmed.
+                            </p>
+                            {onCancelPendingEmailChange && (
+                                <Button type="button" variant="outline" size="sm" onClick={onCancelPendingEmailChange}>
+                                    Cancel request
+                                </Button>
+                            )}
+                        </div>
+                    )}
                     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                         {(
                             [
@@ -149,6 +183,67 @@ export function StudentDetailsForm({ studentForm, onSubmit, defaultCountryCode }
                             </InputGroup>
                             <FieldError message={studentForm.errors.email} />
                         </div>
+
+                        {emailChanged && (
+                            <div className="border-primary/25 bg-primary/5 space-y-3 rounded-lg border p-3 md:col-span-2 lg:col-span-3">
+                                <p className="text-muted-foreground text-xs">
+                                    Changing your account email requires reauthentication. A confirmation link will be sent to the new address, and your current email stays active until verified.
+                                </p>
+                                {hasPassword ? (
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="student_current_password">Current password *</Label>
+                                        <Input
+                                            id="student_current_password"
+                                            type="password"
+                                            autoComplete="current-password"
+                                            value={student.current_password || ""}
+                                            onChange={(event) => studentForm.setData("current_password", event.target.value)}
+                                            aria-invalid={Boolean(studentForm.errors.current_password)}
+                                            required
+                                        />
+                                        <FieldError message={studentForm.errors.current_password} />
+                                    </div>
+                                ) : (
+                                    <div className="space-y-3">
+                                        <div className="space-y-1.5">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <Label htmlFor="student_reauth_code">Verification code sent to current email</Label>
+                                                {onSendReauthCode && (
+                                                    <Button type="button" variant="outline" size="sm" disabled={sendingReauthCode} onClick={onSendReauthCode}>
+                                                        {sendingReauthCode ? "Sending..." : "Send code"}
+                                                    </Button>
+                                                )}
+                                            </div>
+                                            <Input
+                                                id="student_reauth_code"
+                                                inputMode="numeric"
+                                                autoComplete="one-time-code"
+                                                placeholder="6-digit code"
+                                                value={student.reauth_code || ""}
+                                                onChange={(event) => studentForm.setData("reauth_code", event.target.value)}
+                                                aria-invalid={Boolean(studentForm.errors.reauth_code)}
+                                            />
+                                            <FieldError message={studentForm.errors.reauth_code} />
+                                        </div>
+                                        {twoFactorEnabled && (
+                                            <div className="space-y-1.5">
+                                                <Label htmlFor="student_totp_code">Or authenticator app code</Label>
+                                                <Input
+                                                    id="student_totp_code"
+                                                    inputMode="numeric"
+                                                    autoComplete="one-time-code"
+                                                    placeholder="6-digit authenticator code"
+                                                    value={student.totp_code || ""}
+                                                    onChange={(event) => studentForm.setData("totp_code", event.target.value)}
+                                                    aria-invalid={Boolean(studentForm.errors.totp_code)}
+                                                />
+                                                <FieldError message={studentForm.errors.totp_code} />
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        )}
 
                         <div className="space-y-2">
                             <Label htmlFor="student_phone">Phone number</Label>

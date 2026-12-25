@@ -12,6 +12,7 @@ use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Http\Requests\StoreEnrollmentRegistrationRequest;
+use App\Mail\EnrollmentIdentityVerificationMail;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
@@ -26,6 +27,8 @@ use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
 use App\Notifications\DuplicateApplicationRecoveryNotification;
 use App\Services\CurriculumCapabilityResolver;
+use App\Services\Enrollment\EnrollmentIdentityProofService;
+use App\Services\EnrollmentNotificationRecipientService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
@@ -44,6 +47,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -262,6 +266,8 @@ final class EnrollmentRegistrationController extends Controller
                 'department' => $matchedCourse instanceof Course ? $matchedCourse->department?->code : null,
             ];
 
+            $authenticatedStudent = app(EnrollmentIdentityProofService::class)->resolveAuthenticatedStudent($request->user());
+
             return Inertia::render('enrollment/index', [
                 'departments' => $departments,
                 'courses' => $courses->map(fn (Course $course): array => [
@@ -292,6 +298,9 @@ final class EnrollmentRegistrationController extends Controller
                 'currency_symbol' => $currencySymbol,
                 'school_name' => $schoolName,
                 'legal_notice' => $legalNotice,
+                'authenticated_student' => $authenticatedStudent instanceof Student
+                    ? $this->serializeMatchedStudent($authenticatedStudent)
+                    : null,
             ]);
         } finally {
             if ($shouldResetTenantContext) {
@@ -575,7 +584,7 @@ final class EnrollmentRegistrationController extends Controller
                 'is_magna_carta' => $payload['is_magna_carta'] ?? false,
                 'is_underprivileged' => $payload['is_underprivileged'] ?? false,
                 'is_first_generation' => $payload['is_first_generation'] ?? false,
-                'income_bracket_mode' => $usesSameParentIncome ? 'annual' : ($payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual')),
+                'income_bracket_mode' => $payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
                 'use_same_parent_income' => $usesSameParentIncome,
                 'family_income_bracket' => $usesSameParentIncome ? ($payload['family_income_bracket'] ?? null) : null,
                 'father_income_bracket' => $usesSameParentIncome ? null : ($payload['father_income_bracket'] ?? null),
@@ -670,12 +679,14 @@ final class EnrollmentRegistrationController extends Controller
     /**
      * Render the public applicant status tracker page.
      */
-    public function statusPage(Request $request): Response
+    public function statusPage(Request $request, EnrollmentIdentityProofService $proofs): Response
     {
         $schoolName = app(\App\Services\TenantContext::class)->getCurrentSchool()?->name
             ?? School::query()->active()->orderBy('id')->value('name')
             ?? School::query()->orderBy('id')->value('name')
             ?? app(SiteSettings::class)->getOrganizationName();
+
+        $authenticatedStudent = $proofs->resolveAuthenticatedStudent($request->user());
 
         return Inertia::render('enrollment/status', [
             'school_name' => $schoolName,
@@ -683,37 +694,124 @@ final class EnrollmentRegistrationController extends Controller
                 'email' => $request->string('email')->trim()->toString(),
                 'reference_id' => $request->string('reference_id')->trim()->toString(),
             ],
+            'authenticated_student' => $authenticatedStudent instanceof Student
+                ? [
+                    'email' => (string) $authenticatedStudent->email,
+                    'reference_id' => (string) $authenticatedStudent->student_id,
+                ]
+                : null,
         ]);
     }
 
     /**
-     * Verify an applicant's email + Reference/Applicant ID and return a safe enrollment timeline.
+     * Send a short-lived, single-use OTP to the student's registered email address.
+     * Always responds identically whether or not a matching student record exists.
      */
-    public function checkStatus(Request $request): JsonResponse
+    public function requestIdentityProof(Request $request, EnrollmentIdentityProofService $proofs): JsonResponse
+    {
+        $validated = $request->validate([
+            'email' => ['required', 'email', 'max:255'],
+            'student_id' => ['required', 'string', 'max:64'],
+            'action' => ['required', 'string', 'in:'.implode(',', [
+                EnrollmentIdentityProofService::ACTION_CONTINUING_LOOKUP,
+                EnrollmentIdentityProofService::ACTION_STATUS_LOOKUP,
+            ])],
+        ]);
+
+        $action = (string) $validated['action'];
+        $issued = $proofs->issueOtp(
+            action: $action,
+            email: (string) $validated['email'],
+            studentNumber: (string) $validated['student_id'],
+            sessionId: $this->sessionId($request),
+        );
+
+        if ($issued !== null) {
+            /** @var Student $student */
+            $student = $issued['student'];
+            $student->loadMissing('school');
+
+            try {
+                Mail::to((string) $student->email)->queue(new EnrollmentIdentityVerificationMail(
+                    otp: $issued['code'],
+                    purposeLabel: $proofs->purposeLabel($action),
+                    expiryMinutes: intdiv(EnrollmentIdentityProofService::OTP_TTL_SECONDS, 60),
+                    schoolName: $student->school?->name,
+                ));
+            } catch (Throwable $exception) {
+                Log::warning('Failed to send enrollment identity verification email.', [
+                    'student_id' => $student->id,
+                    'action' => $action,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
+        }
+
+        return response()->json([
+            'sent' => true,
+            'message' => EnrollmentIdentityProofService::GENERIC_REQUEST_MESSAGE,
+            'expires_in_seconds' => EnrollmentIdentityProofService::OTP_TTL_SECONDS,
+        ]);
+    }
+
+    /**
+     * Verify an applicant's identity (authenticated owner or single-use email OTP)
+     * and return a safe enrollment timeline.
+     */
+    public function checkStatus(Request $request, EnrollmentIdentityProofService $proofs): JsonResponse
     {
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'reference_id' => ['required', 'string', 'max:64'],
+            'verification_code' => ['nullable', 'string', 'max:32'],
         ]);
 
-        $normalizedEmail = Str::lower(mb_trim((string) $validated['email']));
-        $referenceId = mb_trim((string) $validated['reference_id']);
+        $normalizedEmail = $proofs->normalizeEmail((string) $validated['email']);
+        $referenceId = $proofs->normalizeIdentifier((string) $validated['reference_id']);
+        $verificationCode = is_string($validated['verification_code'] ?? null)
+            ? mb_trim($validated['verification_code'])
+            : '';
 
-        $student = Student::withoutSchoolScope()
-            ->with([
-                'Course' => fn ($query) => $query->withoutSchoolScope()->with('department'),
-                'DocumentLocation',
-            ])
-            ->whereRaw('LOWER(email) = ?', [$normalizedEmail])
-            ->where('student_id', $referenceId)
-            ->first();
+        $student = $proofs->resolveCandidateStudent($normalizedEmail, $referenceId);
 
-        if (! $student instanceof Student) {
-            return response()->json([
-                'found' => false,
-                'message' => 'We could not find an application matching that email address and Reference / Applicant ID.',
-            ], 404);
+        if ($request->user() !== null) {
+            if (! $student instanceof Student || ! $proofs->isUserBoundToStudent($request->user(), $student)) {
+                return response()->json([
+                    'found' => false,
+                    'message' => EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE,
+                ], 403);
+            }
+        } else {
+            if ($verificationCode === '') {
+                return response()->json([
+                    'found' => false,
+                    'verification_required' => true,
+                    'message' => EnrollmentIdentityProofService::VERIFICATION_REQUIRED_MESSAGE,
+                ], 401);
+            }
+
+            if (
+                ! $student instanceof Student
+                || ! $proofs->verifyAndConsumeOtp(
+                    action: EnrollmentIdentityProofService::ACTION_STATUS_LOOKUP,
+                    code: $verificationCode,
+                    student: $student,
+                    email: $normalizedEmail,
+                    studentNumber: $referenceId,
+                    sessionId: $this->sessionId($request),
+                )
+            ) {
+                return response()->json([
+                    'found' => false,
+                    'message' => EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE,
+                ], 403);
+            }
         }
+
+        $student->loadMissing([
+            'Course' => fn ($query) => $query->withoutSchoolScope()->with('department'),
+            'DocumentLocation',
+        ]);
 
         $latestEnrollment = StudentEnrollment::withoutSchoolScope()
             ->with(['policySnapshot', 'requirements'])
@@ -868,82 +966,153 @@ final class EnrollmentRegistrationController extends Controller
     }
 
     /**
-     * Look up an existing student record by email + student ID.
-     * Used by the enrollment landing page to decide between the
-     * returning-student short flow and the new-applicant full form.
+     * Look up an existing student record after verifying identity via either
+     * an authenticated user bound to that student or a single-use email OTP.
+     * Upon OTP verification, issues scoped single-use action proofs for
+     * subject loading and submission.
      */
-    public function lookup(Request $request): JsonResponse
+    public function lookup(Request $request, EnrollmentIdentityProofService $proofs): JsonResponse
     {
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
+            'verification_code' => ['nullable', 'string', 'max:32'],
         ]);
 
-        $studentNumber = mb_trim($validated['student_id']);
+        $normalizedEmail = $proofs->normalizeEmail((string) $validated['email']);
+        $studentNumber = $proofs->normalizeIdentifier((string) $validated['student_id']);
+        $verificationCode = is_string($validated['verification_code'] ?? null)
+            ? mb_trim($validated['verification_code'])
+            : '';
 
-        $student = Student::query()
-            ->with(['Course.department'])
-            ->whereRaw('LOWER(email) = ?', [Str::lower((string) $validated['email'])])
-            ->where('student_id', $studentNumber)
-            ->first();
+        $student = $proofs->resolveCandidateStudent($normalizedEmail, $studentNumber);
+        $sessionId = $this->sessionId($request);
+        $verifiedViaSession = false;
 
-        if (! $student instanceof Student) {
-            return response()->json(['matched' => false]);
+        if ($request->user() !== null) {
+            if (! $student instanceof Student || ! $proofs->isUserBoundToStudent($request->user(), $student)) {
+                return response()->json([
+                    'matched' => false,
+                    'message' => EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE,
+                ], 403);
+            }
+
+            $verifiedViaSession = true;
+        } else {
+            if ($verificationCode === '') {
+                return response()->json([
+                    'matched' => false,
+                    'verification_required' => true,
+                    'message' => EnrollmentIdentityProofService::VERIFICATION_REQUIRED_MESSAGE,
+                ], 401);
+            }
+
+            if (
+                ! $student instanceof Student
+                || ! $proofs->verifyAndConsumeOtp(
+                    action: EnrollmentIdentityProofService::ACTION_CONTINUING_LOOKUP,
+                    code: $verificationCode,
+                    student: $student,
+                    email: $normalizedEmail,
+                    studentNumber: $studentNumber,
+                    sessionId: $sessionId,
+                )
+            ) {
+                return response()->json([
+                    'matched' => false,
+                    'message' => EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE,
+                ], 403);
+            }
         }
 
-        $studentTypeValue = $student->student_type instanceof StudentType
-            ? $student->student_type->value
-            : (string) $student->student_type;
+        $student->loadMissing(['Course' => fn ($query) => $query->withoutSchoolScope()->with('department')]);
 
-        $statusValue = $student->status instanceof StudentStatus
-            ? $student->status->value
-            : (string) $student->status;
-
-        return response()->json([
+        $response = [
             'matched' => true,
-            'student' => [
-                'id' => $student->id,
-                'student_id' => (string) $student->student_id,
-                'first_name' => $student->first_name,
-                'middle_name' => $student->middle_name,
-                'last_name' => $student->last_name,
-                'full_name' => mb_trim(sprintf('%s %s', (string) $student->first_name, (string) $student->last_name)),
-                'email' => $student->email,
-                'student_type' => $studentTypeValue,
-                'status' => $statusValue,
-                'academic_year' => $student->academic_year,
-                'course' => $student->Course ? [
-                    'id' => $student->Course->id,
-                    'code' => $student->Course->code,
-                    'title' => $student->Course->title,
-                    'department' => $student->Course->department?->code,
-                ] : null,
-            ],
-        ]);
+            'verification_method' => $verifiedViaSession ? 'session' : 'email_otp',
+            'student' => $this->serializeMatchedStudent($student),
+        ];
+
+        if (! $verifiedViaSession) {
+            $response['subjects_proof'] = $proofs->issueActionProof(
+                action: EnrollmentIdentityProofService::ACTION_CONTINUING_SUBJECTS,
+                student: $student,
+                email: $normalizedEmail,
+                studentNumber: $studentNumber,
+                sessionId: $sessionId,
+            );
+            $response['submit_proof'] = $proofs->issueActionProof(
+                action: EnrollmentIdentityProofService::ACTION_CONTINUING_SUBMIT,
+                student: $student,
+                email: $normalizedEmail,
+                studentNumber: $studentNumber,
+                sessionId: $sessionId,
+            );
+            $response['proof_expires_in_seconds'] = EnrollmentIdentityProofService::PROOF_TTL_SECONDS;
+        }
+
+        return response()->json($response);
     }
 
     /**
      * Return the subjects available for a returning student's course, scoped to
-     * the current academic period. Requires email + student_id for verification
-     * since this endpoint is public.
+     * the current academic period. Requires an authenticated bound student or a
+     * single-use `continuing_subjects` proof issued during verified lookup.
      */
-    public function subjectsFor(Request $request, GeneralSettingsService $settings): JsonResponse
-    {
+    public function subjectsFor(
+        Request $request,
+        GeneralSettingsService $settings,
+        EnrollmentIdentityProofService $proofs,
+    ): JsonResponse {
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
             'search' => ['nullable', 'string', 'max:100'],
+            'proof_token' => ['nullable', 'string', 'max:256'],
         ]);
 
-        $studentNumber = mb_trim($validated['student_id']);
+        $normalizedEmail = $proofs->normalizeEmail((string) $validated['email']);
+        $studentNumber = $proofs->normalizeIdentifier((string) $validated['student_id']);
+        $proofToken = is_string($validated['proof_token'] ?? null)
+            ? mb_trim($validated['proof_token'])
+            : '';
 
-        $student = Student::query()
-            ->with('Course')
-            ->whereRaw('LOWER(email) = ?', [Str::lower((string) $validated['email'])])
-            ->where('student_id', $studentNumber)
-            ->first();
+        $student = $proofs->resolveCandidateStudent($normalizedEmail, $studentNumber);
 
-        if (! $student instanceof Student || ! $student->course_id) {
+        if ($request->user() !== null) {
+            if (! $student instanceof Student || ! $proofs->isUserBoundToStudent($request->user(), $student)) {
+                return response()->json([
+                    'message' => EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE,
+                ], 403);
+            }
+        } else {
+            if ($proofToken === '') {
+                return response()->json([
+                    'verification_required' => true,
+                    'message' => EnrollmentIdentityProofService::VERIFICATION_REQUIRED_MESSAGE,
+                ], 401);
+            }
+
+            if (
+                ! $student instanceof Student
+                || ! $proofs->consumeActionProof(
+                    token: $proofToken,
+                    expectedAction: EnrollmentIdentityProofService::ACTION_CONTINUING_SUBJECTS,
+                    student: $student,
+                    email: $normalizedEmail,
+                    studentNumber: $studentNumber,
+                    sessionId: $this->sessionId($request),
+                )
+            ) {
+                return response()->json([
+                    'message' => EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE,
+                ], 403);
+            }
+        }
+
+        $student->loadMissing(['Course' => fn ($query) => $query->withoutSchoolScope()]);
+
+        if (! $student->course_id) {
             return response()->json([], 404);
         }
 
@@ -1031,28 +1200,72 @@ final class EnrollmentRegistrationController extends Controller
                 'title' => $student->Course?->title,
                 'lec_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
                 'lab_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
-                'miscellaneous' => $student->Course
-                    ? $student->Course->getMiscellaneousFee()
-                    : 3500,
+                'miscellaneous' => $student->Course?->getMiscellaneousFee(),
+                'miscellaneous_fee_configured' => $student->Course?->getMiscellaneousFee() !== null,
             ],
             'subjects' => $subjects,
         ]);
     }
 
     /**
-     * Create a StudentEnrollment for a returning student who was successfully
-     * matched via the lookup endpoint. Uses the student's existing course_id
-     * (course is locked) and creates subject enrollments + tuition breakdown.
+     * Create a StudentEnrollment for a returning student after verifying identity
+     * via either an authenticated bound student session or a single-use
+     * `continuing_submit` proof issued during verified lookup. Uses the student's
+     * existing course_id (course is locked) and creates subject enrollments + tuition breakdown.
      */
     public function storeContinuing(
         Request $request,
         GeneralSettingsService $settings,
         EnrollmentService $enrollmentService,
         EnrollmentWorkflowCoordinator $workflowCoordinator,
-    ): RedirectResponse {
+        EnrollmentIdentityProofService $proofs,
+    ): RedirectResponse|JsonResponse {
+        $identityInput = $request->validate([
+            'email' => ['required', 'email', 'max:255'],
+            'student_id' => ['required', 'string', 'max:64'],
+            'proof_token' => ['nullable', 'string', 'max:256'],
+        ]);
+
+        $normalizedEmail = $proofs->normalizeEmail((string) $identityInput['email']);
+        $studentNumber = $proofs->normalizeIdentifier((string) $identityInput['student_id']);
+        $proofToken = is_string($identityInput['proof_token'] ?? null)
+            ? mb_trim($identityInput['proof_token'])
+            : '';
+        $sessionId = $this->sessionId($request);
+
+        $student = $proofs->resolveCandidateStudent($normalizedEmail, $studentNumber);
+        $verifiedViaSession = false;
+
+        if ($request->user() !== null) {
+            if (! $student instanceof Student || ! $proofs->isUserBoundToStudent($request->user(), $student)) {
+                return $this->rejectContinuingIdentity($request, 403, EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE);
+            }
+
+            $verifiedViaSession = true;
+        } else {
+            if ($proofToken === '') {
+                return $this->rejectContinuingIdentity($request, 401, EnrollmentIdentityProofService::VERIFICATION_REQUIRED_MESSAGE, verificationRequired: true);
+            }
+
+            if (
+                ! $student instanceof Student
+                || ! $proofs->isActionProofValid(
+                    token: $proofToken,
+                    expectedAction: EnrollmentIdentityProofService::ACTION_CONTINUING_SUBMIT,
+                    student: $student,
+                    email: $normalizedEmail,
+                    studentNumber: $studentNumber,
+                    sessionId: $sessionId,
+                )
+            ) {
+                return $this->rejectContinuingIdentity($request, 403, EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE);
+            }
+        }
+
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
+            'proof_token' => ['nullable', 'string', 'max:256'],
             'academic_year' => ['required', 'integer', 'in:1,2,3,4,5,11,12'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'subjects' => ['required', 'array', 'min:1'],
@@ -1073,19 +1286,7 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
-        $studentNumber = mb_trim($validated['student_id']);
-
-        $student = Student::query()
-            ->with('Course')
-            ->whereRaw('LOWER(email) = ?', [Str::lower((string) $validated['email'])])
-            ->where('student_id', $studentNumber)
-            ->first();
-
-        if (! $student instanceof Student) {
-            return back()->with('flash', [
-                'error' => 'We could not verify your record. Please double-check your email and Student ID.',
-            ]);
-        }
+        $student->loadMissing(['Course' => fn ($query) => $query->withoutSchoolScope()]);
 
         $studentStatusValue = $student->status instanceof StudentStatus
             ? $student->status->value
@@ -1109,8 +1310,46 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
+        $featureSchoolId = $this->resolveSiteSchoolId($student);
+        $rawStudentType = $student->student_type instanceof BackedEnum
+            ? (string) $student->student_type->value
+            : (is_string($student->student_type) ? $student->student_type : '');
+        $studentTypeValue = mb_strtolower(mb_trim($rawStudentType));
+        if ($studentTypeValue === '' && $student->Course instanceof Course) {
+            $courseKind = app(CurriculumCapabilityResolver::class)->kindForCourse($student->Course);
+            $studentTypeValue = $courseKind === 'tesda_qualification' ? 'tesda' : 'college';
+        }
+        $isTesdaPath = $studentTypeValue === 'tesda'
+            || ($studentTypeValue !== 'college'
+                && $student->Course instanceof Course
+                && app(CurriculumCapabilityResolver::class)->kindForCourse($student->Course) === 'tesda_qualification');
+
+        $tenantContext = app(\App\Services\TenantContext::class);
+        $previousSchoolId = $tenantContext->getCurrentSchoolId();
+        $switchedTenant = $featureSchoolId !== null && $previousSchoolId !== $featureSchoolId;
+        if ($switchedTenant) {
+            $tenantContext->setCurrentSchoolId($featureSchoolId);
+        }
+        try {
+            $typeFeatureActive = $isTesdaPath
+                ? Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class)
+                : Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
+        } finally {
+            if ($switchedTenant) {
+                $tenantContext->setCurrentSchoolId($previousSchoolId);
+            }
+        }
+
+        if (! $typeFeatureActive) {
+            return back()->with('flash', [
+                'error' => $isTesdaPath
+                    ? 'TESDA online enrollment is currently unavailable. Please contact the registrar.'
+                    : 'College online enrollment is currently unavailable. Please contact the registrar.',
+            ]);
+        }
+
         $blockingHolds = app(\App\Services\StudentHoldService::class)
-            ->blockingEnrollmentHoldsForStudent((int) $student->id);
+            ->blockingEnrollmentHoldsForStudentRecord($student);
         if ($blockingHolds->isNotEmpty()) {
             return back()->with('flash', [
                 'error' => 'You currently have an active clearance/account hold that prevents online re-enrollment. Please settle it with the registrar or finance office.',
@@ -1270,6 +1509,21 @@ final class EnrollmentRegistrationController extends Controller
             isset($validated['legal_notice_hash']) ? (string) $validated['legal_notice_hash'] : null,
         );
 
+        if (! $verifiedViaSession) {
+            $consumed = $proofs->consumeActionProof(
+                token: $proofToken,
+                expectedAction: EnrollmentIdentityProofService::ACTION_CONTINUING_SUBMIT,
+                student: $student,
+                email: $normalizedEmail,
+                studentNumber: $studentNumber,
+                sessionId: $sessionId,
+            );
+
+            if (! $consumed) {
+                return $this->rejectContinuingIdentity($request, 403, EnrollmentIdentityProofService::GENERIC_FAILURE_MESSAGE);
+            }
+        }
+
         try {
             [$enrollment, $tuition] = DB::transaction(function () use ($validated, $computedSubjects, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator, $legalNotices, $schoolId, $resolvedNotice): array {
                 $consentTimestamp = now();
@@ -1345,40 +1599,12 @@ final class EnrollmentRegistrationController extends Controller
             });
 
             try {
-                $enrollmentSchoolId = $enrollment->school_id;
-                $admins = User::query()
-                    ->whereNotNull('role')
-                    ->when($enrollmentSchoolId !== null, function ($query) use ($enrollmentSchoolId): void {
-                        $query->where(function ($schoolQuery) use ($enrollmentSchoolId): void {
-                            $schoolQuery->where('school_id', $enrollmentSchoolId)
-                                ->orWhereNull('school_id');
-                        });
-                    })
-                    ->where(function ($query): void {
-                        $query->whereIn('role', [
-                            'developer',
-                            'super_admin',
-                            'admin',
-                            'president',
-                            'vice_president',
-                            'dean',
-                            'associate_dean',
-                            'department_head',
-                            'program_chair',
-                            'registrar',
-                            'assistant_registrar',
-                            'cashier',
-                            'accounting_officer',
-                            'bursar_officer',
-                            'student_affairs_officer',
-                            'hr_manager',
-                        ]);
-                    })
-                    ->get();
+                $recipients = app(EnrollmentNotificationRecipientService::class)
+                    ->continuingEnrollmentRecipients($enrollment);
 
-                if ($admins->isNotEmpty()) {
+                if ($recipients->isNotEmpty()) {
                     $enrollmentUrl = route(
-                        'filament.admin.resources.student-enrollments.view',
+                        'admin.student-enrollments.open',
                         ['record' => $enrollment->id],
                         false
                     );
@@ -1386,10 +1612,8 @@ final class EnrollmentRegistrationController extends Controller
                     FilamentNotification::make()
                         ->title('New Re-Enrollment Submitted')
                         ->body(sprintf(
-                            '%s %s (ID: %s) submitted a re-enrollment for %s, %s.',
-                            (string) $student->first_name,
-                            (string) $student->last_name,
-                            (string) $student->student_id,
+                            'Continuing enrollment #%d was submitted for %s, %s.',
+                            $enrollment->id,
                             $semesterLabel,
                             $schoolYear
                         ))
@@ -1402,8 +1626,7 @@ final class EnrollmentRegistrationController extends Controller
                                 ->url($enrollmentUrl)
                                 ->openUrlInNewTab(),
                         ])
-                        ->sendToDatabase($admins)
-                        ->send();
+                        ->sendToDatabase($recipients);
                 }
             } catch (Exception $notifException) {
                 Log::warning('Admin notification failed for continuing enrollment', [
@@ -1416,11 +1639,21 @@ final class EnrollmentRegistrationController extends Controller
                 'exception' => $exception,
             ]);
 
-            return back()->with('flash', [
+            $redirect = back()->with('flash', [
                 'error' => config('app.debug')
                     ? 'We could not save your re-enrollment: '.$exception->getMessage()
-                    : 'We could not save your re-enrollment. Please try again or contact the registrar.',
+                    : ($verifiedViaSession
+                        ? 'We could not save your re-enrollment. Please try again or contact the registrar.'
+                        : 'We could not save your re-enrollment. Please verify your identity again and retry, or contact the registrar.'),
             ]);
+
+            if (! $verifiedViaSession) {
+                return $redirect->withErrors([
+                    'identity_proof' => EnrollmentIdentityProofService::VERIFICATION_REQUIRED_MESSAGE,
+                ]);
+            }
+
+            return $redirect;
         }
 
         // Build a rich summary payload for the success screen.
@@ -1555,6 +1788,72 @@ final class EnrollmentRegistrationController extends Controller
                 ]);
             }
         }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeMatchedStudent(Student $student): array
+    {
+        $studentTypeValue = $student->student_type instanceof StudentType
+            ? $student->student_type->value
+            : (string) $student->student_type;
+
+        $statusValue = $student->status instanceof StudentStatus
+            ? $student->status->value
+            : (string) $student->status;
+
+        return [
+            'id' => $student->id,
+            'student_id' => (string) $student->student_id,
+            'first_name' => $student->first_name,
+            'middle_name' => $student->middle_name,
+            'last_name' => $student->last_name,
+            'full_name' => mb_trim(sprintf('%s %s', (string) $student->first_name, (string) $student->last_name)),
+            'email' => $student->email,
+            'student_type' => $studentTypeValue,
+            'status' => $statusValue,
+            'academic_year' => $student->academic_year,
+            'course' => $student->Course ? [
+                'id' => $student->Course->id,
+                'code' => $student->Course->code,
+                'title' => $student->Course->title,
+                'department' => $student->Course->department?->code,
+            ] : null,
+        ];
+    }
+
+    private function rejectContinuingIdentity(
+        Request $request,
+        int $status,
+        string $message,
+        bool $verificationRequired = false,
+    ): RedirectResponse|JsonResponse {
+        if ($request->header('X-Inertia')) {
+            return back()->withErrors([
+                'identity_proof' => $message,
+            ])->with('flash', [
+                'error' => $message,
+            ]);
+        }
+
+        $payload = ['message' => $message];
+        if ($verificationRequired) {
+            $payload['verification_required'] = true;
+        }
+
+        return response()->json($payload, $status);
+    }
+
+    private function sessionId(Request $request): ?string
+    {
+        if (! $request->hasSession()) {
+            return null;
+        }
+
+        $id = $request->session()->getId();
+
+        return $id !== '' ? $id : null;
     }
 
     /**

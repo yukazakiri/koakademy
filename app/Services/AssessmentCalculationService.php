@@ -102,11 +102,12 @@ final readonly class AssessmentCalculationService
         $laboratory = round($laboratory, 2);
         $modular = round($modular, 2);
 
-        $miscellaneous = $miscellaneousOverride !== null
+        $resolvedMiscellaneous = $miscellaneousOverride !== null
             ? round($miscellaneousOverride, 2)
             : ($feeSchedule
                 ? round((float) $feeSchedule->miscellaneous_fee, 2)
-                : round((float) ($configuration['miscellaneous_fee_override'] ?? $configuration['course_miscellaneous_fee'] ?? $course?->getMiscellaneousFee() ?? 0), 2));
+                : EnrollmentFeeCalculator::resolveMiscellaneousFee($configuration, $course?->getMiscellaneousFee()));
+        $miscellaneous = $resolvedMiscellaneous ?? 0.0;
 
         $additionalFees = round((float) $enrollment->additionalFees->sum('amount'), 2);
 
@@ -123,6 +124,8 @@ final readonly class AssessmentCalculationService
 
         return [
             ...$components,
+            'miscellaneous_fee_configured' => $resolvedMiscellaneous !== null,
+            'missing_configuration' => $resolvedMiscellaneous === null ? ['miscellaneous_fee'] : [],
             'calculation_inputs' => [
                 'fee_schedule_version_id' => $feeSchedule?->id,
                 'rates' => [

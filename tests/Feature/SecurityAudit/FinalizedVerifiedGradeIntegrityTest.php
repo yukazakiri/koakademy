@@ -180,7 +180,7 @@ it('blocks grade edits on finalized, verified, and finalized+verified enrollment
     'finalized and verified as admin' => [true, true, 'GRADES_FINALIZED', 'admin'],
 ]);
 
-it('blocks general enrollment updates attempting to mutate derived grades or spoof workflow flags on locked records', function (array $payload): void {
+it('blocks general enrollment updates attempting to mutate derived grades or spoof workflow flags on locked records', function (array $payload, int $expectedStatus = 403, string $expectedCode = 'GRADES_FINALIZED'): void {
     $verifiedAt = Carbon::parse('2026-12-20 10:15:00');
 
     $enrollment = makeIntegrityEnrollment($this->class, $this->student, $this->school, [
@@ -193,9 +193,9 @@ it('blocks general enrollment updates attempting to mutate derived grades or spo
 
     $this->actingAs($this->facultyUser, 'sanctum')
         ->patchJson("/api/class-enrollments/{$enrollment->id}", $payload)
-        ->assertForbidden()
+        ->assertStatus($expectedStatus)
         ->assertJsonPath('error', true)
-        ->assertJsonPath('code', 'GRADES_FINALIZED');
+        ->assertJsonPath('code', $expectedCode);
 
     assertEnrollmentSnapshotUnchanged($enrollment, [
         'prelim_grade' => 82.00,
@@ -213,7 +213,7 @@ it('blocks general enrollment updates attempting to mutate derived grades or spo
     'clearing prelim_grade to null' => [['prelim_grade' => null]],
     'updating midterm_grade' => [['midterm_grade' => 95]],
     'updating finals_grade' => [['finals_grade' => 95]],
-    'overwriting total_average' => [['total_average' => 99]],
+    'overwriting total_average' => [['total_average' => 99], 422, 'VALIDATION_ERROR'],
     'overwriting grading_components' => [['grading_components' => ['prelim' => 99]]],
     'overwriting grade_symbol' => [['grade_symbol' => '1.00']],
     'overwriting grade_outcome' => [['grade_outcome' => 'pass']],

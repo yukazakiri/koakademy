@@ -94,7 +94,7 @@ final readonly class BatchCohortEnrollmentService
 
         $lecRate = (float) ($course->lec_per_unit ?? 0);
         $labRate = (float) ($course->lab_per_unit ?? 0);
-        $miscFee = (float) ($course->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+        $miscFee = $course->getMiscellaneousFee();
 
         $subjectPayloads = $subjects->map(function (Subject $subject) use ($lecRate, $labRate, $classes): array {
             $lecUnits = (int) ($subject->lecture ?? 0);
@@ -124,6 +124,7 @@ final readonly class BatchCohortEnrollmentService
                 'code' => $course->code,
                 'title' => $course->title,
                 'miscellaneous_fee' => $miscFee,
+                'miscellaneous_fee_configured' => $miscFee !== null,
             ],
             'term' => [
                 'school_year' => $resolvedYear,
@@ -146,7 +147,11 @@ final readonly class BatchCohortEnrollmentService
             })->values()->all(),
             'subjects' => $subjectPayloads->all(),
             'available_sections' => $sections,
-            'estimated_tuition_per_student' => round($estimatedSubjectsTotal + $miscFee + $lateFee, 2),
+            'estimated_tuition_per_student' => $miscFee !== null
+                ? round($estimatedSubjectsTotal + $miscFee + $lateFee, 2)
+                : null,
+            'miscellaneous_fee_configured' => $miscFee !== null,
+            'missing_configuration' => $miscFee === null ? ['miscellaneous_fee'] : [],
             'late_fee_applied' => $lateFee,
             'enrollment_period' => $periodStatus,
         ];
@@ -196,9 +201,12 @@ final readonly class BatchCohortEnrollmentService
         $overrideHoldsReason = isset($data['override_holds_reason']) ? (string) $data['override_holds_reason'] : null;
         $promoteYearLevel = (bool) ($data['promote_student_year_level'] ?? true);
 
-        $miscFee = isset($data['miscellaneous_fee']) && $data['miscellaneous_fee'] !== null
-            ? (float) $data['miscellaneous_fee']
-            : (float) ($course->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+        $miscFee = isset($data['miscellaneous_fee']) && $data['miscellaneous_fee'] !== null && $data['miscellaneous_fee'] !== ''
+            ? round((float) $data['miscellaneous_fee'], 2)
+            : $course->getMiscellaneousFee();
+        if ($miscFee === null) {
+            throw new RuntimeException('Miscellaneous fee is not configured for this program. Set an explicit miscellaneous fee (including 0 if waived) before enrolling the cohort.');
+        }
         $downpayment = (float) ($data['downpayment'] ?? 0);
 
         $studentIds = array_values(array_unique(array_map(intval(...), $data['student_ids'] ?? [])));

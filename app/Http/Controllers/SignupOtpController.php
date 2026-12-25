@@ -11,6 +11,7 @@ use App\Services\Auth\SignupOtpService;
 use App\Services\FacultySignupService;
 use App\Services\StudentOrganizationAssignmentService;
 use Exception;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
@@ -68,7 +69,13 @@ final class SignupOtpController extends Controller
         $otp = mb_str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
 
         // Store in cache for 10 minutes
-        $this->signupOtps->issue($email, $otp);
+        try {
+            $this->signupOtps->issue($email, $otp);
+        } catch (LockTimeoutException) {
+            return response()->json([
+                'message' => 'Verification code request is temporarily busy. Please try again.',
+            ], 429);
+        }
 
         // Send Email
         try {

@@ -51,6 +51,7 @@ final class CourseTransformer extends JsonResource
                 'miscellaneous' => $this->resource->miscellaneous ?? $this->resource->miscelaneous,
                 'calculated_miscellaneous_fee' => $this->resource->getMiscellaneousFee(),
                 'fee_based_on_curriculum' => $this->resource->getMiscellaneousFeeBasedOnCurriculumYear(),
+                'miscellaneous_fee_configured' => $this->resource->getMiscellaneousFee() !== null,
             ],
 
             // Department Information

@@ -338,10 +338,33 @@ it('does not renumber a legacy external identifier when its validation policy ch
 });
 
 it('keeps formatted identifiers intact in public returning-student lookup', function (): void {
+    Illuminate\Support\Facades\Mail::fake();
+    auth()->logout();
     $student = Student::factory()->create(['school_id' => $this->school->id, 'student_id' => 'STU-000042']);
-    $this->postJson(route('enrollment.lookup'), ['email' => $student->email, 'student_id' => 'STU-000042'])
+
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $student->email,
+        'student_id' => 'STU-000042',
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $this->postJson(route('enrollment.lookup'), ['email' => $student->email, 'student_id' => '42', 'verification_code' => $otp])
+        ->assertForbidden()->assertJsonPath('matched', false);
+    $this->postJson(route('enrollment.lookup'), ['email' => $student->email, 'student_id' => 'STU-000042', 'verification_code' => $otp])
         ->assertSuccessful()->assertJsonPath('matched', true)->assertJsonPath('student.student_id', 'STU-000042');
-    $this->postJson(route('enrollment.lookup'), ['email' => $student->email, 'student_id' => '42'])->assertJsonPath('matched', false);
 });
 
 it('rejects an undo belonging to another school even when public numbers coincide', function (): void {

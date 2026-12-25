@@ -52,6 +52,9 @@ final class GradingSystemService
             'transferee_point_passing_grade' => 3.0,
             'transferee_point_direction' => 'lower_is_better',
             'transferee_conversion_method' => 'formula',
+            'transferee_source_percentage_min' => 0.0,
+            'transferee_source_percentage_max' => 100.0,
+            'transferee_source_percentage_passing' => 75.0,
             'excluded_keywords' => [],
             'excluded_subject_ids' => [],
             'bands' => [
@@ -618,9 +621,21 @@ final class GradingSystemService
         $transfereePointDirection = in_array($config['transferee_point_direction'] ?? null, ['lower_is_better', 'higher_is_better'], true)
             ? $config['transferee_point_direction']
             : $defaults['transferee_point_direction'];
-        $transfereeConversionMethod = in_array($config['transferee_conversion_method'] ?? null, ['formula', 'table'], true)
+        $transfereeConversionMethod = in_array($config['transferee_conversion_method'] ?? null, ['formula', 'table', 'ched_table'], true)
             ? $config['transferee_conversion_method']
             : $defaults['transferee_conversion_method'];
+        $rawSourcePctMin = is_numeric($config['transferee_source_percentage_min'] ?? null)
+            ? max(0.0, min(100.0, (float) $config['transferee_source_percentage_min']))
+            : (float) $defaults['transferee_source_percentage_min'];
+        $rawSourcePctMax = is_numeric($config['transferee_source_percentage_max'] ?? null)
+            ? max(0.0, min(100.0, (float) $config['transferee_source_percentage_max']))
+            : (float) $defaults['transferee_source_percentage_max'];
+        $sourcePctMin = min($rawSourcePctMin, $rawSourcePctMax);
+        $sourcePctMax = max($rawSourcePctMin, $rawSourcePctMax);
+        $rawSourcePctPassing = is_numeric($config['transferee_source_percentage_passing'] ?? null)
+            ? (float) $config['transferee_source_percentage_passing']
+            : (float) $defaults['transferee_source_percentage_passing'];
+        $sourcePctPassing = max($sourcePctMin, min($sourcePctMax, $rawSourcePctPassing));
 
         return [
             'name' => mb_trim((string) ($config['name'] ?? $defaults['name'])) ?: $defaults['name'],
@@ -644,6 +659,9 @@ final class GradingSystemService
             'transferee_point_passing_grade' => $transfereePointPassingGrade,
             'transferee_point_direction' => $transfereePointDirection,
             'transferee_conversion_method' => $transfereeConversionMethod,
+            'transferee_source_percentage_min' => $sourcePctMin,
+            'transferee_source_percentage_max' => $sourcePctMax,
+            'transferee_source_percentage_passing' => $sourcePctPassing,
             'excluded_keywords' => $keywords,
             'excluded_subject_ids' => $subjectIds,
             'bands' => $bands,

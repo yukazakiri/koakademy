@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Administrators;
 
-use App\Enums\PaymentMethod;
+use App\Services\PaymentMethodSettingsService;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rules\Enum;
 
 final class RecordAndResolveStudentTuitionUpdatePaymentRequest extends FormRequest
 {
@@ -20,7 +19,7 @@ final class RecordAndResolveStudentTuitionUpdatePaymentRequest extends FormReque
     {
         return [
             'amount' => ['required', 'numeric', 'gt:0'],
-            'payment_method' => ['required', new Enum(PaymentMethod::class)],
+            'payment_method' => ['required', 'string', 'max:64', app(PaymentMethodSettingsService::class)->validationRule()],
             'reference_number' => ['required', 'string', 'max:255'],
             'resolution_note' => ['required', 'string', 'min:5', 'max:2000'],
         ];

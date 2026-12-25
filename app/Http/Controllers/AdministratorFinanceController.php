@@ -382,7 +382,7 @@ final class AdministratorFinanceController extends Controller
             'fee_options' => FinancePaymentChargeCatalog::feeOptions(),
             'currency' => $settingsService->getCurrency(),
             'payment_workspace' => $this->paymentWorkspace($user),
-            'payment_methods' => PaymentMethod::options(),
+            'payment_methods' => app(\App\Services\PaymentMethodSettingsService::class)->options(),
             'ledger_resolve_url' => route('administrators.finance.payments.ledger.resolve', absolute: false),
             'batch_payment_url' => route('administrators.finance.payments.batch.store', absolute: false),
         ]);
@@ -905,7 +905,7 @@ final class AdministratorFinanceController extends Controller
             'filters' => [
                 'school_years' => $schoolYears,
                 'semesters' => [1, 2],
-                'payment_methods' => array_column(PaymentMethod::cases(), 'value'),
+                'payment_methods' => app(\App\Services\PaymentMethodSettingsService::class)->enabledValues(),
                 'current_school_year' => $settingsService->getCurrentSchoolYearString(),
                 'current_semester' => $currentSemester,
             ],

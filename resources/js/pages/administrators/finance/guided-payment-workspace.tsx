@@ -89,7 +89,8 @@ export function GuidedPaymentWorkspace({ currency, inventoryItems, paymentMethod
     const chargeTotal = charges.reduce((total, charge) => total + (Number.parseFloat(charge.amount) || 0), 0);
     const total = tuitionTotal + chargeTotal;
     const received = Number.parseFloat(cashReceived) || 0;
-    const isCash = paymentMethod === "Cash";
+    const selectedPaymentMethod = paymentMethods.find((method) => method.value === paymentMethod);
+    const isCash = (selectedPaymentMethod as { is_cash?: boolean } | undefined)?.is_cash ?? paymentMethod === "Cash";
     const isCashShort = isCash && total > 0 && received < total;
     const changeDue = isCash ? Math.max(received - total, 0) : 0;
     const chargeCount = Object.values(tuitionAmounts).filter((amount) => Number.parseFloat(amount) > 0).length + charges.filter((charge) => Number.parseFloat(charge.amount) > 0).length;

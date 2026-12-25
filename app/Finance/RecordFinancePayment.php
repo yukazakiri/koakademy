@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
-use App\Enums\PaymentMethod;
 use App\Models\AdminTransaction;
 use App\Models\PaymentAllocation;
 use App\Models\Student;
@@ -70,8 +69,8 @@ final readonly class RecordFinancePayment
             $this->fail('student_id', 'The selected student no longer exists.');
         }
 
-        $paymentMethod = PaymentMethod::tryFrom((string) ($payload['payment_method'] ?? ''));
-        if (! $paymentMethod instanceof PaymentMethod) {
+        $paymentMethod = mb_trim((string) ($payload['payment_method'] ?? ''));
+        if ($paymentMethod === '' || ! app(\App\Services\PaymentMethodSettingsService::class)->isEnabled($paymentMethod)) {
             $this->fail('payment_method', 'Choose a supported payment method.');
         }
 
@@ -240,7 +239,7 @@ final readonly class RecordFinancePayment
             'description' => filled($payload['remarks'] ?? null)
                 ? Str::limit((string) $payload['remarks'], 2000)
                 : Str::limit('Payment for '.implode(', ', array_unique($lineLabels)), 2000),
-            'payment_method' => $paymentMethod->value,
+            'payment_method' => $paymentMethod,
             'transaction_type' => $resolvedTransactionType,
             'status' => 'paid',
             'transaction_date' => now(),

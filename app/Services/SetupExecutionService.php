@@ -133,7 +133,8 @@ final class SetupExecutionService
             $generalSetting->site_name = ! empty($input['site_name']) ? (string) $input['site_name'] : (string) $input['school_name'];
             $generalSetting->site_description = $input['site_description'] ?? null;
             $generalSetting->theme_color = $input['theme_color'] ?? '#0f172a';
-            $generalSetting->currency = $input['currency'] ?? ($countryCode === 'PH' ? 'PHP' : 'USD');
+            $resolvedCurrency = \App\Support\Currency::normalize($input['currency'] ?? ($countryCode === 'PH' ? 'PHP' : 'USD'));
+            $generalSetting->currency = $resolvedCurrency;
             $generalSetting->support_email = $input['support_email'] ?? null;
             $generalSetting->support_phone = $input['support_phone'] ?? null;
             $generalSetting->school_starting_date = $input['school_starting_date'];
@@ -153,6 +154,10 @@ final class SetupExecutionService
             $generalSetting->enable_faculty_transfer_email_notifications = (bool) ($input['enable_faculty_transfer_email_notifications'] ?? true);
             $generalSetting->is_setup = true;
             $generalSetting->save();
+
+            $siteSettings = app(SiteSettings::class);
+            $siteSettings->currency = $resolvedCurrency;
+            $siteSettings->save();
 
             if ($framework !== null && $provider !== null) {
                 $provider->bootstrap(

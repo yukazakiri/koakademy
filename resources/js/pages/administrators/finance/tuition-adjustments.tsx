@@ -1,3 +1,4 @@
+import { parseCurrencyAmount } from "@/lib/currency";
 import {
     downloadTemplate,
     index,
@@ -279,12 +280,12 @@ export default function TuitionAdjustmentsPage(props: Props) {
             .map((cells) => ({
                 client_row_id: crypto.randomUUID(),
                 identifier: cells[0],
-                total_fees: Number(cells[1].replace(/[₱,()]/g, "")) * (cells[1].includes("(") ? -1 : 1),
-                opening_paid: Number(cells[2].replace(/[₱,()]/g, "")) * (cells[2].includes("(") ? -1 : 1),
-                balance: Number(cells[3].replace(/[₱,()]/g, "")) * (cells[3].includes("(") ? -1 : 1),
-                prelim: cells[4] ? Number(cells[4].replace(/[₱,()]/g, "")) : undefined,
-                midterm: cells[5] ? Number(cells[5].replace(/[₱,()]/g, "")) : undefined,
-                finals: cells[6] ? Number(cells[6].replace(/[₱,()]/g, "")) : undefined,
+                total_fees: parseCurrencyAmount(cells[1]),
+                opening_paid: parseCurrencyAmount(cells[2]),
+                balance: parseCurrencyAmount(cells[3]),
+                prelim: cells[4] ? parseCurrencyAmount(cells[4]) : undefined,
+                midterm: cells[5] ? parseCurrencyAmount(cells[5]) : undefined,
+                finals: cells[6] ? parseCurrencyAmount(cells[6]) : undefined,
             }));
         if (parsed.length === 0) return toast.error("Paste at least one row with Student, Total, Paid/DP, and Balance.");
 

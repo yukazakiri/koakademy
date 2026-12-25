@@ -674,11 +674,16 @@ final class GeneralSettingsService
     }
 
     /**
-     * Get the currency from global settings.
+     * Get the currency from site/global settings.
      */
     public function getCurrency(): string
     {
-        return $this->getGlobalSetting('currency', 'PHP');
+        $siteCurrency = app(\App\Settings\SiteSettings::class)->currency;
+        if (is_string($siteCurrency) && mb_trim($siteCurrency) !== '') {
+            return \App\Support\Currency::normalize($siteCurrency);
+        }
+
+        return \App\Support\Currency::normalize((string) $this->getGlobalSetting('currency', \App\Support\Currency::DEFAULT_CODE));
     }
 
     /**

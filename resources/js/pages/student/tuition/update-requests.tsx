@@ -1,6 +1,7 @@
 import { index as tuitionIndex } from "@/actions/App/Http/Controllers/StudentTuitionController";
 import { store as storeTuitionUpdateRequest } from "@/actions/App/Http/Controllers/StudentTuitionUpdateRequestController";
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
+import { formatCurrencyAmount, getCurrencySymbol } from "@/lib/currency";
 import { Badge } from "@/components/reui/badge";
 import { Frame, FrameDescription, FrameFooter, FrameHeader, FramePanel, FrameTitle } from "@/components/reui/frame";
 import StudentLayout from "@/components/student/student-layout";
@@ -14,7 +15,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { User } from "@/types/user";
-import { Head, Link, useForm } from "@inertiajs/react";
+import { Head, Link, useForm, usePage } from "@inertiajs/react";
 import {
     AlertCircle,
     ArrowLeft,
@@ -92,7 +93,7 @@ const statusConfig: Record<string, { label: string; variant: "warning-light" | "
 const concernMeta: Record<string, { label: string; hint: string; icon: typeof Receipt }> = {
     missing_payment: {
         label: "Payment not reflected",
-        hint: "Include payment date, amount, method (Cash, Bank, GCash), and official receipt / reference number. Example: 'Paid ₱5,000 at cashier counter on Aug 25, receipt OR-226432.'",
+        hint: "Include payment date, amount, method (Cash, Bank, GCash), and official receipt / reference number. Example: 'Paid 5,000 at cashier counter on Aug 25, receipt OR-226432.'",
         icon: CreditCard,
     },
     discount: {
@@ -133,6 +134,9 @@ export default function TuitionUpdateRequests({
     error,
     submitted_request_id,
 }: Props) {
+    const { props: pageProps } = usePage<{ branding?: { currency?: string } }>();
+    const brandingCurrency = pageProps.branding?.currency || "PHP";
+    const currencySymbol = getCurrencySymbol(brandingCurrency);
     const initialPeriod =
         periods.find((period) => period.school_year === selected_period.school_year && period.semester === selected_period.semester) ?? periods[0];
 
@@ -408,19 +412,19 @@ export default function TuitionUpdateRequests({
                                                         <div>
                                                             <span className="text-[11px] text-muted-foreground">Assessed Tuition</span>
                                                             <p className="font-mono text-sm font-bold text-foreground tabular-nums">
-                                                                ₱{current_tuition.overall_tuition.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                                {formatCurrencyAmount(current_tuition.overall_tuition, brandingCurrency)}
                                                             </p>
                                                         </div>
                                                         <div>
                                                             <span className="text-[11px] text-muted-foreground">Total Paid</span>
                                                             <p className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                                                ₱{current_tuition.paid.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                                {formatCurrencyAmount(current_tuition.paid, brandingCurrency)}
                                                             </p>
                                                         </div>
                                                         <div>
                                                             <span className="text-[11px] text-muted-foreground">Current Balance</span>
                                                             <p className="font-mono text-sm font-bold text-foreground tabular-nums">
-                                                                ₱{current_tuition.total_balance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                                {formatCurrencyAmount(current_tuition.total_balance, brandingCurrency)}
                                                             </p>
                                                         </div>
                                                         <div>
@@ -519,7 +523,7 @@ export default function TuitionUpdateRequests({
                                             {/* Amount Field */}
                                             <div className="flex flex-col gap-1.5">
                                                 <div className="flex items-center justify-between">
-                                                    <Label htmlFor="amount-input">Target / Adjustment Amount (₱)</Label>
+                                                    <Label htmlFor="amount-input">Target / Adjustment Amount ({currencySymbol})</Label>
                                                     <span className="text-xs text-muted-foreground">What amount should be reflected or credited?</span>
                                                 </div>
                                                 <Input
@@ -532,7 +536,7 @@ export default function TuitionUpdateRequests({
                                                     placeholder="e.g. 10000.00"
                                                 />
                                                 <p className="text-xs text-muted-foreground">
-                                                    Enter the exact amount you paid or need adjusted on your tuition (e.g. ₱10,000.00 for total downpayment).
+                                                    Enter the exact amount you paid or need adjusted on your tuition (e.g. {formatCurrencyAmount(10000, brandingCurrency)} for total downpayment).
                                                 </p>
                                                 {form.errors.amount && <p className="text-destructive text-xs">{form.errors.amount}</p>}
                                             </div>
@@ -593,7 +597,7 @@ export default function TuitionUpdateRequests({
 
                                                                     <div className="flex flex-col gap-1">
                                                                         <Label className="text-xs" htmlFor={`receipt-amt-${index}`}>
-                                                                            Amount on this receipt (₱)
+                                                                            Amount on this receipt ({currencySymbol})
                                                                         </Label>
                                                                         <Input
                                                                             id={`receipt-amt-${index}`}
@@ -752,7 +756,7 @@ export default function TuitionUpdateRequests({
                                                                 </h3>
                                                                 {req.amount !== null && req.amount !== undefined && (
                                                                     <Badge variant="outline" className="font-mono text-xs">
-                                                                        Target: ₱{Number(req.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                                        Target: {formatCurrencyAmount(req.amount, brandingCurrency)}
                                                                     </Badge>
                                                                 )}
                                                             </div>
@@ -788,7 +792,7 @@ export default function TuitionUpdateRequests({
                                                                             <span className="font-mono font-bold text-foreground">{r.receipt_number}</span>
                                                                             {r.amount !== null && (
                                                                                 <span className="text-muted-foreground ml-1.5">
-                                                                                    (₱{Number(r.amount).toLocaleString()})
+                                                                                    ({formatCurrencyAmount(r.amount, brandingCurrency)})
                                                                                 </span>
                                                                             )}
                                                                         </div>

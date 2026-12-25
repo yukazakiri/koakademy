@@ -106,7 +106,7 @@ final class StudentPortalController extends Controller
 
         $settings = $generalSettings->getGlobalSettingsModel();
         $currencyCode = $this->resolveCurrencyCode($generalSettings);
-        $currencySymbol = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
+        $currencySymbol = \App\Support\Currency::symbol($currencyCode);
 
         $currentEnrollments = $student->getCurrentClasses();
         if ($currentEnrollments->isNotEmpty()) {
@@ -438,7 +438,7 @@ final class StudentPortalController extends Controller
      */
     private function buildDisabledFinancePayload(string $currencyCode): array
     {
-        $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
+        $currency = \App\Support\Currency::symbol($currencyCode);
 
         return [
             'enabled' => false,
@@ -495,7 +495,7 @@ final class StudentPortalController extends Controller
         }
 
         $billing = app(EnrollmentBillingService::class);
-        $currency = mb_strtoupper($currencyCode) === 'USD' ? '$' : '₱';
+        $currency = \App\Support\Currency::symbol($currencyCode);
         $tuitionTotal = $tuition instanceof StudentTuition
             ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
             : 0.0;

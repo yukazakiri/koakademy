@@ -72,7 +72,7 @@ final class AdminTuitionUpdateRequestApiController extends Controller
         $rows = $paginator->getCollection();
         $serialized = $rows->map(fn (StudentTuitionUpdateRequest $row): array => $this->serializeRequest($row))->values()->all();
 
-        $currency = mb_strtoupper((string) ($this->settings->getGlobalSettingsModel()?->currency ?? 'PHP')) === 'USD' ? '$' : '₱';
+        $currency = \App\Support\Currency::symbol($this->settings->getCurrency());
 
         return response()->json([
             'data' => [

@@ -295,6 +295,6 @@ final class StudentTuition extends Model
     {
         $currency = app(\App\Settings\SiteSettings::class)->getCurrency();
 
-        return $currency === 'USD' ? '$' : '₱';
+        return \App\Support\Currency::symbol($currency);
     }
 }

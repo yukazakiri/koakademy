@@ -2,7 +2,8 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 
 export default defineConfig({
-    site: "https://yukazakiri.github.io",
+    // The standalone marketing website can build the same docs at its own origin.
+    site: process.env.KOAKADEMY_DOCS_SITE || "https://yukazakiri.github.io",
     base: "/koakademy",
     integrations: [
         starlight({

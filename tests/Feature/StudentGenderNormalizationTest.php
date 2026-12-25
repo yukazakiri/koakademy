@@ -451,6 +451,20 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'course_code' => 'BSIT',
                     'gender' => 'not_real',
                 ],
+                [
+                    'first_name' => 'Batch',
+                    'last_name' => 'NonString',
+                    'email' => 'mcp.batch.nonstring@example.com',
+                    'course_code' => 'BSIT',
+                    'gender' => 123,
+                ],
+                [
+                    'first_name' => 'Batch',
+                    'last_name' => 'TooLong',
+                    'email' => 'mcp.batch.toolong@example.com',
+                    'course_code' => 'BSIT',
+                    'gender' => str_repeat('x', 40),
+                ],
             ],
         ]);
 
@@ -459,7 +473,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                 ->where('status', 'partial')
                 ->where('created_count', 3)
                 ->where('updated_count', 1)
-                ->where('error_count', 1)
+                ->where('error_count', 3)
                 ->etc();
         });
 
@@ -467,7 +481,9 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
             ->and(Student::query()->where('email', 'mcp.batch.2@example.com')->firstOrFail()->gender)->toBe('prefer_not_to_say')
             ->and(Student::query()->where('email', 'mcp.batch.3@example.com')->firstOrFail()->gender)->toBe('prefer_not_to_say')
             ->and($maleStudent->refresh()->gender)->toBe('prefer_not_to_say')
-            ->and(Student::query()->where('email', 'mcp.batch.invalid@example.com')->exists())->toBeFalse();
+            ->and(Student::query()->where('email', 'mcp.batch.invalid@example.com')->exists())->toBeFalse()
+            ->and(Student::query()->where('email', 'mcp.batch.nonstring@example.com')->exists())->toBeFalse()
+            ->and(Student::query()->where('email', 'mcp.batch.toolong@example.com')->exists())->toBeFalse();
     });
 });
 

@@ -73,7 +73,13 @@ export default function StatementOfAccount({ student, tuition, transactions, fil
                 <header className="relative grid grid-cols-[74px_1fr_74px] items-center border-b-[3px] border-[#1c3557] pb-4 text-center">
                     <img src={school.logo} alt={`${school.name} logo`} className="h-[66px] w-[66px] object-contain" />
                     <div>
-                        <p className="text-[8px] tracking-[0.22em] uppercase">Republic of the Philippines</p>
+                        {(school as { document_heading?: string | null }).document_heading || school.tagline ? (
+                            <p className="text-[8px] tracking-[0.22em] uppercase">
+                                {(school as { document_heading?: string | null }).document_heading || school.tagline}
+                            </p>
+                        ) : (
+                            <p className="text-[8px] tracking-[0.22em] uppercase">Official Academic Record</p>
+                        )}
                         <h1 className="mt-1 font-serif text-[17px] leading-tight font-bold uppercase">{school.name}</h1>
                         <p className="mt-1 text-[9px] text-slate-600">{school.address}</p>
                         {(school.email || school.phone) && <p className="text-[8px] text-slate-500">{[school.email, school.phone].filter(Boolean).join(" • ")}</p>}

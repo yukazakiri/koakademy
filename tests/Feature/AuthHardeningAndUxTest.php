@@ -335,7 +335,7 @@ it('dispatches a security alert notification when disabling email 2FA', function
     );
 });
 
-it('notifies the previous email address and logs activity when a user changes their account email', function (): void {
+it('verifies and reauthenticates email changes before notifying the previous address and logging activity', function (): void {
     Notification::fake();
     activity()->enableLogging();
 
@@ -350,8 +350,29 @@ it('notifies the previous email address and logs activity when a user changes th
         ->put(route('student.profile.update'), [
             'name' => 'Student One',
             'email' => 'new-address@school.edu',
+            'current_password' => 'ValidPass123!',
         ])
         ->assertSessionHasNoErrors();
+
+    expect($user->fresh()->email)->toBe('old-address@school.edu');
+
+    Notification::assertSentOnDemand(
+        App\Notifications\EmailChangeRequestedNotification::class,
+        fn (App\Notifications\EmailChangeRequestedNotification $notification, array $channels, object $notifiable): bool => ($notifiable->routes['mail'] ?? null) === 'old-address@school.edu',
+    );
+
+    $verifyNotification = Notification::sent(
+        Notification::route('mail', 'new-address@school.edu'),
+        App\Notifications\VerifyEmailChangeNotification::class,
+    )->first();
+
+    expect($verifyNotification)->toBeInstanceOf(App\Notifications\VerifyEmailChangeNotification::class);
+
+    $token = basename((string) parse_url($verifyNotification->confirmUrl, PHP_URL_PATH));
+    $this->post(route('email-change.confirm', ['token' => $token]))
+        ->assertRedirect();
+
+    expect($user->fresh()->email)->toBe('new-address@school.edu');
 
     Notification::assertSentOnDemand(
         SecurityActivityNotification::class,
@@ -360,6 +381,7 @@ it('notifies the previous email address and logs activity when a user changes th
     );
 
     $this->actingAs($user->fresh())
+        ->withSession(['user_session_version' => (int) $user->fresh()->session_version])
         ->get(route('student.profile'))
         ->assertOk()
         ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page

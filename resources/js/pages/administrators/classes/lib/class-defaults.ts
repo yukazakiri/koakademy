@@ -12,6 +12,8 @@ export type SchedulingPolicy = {
     check_synchronous_online_conflicts: boolean;
     check_asynchronous_online_conflicts: boolean;
     allow_sunday_scheduling: boolean;
+    operating_hours_start?: string;
+    operating_hours_end?: string;
 };
 
 export function isOnlineDeliveryMode(mode?: string | null): boolean {

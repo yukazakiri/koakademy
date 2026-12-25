@@ -160,7 +160,7 @@ final class QueryTimetableScheduleTool implements Tool
                 ->enum([1, 2])
                 ->description('Optional semester (1 or 2).'),
             'check_availability' => $schema->boolean()
-                ->description('For room queries: whether to calculate and return open/available time intervals.'),
+                ->description('For room queries: compute free intervals from face-to-face class schedules within configured operating hours, reporting partial-availability caveats when hours are unconfigured or non-class reservations are untracked.'),
         ];
     }
 }

@@ -6,6 +6,7 @@ namespace App\Filament\Resources\Users\Tables;
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Support\LocalAvatar;
 use Exception;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -43,7 +44,7 @@ final class UsersTable
                 ImageColumn::make('avatar_url')
                     ->label('')
                     ->circular()
-                    ->defaultImageUrl(fn (User $record): string => 'https://www.gravatar.com/avatar/'.md5(mb_strtolower(mb_trim($record->email))).'?d=mp&r=g&s=250')
+                    ->defaultImageUrl(fn (User $record): string => LocalAvatar::gravatarUrl($record->email, 250, 'mp') ?? LocalAvatar::dataUri($record->name))
                     ->size(40),
                 TextColumn::make('name')
                     ->searchable()

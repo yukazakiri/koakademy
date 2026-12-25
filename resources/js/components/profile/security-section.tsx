@@ -27,6 +27,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 type PasswordConfirmedAction = "disable_app" | "pause_2fa" | "disable_email" | "regenerate_codes" | "delete_passkey" | null;
+type PasskeyReauthMethod = "password" | "email_otp" | "totp";
 
 interface PasskeyItem {
     id: number;
@@ -52,6 +53,7 @@ interface SecuritySectionProps {
         two_factor_enabled: boolean;
         email_two_factor_enabled: boolean;
         has_password?: boolean;
+        passkey_reauth_methods?: PasskeyReauthMethod[];
         recovery_codes_count?: number;
         recovery_codes?: string[];
     };
@@ -59,6 +61,8 @@ interface SecuritySectionProps {
         password_update: string;
         passkeys: string;
         passkeys_options: string;
+        passkeys_reauth?: string;
+        passkeys_reauth_code?: string;
         two_factor_enable: string;
         two_factor_confirm: string;
         two_factor_disable: string;
@@ -150,6 +154,30 @@ export function SecuritySection({ isFaculty, isStudent, user, paths, developerMo
     };
 
     const hasPassword = user.has_password ?? true;
+    const passkeyReauthMethods: PasskeyReauthMethod[] =
+        user.passkey_reauth_methods ?? (hasPassword ? ["password"] : []);
+    const passkeysReauthUrl = paths.passkeys_reauth || `${paths.passkeys}/reauth`;
+    const passkeysReauthCodeUrl = paths.passkeys_reauth_code || `${paths.passkeys}/reauth/code`;
+    const reauthMethodsKey = passkeyReauthMethods.join(",");
+
+    const [passkeyReauthMethod, setPasskeyReauthMethod] = useState<PasskeyReauthMethod | null>(
+        passkeyReauthMethods[0] ?? null,
+    );
+    const [passkeyReauthPassword, setPasskeyReauthPassword] = useState("");
+    const [passkeyReauthCode, setPasskeyReauthCode] = useState("");
+    const [passkeyReauthCodeSent, setPasskeyReauthCodeSent] = useState(false);
+    const [passkeyReauthSendingCode, setPasskeyReauthSendingCode] = useState(false);
+    const [passkeyReauthError, setPasskeyReauthError] = useState<string | null>(null);
+
+    useEffect(() => {
+        const methods = reauthMethodsKey ? (reauthMethodsKey.split(",") as PasskeyReauthMethod[]) : [];
+        if (methods.length === 0) {
+            setPasskeyReauthMethod(null);
+            return;
+        }
+        setPasskeyReauthMethod((current) => (current && methods.includes(current) ? current : methods[0]));
+    }, [reauthMethodsKey]);
+
     const newPasswordCheck = evaluatePasswordPolicy(passwordForm.password, pageProps.passwordPolicy);
 
     const handlePasswordSubmit = (e: React.FormEvent) => {
@@ -391,14 +419,108 @@ export function SecuritySection({ isFaculty, isStudent, user, paths, developerMo
         URL.revokeObjectURL(url);
     };
 
+    const resetPasskeyForm = () => {
+        setPasskeyForm({ name: "" });
+        setPasskeyReauthPassword("");
+        setPasskeyReauthCode("");
+        setPasskeyReauthCodeSent(false);
+        setPasskeyReauthError(null);
+    };
+
+    const handleSendPasskeyReauthCode = async () => {
+        if (passkeyReauthSendingCode) return;
+        setPasskeyReauthSendingCode(true);
+        setPasskeyReauthError(null);
+
+        try {
+            const response = await axios.post<{ message?: string }>(passkeysReauthCodeUrl);
+            setPasskeyReauthCodeSent(true);
+            toast.success(response.data?.message || "Verification code sent to your email.");
+        } catch (error: unknown) {
+            const axiosErr = error as {
+                response?: { data?: { message?: string; errors?: Record<string, string[]> } };
+            };
+            const msg =
+                axiosErr.response?.data?.errors?.code?.[0] ??
+                axiosErr.response?.data?.message ??
+                "Failed to send verification code. Please try again.";
+            setPasskeyReauthError(msg);
+            toast.error(msg);
+        } finally {
+            setPasskeyReauthSendingCode(false);
+        }
+    };
+
     const handleAddPasskey = async (e: React.FormEvent) => {
         e.preventDefault();
         if (passkeySubmitting) return;
+
+        const submittedName = passkeyForm.name.trim();
+        if (!submittedName || !passkeyReauthMethod) return;
+
+        const submittedPassword = passkeyReauthPassword;
+        const submittedCode = passkeyReauthCode.trim();
+
+        if (passkeyReauthMethod === "password" && !submittedPassword) {
+            setPasskeyReauthError("Enter your current password to continue.");
+            return;
+        }
+        if (passkeyReauthMethod !== "password" && !submittedCode) {
+            setPasskeyReauthError("Enter the 6-digit verification code to continue.");
+            return;
+        }
+
         setPasskeySubmitting(true);
+        setPasskeyReauthError(null);
+        setPasskeyReauthPassword("");
+        setPasskeyReauthCode("");
 
         try {
-            const optionsResponse = await axios.post(paths.passkeys_options);
-            const options = optionsResponse.data.options;
+            const reauthPayload =
+                passkeyReauthMethod === "password"
+                    ? { password: submittedPassword }
+                    : { method: passkeyReauthMethod, code: submittedCode };
+
+            try {
+                await axios.post(passkeysReauthUrl, reauthPayload);
+            } catch (error: unknown) {
+                const axiosErr = error as {
+                    response?: { data?: { message?: string; errors?: Record<string, string[]> } };
+                };
+                const msg =
+                    axiosErr.response?.data?.errors?.password?.[0] ??
+                    axiosErr.response?.data?.errors?.code?.[0] ??
+                    axiosErr.response?.data?.message ??
+                    "Could not verify your identity. Please try again.";
+                setPasskeyReauthError(msg);
+                toast.error(msg);
+                setPasskeySubmitting(false);
+                return;
+            }
+
+            type PasskeyOptionsPayload = Omit<PublicKeyCredentialCreationOptions, "challenge" | "user" | "excludeCredentials"> & {
+                challenge: string;
+                user: Omit<PublicKeyCredentialUserEntity, "id"> & { id: string };
+                excludeCredentials?: Array<{ id: string; type: PublicKeyCredentialType }>;
+            };
+
+            let options: PasskeyOptionsPayload;
+            try {
+                const optionsResponse = await axios.post<{ options: PasskeyOptionsPayload }>(paths.passkeys_options);
+                options = optionsResponse.data.options;
+            } catch (error: unknown) {
+                const axiosErr = error as {
+                    response?: { status?: number; data?: { message?: string } };
+                };
+                const msg =
+                    axiosErr.response?.status === 423
+                        ? axiosErr.response?.data?.message || "Recent authentication is required before adding a passkey."
+                        : "Failed to start passkey registration. Please try again.";
+                setPasskeyReauthError(msg);
+                toast.error(msg);
+                setPasskeySubmitting(false);
+                return;
+            }
 
             const challenge = Uint8Array.from(atob(options.challenge.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
             const userId = Uint8Array.from(atob(options.user.id.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -457,18 +579,21 @@ export function SecuritySection({ isFaculty, isStudent, user, paths, developerMo
                 paths.passkeys,
                 {
                     credential: passkeyData,
-                    name: passkeyForm.name,
+                    name: submittedName,
                 },
                 {
                     preserveScroll: true,
                     onSuccess: () => {
                         toast.success("Passkey added successfully!");
-                        setPasskeyForm({ name: "" });
+                        resetPasskeyForm();
                         setPasskeyFormOpen(false);
                         setPasskeySubmitting(false);
                         fetchPasskeys();
                     },
                     onError: (errors) => {
+                        if (errors.reauth) {
+                            setPasskeyReauthError(errors.reauth);
+                        }
                         toast.error(Object.values(errors)[0] || "Failed to register passkey.");
                         setPasskeySubmitting(false);
                     },
@@ -914,7 +1039,14 @@ export function SecuritySection({ isFaculty, isStudent, user, paths, developerMo
                     </div>
 
                     {!passkeyFormOpen ? (
-                        <Button onClick={() => setPasskeyFormOpen(true)}>Add Passkey</Button>
+                        <Button
+                            onClick={() => {
+                                setPasskeyReauthError(null);
+                                setPasskeyFormOpen(true);
+                            }}
+                        >
+                            Add Passkey
+                        </Button>
                     ) : (
                         <div className="bg-muted/50 space-y-4 rounded-md border p-4">
                             <form onSubmit={handleAddPasskey} className="space-y-4">
@@ -930,12 +1062,134 @@ export function SecuritySection({ isFaculty, isStudent, user, paths, developerMo
                                         autoFocus
                                     />
                                 </div>
+
+                                {passkeyReauthMethods.length === 0 ? (
+                                    <Alert className="border-amber-500/30 bg-amber-500/10">
+                                        <ShieldOff className="h-4 w-4" />
+                                        <AlertTitle>Identity verification unavailable</AlertTitle>
+                                        <AlertDescription>
+                                            Verify your email address, set up an authenticator app, or create a portal password above before adding
+                                            a passkey.
+                                        </AlertDescription>
+                                    </Alert>
+                                ) : (
+                                    <div className="space-y-3">
+                                        {passkeyReauthMethods.length > 1 && (
+                                            <div className="space-y-2">
+                                                <Label>Verify your identity using</Label>
+                                                <RadioGroup
+                                                    value={passkeyReauthMethod ?? passkeyReauthMethods[0]}
+                                                    onValueChange={(value) => {
+                                                        setPasskeyReauthMethod(value as PasskeyReauthMethod);
+                                                        setPasskeyReauthCode("");
+                                                        setPasskeyReauthError(null);
+                                                    }}
+                                                    className="flex flex-wrap gap-4"
+                                                >
+                                                    {passkeyReauthMethods.includes("totp") && (
+                                                        <label htmlFor="passkey-reauth-method-totp" className="flex cursor-pointer items-center gap-2 text-sm">
+                                                            <RadioGroupItem id="passkey-reauth-method-totp" value="totp" />
+                                                            Authenticator app
+                                                        </label>
+                                                    )}
+                                                    {passkeyReauthMethods.includes("email_otp") && (
+                                                        <label htmlFor="passkey-reauth-method-email" className="flex cursor-pointer items-center gap-2 text-sm">
+                                                            <RadioGroupItem id="passkey-reauth-method-email" value="email_otp" />
+                                                            Email verification code
+                                                        </label>
+                                                    )}
+                                                </RadioGroup>
+                                            </div>
+                                        )}
+
+                                        {passkeyReauthMethod === "password" ? (
+                                            <div className="space-y-2">
+                                                <Label htmlFor="passkey-reauth-password">Current Password</Label>
+                                                <Input
+                                                    id="passkey-reauth-password"
+                                                    type="password"
+                                                    autoComplete="current-password"
+                                                    value={passkeyReauthPassword}
+                                                    onChange={(e) => {
+                                                        setPasskeyReauthPassword(e.target.value);
+                                                        if (passkeyReauthError) setPasskeyReauthError(null);
+                                                    }}
+                                                    placeholder="Confirm your current password"
+                                                    disabled={passkeySubmitting}
+                                                    required
+                                                />
+                                                <p className="text-muted-foreground text-xs">
+                                                    Confirm your password to add a passkey to this account.
+                                                </p>
+                                            </div>
+                                        ) : (
+                                            <div className="space-y-2">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <Label htmlFor="passkey-reauth-code">
+                                                        {passkeyReauthMethod === "totp" ? "Authenticator Code" : "Email Verification Code"}
+                                                    </Label>
+                                                    {passkeyReauthMethod === "email_otp" && (
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            disabled={passkeyReauthSendingCode || passkeySubmitting}
+                                                            onClick={handleSendPasskeyReauthCode}
+                                                        >
+                                                            {passkeyReauthSendingCode
+                                                                ? "Sending..."
+                                                                : passkeyReauthCodeSent
+                                                                  ? "Resend Code"
+                                                                  : "Send Code"}
+                                                        </Button>
+                                                    )}
+                                                </div>
+                                                <Input
+                                                    id="passkey-reauth-code"
+                                                    inputMode="numeric"
+                                                    autoComplete="one-time-code"
+                                                    value={passkeyReauthCode}
+                                                    onChange={(e) => {
+                                                        setPasskeyReauthCode(e.target.value);
+                                                        if (passkeyReauthError) setPasskeyReauthError(null);
+                                                    }}
+                                                    placeholder="123456"
+                                                    className="font-mono"
+                                                    disabled={passkeySubmitting}
+                                                    required
+                                                />
+                                                <p className="text-muted-foreground text-xs">
+                                                    {passkeyReauthMethod === "totp"
+                                                        ? "Enter the 6-digit code from your authenticator app to confirm adding a passkey."
+                                                        : passkeyReauthCodeSent
+                                                          ? "We sent a single-use 6-digit code to your verified email address. It expires in 5 minutes."
+                                                          : "Send a single-use 6-digit code to your verified email address to confirm adding a passkey."}
+                                                </p>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {passkeyReauthError && (
+                                    <p className="text-destructive text-xs" role="alert">
+                                        {passkeyReauthError}
+                                    </p>
+                                )}
+
                                 <div className="flex gap-2">
-                                    <Button type="submit" disabled={passkeySubmitting || !passkeyForm.name.trim()}>
+                                    <Button
+                                        type="submit"
+                                        disabled={
+                                            passkeySubmitting ||
+                                            !passkeyForm.name.trim() ||
+                                            !passkeyReauthMethod ||
+                                            (passkeyReauthMethod === "password" ? !passkeyReauthPassword : !passkeyReauthCode.trim())
+                                        }
+                                    >
                                         {passkeySubmitting ? (
                                             <>
                                                 <Loader2 className="mr-2 size-4 animate-spin" />
-                                                Waiting for device...
+                                                Verifying & waiting for device...
                                             </>
                                         ) : (
                                             "Create Passkey"
@@ -947,7 +1201,7 @@ export function SecuritySection({ isFaculty, isStudent, user, paths, developerMo
                                         disabled={passkeySubmitting}
                                         onClick={() => {
                                             setPasskeyFormOpen(false);
-                                            setPasskeyForm({ name: "" });
+                                            resetPasskeyForm();
                                         }}
                                     >
                                         Cancel

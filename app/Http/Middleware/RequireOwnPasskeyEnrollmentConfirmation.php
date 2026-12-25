@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Services\Auth\PasskeyReauthenticationService;
 use Closure;
 use Filament\Facades\Filament;
 use Illuminate\Contracts\Session\Session;
@@ -25,6 +26,7 @@ final class RequireOwnPasskeyEnrollmentConfirmation
             'auth.password_confirmed_at',
             'passkey.registration_options',
         ]);
+        PasskeyReauthenticationService::clearSession($session);
     }
 
     public function handle(Request $request, Closure $next): Response

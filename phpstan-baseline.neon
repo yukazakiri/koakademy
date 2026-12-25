@@ -30500,12 +30500,6 @@ parameters:
 			path: app/Models/User.php
 
 		-
-			message: '#^Method App\\Models\\User\:\:getFilamentAvatarUrl\(\) never returns null so it can be removed from the return type\.$#'
-			identifier: return.unusedType
-			count: 1
-			path: app/Models/User.php
-
-		-
 			message: '#^Method App\\Models\\User\:\:getRoleAttribute\(\) has parameter \$value with no type specified\.$#'
 			identifier: missingType.parameter
 			count: 1

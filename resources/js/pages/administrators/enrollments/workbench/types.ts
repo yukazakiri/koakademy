@@ -257,6 +257,7 @@ export interface EnrollmentWorkbenchPageProps {
     };
     discounts: DiscountOption[];
     courses?: Array<{ id: number; code: string; title: string }>;
+    default_student_gender?: string | null;
     prefill?: {
         source_enrollment_id: number;
         student_id: number;

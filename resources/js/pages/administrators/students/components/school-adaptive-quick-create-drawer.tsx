@@ -70,7 +70,11 @@ export function SchoolAdaptiveQuickCreateDrawer({
     const [firstName, setFirstName] = useState("");
     const [middleName, setMiddleName] = useState("");
     const [lastName, setLastName] = useState("");
-    const [gender, setGender] = useState<string>(configuration?.defaults?.gender || "male");
+    const allowedGenders = useMemo(() => new Set(["male", "female", "other", "prefer_not_to_say"]), []);
+    const configuredGender = allowedGenders.has(configuration?.defaults?.gender ?? "")
+        ? (configuration?.defaults?.gender ?? "")
+        : "";
+    const [gender, setGender] = useState<string>(configuredGender);
     const [birthDate, setBirthDate] = useState("");
     const [email, setEmail] = useState("");
     const [phone, setPhone] = useState("");
@@ -127,11 +131,16 @@ export function SchoolAdaptiveQuickCreateDrawer({
         return nonTesda.length > 0 ? nonTesda : courses;
     }, [courses, isTesda]);
 
+    const wasOpenRef = useRef(false);
     useEffect(() => {
-        if (!open) return;
+        const justOpened = open && !wasOpenRef.current;
+        wasOpenRef.current = open;
+        if (!justOpened) return;
         setStudentType(defaultType);
         setIdMode(identifierPolicy?.assignment_mode === "manual" ? "manual" : "automatic");
-    }, [open, defaultType, identifierPolicy?.assignment_mode]);
+        setGender(configuredGender);
+        setErrors({});
+    }, [open, defaultType, identifierPolicy?.assignment_mode, configuredGender]);
 
     useEffect(() => {
         if (!yearLevels.some((lvl) => String(lvl.value) === academicYear)) {
@@ -202,7 +211,7 @@ export function SchoolAdaptiveQuickCreateDrawer({
         setFirstName("");
         setMiddleName("");
         setLastName("");
-        setGender(configuration?.defaults?.gender || "male");
+        setGender(configuredGender);
         setBirthDate("");
         setEmail("");
         setPhone("");
@@ -217,6 +226,11 @@ export function SchoolAdaptiveQuickCreateDrawer({
 
     const submitQuickCreate = async (redirectToEnrollment: boolean) => {
         if (submitting) return;
+        if (!gender) {
+            setErrors({ gender: "Please select a gender." });
+            toast.error("Please select a gender.");
+            return;
+        }
         const submittedIdentityKey = currentIdentityKey;
         const allowDuplicateForRequest = Boolean(
             duplicateCheckState &&
@@ -553,7 +567,7 @@ export function SchoolAdaptiveQuickCreateDrawer({
                                 <Label className="text-xs">Gender *</Label>
                                 <Select value={gender} onValueChange={setGender} disabled={submitting}>
                                     <SelectTrigger className="h-9 text-xs">
-                                        <SelectValue />
+                                        <SelectValue placeholder="Select gender" />
                                     </SelectTrigger>
                                     <SelectContent>
                                         <SelectItem value="male">Male</SelectItem>
@@ -562,6 +576,7 @@ export function SchoolAdaptiveQuickCreateDrawer({
                                         <SelectItem value="prefer_not_to_say">Prefer not to say</SelectItem>
                                     </SelectContent>
                                 </Select>
+                                {errors.gender && <p className="text-destructive text-[11px]">{errors.gender}</p>}
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="qc-birth-date" className="text-xs">

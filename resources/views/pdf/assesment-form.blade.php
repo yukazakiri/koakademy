@@ -659,6 +659,7 @@
         $modularSubjects = (int) data_get($totals, 'modular_subjects', 0);
         $modularFee = (float) data_get($totals, 'modular_fee', 0);
         $modularRate = (float) data_get($totals, 'modular_fee_per_subject', 0);
+        $hasUniformModularRate = $modularSubjects > 0 && abs(round($modularSubjects * $modularRate, 2) - round($modularFee, 2)) < 0.01;
 
         $grossLecture = (float) data_get($totals, 'lecture', 0);
         $netLecture = (float) data_get($tuitionData, 'total_lectures', $grossLecture);
@@ -797,7 +798,11 @@
                     @if($modularSubjects > 0)
                         <tr class="modular-note">
                             <td colspan="6">
-                                * {{ $modularSubjects }} Modular Subject(s) @ {{ $money($modularRate) }} each = {{ $money($modularFee) }}
+                                @if($hasUniformModularRate)
+                                    * {{ $modularSubjects }} Modular Subject(s) @ {{ $money($modularRate) }} each = {{ $money($modularFee) }}
+                                @else
+                                    * {{ $modularSubjects }} Modular Subject(s) = {{ $money($modularFee) }}
+                                @endif
                             </td>
                         </tr>
                     @endif
@@ -890,7 +895,13 @@
                         </tr>
                         @if($modularSubjects > 0)
                             <tr class="modular-text">
-                                <td>Modular Fee ({{ $modularSubjects }} × {{ $money($modularRate) }})</td>
+                                <td>
+                                    @if($hasUniformModularRate)
+                                        Modular Fee ({{ $modularSubjects }} × {{ $money($modularRate) }})
+                                    @else
+                                        Modular Fee ({{ $modularSubjects }} {{ $modularSubjects === 1 ? 'subject' : 'subjects' }})
+                                    @endif
+                                </td>
                                 <td class="val">{{ $money($modularFee) }}</td>
                             </tr>
                         @endif

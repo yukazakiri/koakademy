@@ -26,6 +26,7 @@ use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
 use App\Notifications\DuplicateApplicationRecoveryNotification;
 use App\Services\CurriculumCapabilityResolver;
+use App\Services\EnrollmentNotificationRecipientService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
@@ -575,7 +576,7 @@ final class EnrollmentRegistrationController extends Controller
                 'is_magna_carta' => $payload['is_magna_carta'] ?? false,
                 'is_underprivileged' => $payload['is_underprivileged'] ?? false,
                 'is_first_generation' => $payload['is_first_generation'] ?? false,
-                'income_bracket_mode' => $usesSameParentIncome ? 'annual' : ($payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual')),
+                'income_bracket_mode' => $payload['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
                 'use_same_parent_income' => $usesSameParentIncome,
                 'family_income_bracket' => $usesSameParentIncome ? ($payload['family_income_bracket'] ?? null) : null,
                 'father_income_bracket' => $usesSameParentIncome ? null : ($payload['father_income_bracket'] ?? null),
@@ -1031,9 +1032,8 @@ final class EnrollmentRegistrationController extends Controller
                 'title' => $student->Course?->title,
                 'lec_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
                 'lab_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
-                'miscellaneous' => $student->Course
-                    ? $student->Course->getMiscellaneousFee()
-                    : 3500,
+                'miscellaneous' => $student->Course?->getMiscellaneousFee(),
+                'miscellaneous_fee_configured' => $student->Course?->getMiscellaneousFee() !== null,
             ],
             'subjects' => $subjects,
         ]);
@@ -1109,8 +1109,46 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
 
+        $featureSchoolId = $this->resolveSiteSchoolId($student);
+        $rawStudentType = $student->student_type instanceof BackedEnum
+            ? (string) $student->student_type->value
+            : (is_string($student->student_type) ? $student->student_type : '');
+        $studentTypeValue = mb_strtolower(mb_trim($rawStudentType));
+        if ($studentTypeValue === '' && $student->Course instanceof Course) {
+            $courseKind = app(CurriculumCapabilityResolver::class)->kindForCourse($student->Course);
+            $studentTypeValue = $courseKind === 'tesda_qualification' ? 'tesda' : 'college';
+        }
+        $isTesdaPath = $studentTypeValue === 'tesda'
+            || ($studentTypeValue !== 'college'
+                && $student->Course instanceof Course
+                && app(CurriculumCapabilityResolver::class)->kindForCourse($student->Course) === 'tesda_qualification');
+
+        $tenantContext = app(\App\Services\TenantContext::class);
+        $previousSchoolId = $tenantContext->getCurrentSchoolId();
+        $switchedTenant = $featureSchoolId !== null && $previousSchoolId !== $featureSchoolId;
+        if ($switchedTenant) {
+            $tenantContext->setCurrentSchoolId($featureSchoolId);
+        }
+        try {
+            $typeFeatureActive = $isTesdaPath
+                ? Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class)
+                : Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
+        } finally {
+            if ($switchedTenant) {
+                $tenantContext->setCurrentSchoolId($previousSchoolId);
+            }
+        }
+
+        if (! $typeFeatureActive) {
+            return back()->with('flash', [
+                'error' => $isTesdaPath
+                    ? 'TESDA online enrollment is currently unavailable. Please contact the registrar.'
+                    : 'College online enrollment is currently unavailable. Please contact the registrar.',
+            ]);
+        }
+
         $blockingHolds = app(\App\Services\StudentHoldService::class)
-            ->blockingEnrollmentHoldsForStudent((int) $student->id);
+            ->blockingEnrollmentHoldsForStudentRecord($student);
         if ($blockingHolds->isNotEmpty()) {
             return back()->with('flash', [
                 'error' => 'You currently have an active clearance/account hold that prevents online re-enrollment. Please settle it with the registrar or finance office.',
@@ -1345,40 +1383,12 @@ final class EnrollmentRegistrationController extends Controller
             });
 
             try {
-                $enrollmentSchoolId = $enrollment->school_id;
-                $admins = User::query()
-                    ->whereNotNull('role')
-                    ->when($enrollmentSchoolId !== null, function ($query) use ($enrollmentSchoolId): void {
-                        $query->where(function ($schoolQuery) use ($enrollmentSchoolId): void {
-                            $schoolQuery->where('school_id', $enrollmentSchoolId)
-                                ->orWhereNull('school_id');
-                        });
-                    })
-                    ->where(function ($query): void {
-                        $query->whereIn('role', [
-                            'developer',
-                            'super_admin',
-                            'admin',
-                            'president',
-                            'vice_president',
-                            'dean',
-                            'associate_dean',
-                            'department_head',
-                            'program_chair',
-                            'registrar',
-                            'assistant_registrar',
-                            'cashier',
-                            'accounting_officer',
-                            'bursar_officer',
-                            'student_affairs_officer',
-                            'hr_manager',
-                        ]);
-                    })
-                    ->get();
+                $recipients = app(EnrollmentNotificationRecipientService::class)
+                    ->continuingEnrollmentRecipients($enrollment);
 
-                if ($admins->isNotEmpty()) {
+                if ($recipients->isNotEmpty()) {
                     $enrollmentUrl = route(
-                        'filament.admin.resources.student-enrollments.view',
+                        'admin.student-enrollments.open',
                         ['record' => $enrollment->id],
                         false
                     );
@@ -1386,10 +1396,8 @@ final class EnrollmentRegistrationController extends Controller
                     FilamentNotification::make()
                         ->title('New Re-Enrollment Submitted')
                         ->body(sprintf(
-                            '%s %s (ID: %s) submitted a re-enrollment for %s, %s.',
-                            (string) $student->first_name,
-                            (string) $student->last_name,
-                            (string) $student->student_id,
+                            'Continuing enrollment #%d was submitted for %s, %s.',
+                            $enrollment->id,
                             $semesterLabel,
                             $schoolYear
                         ))
@@ -1402,8 +1410,7 @@ final class EnrollmentRegistrationController extends Controller
                                 ->url($enrollmentUrl)
                                 ->openUrlInNewTab(),
                         ])
-                        ->sendToDatabase($admins)
-                        ->send();
+                        ->sendToDatabase($recipients);
                 }
             } catch (Exception $notifException) {
                 Log::warning('Admin notification failed for continuing enrollment', [

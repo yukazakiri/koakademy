@@ -425,7 +425,7 @@ final class ViewStudent extends ViewRecord
                             return [
                                 'total_lectures' => 0,
                                 'total_laboratory' => 0,
-                                'total_miscelaneous_fees' => $course ? $course->getMiscellaneousFee() : 3500,
+                                'total_miscelaneous_fees' => $course?->getMiscellaneousFee(),
                                 'downpayment' => 0,
                                 'discount' => 0,
                             ];
@@ -464,7 +464,8 @@ final class ViewStudent extends ViewRecord
                                     ->label('Miscellaneous Fees')
                                     ->numeric()
                                     ->prefix('₱')
-                                    ->default(3500)
+                                    ->required()
+                                    ->helperText('Enter an explicit amount (0 if waived).')
                                     ->live(onBlur: true)
                                     ->afterStateUpdated(function ($state, $set, $get): void {
                                         $this->calculateTotals($set, $get);

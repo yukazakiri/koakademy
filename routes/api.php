@@ -69,6 +69,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('profile')->name('profile.')->group(function (): void {
         Route::get('/me', [ProfileController::class, 'show'])->name('me');
         Route::match(['put', 'patch'], '/me', [ProfileController::class, 'update'])->name('me.update');
+        Route::post('/email-change/reauth-code', [App\Http\Controllers\EmailChangeController::class, 'sendReauthCode'])->middleware('throttle:3,1')->name('email-change.reauth-code');
+        Route::delete('/email-change', [App\Http\Controllers\EmailChangeController::class, 'cancelPending'])->name('email-change.cancel');
         Route::post('/avatar', [ProfileController::class, 'uploadAvatar'])->middleware('throttle:15,1')->name('avatar.store');
         Route::delete('/avatar', [ProfileController::class, 'deleteAvatar'])->name('avatar.destroy');
         Route::match(['put', 'patch'], '/student', [ProfileController::class, 'updateStudent'])->name('student.update');

@@ -145,9 +145,17 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             $discountedLecture = $totalLecture * (1 - $discount / 100);
             $discountedTuition = $discountedLecture + $totalLaboratory + $totalModularFee;
 
-            $miscellaneousFee = array_key_exists('miscellaneous_fee', $formData)
-                ? (float) $formData['miscellaneous_fee']
-                : (float) ($studentEnrollment->course?->getMiscellaneousFee() ?? 3500);
+            $miscellaneousFee = array_key_exists('miscellaneous_fee', $formData) && $formData['miscellaneous_fee'] !== null && $formData['miscellaneous_fee'] !== ''
+                ? round((float) $formData['miscellaneous_fee'], 2)
+                : EnrollmentFeeCalculator::resolveMiscellaneousFee(
+                    $this->feePolicy->forEnrollment($studentEnrollment),
+                    $studentEnrollment->course?->getMiscellaneousFee(),
+                );
+            if ($miscellaneousFee === null) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or enrollment policy. Set an explicit fee (including 0 if waived).',
+                ]);
+            }
 
             // Calculate additional fees total
             $additionalFeesTotal = 0;

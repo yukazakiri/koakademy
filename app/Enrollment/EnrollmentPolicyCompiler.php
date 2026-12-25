@@ -259,6 +259,9 @@ final readonly class EnrollmentPolicyCompiler
         if (($billingConfiguration['miscellaneous_fee_override'] ?? null) === '') {
             $billingConfiguration['miscellaneous_fee_override'] = null;
         }
+        if (($billingConfiguration['miscellaneous_fee_fallback'] ?? null) === '') {
+            $billingConfiguration['miscellaneous_fee_fallback'] = null;
+        }
         $minimum = array_key_exists('minimum_payment_type', $billingConfiguration)
             ? [
                 'type' => $billingConfiguration['minimum_payment_type'] ?? 'none',

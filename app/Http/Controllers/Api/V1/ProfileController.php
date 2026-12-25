@@ -14,18 +14,15 @@ use App\Http\Requests\Api\V1\UploadMobileAvatarRequest;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\User;
-use App\Notifications\SecurityActivityNotification;
-use App\Services\UserSecurityActivityService;
+use App\Services\Auth\AccountEmailChangeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Laravel\Pennant\Feature;
-use Laravel\Sanctum\PersonalAccessToken;
 use Throwable;
 
 final class ProfileController extends Controller
@@ -41,7 +38,7 @@ final class ProfileController extends Controller
         ]);
     }
 
-    public function update(UpdateMobileProfileRequest $request): JsonResponse
+    public function update(UpdateMobileProfileRequest $request, AccountEmailChangeService $emailChanges): JsonResponse
     {
         /** @var User|null $user */
         $user = $request->user();
@@ -68,9 +65,29 @@ final class ProfileController extends Controller
             abort(403, 'Student information updates are currently disabled.');
         }
 
+        $wantsEmailChange = array_key_exists('email', $validated)
+            && is_string($validated['email'])
+            && $emailChanges->isEmailChange($user, $validated['email']);
+        $reauthContext = [];
+        $linkedStudent = $user->isStudentRole()
+            ? Student::withoutSchoolScope()->where('user_id', $user->id)->first()
+            : null;
+        $linkedFaculty = $user->isFaculty()
+            ? $this->findFacultyForUser($user, $previousEmail)
+            : null;
+
+        if ($wantsEmailChange) {
+            $reauthContext = $emailChanges->prepareEmailChange(
+                $user,
+                (string) $validated['email'],
+                $request,
+                $linkedStudent?->id,
+                $linkedFaculty?->id,
+            );
+        }
+
         $userFields = [
             'name',
-            'email',
             'phone',
             'address',
             'city',
@@ -88,118 +105,111 @@ final class ProfileController extends Controller
             }
         }
 
-        $emailChanged = false;
+        $pendingChange = null;
 
-        DB::transaction(function () use ($user, $userUpdates, $validated, $previousEmail, &$emailChanged): void {
+        DB::transaction(function () use ($user, $userUpdates, $validated, $linkedStudent, $linkedFaculty, $wantsEmailChange, $emailChanges, $request, $reauthContext, &$pendingChange): void {
             if ($userUpdates !== []) {
                 $user->fill($userUpdates);
                 $user->save();
-                $emailChanged = $user->wasChanged('email');
             }
 
-            if ($user->isStudentRole()) {
-                $student = Student::withoutSchoolScope()
-                    ->where('user_id', $user->id)
-                    ->first();
+            if ($linkedStudent instanceof Student) {
+                $studentUpdates = [];
 
-                if ($student instanceof Student) {
-                    $studentUpdates = [];
+                if (array_key_exists('student_phone', $validated)) {
+                    $studentUpdates['phone'] = $validated['student_phone'];
+                } elseif (array_key_exists('phone', $validated)) {
+                    $studentUpdates['phone'] = $validated['phone'];
+                }
 
-                    if ($emailChanged) {
-                        $studentUpdates['email'] = $user->email;
+                if (array_key_exists('student_address', $validated)) {
+                    $studentUpdates['address'] = $validated['student_address'];
+                } elseif (
+                    array_key_exists('address', $validated)
+                    || array_key_exists('city', $validated)
+                    || array_key_exists('state', $validated)
+                    || array_key_exists('country', $validated)
+                ) {
+                    $joinedAddress = implode(', ', array_filter([
+                        $user->address,
+                        $user->city,
+                        $user->state,
+                        $user->country,
+                    ], static fn (mixed $v): bool => is_string($v) && mb_trim($v) !== ''));
+
+                    $studentUpdates['address'] = $joinedAddress !== '' ? $joinedAddress : null;
+                }
+
+                foreach (['first_name', 'middle_name', 'last_name', 'birth_date', 'gender', 'civil_status', 'nationality', 'religion'] as $studentField) {
+                    if (array_key_exists($studentField, $validated)) {
+                        $studentUpdates[$studentField] = $validated[$studentField];
                     }
+                }
 
-                    if (array_key_exists('student_phone', $validated)) {
-                        $studentUpdates['phone'] = $validated['student_phone'];
-                    } elseif (array_key_exists('phone', $validated)) {
-                        $studentUpdates['phone'] = $validated['phone'];
-                    }
-
-                    if (array_key_exists('student_address', $validated)) {
-                        $studentUpdates['address'] = $validated['student_address'];
-                    } elseif (
-                        array_key_exists('address', $validated)
-                        || array_key_exists('city', $validated)
-                        || array_key_exists('state', $validated)
-                        || array_key_exists('country', $validated)
-                    ) {
-                        $joinedAddress = implode(', ', array_filter([
-                            $user->address,
-                            $user->city,
-                            $user->state,
-                            $user->country,
-                        ], static fn (mixed $v): bool => is_string($v) && mb_trim($v) !== ''));
-
-                        $studentUpdates['address'] = $joinedAddress !== '' ? $joinedAddress : null;
-                    }
-
-                    foreach (['first_name', 'middle_name', 'last_name', 'birth_date', 'gender', 'civil_status', 'nationality', 'religion'] as $studentField) {
-                        if (array_key_exists($studentField, $validated)) {
-                            $studentUpdates[$studentField] = $validated[$studentField];
-                        }
-                    }
-
-                    if ($studentUpdates !== []) {
-                        $student->fill($studentUpdates);
-                        $student->save();
-                    }
+                if ($studentUpdates !== []) {
+                    $linkedStudent->fill($studentUpdates);
+                    $linkedStudent->save();
                 }
             }
 
-            if ($user->isFaculty()) {
-                $faculty = $this->findFacultyForUser($user, $previousEmail);
+            if ($linkedFaculty instanceof Faculty) {
+                $facultyUpdates = [];
 
-                if ($faculty instanceof Faculty) {
-                    $facultyUpdates = [];
-
-                    if ($emailChanged) {
-                        $facultyUpdates['email'] = $user->email;
-                    }
-
-                    if (array_key_exists('faculty_phone_number', $validated)) {
-                        $facultyUpdates['phone_number'] = $validated['faculty_phone_number'];
-                    } elseif (array_key_exists('phone', $validated)) {
-                        $facultyUpdates['phone_number'] = $validated['phone'];
-                    }
-
-                    if (array_key_exists('address', $validated)) {
-                        $facultyUpdates['address_line1'] = $validated['address'];
-                    }
-
-                    if (array_key_exists('faculty_department', $validated)) {
-                        $facultyUpdates['department'] = $validated['faculty_department'];
-                    }
-
-                    if (array_key_exists('faculty_office_hours', $validated)) {
-                        $facultyUpdates['office_hours'] = $validated['faculty_office_hours'];
-                    }
-
-                    if (array_key_exists('faculty_biography', $validated)) {
-                        $facultyUpdates['biography'] = $validated['faculty_biography'];
-                    }
-
-                    if ($facultyUpdates !== []) {
-                        $faculty->fill($facultyUpdates);
-                        $faculty->save();
-                    }
+                if (array_key_exists('faculty_phone_number', $validated)) {
+                    $facultyUpdates['phone_number'] = $validated['faculty_phone_number'];
+                } elseif (array_key_exists('phone', $validated)) {
+                    $facultyUpdates['phone_number'] = $validated['phone'];
                 }
+
+                if (array_key_exists('address', $validated)) {
+                    $facultyUpdates['address_line1'] = $validated['address'];
+                }
+
+                if (array_key_exists('faculty_department', $validated)) {
+                    $facultyUpdates['department'] = $validated['faculty_department'];
+                }
+
+                if (array_key_exists('faculty_office_hours', $validated)) {
+                    $facultyUpdates['office_hours'] = $validated['faculty_office_hours'];
+                }
+
+                if (array_key_exists('faculty_biography', $validated)) {
+                    $facultyUpdates['biography'] = $validated['faculty_biography'];
+                }
+
+                if ($facultyUpdates !== []) {
+                    $linkedFaculty->fill($facultyUpdates);
+                    $linkedFaculty->save();
+                }
+            }
+
+            if ($wantsEmailChange) {
+                $pendingChange = $emailChanges->createPendingRequest(
+                    $user,
+                    (string) $validated['email'],
+                    $request,
+                    $reauthContext,
+                );
             }
         });
 
-        if ($emailChanged) {
-            $this->notifyEmailChanged($user, $previousEmail, (string) $user->email, $request);
+        if ($pendingChange !== null) {
+            $emailChanges->dispatchNotifications($user, $pendingChange, $request, guard: 'sanctum');
         }
 
         /** @var User $freshUser */
         $freshUser = $user->fresh() ?? $user;
 
         return response()->json([
-            'message' => 'Profile updated successfully.',
+            'message' => $pendingChange !== null
+                ? 'Profile updated. Please confirm the verification link sent to your new email address before the change takes effect.'
+                : 'Profile updated successfully.',
+            'email_change_pending' => $pendingChange !== null,
             'data' => $this->buildProfilePayload($freshUser),
         ]);
     }
 
-    public function updateStudent(UpdateMobileStudentProfileRequest $request): JsonResponse
+    public function updateStudent(UpdateMobileStudentProfileRequest $request, AccountEmailChangeService $emailChanges): JsonResponse
     {
         /** @var User|null $user */
         $user = $request->user();
@@ -222,15 +232,27 @@ final class ProfileController extends Controller
         }
 
         $validated = $request->validated();
-        $previousEmail = (string) $user->email;
-        $emailChanged = false;
+        $wantsEmailChange = array_key_exists('email', $validated)
+            && is_string($validated['email'])
+            && $emailChanges->isEmailChange($user, $validated['email']);
+        $reauthContext = [];
 
-        DB::transaction(function () use ($user, $student, $validated, &$emailChanged): void {
+        if ($wantsEmailChange) {
+            $reauthContext = $emailChanges->prepareEmailChange(
+                $user,
+                (string) $validated['email'],
+                $request,
+                $student->id,
+            );
+        }
+
+        $pendingChange = null;
+
+        DB::transaction(function () use ($user, $student, $validated, $wantsEmailChange, $emailChanges, $request, $reauthContext, &$pendingChange): void {
             $directFields = [
                 'first_name',
                 'middle_name',
                 'last_name',
-                'email',
                 'phone',
                 'address',
                 'civil_status',
@@ -259,7 +281,6 @@ final class ProfileController extends Controller
             if ($studentUpdates !== []) {
                 $student->fill($studentUpdates);
                 $student->save();
-                $emailChanged = $student->wasChanged('email');
             }
 
             if ($contactUpdates !== []) {
@@ -301,27 +322,33 @@ final class ProfileController extends Controller
                 $student->save();
             }
 
-            if ($emailChanged && filled($student->email)) {
-                $user->fill(['email' => (string) $student->email]);
-                $user->save();
-                $emailChanged = $user->wasChanged('email');
+            if ($wantsEmailChange) {
+                $pendingChange = $emailChanges->createPendingRequest(
+                    $user,
+                    (string) $validated['email'],
+                    $request,
+                    $reauthContext,
+                );
             }
         });
 
-        if ($emailChanged && filled($student->email)) {
-            $this->notifyEmailChanged($user, $previousEmail, (string) $student->email, $request);
+        if ($pendingChange !== null) {
+            $emailChanges->dispatchNotifications($user, $pendingChange, $request, guard: 'sanctum');
         }
 
         /** @var User $freshUser */
         $freshUser = $user->fresh() ?? $user;
 
         return response()->json([
-            'message' => 'Student profile updated successfully.',
+            'message' => $pendingChange !== null
+                ? 'Student profile updated. Please confirm the verification link sent to your new email address before the change takes effect.'
+                : 'Student profile updated successfully.',
+            'email_change_pending' => $pendingChange !== null,
             'data' => $this->buildProfilePayload($freshUser),
         ]);
     }
 
-    public function updateFaculty(UpdateMobileFacultyProfileRequest $request): JsonResponse
+    public function updateFaculty(UpdateMobileFacultyProfileRequest $request, AccountEmailChangeService $emailChanges): JsonResponse
     {
         /** @var User|null $user */
         $user = $request->user();
@@ -339,14 +366,27 @@ final class ProfileController extends Controller
         }
 
         $validated = $request->validated();
-        $emailChanged = false;
+        $wantsEmailChange = array_key_exists('email', $validated)
+            && is_string($validated['email'])
+            && $emailChanges->isEmailChange($user, $validated['email']);
+        $reauthContext = [];
 
-        DB::transaction(function () use ($user, $faculty, $validated, &$emailChanged): void {
+        if ($wantsEmailChange) {
+            $reauthContext = $emailChanges->prepareEmailChange(
+                $user,
+                (string) $validated['email'],
+                $request,
+                ignoreFacultyId: $faculty->id,
+            );
+        }
+
+        $pendingChange = null;
+
+        DB::transaction(function () use ($user, $faculty, $validated, $wantsEmailChange, $emailChanges, $request, $reauthContext, &$pendingChange): void {
             $facultyFields = [
                 'first_name',
                 'middle_name',
                 'last_name',
-                'email',
                 'phone_number',
                 'department',
                 'office_hours',
@@ -369,25 +409,30 @@ final class ProfileController extends Controller
             if ($facultyUpdates !== []) {
                 $faculty->fill($facultyUpdates);
                 $faculty->save();
-                $emailChanged = $faculty->wasChanged('email');
             }
 
-            if ($emailChanged && filled($faculty->email)) {
-                $user->fill(['email' => (string) $faculty->email]);
-                $user->save();
-                $emailChanged = $user->wasChanged('email');
+            if ($wantsEmailChange) {
+                $pendingChange = $emailChanges->createPendingRequest(
+                    $user,
+                    (string) $validated['email'],
+                    $request,
+                    $reauthContext,
+                );
             }
         });
 
-        if ($emailChanged && filled($faculty->email)) {
-            $this->notifyEmailChanged($user, $previousEmail, (string) $faculty->email, $request);
+        if ($pendingChange !== null) {
+            $emailChanges->dispatchNotifications($user, $pendingChange, $request, guard: 'sanctum');
         }
 
         /** @var User $freshUser */
         $freshUser = $user->fresh() ?? $user;
 
         return response()->json([
-            'message' => 'Faculty profile updated successfully.',
+            'message' => $pendingChange !== null
+                ? 'Faculty profile updated. Please confirm the verification link sent to your new email address before the change takes effect.'
+                : 'Faculty profile updated successfully.',
+            'email_change_pending' => $pendingChange !== null,
             'data' => $this->buildProfilePayload($freshUser),
         ]);
     }
@@ -530,6 +575,8 @@ final class ProfileController extends Controller
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => $user->email,
+                'email_verified' => $user->email_verified_at !== null,
+                'pending_email_change' => app(AccountEmailChangeService::class)->pendingPayload($user),
                 'role' => $user->role?->value ?? 'user',
                 'avatar_url' => $this->resolvePublicAssetUrl($user->avatar_url),
                 'phone' => $user->phone,
@@ -799,40 +846,6 @@ final class ProfileController extends Controller
         }
 
         return (int) DB::table($table)->insertGetId($nonBlank);
-    }
-
-    private function notifyEmailChanged(User $user, string $previousEmail, string $newEmail, Request $request): void
-    {
-        try {
-            $currentToken = $user->currentAccessToken();
-            $user->forceFill([
-                'session_version' => ((int) ($user->session_version ?? 0)) + 1,
-                'remember_token' => Str::random(60),
-            ])->saveQuietly();
-
-            $tokens = $user->tokens();
-            if ($currentToken instanceof PersonalAccessToken) {
-                $tokens->whereKeyNot($currentToken->getKey());
-            }
-            $tokens->delete();
-        } catch (Throwable) {
-            // Do not abort a committed profile update if token cleanup fails.
-        }
-
-        try {
-            app(UserSecurityActivityService::class)->record($user, 'email_changed', 'success');
-
-            if (filled($previousEmail) && mb_strtolower(mb_trim($previousEmail)) !== mb_strtolower(mb_trim($newEmail))) {
-                Notification::route('mail', $previousEmail)->notify(new SecurityActivityNotification(
-                    actionTitle: 'Account Email Address Changed',
-                    actionSummary: "The email address on your account was changed from {$previousEmail} to {$newEmail}.",
-                    ipAddress: $request->ip(),
-                    userAgent: $request->userAgent(),
-                ));
-            }
-        } catch (Throwable) {
-            // Do not fail a committed profile update if notification delivery is unavailable.
-        }
     }
 
     private function resolvePublicAssetUrl(?string $value): ?string

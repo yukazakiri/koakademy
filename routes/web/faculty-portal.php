@@ -440,6 +440,8 @@ Route::middleware(['auth', 'faculty.verified', 'faculty.only', 'ensure.feature']
         // Profile
         Route::get('/profile', [ProfileController::class, 'index'])->name('profile');
         Route::put('/profile', [ProfileController::class, 'updateUser'])->name('profile.update');
+        Route::post('/profile/email-change/reauth-code', [App\Http\Controllers\EmailChangeController::class, 'sendReauthCode'])->middleware('throttle:3,1')->name('profile.email-change.reauth-code');
+        Route::delete('/profile/email-change', [App\Http\Controllers\EmailChangeController::class, 'cancelPending'])->name('profile.email-change.cancel');
         Route::put('/profile/faculty', [ProfileController::class, 'updateFaculty'])->name('profile.faculty.update');
         Route::get('/profile/password', [ProfileController::class, 'showChangePassword'])->name('profile.password');
         Route::put('/profile/password', [ProfileController::class, 'changePassword'])->name('profile.password.update');
@@ -455,8 +457,18 @@ Route::middleware(['auth', 'faculty.verified', 'faculty.only', 'ensure.feature']
         Route::delete('/profile/other-browser-sessions', [ProfileController::class, 'logoutOtherBrowserSessions'])->name('profile.browser-sessions.logout');
 
         // Passkeys
-        Route::post('/profile/passkeys/options', [App\Http\Controllers\PasskeyController::class, 'generateRegistrationOptions'])->name('passkeys.options');
-        Route::post('/profile/passkeys', [App\Http\Controllers\PasskeyController::class, 'store'])->name('passkeys.store');
+        Route::post('/profile/passkeys/reauth/code', [App\Http\Controllers\PasskeyController::class, 'sendReauthCode'])
+            ->middleware('throttle:passkey-reauth-email')
+            ->name('passkeys.reauth.code');
+        Route::post('/profile/passkeys/reauth', [App\Http\Controllers\PasskeyController::class, 'reauthenticate'])
+            ->middleware('throttle:passkey-reauth')
+            ->name('passkeys.reauth');
+        Route::post('/profile/passkeys/options', [App\Http\Controllers\PasskeyController::class, 'generateRegistrationOptions'])
+            ->middleware('passkey.reauth')
+            ->name('passkeys.options');
+        Route::post('/profile/passkeys', [App\Http\Controllers\PasskeyController::class, 'store'])
+            ->middleware('passkey.reauth')
+            ->name('passkeys.store');
         Route::delete('/profile/passkeys/{id}', [App\Http\Controllers\PasskeyController::class, 'destroy'])->name('passkeys.destroy');
         Route::get('/profile/passkeys', [App\Http\Controllers\PasskeyController::class, 'index'])->name('passkeys.index');
 

@@ -36,7 +36,7 @@ use Spatie\Permission\PermissionRegistrar;
 function makeWaitlistScenario(int $studentCount = 2): array
 {
     $admin = User::factory()->create(['role' => UserRole::Admin]);
-    $course = Course::factory()->create(['code' => 'BSIT']);
+    $course = Course::factory()->create(['code' => 'BSIT', 'miscelaneous' => 0]);
     $subject = Subject::factory()->create([
         'course_id' => $course->id,
         'code' => 'IT101',
@@ -896,6 +896,7 @@ it('keeps active seats during web and API enrollment edits and repeated assignme
     $admin = $scenario['admin'];
     $admin->forceFill(['school_id' => $school->id])->save();
     $admin->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
+    $scenario['course']->update(['school_id' => $school->id]);
     $scenario['subject']->update(['school_id' => $school->id]);
     $class = $scenario['class'];
     $class->update(['school_id' => $school->id]);

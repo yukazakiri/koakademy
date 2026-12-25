@@ -561,10 +561,13 @@ it('saves continuing enrollment using first school when no active school exists'
     DB::table('student_configurations')->whereNotNull('school_id')->delete();
     DB::table('schools')->delete();
 
-    School::factory()->inactive()->create();
+    $firstSchool = School::factory()->inactive()->create();
     School::factory()->inactive()->create();
 
+    $department = Department::factory()->forSchool($firstSchool)->create();
     $course = Course::factory()->create([
+        'school_id' => $firstSchool->id,
+        'department_id' => $department->id,
         'is_active' => true,
     ]);
 
@@ -586,12 +589,20 @@ it('saves continuing enrollment using first school when no active school exists'
         'semester' => 1,
     ]);
 
+    Spatie\Permission\Models\Permission::firstOrCreate([
+        'name' => 'View:StudentEnrollment',
+        'guard_name' => 'web',
+    ]);
+
     $admin = User::factory()->create([
         'role' => 'admin',
+        'school_id' => $firstSchool->id,
     ]);
+    $admin->givePermissionTo('View:StudentEnrollment');
 
     $superAdmin = User::factory()->create([
         'role' => 'super_admin',
+        'school_id' => null,
     ]);
 
     $response = $this->post(route('enrollment.continuing.store'), [

@@ -716,6 +716,8 @@ final class AdministratorSchedulingAnalyticsController extends Controller
             'check_synchronous_online_conflicts' => ['sometimes', 'boolean'],
             'check_asynchronous_online_conflicts' => ['sometimes', 'boolean'],
             'allow_sunday_scheduling' => ['sometimes', 'boolean'],
+            'operating_hours_start' => ['sometimes', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'operating_hours_end' => ['sometimes', 'regex:/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/'],
             'school_year' => ['nullable', 'string', 'max:50'],
             'semester' => ['nullable', Rule::in(['1', '2', 1, 2, 'summer'])],
         ]);
@@ -736,7 +738,7 @@ final class AdministratorSchedulingAnalyticsController extends Controller
             ->get();
 
         $conflicts = $conflictService->detectConflictsForClasses($classes, policy: $updatedPolicy);
-        $utilization = $conflictService->computeUtilizationSummary($classes, $this->activeRooms(), $conflicts);
+        $utilization = $conflictService->computeUtilizationSummary($classes, $this->activeRooms(), $conflicts, policy: $updatedPolicy);
 
         return response()->json([
             'scheduling_policy' => $updatedPolicy,
@@ -849,7 +851,7 @@ final class AdministratorSchedulingAnalyticsController extends Controller
 
         $schedulingPolicy = $generalSettingsService->getSchedulingConfig();
         $conflicts = $conflictService->detectConflictsForClasses($classes, policy: $schedulingPolicy);
-        $utilization = $conflictService->computeUtilizationSummary($classes, $allRooms, $conflicts);
+        $utilization = $conflictService->computeUtilizationSummary($classes, $allRooms, $conflicts, policy: $schedulingPolicy);
 
         // Get statistics
         $stats = [

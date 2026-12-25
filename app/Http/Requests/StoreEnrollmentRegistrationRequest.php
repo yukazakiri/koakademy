@@ -26,7 +26,13 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
         $rules = [
             'student_type' => ['required', 'in:college,tesda'],
             'department' => ['required_if:student_type,college', 'exists:departments,code'],
-            'course_id' => ['required', 'integer', 'exists:courses,id'],
+            'course_id' => [
+                'required',
+                'integer',
+                \Illuminate\Validation\Rule::exists('courses', 'id')->where(
+                    static fn ($query) => $query->where('is_active', true)
+                ),
+            ],
             'academic_year' => ['required_if:student_type,college', 'integer', 'in:1,2,3,4'],
 
             'first_name' => ['required', 'string', 'max:255'],

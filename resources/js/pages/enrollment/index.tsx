@@ -455,6 +455,7 @@ export default function EnrollmentCreate({
         student_type: string;
         status: string;
         academic_year: number | null;
+        year_levels?: { value: number; label: string }[];
         course: { id: number; code: string; title: string; department: string | null } | null;
     };
 
@@ -509,6 +510,10 @@ export default function EnrollmentCreate({
     const [selectedSubjects, setSelectedSubjects] = useState<SelectedSubject[]>([]);
     const [subjectSearch, setSubjectSearch] = useState("");
     const [subjectsLoading, setSubjectsLoading] = useState(false);
+    const [subjectsLoadingMore, setSubjectsLoadingMore] = useState(false);
+    const [subjectsPage, setSubjectsPage] = useState(1);
+    const [subjectsTotal, setSubjectsTotal] = useState(0);
+    const [subjectsHasMore, setSubjectsHasMore] = useState(false);
     const [programSearch, setProgramSearch] = useState("");
 
     const MODULAR_FEE_PER_SUBJECT = 2400;
@@ -1202,9 +1207,10 @@ export default function EnrollmentCreate({
                 setSelectedSubjects([]);
                 setSubjectSearch("");
                 setAvailableSubjects([]);
+                setSubjectsPage(1);
+                setSubjectsTotal(0);
+                setSubjectsHasMore(false);
                 setCourseInfo(null);
-                // Fire-and-forget: pre-load the course + subject list for step 2.
-                void fetchContinuingSubjects(lookupEmail.trim(), lookupStudentId.trim());
                 toast.success(`Welcome back, ${payload.student.first_name}!`);
             } else {
                 setMatchedStudent(null);
@@ -1227,23 +1233,70 @@ export default function EnrollmentCreate({
         setAvailableSubjects([]);
         setSelectedSubjects([]);
         setSubjectSearch("");
+        setSubjectsPage(1);
+        setSubjectsTotal(0);
+        setSubjectsHasMore(false);
     };
 
-    const fetchContinuingSubjects = async (email: string, studentId: string) => {
-        setSubjectsLoading(true);
-        try {
-            const { data: payload } = await axios.post<{ course: CourseInfo; subjects: SubjectOption[] }>("/enrollment/subjects", {
-                email,
-                student_id: studentId,
+    const fetchContinuingSubjects = useCallback(
+        async (
+            email: string,
+            studentId: string,
+            options: { semester?: string; search?: string; page?: number; append?: boolean } = {},
+        ) => {
+            const page = options.page ?? 1;
+            const append = Boolean(options.append);
+            if (append) {
+                setSubjectsLoadingMore(true);
+            } else {
+                setSubjectsLoading(true);
+            }
+            try {
+                const { data: payload } = await axios.post<{
+                    course: CourseInfo;
+                    subjects: SubjectOption[];
+                    pagination?: { page: number; per_page: number; total: number; has_more: boolean };
+                }>("/enrollment/subjects", {
+                    email,
+                    student_id: studentId,
+                    semester: options.semester ? Number(options.semester) : undefined,
+                    search: options.search?.trim() || undefined,
+                    page,
+                    per_page: 50,
+                });
+                setCourseInfo(payload.course);
+                const incoming = payload.subjects ?? [];
+                setAvailableSubjects((prev) => (append ? [...prev, ...incoming] : incoming));
+                setSubjectsPage(payload.pagination?.page ?? page);
+                setSubjectsTotal(payload.pagination?.total ?? incoming.length);
+                setSubjectsHasMore(Boolean(payload.pagination?.has_more));
+            } catch (error) {
+                toast.error("Could not load subjects for your course. Please try again.");
+            } finally {
+                if (append) {
+                    setSubjectsLoadingMore(false);
+                } else {
+                    setSubjectsLoading(false);
+                }
+            }
+        },
+        [],
+    );
+
+    // Refresh subject availability whenever the selected semester or search query changes.
+    useEffect(() => {
+        if (!matchedStudent) return;
+        const delay = subjectSearch.trim() === "" ? 0 : 250;
+        const timer = setTimeout(() => {
+            void fetchContinuingSubjects(lookupEmail.trim(), lookupStudentId.trim(), {
+                semester: continuingSemester,
+                search: subjectSearch,
+                page: 1,
+                append: false,
             });
-            setCourseInfo(payload.course);
-            setAvailableSubjects(payload.subjects ?? []);
-        } catch (error) {
-            toast.error("Could not load subjects for your course. Please try again.");
-        } finally {
-            setSubjectsLoading(false);
-        }
-    };
+        }, delay);
+        return () => clearTimeout(timer);
+    }, [matchedStudent, lookupEmail, lookupStudentId, continuingSemester, subjectSearch, fetchContinuingSubjects]);
 
     // Mirrors admin calculateFees: NSTP lecture is halved, modular halves lab fees.
     const calcSubjectFees = (subject: SubjectOption, isModular: boolean): { lecture_fee: number; laboratory_fee: number } => {
@@ -1288,19 +1341,26 @@ export default function EnrollmentCreate({
         setSelectedSubjects((prev) =>
             prev.map((s) => {
                 if (s.subject_id !== subjectId) return s;
-                const subjectOption = availableSubjects.find((o) => o.id === subjectId);
-                if (!subjectOption) return { ...s, is_modular: isModular };
+                const subjectOption =
+                    availableSubjects.find((o) => o.id === subjectId) ?? {
+                        id: s.subject_id,
+                        code: s.code,
+                        title: s.title,
+                        lecture: s.lecture_units,
+                        laboratory: s.laboratory_units,
+                        academic_year: 0,
+                        semester: 0,
+                        lec_per_unit: s.lec_per_unit,
+                        lab_per_unit: s.lab_per_unit,
+                        has_classes: false,
+                    };
                 const fees = calcSubjectFees(subjectOption, isModular);
                 return { ...s, is_modular: isModular, lecture_fee: fees.lecture_fee, laboratory_fee: fees.laboratory_fee };
             }),
         );
     };
 
-    const filteredContinuingSubjects = useMemo(() => {
-        if (!subjectSearch.trim()) return availableSubjects;
-        const q = subjectSearch.toLowerCase();
-        return availableSubjects.filter((s) => s.code.toLowerCase().includes(q) || s.title.toLowerCase().includes(q));
-    }, [availableSubjects, subjectSearch]);
+    const filteredContinuingSubjects = availableSubjects;
 
     const continuingTotals = useMemo(() => {
         const totalLectures = selectedSubjects.reduce((sum, s) => sum + Number(s.lecture_fee || 0), 0);
@@ -1359,7 +1419,7 @@ export default function EnrollmentCreate({
             {
                 email: lookupEmail.trim(),
                 student_id: lookupStudentId.trim(),
-                academic_year: continuingYear || "1",
+                academic_year: continuingYear || String(matchedStudent.year_levels?.[0]?.value ?? "1"),
                 semester: continuingSemester || undefined,
                 subjects: selectedSubjects.map((s) => ({
                     subject_id: s.subject_id,
@@ -1934,18 +1994,23 @@ export default function EnrollmentCreate({
                                                 onValueChange={setContinuingYear}
                                                 className="grid grid-cols-2 gap-2 sm:grid-cols-5"
                                             >
-                                                {(matchedStudent.academic_year && matchedStudent.academic_year >= 11
-                                                    ? [
-                                                          { value: "11", label: "Grade 11" },
-                                                          { value: "12", label: "Grade 12" },
-                                                      ]
-                                                    : [
-                                                          { value: "1", label: "1st Year" },
-                                                          { value: "2", label: "2nd Year" },
-                                                          { value: "3", label: "3rd Year" },
-                                                          { value: "4", label: "4th Year" },
-                                                          { value: "5", label: "5th Year" },
-                                                      ]
+                                                {(matchedStudent.year_levels && matchedStudent.year_levels.length > 0
+                                                    ? matchedStudent.year_levels.map((item) => ({
+                                                          value: String(item.value),
+                                                          label: item.label,
+                                                      }))
+                                                    : matchedStudent.academic_year && matchedStudent.academic_year >= 11
+                                                      ? [
+                                                            { value: "11", label: "Grade 11" },
+                                                            { value: "12", label: "Grade 12" },
+                                                        ]
+                                                      : [
+                                                            { value: "1", label: "1st Year" },
+                                                            { value: "2", label: "2nd Year" },
+                                                            { value: "3", label: "3rd Year" },
+                                                            { value: "4", label: "4th Year" },
+                                                            { value: "5", label: "5th Year" },
+                                                        ]
                                                 ).map((opt) => (
                                                     <Label
                                                         key={opt.value}
@@ -2112,6 +2177,39 @@ export default function EnrollmentCreate({
                                             })
                                         )}
                                     </div>
+
+                                    {!subjectsLoading && subjectsTotal > 0 && (
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                                            <span>
+                                                Showing {availableSubjects.length} of {subjectsTotal} subject
+                                                {subjectsTotal === 1 ? "" : "s"}
+                                            </span>
+                                            {subjectsHasMore && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={subjectsLoadingMore}
+                                                    onClick={() =>
+                                                        void fetchContinuingSubjects(lookupEmail.trim(), lookupStudentId.trim(), {
+                                                            semester: continuingSemester,
+                                                            search: subjectSearch,
+                                                            page: subjectsPage + 1,
+                                                            append: true,
+                                                        })
+                                                    }
+                                                >
+                                                    {subjectsLoadingMore ? (
+                                                        <>
+                                                            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Loading&hellip;
+                                                        </>
+                                                    ) : (
+                                                        "Load more subjects"
+                                                    )}
+                                                </Button>
+                                            )}
+                                        </div>
+                                    )}
 
                                     {/* Selection summary */}
                                     <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">

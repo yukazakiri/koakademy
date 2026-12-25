@@ -146,6 +146,7 @@ it('creates students in a non-default school using that school context, sequence
                 'last_name' => 'Perlman',
                 'email' => 'radia@school-two.test',
                 'student_type' => 'college',
+                'course_code' => 'TWO-CS',
                 'academic_year' => 2,
                 'status' => 'applicant',
             ],

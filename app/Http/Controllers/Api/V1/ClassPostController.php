@@ -398,20 +398,28 @@ final class ClassPostController extends Controller
         $this->authorize('update', $post);
 
         try {
-            if (! $post->attachments || ! isset($post->attachments[$attachmentIndex])) {
+            $attachments = is_array($post->attachments) ? array_values($post->attachments) : [];
+            if (! array_key_exists($attachmentIndex, $attachments)) {
                 return response()->json([
                     'message' => 'Attachment not found',
                     'data' => null,
                 ], 404);
             }
 
-            // Delete the file from storage
-            Storage::disk('private')->delete($post->attachments[$attachmentIndex]);
-            Storage::disk('public')->delete($post->attachments[$attachmentIndex]);
+            $removed = $attachments[$attachmentIndex];
+            $removedPath = is_array($removed) ? (string) ($removed['path'] ?? $removed['url'] ?? '') : (string) $removed;
 
-            // Remove from array
-            array_splice($post->attachments, $attachmentIndex, 1);
-            $post->save();
+            array_splice($attachments, $attachmentIndex, 1);
+
+            \Illuminate\Support\Facades\DB::transaction(function () use ($post, $attachments): void {
+                $post->attachments = array_values($attachments);
+                $post->save();
+            });
+
+            if ($removedPath !== '') {
+                Storage::disk('private')->delete($removedPath);
+                Storage::disk('public')->delete($removedPath);
+            }
 
             return response()->json([
                 'message' => 'Attachment deleted successfully',

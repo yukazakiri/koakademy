@@ -617,7 +617,7 @@ it('switches session school when an authorized multi-school recipient opens the 
         ->assertSuccessful();
 });
 
-it('switches session school for unscoped SuperAdmin and denies unauthorized users without mutating session', function (): void {
+it('switches session school for unscoped SuperAdmin and denies unauthorized users without mutating a valid session', function (): void {
     $fixture = makeContinuingNotificationFixture();
     $schoolA = $fixture['schoolA'];
     $schoolB = $fixture['schoolB'];
@@ -670,6 +670,20 @@ it('switches session school for unscoped SuperAdmin and denies unauthorized user
         'school_id' => $schoolA->id,
     ]);
     $securityGuard->givePermissionTo('View:StudentEnrollment');
+
+    // A stale school selection must be revalidated by the tenant middleware.
+    // The guard cannot access school B, so the request falls back to school A
+    // but the notification link still fails closed for the unauthorized role.
+    app(TenantContext::class)->reset();
+    $this->actingAs($securityGuard)
+        ->withSession(['current_school_id' => $schoolB->id])
+        ->get($openUrl)
+        ->assertNotFound()
+        ->assertSessionHas('current_school_id', $schoolA->id);
+
+    // School B is now a valid selection for this guard. The notification-link
+    // authorization must still deny access and leave that selection unchanged.
+    $securityGuard->addToOrganization($schoolB, ['is_active' => true]);
 
     foreach ([$otherSchoolRegistrar, $revokedMultiSchoolRegistrar, $schoolBSuperAdmin, $securityGuard] as $unauthorizedUser) {
         app(TenantContext::class)->reset();

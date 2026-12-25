@@ -1268,7 +1268,7 @@ final class AdminReportingApiController extends Controller
                     $enrollment->withoutSchoolScope()->forAcademicPeriod($schoolYear, $semester);
                 });
 
-                if (in_array($semester, [1, 2], true)) {
+                if (\App\Support\AcademicTerm::isSupported($semester)) {
                     $nested->orWhere(static function (Builder $periodQuery) use ($compactYear, $semester): void {
                         $periodQuery->forAcademicPeriod($compactYear, $semester);
                     });

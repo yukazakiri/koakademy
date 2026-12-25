@@ -121,7 +121,7 @@ final class ManageEnrollmentTool extends Tool
             'school_year' => $schema->string()
                 ->description('School year string (e.g. "2025 - 2026"). Defaults to current active school year.'),
             'semester' => $schema->integer()
-                ->enum([1, 2])
+                ->enum([1, 2, 3])
                 ->description('Semester: 1 or 2. Defaults to current active semester.'),
             'academic_year' => $schema->integer()
                 ->description('Student year level (1 to 5). Defaults to student current year level.'),

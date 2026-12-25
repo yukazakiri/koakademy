@@ -345,6 +345,7 @@ final class AuthTokenController extends Controller
         $status = Password::broker()->reset(
             $request->validated(),
             function (User $user, string $password): void {
+                $user->markPasswordProvisioned(true);
                 $user->forceFill([
                     'password' => Hash::make($password),
                     'session_version' => ((int) ($user->session_version ?? 0)) + 1,
@@ -374,6 +375,7 @@ final class AuthTokenController extends Controller
     {
         $user = $request->user();
         $token = $user->currentAccessToken();
+        $user->markPasswordProvisioned(true);
         $user->forceFill([
             'password' => Hash::make((string) $request->validated('password')),
             'session_version' => ((int) ($user->session_version ?? 0)) + 1,

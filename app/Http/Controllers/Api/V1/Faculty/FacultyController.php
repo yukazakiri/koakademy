@@ -971,7 +971,7 @@ final class FacultyController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'records' => ['required', 'array', 'min:1'],
+            'records' => ['required', 'array', 'min:1', 'max:500'],
             'records.*.enrollment_id' => ['required', 'integer', 'exists:class_enrollments,id'],
             'records.*.status' => ['required', 'string', 'in:present,late,absent,excused'],
             'records.*.remarks' => ['nullable', 'string', 'max:500'],
@@ -986,42 +986,90 @@ final class FacultyController extends Controller
             ], 422);
         }
 
-        $savedRecords = [];
-        foreach ($request->input('records') as $recordData) {
-            $enrollment = ClassEnrollment::find($recordData['enrollment_id']);
-            if (! $enrollment) {
-                continue;
-            }
-            if ((int) $enrollment->class_id !== (int) $classId) {
-                continue;
-            }
+        $submittedRecords = $request->input('records');
+        $enrollmentIds = collect($submittedRecords)
+            ->pluck('enrollment_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->values();
 
-            $record = \App\Models\ClassAttendanceRecord::updateOrCreate(
-                [
-                    'class_attendance_session_id' => $session->id,
-                    'class_enrollment_id' => $enrollment->id,
-                ],
-                [
-                    'class_id' => $class->id,
-                    'student_id' => $enrollment->student_id,
-                    'status' => $recordData['status'],
-                    'remarks' => $recordData['remarks'] ?? null,
-                    'marked_by' => $faculty->id,
-                    'marked_at' => now(),
-                ]
-            );
+        $enrollmentsById = ClassEnrollment::query()
+            ->whereIn('id', $enrollmentIds->all())
+            ->where('class_id', $class->id)
+            ->get()
+            ->keyBy('id');
 
-            $savedRecords[] = [
-                'id' => $record->id,
-                'enrollment_id' => $enrollment->id,
-                'status' => $record->status instanceof \App\Enums\AttendanceStatus ? $record->status->value : $record->status,
-                'remarks' => $record->remarks,
-            ];
+        $invalidIds = $enrollmentIds
+            ->reject(static fn (int $id): bool => $enrollmentsById->has($id))
+            ->values()
+            ->all();
+
+        if ($invalidIds !== []) {
+            return response()->json([
+                'error' => true,
+                'message' => 'One or more enrollment IDs do not belong to this class.',
+                'errors' => ['invalid_enrollment_ids' => $invalidIds],
+                'code' => 'INVALID_CLASS_ENROLLMENT',
+            ], 422);
         }
+
+        [$savedRecords, $summary] = \Illuminate\Support\Facades\DB::transaction(function () use ($submittedRecords, $enrollmentsById, $session, $class, $faculty): array {
+            $saved = [];
+
+            foreach ($submittedRecords as $recordData) {
+                $enrollment = $enrollmentsById->get((int) $recordData['enrollment_id']);
+                if (! $enrollment instanceof ClassEnrollment) {
+                    continue;
+                }
+
+                $record = \App\Models\ClassAttendanceRecord::updateOrCreate(
+                    [
+                        'class_attendance_session_id' => $session->id,
+                        'class_enrollment_id' => $enrollment->id,
+                    ],
+                    [
+                        'class_id' => $class->id,
+                        'student_id' => $enrollment->student_id,
+                        'status' => $recordData['status'],
+                        'remarks' => $recordData['remarks'] ?? null,
+                        'marked_by' => $faculty->id,
+                        'marked_at' => now(),
+                    ]
+                );
+
+                $saved[] = [
+                    'id' => $record->id,
+                    'enrollment_id' => $enrollment->id,
+                    'status' => $record->status instanceof \App\Enums\AttendanceStatus ? $record->status->value : $record->status,
+                    'remarks' => $record->remarks,
+                ];
+            }
+
+            $statusCounts = \App\Models\ClassAttendanceRecord::query()
+                ->where('class_attendance_session_id', $session->id)
+                ->selectRaw('status, COUNT(*) as aggregate_count')
+                ->groupBy('status')
+                ->pluck('aggregate_count', 'status');
+
+            $computedSummary = [
+                'present' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Present->value] ?? 0),
+                'late' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Late->value] ?? 0),
+                'absent' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Absent->value] ?? 0),
+                'excused' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Excused->value] ?? 0),
+            ];
+            $computedSummary['total'] = array_sum($computedSummary);
+
+            $session->forceFill([
+                'summary' => $computedSummary,
+            ])->save();
+
+            return [$saved, $computedSummary];
+        });
 
         return response()->json([
             'message' => 'Attendance records saved successfully.',
             'data' => $savedRecords,
+            'summary' => $summary,
             'meta' => ['saved_count' => count($savedRecords)],
         ]);
     }

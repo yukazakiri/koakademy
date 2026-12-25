@@ -15,7 +15,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import axios from "axios";
-import { ArrowRightLeft, GraduationCap, Layers, Loader2 } from "lucide-react";
+import { AlertTriangle, ArrowRightLeft, GraduationCap, Layers, Loader2, Lock } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { formatMoney, formatShortDate } from "./enrollment-utils";
@@ -58,16 +58,77 @@ interface SectionPreview {
     unmatched: Array<{ subject_code: string }>;
 }
 
+interface ProgramShiftPolicyPreview {
+    workflow_runtime: string;
+    previous_policy_snapshot_id: number | null;
+    resolved_from_published_policy: boolean;
+    fee_schedule_version_id: number | null;
+    fee_schedule_version: {
+        id: number;
+        version: number;
+        academic_year: number | null;
+        school_year: string;
+        semester: number;
+    } | null;
+    lecture_rate_per_unit: number;
+    laboratory_rate_per_unit: number;
+    lecture_fee_basis: string;
+    laboratory_fee_basis: string;
+    nstp_code_marker: string;
+    nstp_lecture_multiplier: number;
+    modular_fee: number;
+    modular_laboratory_multiplier: number;
+    discount_scope: string;
+    allow_overall_override: boolean;
+}
+
+interface ProgramShiftAssessmentPreview {
+    gross_lecture: number;
+    discount_percentage: number;
+    discount_amount: number;
+    discounted_lecture: number;
+    laboratory: number;
+    modular: number;
+    total_tuition: number;
+    miscellaneous: number | null;
+    additional_fees: number;
+    calculated_total: number | null;
+    assessment_adjustment: number;
+    overall_tuition: number | null;
+    already_paid: number;
+    previous_balance: number;
+    new_balance: number | null;
+    credit: number | null;
+    payment_status: string | null;
+    is_revision_frozen: boolean;
+    needs_finance_review: boolean;
+}
+
 interface ProgramShiftPreview {
     transfer_type: "program_shift";
+    reconcile_curriculum: boolean;
     from_course: { code: string | null };
     to_course: { code: string | null };
-    credited_subjects: Array<{ to_code: string; title: string; units: number }>;
+    target_year_level: number;
+    credited_subjects: Array<{ to_code: string; title: string; units: number; is_modular?: boolean; exclude_from_tuition?: boolean }>;
     added_subjects: Array<{ code: string; title: string; units: number }>;
     dropped_subjects: Array<{ code: string; title: string; units: number }>;
+    target_miscellaneous_fee: number | null;
+    miscellaneous_fee_configured: boolean;
+    missing_configuration: string[];
     previous_tuition_total: number;
-    new_tuition_total: number;
-    fee_delta: number;
+    new_tuition_total: number | null;
+    fee_delta: number | null;
+    requires_fee_change_approval: boolean;
+    is_revision_frozen: boolean;
+    needs_finance_review: boolean;
+    already_paid: number;
+    previous_balance: number;
+    new_balance: number | null;
+    credit: number | null;
+    payment_status: string | null;
+    policy?: ProgramShiftPolicyPreview;
+    assessment?: ProgramShiftAssessmentPreview;
 }
 
 type EnrollmentTransferDialogProps = {
@@ -96,6 +157,7 @@ export function EnrollmentTransferDialog({
     const [targetYearLevel, setTargetYearLevel] = useState("1");
     const [reconcileCurriculum, setReconcileCurriculum] = useState(true);
     const [forceOverload, setForceOverload] = useState(false);
+    const [confirmFeeChange, setConfirmFeeChange] = useState(false);
     const [reason, setReason] = useState("");
 
     const [sectionPreview, setSectionPreview] = useState<SectionPreview | null>(null);
@@ -126,6 +188,7 @@ export function EnrollmentTransferDialog({
         if (!open || !enrollmentId) return;
         setSectionPreview(null);
         setProgramPreview(null);
+        setConfirmFeeChange(false);
 
         if (mode === "section_transfer" && !targetSection) return;
         if (mode === "program_shift" && !targetCourseId) return;
@@ -163,6 +226,10 @@ export function EnrollmentTransferDialog({
             toast.error("Enter a transfer/shift reason.");
             return;
         }
+        if (mode === "program_shift" && programPreview?.requires_fee_change_approval && !confirmFeeChange) {
+            toast.error("Confirm the recalculated tuition fee change before shifting programs.");
+            return;
+        }
 
         setSubmitting(true);
         try {
@@ -179,6 +246,8 @@ export function EnrollmentTransferDialog({
                     target_year_level: Number(targetYearLevel),
                     reconcile_curriculum: reconcileCurriculum,
                     force_overload: forceOverload,
+                    confirm_fee_change: confirmFeeChange,
+                    expected_new_tuition_total: programPreview?.new_tuition_total ?? undefined,
                     reason: reason.trim(),
                 });
                 toast.success(res.data?.message ?? "Program shift completed.");
@@ -187,6 +256,7 @@ export function EnrollmentTransferDialog({
             setReason("");
             setTargetSection("");
             setTargetCourseId("");
+            setConfirmFeeChange(false);
             setSectionPreview(null);
             setProgramPreview(null);
             await loadOptions();
@@ -346,7 +416,29 @@ export function EnrollmentTransferDialog({
 
                                         {programPreview && (
                                             <Frame spacing="xs">
-                                                <FramePanel className="bg-muted/30 space-y-2 p-3 text-xs">
+                                                <FramePanel className="bg-muted/30 space-y-2.5 p-3 text-xs">
+                                                    {programPreview.missing_configuration.length > 0 && (
+                                                        <div className="bg-destructive/10 text-destructive border-destructive/30 flex items-start gap-2 rounded-md border px-2.5 py-2 text-[11px]">
+                                                            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                                                            <span>
+                                                                Target program miscellaneous fee is not configured. Configure an explicit fee on the
+                                                                target program or enrollment policy before shifting.
+                                                            </span>
+                                                        </div>
+                                                    )}
+
+                                                    {programPreview.is_revision_frozen && (
+                                                        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+                                                            <Lock className="mt-0.5 size-3.5 shrink-0" />
+                                                            <span>
+                                                                Finance assessment revision is frozen. Existing tuition totals stay locked
+                                                                {programPreview.needs_finance_review
+                                                                    ? " and this account will be flagged for Finance review."
+                                                                    : "."}
+                                                            </span>
+                                                        </div>
+                                                    )}
+
                                                     <div className="grid grid-cols-4 gap-2">
                                                         <div>
                                                             <p className="text-muted-foreground text-[11px]">Credited</p>
@@ -371,20 +463,139 @@ export function EnrollmentTransferDialog({
                                                             <p
                                                                 className={cn(
                                                                     "font-semibold tabular-nums",
-                                                                    programPreview.fee_delta > 0
-                                                                        ? "text-amber-600 dark:text-amber-400"
-                                                                        : programPreview.fee_delta < 0
-                                                                          ? "text-emerald-600 dark:text-emerald-400"
-                                                                          : "",
+                                                                    programPreview.fee_delta === null
+                                                                        ? "text-muted-foreground"
+                                                                        : programPreview.fee_delta > 0
+                                                                          ? "text-amber-600 dark:text-amber-400"
+                                                                          : programPreview.fee_delta < 0
+                                                                            ? "text-emerald-600 dark:text-emerald-400"
+                                                                            : "",
                                                                 )}
                                                             >
-                                                                {programPreview.fee_delta >= 0 ? "+" : ""}
-                                                                {formatMoney(programPreview.fee_delta, currency)}
+                                                                {programPreview.fee_delta === null
+                                                                    ? "Unconfigured"
+                                                                    : `${programPreview.fee_delta >= 0 ? "+" : ""}${formatMoney(programPreview.fee_delta, currency)}`}
                                                             </p>
                                                         </div>
                                                     </div>
+
+                                                    {programPreview.policy && (
+                                                        <div className="flex flex-wrap items-center gap-1.5 border-t pt-2 text-[11px]">
+                                                            <Badge variant="outline" size="xs">
+                                                                {programPreview.policy.workflow_runtime === "policy_v1" ? "Policy v1" : "Legacy"}
+                                                            </Badge>
+                                                            {programPreview.policy.fee_schedule_version && (
+                                                                <Badge variant="secondary" size="xs">
+                                                                    Fee Schedule v{programPreview.policy.fee_schedule_version.version}
+                                                                </Badge>
+                                                            )}
+                                                            <span className="text-muted-foreground tabular-nums">
+                                                                Lec {formatMoney(programPreview.policy.lecture_rate_per_unit, currency)} (
+                                                                {programPreview.policy.lecture_fee_basis.replace("_", " ")}) · Lab{" "}
+                                                                {formatMoney(programPreview.policy.laboratory_rate_per_unit, currency)} (
+                                                                {programPreview.policy.laboratory_fee_basis.replace("_", " ")})
+                                                            </span>
+                                                        </div>
+                                                    )}
+
+                                                    {programPreview.assessment && (
+                                                        <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-t pt-2 text-[11px] sm:grid-cols-3">
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">Lecture</span>
+                                                                <span className="font-medium tabular-nums">
+                                                                    {formatMoney(programPreview.assessment.discounted_lecture, currency)}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">Laboratory</span>
+                                                                <span className="font-medium tabular-nums">
+                                                                    {formatMoney(programPreview.assessment.laboratory, currency)}
+                                                                </span>
+                                                            </div>
+                                                            {programPreview.assessment.modular > 0 && (
+                                                                <div className="flex justify-between gap-2">
+                                                                    <span className="text-muted-foreground">Modular</span>
+                                                                    <span className="font-medium tabular-nums">
+                                                                        {formatMoney(programPreview.assessment.modular, currency)}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                            {programPreview.assessment.discount_amount > 0 && (
+                                                                <div className="flex justify-between gap-2">
+                                                                    <span className="text-muted-foreground">
+                                                                        Discount ({programPreview.assessment.discount_percentage}%)
+                                                                    </span>
+                                                                    <span className="font-medium text-emerald-600 tabular-nums dark:text-emerald-400">
+                                                                        −{formatMoney(programPreview.assessment.discount_amount, currency)}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">Miscellaneous</span>
+                                                                <span className="font-medium tabular-nums">
+                                                                    {programPreview.assessment.miscellaneous === null
+                                                                        ? "Not configured"
+                                                                        : formatMoney(programPreview.assessment.miscellaneous, currency)}
+                                                                </span>
+                                                            </div>
+                                                            {programPreview.assessment.additional_fees > 0 && (
+                                                                <div className="flex justify-between gap-2">
+                                                                    <span className="text-muted-foreground">Additional</span>
+                                                                    <span className="font-medium tabular-nums">
+                                                                        {formatMoney(programPreview.assessment.additional_fees, currency)}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                            {programPreview.assessment.assessment_adjustment !== 0 && (
+                                                                <div className="flex justify-between gap-2">
+                                                                    <span className="text-muted-foreground">Adjustment</span>
+                                                                    <span className="font-medium tabular-nums">
+                                                                        {programPreview.assessment.assessment_adjustment > 0 ? "+" : ""}
+                                                                        {formatMoney(programPreview.assessment.assessment_adjustment, currency)}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">Previous total</span>
+                                                                <span className="font-medium tabular-nums">
+                                                                    {formatMoney(programPreview.previous_tuition_total, currency)}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">New total</span>
+                                                                <span className="font-semibold tabular-nums">
+                                                                    {programPreview.new_tuition_total === null
+                                                                        ? "—"
+                                                                        : formatMoney(programPreview.new_tuition_total, currency)}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">Already paid</span>
+                                                                <span className="font-medium tabular-nums">
+                                                                    {formatMoney(programPreview.already_paid, currency)}
+                                                                </span>
+                                                            </div>
+                                                            <div className="flex justify-between gap-2">
+                                                                <span className="text-muted-foreground">New balance</span>
+                                                                <span className="font-semibold tabular-nums">
+                                                                    {programPreview.new_balance === null
+                                                                        ? "—"
+                                                                        : formatMoney(programPreview.new_balance, currency)}
+                                                                </span>
+                                                            </div>
+                                                            {programPreview.credit !== null && programPreview.credit > 0 && (
+                                                                <div className="flex justify-between gap-2">
+                                                                    <span className="text-muted-foreground">Overpayment credit</span>
+                                                                    <span className="font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+                                                                        {formatMoney(programPreview.credit, currency)}
+                                                                    </span>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
+
                                                     {programPreview.credited_subjects.length > 0 && (
-                                                        <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                                                        <p className="border-t pt-2 text-[11px] text-emerald-700 dark:text-emerald-400">
                                                             Credited: {programPreview.credited_subjects.map((s) => s.to_code).join(", ")}
                                                         </p>
                                                     )}
@@ -406,6 +617,20 @@ export function EnrollmentTransferDialog({
                                             <span>Reconcile curriculum subjects &amp; recalculate tuition automatically</span>
                                             <Switch checked={reconcileCurriculum} onCheckedChange={setReconcileCurriculum} />
                                         </label>
+
+                                        {programPreview?.requires_fee_change_approval && programPreview.new_tuition_total !== null && (
+                                            <label className="flex items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+                                                <span>
+                                                    Approve recalculated tuition total of{" "}
+                                                    <strong className="tabular-nums">
+                                                        {formatMoney(programPreview.new_tuition_total, currency)}
+                                                    </strong>{" "}
+                                                    ({programPreview.fee_delta !== null && programPreview.fee_delta >= 0 ? "+" : ""}
+                                                    {programPreview.fee_delta !== null ? formatMoney(programPreview.fee_delta, currency) : "—"})
+                                                </span>
+                                                <Switch checked={confirmFeeChange} onCheckedChange={setConfirmFeeChange} />
+                                            </label>
+                                        )}
                                     </div>
                                 )}
 
@@ -435,7 +660,9 @@ export function EnrollmentTransferDialog({
                                         disabled={
                                             submitting ||
                                             (mode === "section_transfer" && !targetSection) ||
-                                            (mode === "program_shift" && !targetCourseId)
+                                            (mode === "program_shift" &&
+                                                (!targetCourseId ||
+                                                    (Boolean(programPreview?.requires_fee_change_approval) && !confirmFeeChange)))
                                         }
                                         className="gap-1.5"
                                     >

@@ -276,7 +276,8 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'title' => (string) ($c->title ?: $c->code),
                 'lec_per_unit' => (float) ($c->lec_per_unit ?? 0),
                 'lab_per_unit' => (float) ($c->lab_per_unit ?? 0),
-                'miscellaneous_fee' => (float) ($c->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+                'miscellaneous_fee' => $c->getMiscellaneousFee(),
+                'miscellaneous_fee_configured' => $c->getMiscellaneousFee() !== null,
             ])
             ->values()
             ->all();
@@ -331,7 +332,9 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'billing_defaults' => [
                     'modular_fee' => (float) EnrollmentFeeCalculator::Defaults['modular_fee'],
                     'default_downpayment' => (float) EnrollmentFeeCalculator::Defaults['default_downpayment'],
-                    'miscellaneous_fee_fallback' => (float) EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback'],
+                    'miscellaneous_fee_fallback' => EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback'] !== null
+                        ? (float) EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']
+                        : null,
                     'nstp_lecture_multiplier' => (float) EnrollmentFeeCalculator::Defaults['nstp_lecture_multiplier'],
                     'lecture_fee_basis' => (string) EnrollmentFeeCalculator::Defaults['lecture_fee_basis'],
                     'laboratory_fee_basis' => (string) EnrollmentFeeCalculator::Defaults['laboratory_fee_basis'],
@@ -499,7 +502,8 @@ final class AdminEnrollmentManagementApiController extends Controller
                     'lecture_fee_basis' => (string) ($feeConfig['lecture_fee_basis'] ?? EnrollmentFeeCalculator::Defaults['lecture_fee_basis']),
                     'laboratory_fee_basis' => (string) ($feeConfig['laboratory_fee_basis'] ?? EnrollmentFeeCalculator::Defaults['laboratory_fee_basis']),
                 ],
-                'miscellaneous_fee' => (float) ($feeConfig['miscellaneous_fee_override'] ?? $student->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+                'miscellaneous_fee' => EnrollmentFeeCalculator::resolveMiscellaneousFee($feeConfig, $student->Course?->getMiscellaneousFee()),
+                'miscellaneous_fee_configured' => EnrollmentFeeCalculator::resolveMiscellaneousFee($feeConfig, $student->Course?->getMiscellaneousFee()) !== null,
                 'default_downpayment' => (float) ($feeConfig['default_downpayment'] ?? EnrollmentFeeCalculator::Defaults['default_downpayment']),
                 'recommended_unit_cap' => 24,
                 'existing_enrollment' => $existing ? [
@@ -861,9 +865,16 @@ final class AdminEnrollmentManagementApiController extends Controller
             ];
         }
 
-        $miscFee = isset($validated['miscellaneous_fee'])
-            ? (float) $validated['miscellaneous_fee']
-            : (float) ($feeConfig['miscellaneous_fee_override'] ?? $student->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+        $miscFee = isset($validated['miscellaneous_fee']) && $validated['miscellaneous_fee'] !== ''
+            ? round((float) $validated['miscellaneous_fee'], 2)
+            : EnrollmentFeeCalculator::resolveMiscellaneousFee($feeConfig, $student->Course?->getMiscellaneousFee());
+        if ($miscFee === null) {
+            return response()->json([
+                'message' => 'Miscellaneous fee is not configured for this program or enrollment policy. Provide an explicit fee (including 0 if waived).',
+                'miscellaneous_fee_configured' => false,
+                'missing_configuration' => ['miscellaneous_fee'],
+            ], 422);
+        }
 
         $discountPct = (float) ($validated['discount'] ?? 0);
         if (! empty($validated['discount_id']) && Schema::hasTable('enrollment_discounts')) {
@@ -1160,9 +1171,14 @@ final class AdminEnrollmentManagementApiController extends Controller
                     }
                 }
 
-                $miscFee = isset($validated['miscellaneous_fee'])
-                    ? (float) $validated['miscellaneous_fee']
-                    : (float) ($feeConfig['miscellaneous_fee_override'] ?? $student->Course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+                $miscFee = isset($validated['miscellaneous_fee']) && $validated['miscellaneous_fee'] !== ''
+                    ? round((float) $validated['miscellaneous_fee'], 2)
+                    : EnrollmentFeeCalculator::resolveMiscellaneousFee($feeConfig, $student->Course?->getMiscellaneousFee());
+                if ($miscFee === null) {
+                    throw ValidationException::withMessages([
+                        'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or enrollment policy. Provide an explicit fee (including 0 if waived).',
+                    ]);
+                }
                 $downpayment = isset($validated['downpayment']) ? (float) $validated['downpayment'] : 0.0;
 
                 $classAssignments = collect($normalizedSubjects)
@@ -1720,8 +1736,15 @@ final class AdminEnrollmentManagementApiController extends Controller
                 }
 
                 $miscFee = $canManageFees && array_key_exists('miscellaneous_fee', $validated) && $validated['miscellaneous_fee'] !== null
-                    ? (float) $validated['miscellaneous_fee']
-                    : (float) ($existingTuition?->total_miscelaneous_fees ?? $enrollment->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+                    ? round((float) $validated['miscellaneous_fee'], 2)
+                    : ($existingTuition?->total_miscelaneous_fees !== null
+                        ? round((float) $existingTuition->total_miscelaneous_fees, 2)
+                        : $enrollment->course?->getMiscellaneousFee());
+                if ($miscFee === null) {
+                    throw ValidationException::withMessages([
+                        'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or assessment. Provide an explicit fee (including 0 if waived).',
+                    ]);
+                }
                 $downpayment = $canManageFees && array_key_exists('downpayment', $validated) && $validated['downpayment'] !== null
                     ? (float) $validated['downpayment']
                     : (float) ($existingTuition?->downpayment ?? $enrollment->downpayment ?? 0);
@@ -2036,12 +2059,21 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'amount' => (float) $f->amount,
             ])->all();
 
+            $recalcMisc = $tuition?->total_miscelaneous_fees !== null
+                ? round((float) $tuition->total_miscelaneous_fees, 2)
+                : $enrollment->course?->getMiscellaneousFee();
+            if ($recalcMisc === null) {
+                throw ValidationException::withMessages([
+                    'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or assessment. Provide an explicit fee (including 0 if waived).',
+                ]);
+            }
+
             $this->recalculateEnrollmentTuition(
                 $enrollment,
                 $allSubjects,
                 (int) ($tuition?->discount ?? 0),
                 $tuition?->discount_id,
-                (float) ($tuition?->total_miscelaneous_fees ?? $enrollment->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+                $recalcMisc,
                 (float) ($tuition?->downpayment ?? $enrollment->downpayment ?? 0),
                 $addFees,
                 null,
@@ -2334,12 +2366,21 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'amount' => (float) $f->amount,
             ])->all();
 
+            $recalcMisc = $tuition?->total_miscelaneous_fees !== null
+                ? round((float) $tuition->total_miscelaneous_fees, 2)
+                : $enrollment->course?->getMiscellaneousFee();
+            if ($recalcMisc === null) {
+                throw ValidationException::withMessages([
+                    'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or assessment. Provide an explicit fee (including 0 if waived).',
+                ]);
+            }
+
             $this->recalculateEnrollmentTuition(
                 $enrollment,
                 $subjects,
                 (int) ($tuition?->discount ?? 0),
                 $tuition?->discount_id,
-                (float) ($tuition?->total_miscelaneous_fees ?? $enrollment->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']),
+                $recalcMisc,
                 (float) ($tuition?->downpayment ?? $enrollment->downpayment ?? 0),
                 $addFees,
                 null,
@@ -3450,7 +3491,9 @@ final class AdminEnrollmentManagementApiController extends Controller
         $totalLectures = round((float) ($tuition?->total_lectures ?? $grossLecture), 2);
         $totalLaboratory = round((float) ($tuition?->total_laboratory ?? $grossLaboratory), 2);
         $discountAmount = max(0.0, round(($grossLecture - $totalLectures) + max(0.0, $grossLaboratory - $totalLaboratory), 2));
-        $miscFeeValue = round((float) ($tuition?->total_miscelaneous_fees ?? $enr->course?->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']), 2);
+        $miscFeeValue = $tuition?->total_miscelaneous_fees !== null
+            ? round((float) $tuition->total_miscelaneous_fees, 2)
+            : $enr->course?->getMiscellaneousFee();
         $discountName = (string) ($tuition?->enrollmentDiscount?->name ?? '');
 
         $editHistory = Activity::query()

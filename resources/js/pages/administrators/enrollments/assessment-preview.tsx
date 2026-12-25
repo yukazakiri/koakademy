@@ -239,6 +239,9 @@ export default function AssessmentPreview({ data, enrollmentId, assessmentDownlo
     const netLab = data.tuition?.total_laboratory ?? data.totals.laboratory;
     const miscFee = data.tuition?.total_miscelaneous_fees ?? 0;
     const modularFee = data.totals.modular_fee ?? 0;
+    const modularRate = data.totals.modular_fee_per_subject ?? 0;
+    const hasUniformModularRate =
+        data.totals.modular_subjects > 0 && Math.abs(Math.round(data.totals.modular_subjects * modularRate * 100) - Math.round(modularFee * 100)) < 1;
     const adjustment = Number(data.tuition?.assessment_adjustment ?? 0);
     const overallTuition = data.tuition?.overall_tuition ?? data.total_amount;
     const downpayment = Number(data.tuition?.downpayment ?? 0);
@@ -1039,8 +1042,9 @@ export default function AssessmentPreview({ data, enrollmentId, assessmentDownlo
                                         {data.totals.modular_subjects > 0 && (
                                             <tr className="modular-note">
                                                 <td colSpan={6}>
-                                                    * {data.totals.modular_subjects} Modular Subject(s) @{" "}
-                                                    {formatMoney(data.totals.modular_fee_per_subject)} each = {formatMoney(data.totals.modular_fee)}
+                                                    {hasUniformModularRate
+                                                        ? `* ${data.totals.modular_subjects} Modular Subject(s) @ ${formatMoney(modularRate)} each = ${formatMoney(modularFee)}`
+                                                        : `* ${data.totals.modular_subjects} Modular Subject(s) = ${formatMoney(modularFee)}`}
                                                 </td>
                                             </tr>
                                         )}
@@ -1144,8 +1148,9 @@ export default function AssessmentPreview({ data, enrollmentId, assessmentDownlo
                                                 {data.totals.modular_subjects > 0 && (
                                                     <tr className="modular-text">
                                                         <td>
-                                                            Modular Fee ({data.totals.modular_subjects} ×{" "}
-                                                            {formatMoney(data.totals.modular_fee_per_subject)})
+                                                            {hasUniformModularRate
+                                                                ? `Modular Fee (${data.totals.modular_subjects} × ${formatMoney(modularRate)})`
+                                                                : `Modular Fee (${data.totals.modular_subjects} ${data.totals.modular_subjects === 1 ? "subject" : "subjects"})`}
                                                         </td>
                                                         <td className="val">{formatMoney(modularFee)}</td>
                                                     </tr>

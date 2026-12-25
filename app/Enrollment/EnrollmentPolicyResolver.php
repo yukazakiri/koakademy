@@ -107,11 +107,12 @@ final readonly class EnrollmentPolicyResolver
         }
 
         if (data_get($configuration, 'billing.configuration.course_miscellaneous_fee') === null) {
-            data_set(
-                $configuration,
-                'billing.configuration.course_miscellaneous_fee',
-                (float) (data_get($configuration, 'billing.configuration.miscellaneous_fee_override') ?? $course->getMiscellaneousFee()),
-            );
+            $resolvedMiscellaneous = data_get($configuration, 'billing.configuration.miscellaneous_fee_override')
+                ?? $course->getMiscellaneousFee()
+                ?? data_get($configuration, 'billing.configuration.miscellaneous_fee_fallback');
+            if ($resolvedMiscellaneous !== null) {
+                data_set($configuration, 'billing.configuration.course_miscellaneous_fee', round((float) $resolvedMiscellaneous, 2));
+            }
         }
 
         return $configuration;

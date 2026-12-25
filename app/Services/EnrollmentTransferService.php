@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Enrollment\EnrollmentCancellationService;
-use App\Enrollment\EnrollmentFeeCalculator;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
@@ -428,11 +427,14 @@ final readonly class EnrollmentTransferService
         ), 2);
         $discountPct = (float) ($enrollment->studentTuition?->discount ?? 0);
         $discounted = round($newGrossTuition * max(0.0, 1.0 - ($discountPct / 100.0)), 2);
-        $targetMisc = (float) ($targetCourse->getMiscellaneousFee() ?? $enrollment->studentTuition?->total_miscelaneous_fees ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+        $targetCourseMisc = $targetCourse->getMiscellaneousFee();
+        $targetMisc = $targetCourseMisc ?? ($enrollment->studentTuition?->total_miscelaneous_fees !== null
+            ? round((float) $enrollment->studentTuition->total_miscelaneous_fees, 2)
+            : null);
         $additionalTotal = round((float) $enrollment->additionalFees->sum('amount'), 2);
 
         $previousTotal = (float) ($enrollment->studentTuition?->overall_tuition ?? 0);
-        $newTotal = round($discounted + $targetMisc + $additionalTotal, 2);
+        $newTotal = $targetMisc !== null ? round($discounted + $targetMisc + $additionalTotal, 2) : null;
 
         return [
             'transfer_type' => EnrollmentTransferLog::TypeProgramShift,
@@ -450,9 +452,12 @@ final readonly class EnrollmentTransferService
             'credited_subjects' => $credited,
             'added_subjects' => $added,
             'dropped_subjects' => $dropped,
+            'target_miscellaneous_fee' => $targetCourseMisc,
+            'miscellaneous_fee_configured' => $targetCourseMisc !== null,
+            'missing_configuration' => $targetCourseMisc === null ? ['target_course_miscellaneous_fee'] : [],
             'previous_tuition_total' => $previousTotal,
             'new_tuition_total' => $newTotal,
-            'fee_delta' => round($newTotal - $previousTotal, 2),
+            'fee_delta' => $newTotal !== null ? round($newTotal - $previousTotal, 2) : null,
         ];
     }
 
@@ -620,11 +625,12 @@ final readonly class EnrollmentTransferService
                 }
 
                 if ($enrollment->studentTuition instanceof StudentTuition) {
-                    $targetMisc = (float) ($targetCourse->getMiscellaneousFee() ?? $enrollment->studentTuition->total_miscelaneous_fees ?? 0);
-                    $enrollment->studentTuition->forceFill([
-                        'academic_year' => $yearLevel,
-                        'total_miscelaneous_fees' => $targetMisc,
-                    ])->save();
+                    $targetCourseMisc = $targetCourse->getMiscellaneousFee();
+                    $updates = ['academic_year' => $yearLevel];
+                    if ($targetCourseMisc !== null) {
+                        $updates['total_miscelaneous_fees'] = $targetCourseMisc;
+                    }
+                    $enrollment->studentTuition->forceFill($updates)->save();
                 }
 
                 $newTotal = $this->loadChangeService->recalculateEnrollmentTuition($enrollment);

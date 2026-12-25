@@ -87,7 +87,7 @@ final class AdministratorEnrollmentWaitlistController extends Controller
 
         $validated = $request->validate([
             'subject_enrollment_id' => ['required', 'integer', 'exists:subject_enrollments,id'],
-            'preferred_class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'preferred_class_id' => ['nullable', 'integer'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -116,11 +116,14 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
-            'class_id' => ['required', 'integer', 'exists:classes,id'],
+            'class_id' => ['required', 'integer'],
             'force_overload' => ['boolean'],
         ]);
 
-        $class = Classes::query()->findOrFail((int) $validated['class_id']);
+        $class = Classes::query()->find((int) $validated['class_id']);
+        if (! $class instanceof Classes) {
+            return back()->with('flash', ['error' => EnrollmentWaitlistService::INCOMPATIBLE_CLASS_MESSAGE]);
+        }
 
         try {
             $this->waitlistService->assignClass(
@@ -145,7 +148,7 @@ final class AdministratorEnrollmentWaitlistController extends Controller
         Gate::authorize('manageWaitlist', StudentEnrollment::class);
 
         $validated = $request->validate([
-            'class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'class_id' => ['nullable', 'integer'],
             'force_overload' => ['boolean'],
             'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);

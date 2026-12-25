@@ -4,11 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Models\Faculty;
 use App\Models\User;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
 
 final class UpdateMobileFacultyProfileRequest extends FormRequest
 {
@@ -25,25 +22,6 @@ final class UpdateMobileFacultyProfileRequest extends FormRequest
      */
     public function rules(): array
     {
-        /** @var User|null $user */
-        $user = $this->user();
-        $facultyId = null;
-
-        if ($user instanceof User) {
-            $facultyQuery = Faculty::withoutSchoolScope();
-            if (filled($user->record_id) && Str::isUuid((string) $user->record_id)) {
-                $facultyQuery->where('id', (string) $user->record_id);
-            } else {
-                $facultyQuery->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))]);
-                if ($user->school_id !== null) {
-                    $facultyQuery->where(static function ($scope) use ($user): void {
-                        $scope->where('school_id', $user->school_id)->orWhereNull('school_id');
-                    });
-                }
-            }
-            $facultyId = $facultyQuery->value('id');
-        }
-
         return [
             'first_name' => ['sometimes', 'required', 'string', 'max:255'],
             'middle_name' => ['sometimes', 'nullable', 'string', 'max:255'],
@@ -54,8 +32,6 @@ final class UpdateMobileFacultyProfileRequest extends FormRequest
                 'string',
                 'email',
                 'max:255',
-                Rule::unique('users', 'email')->ignore($user?->id),
-                Rule::unique('faculty', 'email')->ignore($facultyId),
             ],
             'phone_number' => ['sometimes', 'nullable', 'string', 'max:30'],
             'department' => ['sometimes', 'nullable', 'string', 'max:255'],

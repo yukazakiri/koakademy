@@ -10,6 +10,7 @@ namespace App\Models;
 
 use App\Enums\UserRole;
 use App\Models\Concerns\BelongsToSchool;
+use App\Support\LocalAvatar;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasAvatar;
 use Filament\Panel;
@@ -150,15 +151,14 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
         }
 
         // If no faculty photo, try to get from User record
-        $user = User::where('email', $this->email)->first();
-        if ($user && $user->avatar_url) {
-            return $user->getFilamentAvatarUrl();
+        if (mb_trim((string) $this->email) !== '') {
+            $user = User::where('email', $this->email)->first();
+            if ($user && $user->avatar_url) {
+                return $user->getFilamentAvatarUrl();
+            }
         }
 
-        // Default to gravatar
-        $hash = md5(mb_strtolower(mb_trim($this->email)));
-
-        return 'https://www.gravatar.com/avatar/'.$hash.'?d=mp&r=g&s=250';
+        return LocalAvatar::gravatarUrl($this->email, 250, 'mp');
     }
 
     public function canAccessPanel(Panel $panel): bool

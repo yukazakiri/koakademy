@@ -9,8 +9,7 @@ import { simulatePlacementConflicts, type SimulationResult } from "../lib/confli
 import { resolveBlockColor } from "../lib/schedule-colors";
 import {
     clampMinutes,
-    DEFAULT_END_HOUR,
-    DEFAULT_START_HOUR,
+    computePlannerTimeRange,
     DENSITY_ROW_HEIGHT,
     formatTimeRange,
     MIN_DURATION_MINUTES,
@@ -53,10 +52,6 @@ type BacklogHoverTarget = {
     simulation: SimulationResult;
 };
 
-const START_MIN = DEFAULT_START_HOUR * 60;
-const END_MIN = DEFAULT_END_HOUR * 60;
-const HOURS = Array.from({ length: DEFAULT_END_HOUR - DEFAULT_START_HOUR }, (_, i) => i + DEFAULT_START_HOUR);
-
 export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
     const gridRef = useRef<HTMLDivElement | null>(null);
     const dayColumnsRef = useRef<HTMLDivElement | null>(null);
@@ -65,12 +60,20 @@ export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
     const [backlogHover, setBacklogHover] = useState<BacklogHoverTarget | null>(null);
     const [emptySlotPrompt, setEmptySlotPrompt] = useState<{ day: string; startMin: number; endMin: number } | null>(null);
 
+    const timeRange = useMemo(
+        () => computePlannerTimeRange(studio.policy, studio.classes),
+        [studio.policy, studio.classes],
+    );
+    const START_MIN = timeRange.startMin;
+    const END_MIN = timeRange.endMin;
+    const HOURS = timeRange.hours;
+
     const days = studio.visibleDays;
     const hourHeight = DENSITY_ROW_HEIGHT[studio.density];
     const totalHeight = HOURS.length * hourHeight;
 
     const pxToMinutesOffset = useCallback((deltaPx: number) => (deltaPx / hourHeight) * 60, [hourHeight]);
-    const minutesToPx = useCallback((minutes: number) => ((minutes - START_MIN) / 60) * hourHeight, [hourHeight]);
+    const minutesToPx = useCallback((minutes: number) => ((minutes - START_MIN) / 60) * hourHeight, [hourHeight, START_MIN]);
 
     // Resolve pointer coordinates into (day, snappedStartMin)
     const resolvePointerSlot = useCallback(
@@ -87,10 +90,10 @@ export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
             const rawMinutes = START_MIN + (relY / hourHeight) * 60;
             return { day: days[dayIndex], minute: rawMinutes };
         },
-        [days, hourHeight],
+        [days, hourHeight, START_MIN],
     );
 
-    // Flatten visible blocks by day & compute overlap lane layouts
+    // Flatten visible blocks by day & compute overlap lane layouts (never clamping saved times)
     const blocksByDay = useMemo(() => {
         const map = new Map<
             string,
@@ -111,12 +114,9 @@ export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
                 }
                 const list = map.get(session.day_of_week);
                 if (!list) continue;
-                const startMin = clampMinutes(parseTimeToMinutes(session.start_time), START_MIN, END_MIN - MIN_DURATION_MINUTES);
-                const endMin = clampMinutes(
-                    parseTimeToMinutes(session.end_time),
-                    startMin + MIN_DURATION_MINUTES,
-                    END_MIN,
-                );
+                const startMin = parseTimeToMinutes(session.start_time);
+                const parsedEnd = parseTimeToMinutes(session.end_time);
+                const endMin = Math.max(startMin + MIN_DURATION_MINUTES, parsedEnd);
                 list.push({
                     key: `${classItem.id}:${session.id ?? `${session.day_of_week}-${startMin}`}`,
                     classItem,
@@ -239,7 +239,7 @@ export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
             window.removeEventListener("pointermove", handlePointerMove);
             window.removeEventListener("pointerup", handlePointerUp);
         };
-    }, [activeDrag, days, hourHeight, pxToMinutesOffset, studio]);
+    }, [activeDrag, days, hourHeight, pxToMinutesOffset, studio, START_MIN, END_MIN]);
 
     // Handle drag-from-backlog-rail onto the Week Canvas
     useEffect(() => {
@@ -301,7 +301,7 @@ export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
             window.removeEventListener("pointermove", handlePointerMove);
             window.removeEventListener("pointerup", handlePointerUp);
         };
-    }, [studio.draggingBacklog, resolvePointerSlot, studio]);
+    }, [studio.draggingBacklog, resolvePointerSlot, studio, START_MIN, END_MIN]);
 
     const startBlockInteraction = (
         event: React.PointerEvent,
@@ -374,6 +374,14 @@ export default function WeekCanvas({ studio, rooms }: WeekCanvasProps) {
                     <span className="font-semibold text-foreground">
                         {days.length === 7 ? "Mon – Sun (7-Day View)" : "Mon – Sat"}
                     </span>
+                    <span className="tabular-nums">
+                        {minutesToShortHour(timeRange.startHour)} – {minutesToShortHour(timeRange.endHour)}
+                    </span>
+                    {timeRange.expandedBeyondConfigured && (
+                        <Badge variant="outline" className="h-5 border-sky-500/40 bg-sky-500/10 px-2 text-[10px] text-sky-800 dark:text-sky-300">
+                            Expanded for out-of-hours sessions
+                        </Badge>
+                    )}
                     <span className="hidden sm:inline">Drag blocks to move · Drag edges to resize · Click empty slot to add</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

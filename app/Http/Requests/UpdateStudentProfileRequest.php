@@ -39,7 +39,6 @@ final class UpdateStudentProfileRequest extends FormRequest
                 'string',
                 'email',
                 'max:255',
-                Rule::unique('students')->ignore($studentId),
             ],
             'phone' => ['nullable', 'string', 'max:20'],
             'address' => ['nullable', 'string', 'max:2000'],

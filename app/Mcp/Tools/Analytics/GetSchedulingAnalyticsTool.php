@@ -76,7 +76,7 @@ final class GetSchedulingAnalyticsTool extends Tool
 
         $policy = $this->settings->getSchedulingConfig();
         $conflicts = $this->conflictService->detectConflictsForClasses($classes, policy: $policy);
-        $utilization = $this->conflictService->computeUtilizationSummary($classes, $rooms, $conflicts);
+        $utilization = $this->conflictService->computeUtilizationSummary($classes, $rooms, $conflicts, policy: $policy);
 
         $unscheduledClasses = $classes
             ->filter(fn (Classes $class): bool => $class->Schedule->isEmpty())

@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use InvalidArgumentException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -529,19 +530,25 @@ final class ManageStudentTool extends Tool
 
         $studentConfig = app(\App\Services\StudentConfigurationService::class);
         $defaultStudentType = (string) ($studentConfig->get($school->id)['default_type'] ?? StudentType::College->value);
+        // Laravel's wildcard validation populates nested arrays in rule-evaluation order,
+        // so sparse rows (e.g. partial updates missing first_name) can arrive out of index order.
+        $rows = $validated['students'];
+        ksort($rows);
         $created = [];
         $updated = [];
+        $results = [];
         $errors = [];
 
-        foreach ($validated['students'] as $idx => $sData) {
-            $rowLabel = mb_trim((string) (
-                $sData['student_id']
-                ?? $sData['email']
-                ?? $sData['lrn']
-                ?? mb_trim(($sData['first_name'] ?? '').' '.($sData['last_name'] ?? ''))
-            ));
+        foreach ($rows as $idx => $sData) {
+            $rowNumber = $idx + 1;
+            $rowLabel = match (true) {
+                filled($sData['student_id'] ?? null) => mb_trim((string) $sData['student_id']),
+                filled($sData['email'] ?? null) => mb_trim((string) $sData['email']),
+                filled($sData['lrn'] ?? null) => mb_trim((string) $sData['lrn']),
+                default => mb_trim(($sData['first_name'] ?? '').' '.($sData['last_name'] ?? '')),
+            };
             if ($rowLabel === '') {
-                $rowLabel = 'row '.($idx + 1);
+                $rowLabel = 'row '.$rowNumber;
             }
 
             try {
@@ -614,6 +621,14 @@ final class ManageStudentTool extends Tool
                             'status' => $updates['status'] ?? $existing->status,
                             'would_update_fields' => array_keys($updates),
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'would_update',
+                            'id' => $existing->id,
+                            'student_number' => (string) $existing->student_id,
+                            'email' => $updates['email'] ?? $existing->email,
+                        ];
                     } else {
                         DB::transaction(function () use ($existing, $updates): void {
                             if ($updates !== []) {
@@ -630,6 +645,15 @@ final class ManageStudentTool extends Tool
                             'status' => $existing->status,
                             'updated_fields' => array_keys($updates),
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'updated',
+                            'id' => $existing->id,
+                            'student_number' => (string) $existing->student_id,
+                            'email' => $existing->email,
+                            'updated_fields' => array_keys($updates),
+                        ];
                     }
                 } else {
                     if (blank($sData['first_name'] ?? null) || blank($sData['last_name'] ?? null) || blank($sData['email'] ?? null)) {
@@ -637,10 +661,18 @@ final class ManageStudentTool extends Tool
                     }
 
                     $studentType = $sData['student_type'] ?? $defaultStudentType;
-                    $lrnEnabled = (bool) ($studentConfig->externalFor($studentType, $school->id)['enabled'] ?? false);
                     $effectiveBirthDate = $birthDate ?? now()->subYears(18);
 
                     if ($previewOnly) {
+                        $lrnEnabled = (bool) ($studentConfig->externalFor($studentType, $school->id)['enabled'] ?? false);
+                        $normalizedLrn = $lrnEnabled && filled($sData['lrn'] ?? null)
+                            ? mb_trim((string) $sData['lrn'])
+                            : null;
+                        Validator::make(
+                            ['lrn' => $normalizedLrn],
+                            ['lrn' => $studentConfig->rules([], $studentType, schoolId: $school->id)['lrn']],
+                        )->validate();
+
                         $created[] = [
                             'name' => mb_trim((string) $sData['first_name']).' '.mb_trim((string) $sData['last_name']),
                             'email' => (string) $sData['email'],
@@ -648,20 +680,28 @@ final class ManageStudentTool extends Tool
                             'academic_year' => (int) ($sData['academic_year'] ?? 1),
                             'status' => $sData['status'] ?? StudentStatus::Applicant->value,
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'would_create',
+                            'email' => (string) $sData['email'],
+                        ];
                     } else {
-                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $lrnEnabled, $courseId, $gender, $effectiveBirthDate, $equity): Student {
-                            $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
+                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $courseId, $gender, $effectiveBirthDate, $equity): Student {
+                            $studentAttributes = [
                                 ...$sData,
                                 'student_type' => $studentType,
                                 'academic_year' => $sData['academic_year'] ?? 1,
-                            ], $school->id);
+                            ];
+
+                            $assigned = app(\App\Services\IdentifierGenerator::class)->assignForNewStudentWithExternal($studentAttributes, $school->id);
 
                             return Student::query()->create([
-                                'student_id' => $newStudentId,
+                                'student_id' => $assigned['student_id'],
                                 'school_id' => $school->id,
                                 'institution_id' => $school->id,
                                 'student_type' => $studentType,
-                                'lrn' => $lrnEnabled ? ($sData['lrn'] ?? null) : null,
+                                'lrn' => $assigned['lrn'],
                                 'first_name' => $sData['first_name'],
                                 'last_name' => $sData['last_name'],
                                 'middle_name' => $sData['middle_name'] ?? null,
@@ -685,34 +725,83 @@ final class ManageStudentTool extends Tool
                             'email' => $newStudent->email,
                             'status' => $newStudent->status,
                         ];
+                        $results[] = [
+                            'row' => $rowNumber,
+                            'identifier' => $rowLabel,
+                            'status' => 'created',
+                            'id' => $newStudent->id,
+                            'student_number' => (string) $newStudent->student_id,
+                            'email' => $newStudent->email,
+                        ];
                     }
                 }
-            } catch (AuthorizationException $authEx) {
-                throw $authEx;
-            } catch (\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
-                $errors[] = 'Row '.($idx + 1)." ({$rowLabel}): ".$rowEx->getMessage();
+            } catch (AuthorizationException|\Illuminate\Validation\ValidationException|InvalidArgumentException $rowEx) {
+                $errorMessage = $rowEx->getMessage();
+                $errors[] = "Row {$rowNumber} ({$rowLabel}): {$errorMessage}";
+                $results[] = [
+                    'row' => $rowNumber,
+                    'identifier' => $rowLabel,
+                    'status' => 'failed',
+                    'error' => $errorMessage,
+                ];
             } catch (Throwable) {
-                $errors[] = 'Row '.($idx + 1)." ({$rowLabel}): Unable to save student record due to a constraint or data error.";
+                $errorMessage = 'Unable to save student record due to a constraint or data error.';
+                $errors[] = "Row {$rowNumber} ({$rowLabel}): {$errorMessage}";
+                $results[] = [
+                    'row' => $rowNumber,
+                    'identifier' => $rowLabel,
+                    'status' => 'failed',
+                    'error' => $errorMessage,
+                ];
             }
         }
 
+        $createdCount = count($created);
+        $updatedCount = count($updated);
+        $errorCount = count($errors);
+        $totalRequested = count($validated['students']);
+        $totalProcessed = $createdCount + $updatedCount;
+        $allFailed = $totalProcessed === 0 && $errorCount > 0;
+        $isPartial = $totalProcessed > 0 && $errorCount > 0;
+        $status = $allFailed ? 'failed' : ($isPartial ? 'partial' : 'completed');
+
         $payload = [
-            'success' => true,
+            'success' => ! $allFailed,
+            'status' => $status,
+            'partial' => $isPartial,
             'action' => $previewOnly ? 'batch_upsert_preview' : 'batch_upsert',
             'preview' => $previewOnly,
             'replayed' => false,
             'idempotency_key' => $idempotencyKey,
-            'created_count' => count($created),
-            'updated_count' => count($updated),
-            'error_count' => count($errors),
-            'total_processed' => count($created) + count($updated),
+            'total_requested' => $totalRequested,
+            'created_count' => $createdCount,
+            'updated_count' => $updatedCount,
+            'error_count' => $errorCount,
+            'failed_count' => $errorCount,
+            'total_processed' => $totalProcessed,
             'created' => $created,
             'updated' => $updated,
+            'results' => $results,
             'errors' => $errors,
         ];
 
-        if (! $previewOnly && filled($idempotencyKey) && ($created !== [] || $updated !== [])) {
+        if ($allFailed) {
+            $payload['error'] = true;
+            $payload['message'] = "Batch upsert failed: none of the {$totalRequested} requested student row(s) could be processed.";
+        }
+
+        if (! $previewOnly && filled($idempotencyKey) && $totalProcessed > 0) {
             Cache::put("mcp:batch-upsert-students:{$school->id}:{$idempotencyKey}", $payload, now()->addHours(24));
+        }
+
+        if ($allFailed) {
+            $previewErrors = array_slice($errors, 0, 5);
+            $extraErrorCount = $errorCount - count($previewErrors);
+            $errorSummary = $payload['message']
+                .' '.implode(' | ', $previewErrors)
+                .($extraErrorCount > 0 ? " (+{$extraErrorCount} more)." : '');
+
+            return Response::make(Response::error($errorSummary))->withStructuredContent($payload);
         }
 
         return Response::structured($payload);

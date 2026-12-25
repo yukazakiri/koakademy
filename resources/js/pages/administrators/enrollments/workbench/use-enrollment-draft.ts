@@ -99,11 +99,11 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
         enrollment?.tuition?.discount_id ?? null,
     );
     const [miscellaneousFee, setMiscellaneousFee] = useState<string>(
-        String(
-            enrollment?.tuition?.miscellaneous_fee ??
-                enrollment?.student?.miscellaneous_fee ??
-                3500,
-        ),
+        enrollment?.tuition?.miscellaneous_fee !== null && enrollment?.tuition?.miscellaneous_fee !== undefined
+            ? String(enrollment.tuition.miscellaneous_fee)
+            : enrollment?.student?.miscellaneous_fee !== null && enrollment?.student?.miscellaneous_fee !== undefined
+              ? String(enrollment.student.miscellaneous_fee)
+              : "",
     );
     const [downpayment, setDownpayment] = useState<string>(
         String(
@@ -288,7 +288,11 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
                     setActiveBillingConfig(details.billing_configuration);
                     setDownpayment(String(details.billing_configuration.default_downpayment));
                 }
-                setMiscellaneousFee(String(details.miscellaneous_fee ?? 3500));
+                setMiscellaneousFee(
+                    details.miscellaneous_fee !== null && details.miscellaneous_fee !== undefined
+                        ? String(details.miscellaneous_fee)
+                        : "",
+                );
                 if (details.academic_year) {
                     setAcademicYear(String(details.academic_year));
                 }
@@ -754,7 +758,7 @@ export function useEnrollmentDraft(props: EnrollmentWorkbenchPageProps) {
             ? String(enrollment?.semester) !== semester ||
               String(enrollment?.academic_year) !== academicYear ||
               String(enrollment?.tuition?.discount ?? 0) !== discount ||
-              String(enrollment?.tuition?.miscellaneous_fee ?? 3500) !== miscellaneousFee ||
+              String(enrollment?.tuition?.miscellaneous_fee ?? "") !== miscellaneousFee ||
               String(enrollment?.tuition?.downpayment ?? 0) !== downpayment ||
               (enrollment?.remarks ?? "") !== remarks ||
               additionalFeesChanged

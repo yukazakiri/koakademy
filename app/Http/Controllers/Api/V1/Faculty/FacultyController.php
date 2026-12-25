@@ -9,9 +9,11 @@ use App\Models\ClassAttendanceSession;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Faculty;
+use App\Models\Schedule;
 use App\Models\User;
 use App\Services\GradeEvaluationService;
 use App\Services\GradingSystemService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -626,8 +628,13 @@ final class FacultyController extends Controller
         }
 
         $sessions = ClassAttendanceSession::query()
-            ->where('class_id', $classId)
-            ->with(['schedule.room'])
+            ->where('class_id', $class->id)
+            ->with([
+                'schedule' => function ($query) use ($class): void {
+                    $query->where('class_id', $class->id)
+                        ->with('room');
+                },
+            ])
             ->orderByDesc('session_date')
             ->orderByDesc('id')
             ->get();
@@ -706,7 +713,7 @@ final class FacultyController extends Controller
             'session_date' => ['required', 'date'],
             'starts_at' => ['nullable', 'date_format:H:i'],
             'ends_at' => ['nullable', 'date_format:H:i'],
-            'schedule_id' => ['nullable', 'integer', 'exists:schedule,id'],
+            'schedule_id' => ['nullable', 'integer'],
             'topic' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'is_no_meeting' => ['boolean'],
@@ -722,17 +729,41 @@ final class FacultyController extends Controller
             ], 422);
         }
 
+        $data = $validator->validated();
+        $sessionDate = Carbon::parse($data['session_date']);
+        $schedule = null;
+
+        if (array_key_exists('schedule_id', $data) && $data['schedule_id'] !== null) {
+            $schedule = $class->schedules()->whereKey($data['schedule_id'])->first();
+
+            if (! $schedule instanceof Schedule) {
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Validation failed.',
+                    'errors' => [
+                        'schedule_id' => ['The selected schedule is not part of this class.'],
+                    ],
+                    'code' => 'VALIDATION_ERROR',
+                ], 422);
+            }
+        }
+
+        $dateError = $this->validateAttendanceSessionDate($class, $schedule, $sessionDate);
+        if ($dateError instanceof JsonResponse) {
+            return $dateError;
+        }
+
         $session = ClassAttendanceSession::create([
             'class_id' => $class->id,
-            'schedule_id' => $request->input('schedule_id'),
-            'session_date' => $request->input('session_date'),
-            'starts_at' => $request->input('starts_at'),
-            'ends_at' => $request->input('ends_at'),
+            'schedule_id' => $schedule?->id,
+            'session_date' => $sessionDate->toDateString(),
+            'starts_at' => $data['starts_at'] ?? null,
+            'ends_at' => $data['ends_at'] ?? null,
             'taken_by' => $faculty->id,
-            'topic' => $request->input('topic'),
-            'notes' => $request->input('notes'),
-            'is_no_meeting' => $request->boolean('is_no_meeting', false),
-            'no_meeting_reason' => $request->input('no_meeting_reason'),
+            'topic' => $data['topic'] ?? null,
+            'notes' => $data['notes'] ?? null,
+            'is_no_meeting' => (bool) ($data['is_no_meeting'] ?? false),
+            'no_meeting_reason' => $data['no_meeting_reason'] ?? null,
         ]);
 
         return response()->json([
@@ -834,7 +865,23 @@ final class FacultyController extends Controller
             ], 422);
         }
 
-        $session->fill($validator->validated());
+        $data = $validator->validated();
+
+        if (array_key_exists('session_date', $data)) {
+            $sessionDate = Carbon::parse($data['session_date']);
+            $schedule = $session->schedule_id !== null
+                ? $class->schedules()->whereKey($session->schedule_id)->first()
+                : null;
+
+            $dateError = $this->validateAttendanceSessionDate($class, $schedule, $sessionDate);
+            if ($dateError instanceof JsonResponse) {
+                return $dateError;
+            }
+
+            $data['session_date'] = $sessionDate->toDateString();
+        }
+
+        $session->fill($data);
         if ($request->boolean('is_locked') && ! $session->locked_at) {
             $session->locked_at = now();
         }
@@ -1100,6 +1147,46 @@ final class FacultyController extends Controller
                 'remarks' => $enrollment->remarks,
             ],
         ]);
+    }
+
+    /**
+     * Validate that an attendance session date matches the class start date and linked schedule day.
+     */
+    private function validateAttendanceSessionDate(Classes $class, ?Schedule $schedule, Carbon $sessionDate): ?JsonResponse
+    {
+        if ($schedule instanceof Schedule) {
+            $expectedDay = ucfirst(mb_strtolower(mb_trim((string) $schedule->day_of_week)));
+            $selectedDay = $sessionDate->format('l');
+            $selectedShortDay = $sessionDate->format('D');
+
+            if ($expectedDay !== $selectedDay && $expectedDay !== $selectedShortDay) {
+                $message = $expectedDay !== ''
+                    ? sprintf('Selected date must fall on %s to match the schedule.', $expectedDay)
+                    : 'Selected date does not match the schedule day.';
+
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Validation failed.',
+                    'errors' => [
+                        'session_date' => [$message],
+                    ],
+                    'code' => 'VALIDATION_ERROR',
+                ], 422);
+            }
+        }
+
+        if ($class->start_date && $sessionDate->toDateString() < $class->start_date->toDateString()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Validation failed.',
+                'errors' => [
+                    'session_date' => ['Date must be on or after the class start date.'],
+                ],
+                'code' => 'VALIDATION_ERROR',
+            ], 422);
+        }
+
+        return null;
     }
 
     /**

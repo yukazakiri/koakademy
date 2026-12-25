@@ -121,3 +121,93 @@ it('keeps unrelated components outside a full lecture and laboratory discount', 
     expect($calculation['total_tuition'])->toBe(700.0);
     expect($calculation['overall_tuition'])->toBe(1550.0);
 });
+
+it('renders configured, zero, excluded, and historical modular surcharge rates on the assessment PDF view', function (float $rate, string $expectedFormattedRate, string $expectedTotal): void {
+    config(['activitylog.enabled' => false]);
+    GeneralSetting::factory()->create(['school_starting_date' => '2026-06-01', 'school_ending_date' => '2027-03-31', 'semester' => 1]);
+    $course = Course::factory()->create(['lec_per_unit' => 100, 'lab_per_unit' => 500, 'miscelaneous' => 0]);
+    $student = Student::factory()->create(['course_id' => $course->id]);
+    $modA = Subject::factory()->create(['course_id' => $course->id, 'code' => 'MOD-101', 'lecture' => 3, 'laboratory' => 0]);
+    $modB = Subject::factory()->create(['course_id' => $course->id, 'code' => 'MOD-102', 'lecture' => 3, 'laboratory' => 0]);
+    $excludedMod = Subject::factory()->create(['course_id' => $course->id, 'code' => 'MOD-EX', 'lecture' => 3, 'laboratory' => 0]);
+
+    $configuration = EnrollmentPolicyPreset::standard();
+    $configuration['billing']['configuration']['modular_fee'] = $rate;
+    $snapshot = EnrollmentPolicySnapshot::factory()->create(['configuration' => $configuration]);
+    $enrollment = StudentEnrollment::withoutEvents(fn () => StudentEnrollment::factory()->create([
+        'student_id' => $student->id,
+        'course_id' => $course->id,
+        'workflow_runtime' => StudentEnrollment::WorkflowRuntimePolicyV1,
+        'enrollment_policy_snapshot_id' => $snapshot->id,
+        'school_year' => '2026 - 2027',
+        'semester' => 1,
+        'academic_year' => 1,
+    ]));
+
+    foreach ([[$modA, false], [$modB, false], [$excludedMod, true]] as [$subject, $excluded]) {
+        $enrollment->subjectsEnrolled()->create([
+            'subject_id' => $subject->id,
+            'student_id' => $student->id,
+            'is_modular' => true,
+            'exclude_from_tuition' => $excluded,
+            'lecture_fee' => 300,
+            'laboratory_fee' => 0,
+            'enrolled_lecture_units' => 3,
+            'enrolled_laboratory_units' => 0,
+            'semester' => 1,
+            'academic_year' => 1,
+            'school_year' => $enrollment->school_year,
+        ]);
+    }
+
+    // Mutate course pricing after snapshotting to prove historical policy snapshot stays pinned
+    $course->update(['lec_per_unit' => 999]);
+    $assessment = app(AssessmentFormDataService::class)->build($enrollment->fresh());
+    expect($assessment['totals']['modular_subjects'])->toBe(2)
+        ->and($assessment['totals']['modular_fee_per_subject'])->toBe($rate)
+        ->and($assessment['totals']['modular_fee'])->toBe($rate * 2);
+
+    $html = view('pdf.assesment-form', ['assessment' => $assessment])->render();
+    expect($html)
+        ->toContain("2 Modular Subject(s) @ {$expectedFormattedRate} each = {$expectedTotal}")
+        ->toContain("Modular Fee (2 × {$expectedFormattedRate})")
+        ->not->toContain('2,400');
+})->with([
+    'non-default 700 rate' => [700.0, '₱700.00', '₱1,400.00'],
+    'zero rate' => [0.0, '₱0.00', '₱0.00'],
+]);
+
+it('does not imply a uniform per-subject modular rate on the assessment PDF when totals do not match', function (): void {
+    $assessment = [
+        'student' => ['name' => 'Alex Doe', 'student_id' => '2026-0001'],
+        'enrollment' => ['semester_label' => '1st Semester', 'school_year' => '2026 - 2027'],
+        'school' => ['name' => 'Example College', 'currency_symbol' => '₱'],
+        'subjects' => [],
+        'totals' => [
+            'units' => 6,
+            'lecture' => 600,
+            'laboratory' => 0,
+            'modular_subjects' => 2,
+            'modular_fee_per_subject' => 700,
+            'modular_fee' => 1900,
+        ],
+        'tuition' => [
+            'total_lectures' => 600,
+            'total_laboratory' => 0,
+            'total_miscelaneous_fees' => 0,
+            'overall_tuition' => 2500,
+            'total_paid' => 0,
+            'total_balance' => 2500,
+        ],
+        'additional_fees' => [],
+        'additional_fees_total' => 0,
+        'total_amount' => 2500,
+    ];
+
+    $html = view('pdf.assesment-form', ['assessment' => $assessment])->render();
+    expect($html)
+        ->toContain('* 2 Modular Subject(s) = ₱1,900.00')
+        ->toContain('Modular Fee (2 subjects)')
+        ->not->toContain('2 Modular Subject(s) @')
+        ->not->toContain('2 × ₱700.00');
+});

@@ -43,24 +43,37 @@ final class FacultyClassShsStudentController extends Controller
             'contact' => ['nullable', 'string', 'max:20'],
             'strand_id' => ['required', 'exists:shs_strands,id'],
             'grade_level' => ['required', 'in:11,12'],
+            'civil_status' => ['nullable', 'string', 'max:50'],
+            'nationality' => ['nullable', 'string', 'max:100'],
             'enroll_in_class' => ['boolean'],
         ]);
 
         DB::beginTransaction();
 
         try {
+            $studentConfiguration = app(\App\Services\StudentConfigurationService::class);
             $studentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                 'student_type' => StudentType::SeniorHighSchool->value,
                 'academic_year' => $validated['grade_level'],
                 'lrn' => $validated['lrn'],
             ]);
-            if (! app(\App\Services\StudentConfigurationService::class)->externalFor(StudentType::SeniorHighSchool->value)['enabled']) {
+            if (! $studentConfiguration->externalFor(StudentType::SeniorHighSchool->value)['enabled']) {
                 throw ValidationException::withMessages(['lrn' => 'This school does not collect an SHS LRN through this form. Create the student using the administrator form.']);
             }
             $strand = ShsStrand::query()->findOrFail($validated['strand_id']);
 
             $birthDate = Carbon::parse($validated['birth_date']);
             $age = $birthDate->age;
+
+            $configuredDefaults = $studentConfiguration->get($class->school_id)['defaults'] ?? [];
+            $defaultNationality = mb_trim((string) ($configuredDefaults['nationality'] ?? ''));
+            $submittedNationality = isset($validated['nationality']) ? mb_trim($validated['nationality']) : '';
+            $nationality = $submittedNationality !== ''
+                ? $submittedNationality
+                : ($defaultNationality !== '' ? $defaultNationality : null);
+
+            $submittedCivilStatus = isset($validated['civil_status']) ? mb_trim($validated['civil_status']) : '';
+            $civilStatus = $submittedCivilStatus !== '' ? $submittedCivilStatus : null;
 
             ShsStudent::query()->create([
                 'student_lrn' => $validated['lrn'],
@@ -71,8 +84,8 @@ final class FacultyClassShsStudentController extends Controller
                 'grade_level' => (string) $validated['grade_level'],
                 'gender' => (string) $validated['gender'],
                 'birthdate' => $birthDate->toDateString(),
-                'civil_status' => 'Single',
-                'nationality' => 'Filipino',
+                'civil_status' => $civilStatus,
+                'nationality' => $nationality,
             ]);
 
             if (Student::query()->where('lrn', $validated['lrn'])->exists()) {
@@ -89,7 +102,9 @@ final class FacultyClassShsStudentController extends Controller
                 'birth_date' => $birthDate->toDateString(),
                 'age' => $age,
                 'gender' => $validated['gender'],
-                'contacts' => $validated['contact'] ? ['personal_contact' => $validated['contact']] : null,
+                'civil_status' => $civilStatus,
+                'nationality' => $nationality,
+                'contacts' => ($validated['contact'] ?? null) ? ['personal_contact' => $validated['contact']] : null,
                 'shs_strand_id' => (int) $validated['strand_id'],
                 'shs_track_id' => (int) $strand->track_id,
                 'academic_year' => (int) $validated['grade_level'],

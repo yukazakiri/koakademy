@@ -429,6 +429,9 @@ final class ManageStudentTool extends Tool
                 required: false,
             );
             if ($courseId === null && $effectiveType !== $currentType) {
+                if ($student->course_id === null && in_array(mb_strtolower(mb_trim((string) $effectiveType)), ['college', 'tesda'], true)) {
+                    throw new InvalidArgumentException("A valid program is required when changing student_type to '{$effectiveType}'.");
+                }
                 $this->programResolver->assertExistingCourseCompatible($school, $student->course_id, $effectiveType);
             }
         } catch (InvalidArgumentException $e) {
@@ -549,6 +552,7 @@ final class ManageStudentTool extends Tool
         $updated = [];
         $results = [];
         $errors = [];
+        $projectedStates = [];
 
         foreach ($rows as $idx => $sData) {
             $rowNumber = $idx + 1;
@@ -589,7 +593,12 @@ final class ManageStudentTool extends Tool
                     : null;
 
                 if ($existing instanceof Student) {
-                    $currentType = $existing->student_type instanceof StudentType ? $existing->student_type->value : (string) ($existing->student_type ?? $defaultStudentType);
+                    $projected = $previewOnly ? ($projectedStates[$existing->id] ?? null) : null;
+                    $currentType = $projected['student_type']
+                        ?? ($existing->student_type instanceof StudentType ? $existing->student_type->value : (string) ($existing->student_type ?? $defaultStudentType));
+                    $currentCourseId = $projected !== null && array_key_exists('course_id', $projected)
+                        ? $projected['course_id']
+                        : $existing->course_id;
                     $effectiveType = $sData['student_type'] ?? $currentType;
                     $courseId = $this->programResolver->resolveId(
                         $school,
@@ -599,7 +608,10 @@ final class ManageStudentTool extends Tool
                         required: false,
                     );
                     if ($courseId === null && $effectiveType !== $currentType) {
-                        $this->programResolver->assertExistingCourseCompatible($school, $existing->course_id, $effectiveType);
+                        if ($currentCourseId === null && in_array(mb_strtolower(mb_trim((string) $effectiveType)), ['college', 'tesda'], true)) {
+                            throw new InvalidArgumentException("A valid program is required when changing student_type to '{$effectiveType}'.");
+                        }
+                        $this->programResolver->assertExistingCourseCompatible($school, $currentCourseId, $effectiveType);
                     }
                     $lrnEnabled = (bool) ($studentConfig->externalFor($effectiveType, $school->id)['enabled'] ?? false);
 
@@ -627,6 +639,10 @@ final class ManageStudentTool extends Tool
                     }
 
                     if ($previewOnly) {
+                        $projectedStates[$existing->id] = [
+                            'student_type' => $effectiveType,
+                            'course_id' => $courseId ?? $currentCourseId,
+                        ];
                         $updated[] = [
                             'id' => $existing->id,
                             'student_number' => (string) $existing->student_id,

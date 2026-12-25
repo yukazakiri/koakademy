@@ -755,8 +755,15 @@ final class EnrollmentRegistrationController extends Controller
 
         $isApprovedStage = ! $isCancelledOrRejected && (
             $isEnrolled
-            || $latestEnrollment !== null
             || in_array($studentStatusValue, StudentStatus::registerableValues(), true)
+            || in_array($enrollmentStatus, [
+                'approved',
+                'verified',
+                'for_cashier',
+                'for cashier',
+                mb_strtolower(\App\Enums\EnrollStat::VerifiedByDeptHead->value),
+                mb_strtolower(\App\Enums\EnrollStat::VerifiedByCashier->value),
+            ], true)
         );
 
         $policySteps = $latestEnrollment?->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1
@@ -830,7 +837,13 @@ final class EnrollmentRegistrationController extends Controller
         $hasPortalAccount = $student->user_id !== null
             || User::query()->whereRaw('LOWER(email) = ?', [$normalizedEmail])->exists();
 
-        $canActivatePortal = ! $isCancelledOrRejected && $isApprovedStage;
+        $studentConfig = app(StudentConfigurationService::class)->get($student->school_id);
+        $allowStudentSelfSignup = (bool) ($studentConfig['signup']['allow_student_self_signup'] ?? true);
+
+        $canActivatePortal = ! $isCancelledOrRejected
+            && ! $hasPortalAccount
+            && $allowStudentSelfSignup
+            && in_array($studentStatusValue, StudentStatus::registerableValues(), true);
 
         $docLocation = $student->DocumentLocation;
         $trackedDocs = ['birth_certificate', 'form_138', 'good_moral_cert', 'picture_1x1'];

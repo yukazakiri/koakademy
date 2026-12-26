@@ -7,8 +7,10 @@ namespace App\Http\Controllers;
 use App\Data\Enrollment\EnrollmentContext;
 use App\Data\Enrollment\EnrollmentSubmissionData;
 use App\Enrollment\EnrollmentFeeCalculator;
+use App\Enrollment\EnrollmentFeePolicy;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
+use App\Enrollment\PublicApplicantContextResolver;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Exceptions\LegacyTuitionCreationException;
@@ -339,7 +341,7 @@ final class EnrollmentRegistrationController extends Controller
 
         $courseId = (int) $payload['course_id'];
         $course = Course::withoutSchoolScope()
-            ->with(['department' => fn ($query) => $query->withoutSchoolScope()])
+            ->with(['department' => static fn ($query) => $query->withoutSchoolScope()])
             ->findOrFail($courseId);
         $courseKind = $capabilityResolver->kindForCourse($course);
 
@@ -355,15 +357,13 @@ final class EnrollmentRegistrationController extends Controller
             ]);
         }
         if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class)) {
-            $compiled = app(EnrollmentPolicyResolver::class)->resolve(new EnrollmentContext(
-                schoolId: $course->school_id === null ? $this->resolveSiteSchoolId() : (int) $course->school_id,
+            $publicContext = app(PublicApplicantContextResolver::class)->resolve(
+                course: $course,
                 studentType: (string) $payload['student_type'],
-                courseId: $courseId,
-                schoolYear: $settings->getCurrentSchoolYearString(),
-                semester: $settings->getCurrentSemester(),
-                yearLevel: isset($payload['academic_year']) ? (int) $payload['academic_year'] : null,
-                channel: 'public',
-            ));
+                submittedAcademicYear: isset($payload['academic_year']) && $payload['academic_year'] !== '' ? (int) $payload['academic_year'] : null,
+                preferFirstYear: $this->shouldDefaultApplicantToFirstYear(),
+            );
+            $compiled = app(EnrollmentPolicyResolver::class)->resolve($publicContext);
             $allowedRequirementKeys = collect($compiled->configuration['requirements'] ?? [])
                 ->filter(fn (mixed $requirement): bool => is_array($requirement) && ($requirement['enabled'] ?? true) !== false)
                 ->pluck('key')
@@ -1208,8 +1208,8 @@ final class EnrollmentRegistrationController extends Controller
             return response()->json([], 404);
         }
 
-        $schoolYear = $settings->getCurrentSchoolYearString();
-        $semester = $settings->getCurrentSemester();
+        $schoolYear = $settings->getSystemDefaultSchoolYearString();
+        $semester = $settings->getSystemDefaultSemester();
 
         // Determine which subject codes have at least one class open this period
         // (mirrors the admin searchSubjects logic so the ⭐ indicator works).
@@ -2146,11 +2146,22 @@ final class EnrollmentRegistrationController extends Controller
         array $uploadedDocuments = [],
         array $additionalFees = [],
     ): void {
-        $schoolYearStart = $settings->getSystemDefaultSchoolYearStart();
-        $schoolYear = $schoolYearStart.' - '.($schoolYearStart + 1);
-        $semester = $settings->getSystemDefaultSemester();
-        $schoolId = $this->resolveSiteSchoolId($student);
-        $targetAcademicYear = $preferFirstYearSubjects ? 1 : ($academicYear ?: 1);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => static fn ($query) => $query->withoutSchoolScope()])
+            ->find($student->course_id);
+        $contextResolver = app(PublicApplicantContextResolver::class);
+        $publicContext = $course instanceof Course
+            ? $contextResolver->resolve(
+                course: $course,
+                studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (string) $student->student_type,
+                submittedAcademicYear: $academicYear,
+                preferFirstYear: $preferFirstYearSubjects,
+            )
+            : null;
+        $schoolYear = $publicContext?->schoolYear ?? $settings->getSystemDefaultSchoolYearString();
+        $semester = $publicContext?->semester ?? $settings->getSystemDefaultSemester();
+        $schoolId = $publicContext?->schoolId ?? $this->resolveSiteSchoolId($student);
+        $targetAcademicYear = $publicContext?->yearLevel ?? $contextResolver->resolveYearLevel($academicYear, $preferFirstYearSubjects);
 
         $enrollment = StudentEnrollment::query()->where([
             'student_id' => $student->id,
@@ -2163,7 +2174,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $subjects = ! Feature::active(\App\Features\DynamicEnrollmentPolicies::class) && $shouldAutoAssignSubjects
-            ? Subject::query()
+            ? Subject::withoutSchoolScope()
                 ->where('course_id', $student->course_id)
                 ->where('academic_year', $targetAcademicYear)
                 ->where('semester', $semester)
@@ -2171,25 +2182,16 @@ final class EnrollmentRegistrationController extends Controller
                 ->get()
             : collect();
 
-        $course = Course::query()->find($student->course_id);
-        $lecturePerUnit = (float) ($course?->lec_per_unit ?? 0);
-        $laboratoryPerUnit = (float) ($course?->lab_per_unit ?? 0);
+        $course = Course::withoutSchoolScope()->find($student->course_id);
         $feeCalculator = app(EnrollmentFeeCalculator::class);
-        $feeConfiguration = [
-            ...EnrollmentFeeCalculator::Defaults,
-            'course_lecture_rate_per_unit' => $lecturePerUnit,
-            'course_laboratory_rate_per_unit' => $laboratoryPerUnit,
-        ];
+        $feePolicy = app(EnrollmentFeePolicy::class);
 
         $subjectPayloads = [];
         $candidateClassIdsBySubject = [];
         foreach ($subjects as $subject) {
-            $computedFees = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
             $subjectPayloads[] = [
                 'subject_id' => $subject->id,
                 'is_modular' => false,
-                'lecture_fee' => $computedFees['lecture_fee'],
-                'laboratory_fee' => $computedFees['laboratory_fee'],
                 'enrolled_lecture_units' => (int) $subject->lecture,
                 'enrolled_laboratory_units' => (int) $subject->laboratory,
             ];
@@ -2227,6 +2229,10 @@ final class EnrollmentRegistrationController extends Controller
         $classEnrollmentService = app(ClassEnrollmentService::class);
 
         $workflowCoordinator->submit($submission, function (StudentEnrollment $legacyEnrollment) use (
+            $subjects,
+            $course,
+            $feeCalculator,
+            $feePolicy,
             $subjectPayloads,
             $candidateClassIdsBySubject,
             $schoolId,
@@ -2247,6 +2253,13 @@ final class EnrollmentRegistrationController extends Controller
                 return;
             }
 
+            if ($course instanceof Course && ! $legacyEnrollment->relationLoaded('course')) {
+                $legacyEnrollment->setRelation('course', $course);
+            }
+
+            $feeConfiguration = $feePolicy->forEnrollment($legacyEnrollment);
+            $subjectsById = $subjects->keyBy('id');
+
             // Pre-lock all candidate classes across every subject in globally ascending ID order
             // before reserving seats so concurrent public registrations and staff writers cannot deadlock.
             $allCandidateClassIds = [];
@@ -2257,8 +2270,12 @@ final class EnrollmentRegistrationController extends Controller
                 $classEnrollmentService->lockClassesInOrder($allCandidateClassIds);
             }
 
-            foreach ($subjectPayloads as $subject) {
-                $candidateIds = $candidateClassIdsBySubject[(int) $subject['subject_id']] ?? [];
+            foreach ($subjectPayloads as $subjectPayload) {
+                $subjectModel = $subjectsById->get($subjectPayload['subject_id']);
+                $computedFees = $subjectModel instanceof Subject
+                    ? $feeCalculator->subject($subjectModel->toArray(), $feeConfiguration, (bool) ($subjectPayload['is_modular'] ?? false))
+                    : ['lecture_fee' => 0.0, 'laboratory_fee' => 0.0];
+                $candidateIds = $candidateClassIdsBySubject[(int) $subjectPayload['subject_id']] ?? [];
                 $reserved = $candidateIds !== []
                     ? $classEnrollmentService->reserveFirstAvailableSeat(
                         studentId: (int) $student->id,
@@ -2270,7 +2287,9 @@ final class EnrollmentRegistrationController extends Controller
                     : null;
 
                 $legacyEnrollment->subjectsEnrolled()->create([
-                    ...$subject,
+                    ...$subjectPayload,
+                    'lecture_fee' => $computedFees['lecture_fee'],
+                    'laboratory_fee' => $computedFees['laboratory_fee'],
                     'class_id' => $reserved['class']->id ?? null,
                     'section' => $reserved['class']->section ?? null,
                     'student_id' => $student->id,

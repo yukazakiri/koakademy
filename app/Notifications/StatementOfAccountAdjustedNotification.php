@@ -161,8 +161,7 @@ final class StatementOfAccountAdjustedNotification extends Notification implemen
     private function formatAmount(float $value): string
     {
         $currency = app(SiteSettings::class)->getCurrency();
-        $symbol = $currency === 'USD' ? '$' : '₱';
 
-        return $symbol.' '.number_format($value, 2);
+        return \App\Support\Currency::format($value, $currency);
     }
 }

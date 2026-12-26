@@ -332,6 +332,8 @@ final readonly class EnrollmentWaitlistService
             }
 
             $studentEnrollment = $this->assertActiveSubjectEnrollment($subjectEnrollment);
+            $lockedCandidate = Classes::query()->whereKey($class->id)->lockForUpdate()->first();
+            $this->assertClassCompatible($lockedCandidate, $subjectEnrollment, $studentEnrollment);
 
             $reservation = $this->classEnrollmentService->reserveSeat(
                 studentId: (int) $subjectEnrollment->student_id,

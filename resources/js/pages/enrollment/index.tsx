@@ -50,6 +50,7 @@ import SignaturePad from "signature_pad";
 import { toast } from "sonner";
 import { z } from "zod";
 import { formatPhp } from "./format-php";
+import { getAvailableCourses, getAvailableDepartments, resolveSubmissionDepartment } from "./program-selection";
 
 type Department = {
     code: string;
@@ -115,7 +116,6 @@ type Flash = {
 
 type EnrollmentFormData = {
     student_type: "college" | "tesda";
-    department: string;
     course_id: string;
     academic_year: string;
 
@@ -545,12 +545,12 @@ export default function EnrollmentCreate({
                 ? "tesda"
                 : "college";
 
-    const defaultDepartment =
-        initial_selection?.department ?? (defaultStudentType === "tesda" ? "TESDA" : "");
+    const [departmentFilter, setDepartmentFilter] = useState<string>(() =>
+        defaultStudentType === "college" ? (initial_selection?.department ?? "").trim() : "",
+    );
 
     const { data, setData, processing, errors, reset } = useForm<EnrollmentFormData>({
         student_type: defaultStudentType,
-        department: defaultDepartment,
         course_id: initial_selection?.course_id ?? "",
         academic_year: "1",
 
@@ -738,40 +738,19 @@ export default function EnrollmentCreate({
         }
         previousStudentTypeRef.current = data.student_type;
 
-        if (data.student_type === "tesda") {
-            setData("department", "TESDA");
-        } else if (data.department === "TESDA") {
-            setData("department", "");
-        }
+        setDepartmentFilter("");
         setData("course_id", "");
     }, [data.student_type]);
 
-    const availableDepartments = useMemo(() => {
-        if (data.student_type === "tesda") {
-            return courses.some((course) => course.curriculum_kind === "tesda_qualification")
-                ? [{ code: "TESDA", label: "TESDA Qualifications", description: "TESDA Training Regulations" }]
-                : [];
-        }
-        const deptCodesWithCourses = new Set(
-            courses.filter((course) => course.curriculum_kind === "program").map((course) => (course.department ?? "").trim().toUpperCase()),
-        );
-        return departments.filter((dept) => dept.code !== "TESDA" && deptCodesWithCourses.has(dept.code.toUpperCase()));
-    }, [data.student_type, departments, courses]);
+    const availableDepartments = useMemo(
+        () => getAvailableDepartments(data.student_type, departments, courses),
+        [data.student_type, departments, courses],
+    );
 
-    const availableCourses = useMemo(() => {
-        const normalizedDepartment = data.department.trim().toUpperCase();
-        return courses.filter((course) => {
-            const courseDepartment = (course.department ?? "").trim().toUpperCase();
-            if (data.student_type === "tesda") {
-                return course.curriculum_kind === "tesda_qualification";
-            }
-            // For college: show all non-TESDA courses if no department selected, otherwise filter by department
-            if (normalizedDepartment.length === 0) {
-                return course.curriculum_kind === "program";
-            }
-            return course.curriculum_kind === "program" && courseDepartment === normalizedDepartment;
-        });
-    }, [courses, data.department, data.student_type]);
+    const availableCourses = useMemo(
+        () => getAvailableCourses(data.student_type, departmentFilter, courses, availableDepartments.length),
+        [courses, data.student_type, departmentFilter, availableDepartments.length],
+    );
 
     const filteredCoursesForGrid = useMemo(() => {
         if (!programSearch.trim()) return availableCourses;
@@ -888,7 +867,10 @@ export default function EnrollmentCreate({
 
         // Add all form data
         formData.append("student_type", data.student_type);
-        formData.append("department", data.department);
+        const submissionDepartment = resolveSubmissionDepartment(selectedCourse);
+        if (submissionDepartment !== "") {
+            formData.append("department", submissionDepartment);
+        }
         formData.append("course_id", data.course_id);
         formData.append("academic_year", data.academic_year);
         formData.append("first_name", data.first_name);
@@ -975,6 +957,7 @@ export default function EnrollmentCreate({
 
     const handleStartNewRegistration = () => {
         reset();
+        setDepartmentFilter("");
         setShowSuccess(false);
         setSuccessData(null);
         setPrivacyGateCompleted(false);
@@ -2870,12 +2853,12 @@ export default function EnrollmentCreate({
                                                     <button
                                                         type="button"
                                                         onClick={() => {
-                                                            setData("department", "");
+                                                            setDepartmentFilter("");
                                                             setData("course_id", "");
                                                         }}
                                                         className={cn(
                                                             "inline-flex shrink-0 items-center rounded-full px-4 py-1.5 text-xs font-semibold transition-all active:scale-95",
-                                                            data.department === ""
+                                                            departmentFilter.trim() === ""
                                                                 ? "bg-primary text-primary-foreground shadow-sm"
                                                                 : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
                                                         )}
@@ -2887,12 +2870,12 @@ export default function EnrollmentCreate({
                                                             key={dept.code}
                                                             type="button"
                                                             onClick={() => {
-                                                                setData("department", dept.code);
+                                                                setDepartmentFilter(dept.code);
                                                                 setData("course_id", "");
                                                             }}
                                                             className={cn(
                                                                 "inline-flex shrink-0 items-center rounded-full px-4 py-1.5 text-xs font-semibold transition-all active:scale-95",
-                                                                data.department === dept.code
+                                                                departmentFilter.trim().toUpperCase() === dept.code.trim().toUpperCase()
                                                                     ? "bg-primary text-primary-foreground shadow-sm"
                                                                     : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
                                                             )}
@@ -2940,13 +2923,13 @@ export default function EnrollmentCreate({
                                                     </div>
                                                     <p className="text-foreground font-semibold">No programs matched your search</p>
                                                     <p className="text-muted-foreground mt-1 text-sm">Try clearing your filters or search term.</p>
-                                                    {(programSearch || data.department) && (
+                                                    {(programSearch || (availableDepartments.length > 1 && departmentFilter.trim() !== "")) && (
                                                         <Button
                                                             variant="outline"
                                                             className="mt-4"
                                                             onClick={() => {
                                                                 setProgramSearch("");
-                                                                setData("department", "");
+                                                                setDepartmentFilter("");
                                                             }}
                                                         >
                                                             Clear All Filters

@@ -7,6 +7,7 @@ use App\Enrollment\EnrollmentPolicyPreset;
 use App\Enums\StudentType;
 use App\Features\DynamicEnrollmentPolicies;
 use App\Features\Toggles\OnlineCollegeEnrollment;
+use App\Mail\EnrollmentIdentityVerificationMail;
 use App\Models\AdditionalFee;
 use App\Models\Course;
 use App\Models\Department;
@@ -23,6 +24,7 @@ use App\Services\GeneralSettingsService;
 use App\Services\StudentConfigurationService;
 use App\Services\TenantContext;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Laravel\Pennant\Feature;
 
 beforeEach(function (): void {
@@ -87,6 +89,38 @@ function publicApplicantPayload(Course $course, array $overrides = []): array
     ];
 }
 
+function issuePublicContinuingProof($test, Student $student): string
+{
+    Mail::fake();
+
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $test->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $test->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Mail::assertQueued(EnrollmentIdentityVerificationMail::class, function (EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $lookup = $test->postJson(route('enrollment.lookup'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'verification_code' => $otp,
+    ])->assertOk()->assertJsonPath('matched', true);
+
+    return (string) $lookup->json('submit_proof');
+}
+
 it('blocks public new-applicant and continuing submissions when window is upcoming or manually closed and ignores override_window', function (array $periodAttrs): void {
     $department = Department::factory()->create(['school_id' => $this->school->id, 'code' => 'IT']);
     $course = Course::factory()->create([
@@ -122,6 +156,7 @@ it('blocks public new-applicant and continuing submissions when window is upcomi
     $this->post(route('enrollment.continuing.store'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => issuePublicContinuingProof($this, $student),
         'academic_year' => 1,
         'semester' => 1,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
@@ -199,6 +234,7 @@ it('automatically applies late fee on public new-applicant and continuing enroll
     $this->post(route('enrollment.continuing.store'), [
         'email' => $returning->email,
         'student_id' => (string) $returning->student_id,
+        'proof_token' => issuePublicContinuingProof($this, $returning),
         'academic_year' => 1,
         'semester' => 1,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
@@ -273,6 +309,7 @@ it('applies late fee under dynamic enrollment policies and isolates windows per 
     $this->from(route('enrollment.create'))->post(route('enrollment.continuing.store'), [
         'email' => $returning->email,
         'student_id' => (string) $returning->student_id,
+        'proof_token' => issuePublicContinuingProof($this, $returning),
         'academic_year' => 1,
         'semester' => 1,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],

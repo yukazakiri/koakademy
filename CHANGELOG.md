@@ -1,5 +1,106 @@
 # Changelog
 
+## [1.38.0](https://github.com/yukazakiri/koakademy/compare/v1.37.0...v1.38.0) (2026-12-26)
+
+
+### Features
+
+* **enrollment:** make household income brackets configurable per institution ([#842](https://github.com/yukazakiri/koakademy/issues/842)) ([fb0991c](https://github.com/yukazakiri/koakademy/commit/fb0991c60971e41e74ff54cac32d4624f5155c28))
+* **finance:** allow institutions to configure recorded payment methods ([#843](https://github.com/yukazakiri/koakademy/issues/843)) ([83b43a8](https://github.com/yukazakiri/koakademy/commit/83b43a87529dd524de447f35be36f4dd1657ce7f))
+* **finance:** support institution-defined tuition installment schedules ([#841](https://github.com/yukazakiri/koakademy/issues/841)) ([9d4d907](https://github.com/yukazakiri/koakademy/commit/9d4d907b0b322244b455e924584d753f1989cff3))
+
+
+### Bug Fixes
+
+* **academics:** make standing, honors, and at-risk criteria school-configurable ([#822](https://github.com/yukazakiri/koakademy/issues/822)) ([c54278e](https://github.com/yukazakiri/koakademy/commit/c54278e8dde49141594f4daefb9ef04d69b887a1))
+* **ai:** calculate real room availability intervals with operating-hour and source disclosures ([#802](https://github.com/yukazakiri/koakademy/issues/802)) ([209756a](https://github.com/yukazakiri/koakademy/commit/209756a84a2a633ccbaa91e05151f7a64b81a7d8))
+* **ai:** enforce create and update permissions per operation in student batch upsert ([#783](https://github.com/yukazakiri/koakademy/issues/783)) ([524ffd1](https://github.com/yukazakiri/koakademy/commit/524ffd1718199cd555a9cb7c55a04179de4097cf))
+* **ai:** normalize student gender values in AI and MCP tools ([#808](https://github.com/yukazakiri/koakademy/issues/808)) ([8e75a31](https://github.com/yukazakiri/koakademy/commit/8e75a315608c5808e21c6bcf45874be8b052a64b))
+* **ai:** report real at-risk signals, thresholds, and missing data honestly ([#801](https://github.com/yukazakiri/koakademy/issues/801)) ([5086929](https://github.com/yukazakiri/koakademy/commit/5086929ff3e6e224b5395a6816c8937ce7d5bfa8))
+* **ai:** require birth date instead of fabricating age in AI and MCP student tools ([#810](https://github.com/yukazakiri/koakademy/issues/810)) ([28c5bf0](https://github.com/yukazakiri/koakademy/commit/28c5bf04d6b69d6cc15093cd19462f00be2931d1))
+* **ai:** use school enrollment policy for unit-overload findings ([#761](https://github.com/yukazakiri/koakademy/issues/761)) ([e4521d7](https://github.com/yukazakiri/koakademy/commit/e4521d7549ac96dbbd9839298e4c8c1958886f91))
+* **ai:** validate program assignments in AI and MCP student tools ([#784](https://github.com/yukazakiri/koakademy/issues/784)) ([d1d5b92](https://github.com/yukazakiri/koakademy/commit/d1d5b92e4a52171c5bc62561a94f9bf7573a782f))
+* **api:** align class-enrollment status writes and filters with status model ([#780](https://github.com/yukazakiri/koakademy/issues/780)) ([39fa24a](https://github.com/yukazakiri/koakademy/commit/39fa24a0a44155181ebc280206ce1702c5171b66))
+* **api:** correct grade distributions and passing rates in class statistics ([#833](https://github.com/yukazakiri/koakademy/issues/833)) ([e0d8bd1](https://github.com/yukazakiri/koakademy/commit/e0d8bd12f4a329ad977712af4efd02ebe4b7c8b2))
+* **api:** eager-load class enrollment relations and verifier ([#837](https://github.com/yukazakiri/koakademy/issues/837)) ([2e3f567](https://github.com/yukazakiri/koakademy/commit/2e3f567786dfacced17142d3db4c52493054ca10))
+* **api:** fix class-post attachment deletion and storage consistency ([#831](https://github.com/yukazakiri/koakademy/issues/831)) ([241a20f](https://github.com/yukazakiri/koakademy/commit/241a20f8be61575bcde15a2ae39f8f559098b805))
+* **api:** make class-post delete, restore, and trashed API routes consistent ([#832](https://github.com/yukazakiri/koakademy/issues/832)) ([d73602a](https://github.com/yukazakiri/koakademy/commit/d73602a592d747f5f893085eb327923203c82a84))
+* **assessments:** align modular surcharge rate display on PDFs and preview ([#794](https://github.com/yukazakiri/koakademy/issues/794)) ([cb9343f](https://github.com/yukazakiri/koakademy/commit/cb9343f32f1042266188ec0e4869dd2d07d0979c))
+* **auth:** track provisioned passwords after mobile password reset ([#828](https://github.com/yukazakiri/koakademy/issues/828)) ([74e49cf](https://github.com/yukazakiri/koakademy/commit/74e49cfcf892e11a8c4a672170dc7a5ebf30ba20))
+* **calendar:** preserve local class times across DST transitions ([#793](https://github.com/yukazakiri/koakademy/issues/793)) ([4a0d84f](https://github.com/yukazakiri/koakademy/commit/4a0d84fb6abb20eedb07e6024e3fdb523ab7921d))
+* **currency:** honor configured currency and minor units across finance and enrollment ([#821](https://github.com/yukazakiri/koakademy/issues/821)) ([aba6740](https://github.com/yukazakiri/koakademy/commit/aba67401c72f9d340bb8980f73130c66dff275fd))
+* **deps:** restore master CI (revert [#762](https://github.com/yukazakiri/koakademy/issues/762) and fix parse5 GHSA-wp8c-jm64-5g84) ([#786](https://github.com/yukazakiri/koakademy/issues/786)) ([097a02c](https://github.com/yukazakiri/koakademy/commit/097a02c1bd4eb125d3843bfbddd3e703a02cfee2))
+* **enrollment:** align applicant tracker outcome and portal activation eligibility ([#834](https://github.com/yukazakiri/koakademy/issues/834)) ([1179e7f](https://github.com/yukazakiri/koakademy/commit/1179e7ff131df6f61b764b0c71f7ef869741e437))
+* **enrollment:** align continuing-enrollment options with configured year levels and selected term ([#840](https://github.com/yukazakiri/koakademy/issues/840)) ([19d48a4](https://github.com/yukazakiri/koakademy/commit/19d48a4b4ee7cfdd5955703202055cc3f977964f))
+* **enrollment:** avoid unbounded class scans and per-class queries in public subject lookup ([#839](https://github.com/yukazakiri/koakademy/issues/839)) ([e80f095](https://github.com/yukazakiri/koakademy/commit/e80f095f497fb129df7a54994b7e99e76152d884))
+* **enrollment:** calculate legacy auto-assigned applicant fees with shared fee rules ([#812](https://github.com/yukazakiri/koakademy/issues/812)) ([8d104bc](https://github.com/yukazakiri/koakademy/commit/8d104bc0bda38049787693f33a05d44ca6798f33))
+* **enrollment:** coordinate class seat reservations with shared locking and active-seat counting ([#816](https://github.com/yukazakiri/koakademy/issues/816)) ([db68f37](https://github.com/yukazakiri/koakademy/commit/db68f373eb53368c5c425af848a1a5af9a5a18a4))
+* **enrollment:** derive college department from selected program and decouple browse filter ([#809](https://github.com/yukazakiri/koakademy/issues/809)) ([4fa94c1](https://github.com/yukazakiri/koakademy/commit/4fa94c18c907afeaf5fd371bce20756caf2a7fa5))
+* **enrollment:** enforce blocking holds including null-school records on continuing enrollment ([#796](https://github.com/yukazakiri/koakademy/issues/796)) ([f45009a](https://github.com/yukazakiri/koakademy/commit/f45009a2f9a34a9e7ba5e61ce993ac8d1dd5ed64))
+* **enrollment:** enforce per-type online enrollment feature flags on continuing submissions ([#797](https://github.com/yukazakiri/koakademy/issues/797)) ([26c079c](https://github.com/yukazakiri/koakademy/commit/26c079cf6c751aad67a308fa73e938dd11ebd741))
+* **enrollment:** enforce registration windows and automatic late fees on public enrollment ([#806](https://github.com/yukazakiri/koakademy/issues/806)) ([c7eea3c](https://github.com/yukazakiri/koakademy/commit/c7eea3c998cdf3ccb19e562dd56521342b2e0a81))
+* **enrollment:** gate FIFO migration on maintenance confirmation ([#773](https://github.com/yukazakiri/koakademy/issues/773)) ([d5481c4](https://github.com/yukazakiri/koakademy/commit/d5481c4e4dfdfa86e0fab3251d042307186eb28c))
+* **enrollment:** honor fee policies on program shift transfers ([#818](https://github.com/yukazakiri/koakademy/issues/818)) ([7d6ab75](https://github.com/yukazakiri/koakademy/commit/7d6ab75be39e8d2f8691cb14423973ecb5081acc))
+* **enrollment:** keep applicant document uploads consistent on failure and rollback ([#838](https://github.com/yukazakiri/koakademy/issues/838)) ([4382920](https://github.com/yukazakiri/koakademy/commit/4382920c2c4ad7c92c5d6a2e3960a0d76f636c94))
+* **enrollment:** reject inactive programs in public applicant submissions ([#825](https://github.com/yukazakiri/koakademy/issues/825)) ([5d725e8](https://github.com/yukazakiri/koakademy/commit/5d725e867b74c3a83989861329a4a790591309d5))
+* **enrollment:** resolve public enrollment policy context for authoritative submission term ([#814](https://github.com/yukazakiri/koakademy/issues/814)) ([fb9ef30](https://github.com/yukazakiri/koakademy/commit/fb9ef30fd6558076d84b1a9d6440ce429b13bf5d))
+* **enrollment:** restrict legacy applicant class assignment to exact school, term, program, and subject ([#811](https://github.com/yukazakiri/koakademy/issues/811)) ([501ebc1](https://github.com/yukazakiri/koakademy/commit/501ebc116ded404b6f6254dc21f280ef808c0cc5))
+* **enrollment:** roll back public enrollments when legacy tuition creation fails ([#813](https://github.com/yukazakiri/koakademy/issues/813)) ([e0fe849](https://github.com/yukazakiri/koakademy/commit/e0fe8493dce176c867b79f05bba1780ab7f928c3))
+* **enrollment:** serialize public applicant duplicate checks under school sequence lock ([#817](https://github.com/yukazakiri/koakademy/issues/817)) ([2baaf3c](https://github.com/yukazakiri/koakademy/commit/2baaf3cc03e5fa87dec2bf6d14bf9fb4274bbb5e))
+* **enrollment:** use pinned billing policy for continuing-enrollment subject fees and quotes ([#815](https://github.com/yukazakiri/koakademy/issues/815)) ([dca3dc7](https://github.com/yukazakiri/koakademy/commit/dca3dc7dd26c1173126736fb83069a292cfcec8d))
+* **enrollment:** validate class and term compatibility for waitlist assignments ([#781](https://github.com/yukazakiri/koakademy/issues/781)) ([7135ae9](https://github.com/yukazakiri/koakademy/commit/7135ae9a994659b0afbe6262c89d887506447890))
+* **faculty-api:** keep mobile attendance session summary consistent atomically ([#836](https://github.com/yukazakiri/koakademy/issues/836)) ([0e11a37](https://github.com/yukazakiri/koakademy/commit/0e11a377f87f2d5549d20a49db8887b769771d32))
+* **faculty:** batch class post counts and bound attendance record loading ([#835](https://github.com/yukazakiri/koakademy/issues/835)) ([a150fcc](https://github.com/yukazakiri/koakademy/commit/a150fcc10096b858e06defa8bb21bba3fb8a9ae5))
+* **fees:** stop deriving miscellaneous fees from curriculum-year defaults ([#804](https://github.com/yukazakiri/koakademy/issues/804)) ([ee06b1b](https://github.com/yukazakiri/koakademy/commit/ee06b1b464990a6fbacc8999cfb8269d190a7a73))
+* **filament:** honor the configured staff ID sequence in Filament faculty creation ([#830](https://github.com/yukazakiri/koakademy/issues/830)) ([b14ece8](https://github.com/yukazakiri/koakademy/commit/b14ece8d69d928e6062e26ddec8787b396126311))
+* **finance:** attribute transactions by explicit academic periods ([#819](https://github.com/yukazakiri/koakademy/issues/819)) ([5db641a](https://github.com/yukazakiri/koakademy/commit/5db641a820bdcbef49e4800aa630a0c3db5dbdd6))
+* **finance:** share currency formatter, default payment method, and configured year-level checks ([#847](https://github.com/yukazakiri/koakademy/issues/847)) ([8a5a56d](https://github.com/yukazakiri/koakademy/commit/8a5a56d49e2a56f5b4782cfff3f8460400bf274d))
+* **grades:** apply active grading policy to all enrollment API writes ([#779](https://github.com/yukazakiri/koakademy/issues/779)) ([eb43468](https://github.com/yukazakiri/koakademy/commit/eb434687380d5b6306b3ef02e48a2dcadf151468))
+* **grades:** honor configured bounds, thresholds, and direction in transfer-grade conversion ([#803](https://github.com/yukazakiri/koakademy/issues/803)) ([471b8a0](https://github.com/yukazakiri/koakademy/commit/471b8a06e16941a52e570d933c281c0e5874c66e))
+* **help:** use institution-provided contact details on the support page ([#824](https://github.com/yukazakiri/koakademy/issues/824)) ([c728dfc](https://github.com/yukazakiri/koakademy/commit/c728dfc2f5e6efdeb288680d48f41eb7cf323926))
+* **legal:** make legal notices and enrollment consent deployment-specific ([#792](https://github.com/yukazakiri/koakademy/issues/792)) ([8a8ee45](https://github.com/yukazakiri/koakademy/commit/8a8ee45a9de27fe4efd3df82c4d71ba8cf018b6d))
+* **mcp:** capture school context and accurate outcomes in batch student upsert ([#782](https://github.com/yukazakiri/koakademy/issues/782)) ([03d93f1](https://github.com/yukazakiri/koakademy/commit/03d93f1c33796104817e55b35c699e1364bc2bfa))
+* **privacy:** make external avatar lookups opt-in ([#790](https://github.com/yukazakiri/koakademy/issues/790)) ([a37e545](https://github.com/yukazakiri/koakademy/commit/a37e5453e4180f4a9d8df0880daaeef3fa41762f))
+* **privacy:** make external Google Fonts opt-in ([#791](https://github.com/yukazakiri/koakademy/issues/791)) ([5a6dce3](https://github.com/yukazakiri/koakademy/commit/5a6dce30e2853ce65a0f256cdbcc33ca92b32c15))
+* **scheduling:** honor operating hours and avoid clamping out-of-range meetings ([#805](https://github.com/yukazakiri/koakademy/issues/805)) ([4bf0c22](https://github.com/yukazakiri/koakademy/commit/4bf0c226a2f98a403cab9c0a7fff8eedcb8e8329))
+* **security:** enforce school boundaries for privileged class-post API access ([#770](https://github.com/yukazakiri/koakademy/issues/770)) ([cbc4aa1](https://github.com/yukazakiri/koakademy/commit/cbc4aa17a91676a9a5fade0adafd318362eaaffb))
+* **security:** invalidate pending MFA challenges on revocation or reset ([#769](https://github.com/yukazakiri/koakademy/issues/769)) ([e1f4e04](https://github.com/yukazakiri/koakademy/commit/e1f4e040e97279d817178ab69a5b0460201637ac))
+* **security:** make signup OTP attempt counting atomic under concurrency ([#776](https://github.com/yukazakiri/koakademy/issues/776)) ([40dfa97](https://github.com/yukazakiri/koakademy/commit/40dfa97b1d9154d27617397b5b6c8c049ed14fcf))
+* **security:** prevent finalized or verified grade edits via enrollment API ([#778](https://github.com/yukazakiri/koakademy/issues/778)) ([04356e6](https://github.com/yukazakiri/koakademy/commit/04356e619405c0449500adb8bb0c0e3c00190f0a))
+* **security:** recover PHP and npm dependency audits ([#844](https://github.com/yukazakiri/koakademy/issues/844)) ([c855d3e](https://github.com/yukazakiri/koakademy/commit/c855d3ed8a8464436b578b9a658c36e98ddb27db))
+* **security:** require proof of identity for public continuing enrollment ([#766](https://github.com/yukazakiri/koakademy/issues/766)) ([3f6bc6b](https://github.com/yukazakiri/koakademy/commit/3f6bc6b69def394d9e76db61f74727fa5ce78d4c))
+* **security:** require recent authentication before adding a passkey ([#771](https://github.com/yukazakiri/koakademy/issues/771)) ([1849320](https://github.com/yukazakiri/koakademy/commit/1849320568817cec1ac304a34f5c7864a0290061))
+* **security:** scope continuing-enrollment notifications to authorized school staff ([#768](https://github.com/yukazakiri/koakademy/issues/768)) ([e552145](https://github.com/yukazakiri/koakademy/commit/e5521455c5205a1d1d1da086a58d992ea41dd938))
+* **security:** scope mobile attendance schedules to faculty class ([#777](https://github.com/yukazakiri/koakademy/issues/777)) ([ccbb7e0](https://github.com/yukazakiri/koakademy/commit/ccbb7e0d42e2b66aff073cd32af63763dffdbc79))
+* **security:** stop disclosing student IDs in public duplicate errors ([#767](https://github.com/yukazakiri/koakademy/issues/767)) ([fb82553](https://github.com/yukazakiri/koakademy/commit/fb82553580db3f5c6c091bc7a0cb584ac3c6e5e7))
+* **security:** support passkey-only MFA in mobile authentication ([#785](https://github.com/yukazakiri/koakademy/issues/785)) ([cf9ae65](https://github.com/yukazakiri/koakademy/commit/cf9ae657d3b17363ff041f6c583d5505f4d020a3))
+* **security:** update PKI framework and restore PHP 8.5 FPM compatibility ([#807](https://github.com/yukazakiri/koakademy/issues/807)) ([bfdf70e](https://github.com/yukazakiri/koakademy/commit/bfdf70e0c4f8642a02429bae8f5739865a8f15a7))
+* **security:** validate selected school when guest session authenticates ([#765](https://github.com/yukazakiri/koakademy/issues/765)) ([e915c41](https://github.com/yukazakiri/koakademy/commit/e915c415ae5544abb1833b6219dd5bd58b9b858a))
+* **security:** verify and reauthenticate account email changes ([#772](https://github.com/yukazakiri/koakademy/issues/772)) ([4dcb7a4](https://github.com/yukazakiri/koakademy/commit/4dcb7a48b72a32eaadd3e2b1b542469b0936944f))
+* **setup:** remove fixed academic-year defaults from setup ([#826](https://github.com/yukazakiri/koakademy/issues/826)) ([6cbc7dc](https://github.com/yukazakiri/koakademy/commit/6cbc7dc588f6a2720790b26443af31a15ec1f04d))
+* **signup:** do not confuse faculty and student record IDs during signup ([#827](https://github.com/yukazakiri/koakademy/issues/827)) ([cd6c7a4](https://github.com/yukazakiri/koakademy/commit/cd6c7a46d5ec96034b6cb168f2cd6b42a4eaf85f))
+* **soa:** remove fixed Philippine heading from statement preview ([#823](https://github.com/yukazakiri/koakademy/issues/823)) ([e87e222](https://github.com/yukazakiri/koakademy/commit/e87e2222d034079e3c1e588a373d1c1c198a5ccb))
+* **students:** avoid defaulting quick-created students to male ([#795](https://github.com/yukazakiri/koakademy/issues/795)) ([83beaf7](https://github.com/yukazakiri/koakademy/commit/83beaf712c1722a30b1b6d757e7b493b30d3d3d4))
+* **students:** honor configured citizenship and nationality defaults ([#800](https://github.com/yukazakiri/koakademy/issues/800)) ([ba8efbd](https://github.com/yukazakiri/koakademy/commit/ba8efbdcaa29ce3bffb94b71d137fb06ab7b51b8))
+* **students:** preserve selected income basis across enrollment, admin edits, and exports ([#799](https://github.com/yukazakiri/koakademy/issues/799)) ([a70cade](https://github.com/yukazakiri/koakademy/commit/a70cadebe1028d66a2cce9b58dd48d7aca1a1dd6))
+* **terms:** align supported academic terms 1, 2, and 3 across workflows ([#820](https://github.com/yukazakiri/koakademy/issues/820)) ([1be13b5](https://github.com/yukazakiri/koakademy/commit/1be13b5b1df3beba6bf3c30f7cee560924d841bd))
+* **workbook:** allow non-Philippine profile values in registrar workbook imports ([#829](https://github.com/yukazakiri/koakademy/issues/829)) ([6184e17](https://github.com/yukazakiri/koakademy/commit/6184e176329970c2730a2949103cd54007631f47))
+
+
+### Build System
+
+* **deps:** bump the composer-minor group across 1 directory with 11 updates ([#788](https://github.com/yukazakiri/koakademy/issues/788)) ([6d66a42](https://github.com/yukazakiri/koakademy/commit/6d66a42ff281e86b8702c43a19da7ed3195033f0))
+* **deps:** bump the composer-patch group across 1 directory with 9 updates ([#787](https://github.com/yukazakiri/koakademy/issues/787)) ([22caa94](https://github.com/yukazakiri/koakademy/commit/22caa94df4b4f5b69bdbd85fde0c9a07d0c71b2b))
+* **deps:** bump the docker-base-images group across 1 directory with 4 updates ([#690](https://github.com/yukazakiri/koakademy/issues/690)) ([fcae126](https://github.com/yukazakiri/koakademy/commit/fcae126868387a7f05f619ef8da49227149d629f))
+* **deps:** bump the koakademy-modules group with 6 updates ([#762](https://github.com/yukazakiri/koakademy/issues/762)) ([abcdf84](https://github.com/yukazakiri/koakademy/commit/abcdf84b3fce8d8b57c12641e9ac20a31247ab8d))
+
+
+### Documentation
+
+* clarify KoAkademy beta usage and agentic SIS roadmap ([#756](https://github.com/yukazakiri/koakademy/issues/756)) ([3924e28](https://github.com/yukazakiri/koakademy/commit/3924e28f2d665dd4330c332044f2948783ca5881))
+* refresh canonical KoAkademy documentation against current code ([#846](https://github.com/yukazakiri/koakademy/issues/846)) ([ddaf4da](https://github.com/yukazakiri/koakademy/commit/ddaf4da8ad8b39b0fc09426df4ae20c8ba605c46))
+* rewrite KoAkademy as a task-oriented documentation handbook ([#848](https://github.com/yukazakiri/koakademy/issues/848)) ([ef4eb1f](https://github.com/yukazakiri/koakademy/commit/ef4eb1f13544755991c3a6b600e3c69482bc031d))
+
 ## [1.37.0](https://github.com/yukazakiri/koakademy/compare/v1.36.0...v1.37.0) (2026-12-21)
 
 

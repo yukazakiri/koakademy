@@ -1147,8 +1147,9 @@ final class EnrollmentRegistrationController extends Controller
 
     /**
      * Return the subjects available for a returning student's course, scoped to
-     * the current academic period. Requires an authenticated bound student or a
-     * single-use `continuing_subjects` proof issued during verified lookup.
+     * the requested (or system default) academic period with search and
+     * pagination. Requires an authenticated bound student or a single-use
+     * `continuing_subjects` proof issued during verified lookup.
      */
     public function subjectsFor(
         Request $request,
@@ -1161,6 +1162,8 @@ final class EnrollmentRegistrationController extends Controller
             'search' => ['nullable', 'string', 'max:100'],
             'academic_year' => ['nullable', 'integer', 'in:1,2,3,4,5,11,12'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
             'proof_token' => ['nullable', 'string', 'max:256'],
         ]);
 
@@ -1210,7 +1213,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $schoolYear = $settings->getSystemDefaultSchoolYearString();
-        $semester = isset($validated['semester'])
+        $semester = isset($validated['semester']) && $validated['semester'] !== ''
             ? (int) $validated['semester']
             : $settings->getSystemDefaultSemester();
         $academicYear = isset($validated['academic_year'])
@@ -1234,33 +1237,60 @@ final class EnrollmentRegistrationController extends Controller
         // (mirrors the admin searchSubjects logic so the ⭐ indicator works).
         $subjectsWithClasses = collect();
         try {
-            $classesWithSubjects = Classes::query()
+            $classesQuery = Classes::query()
+                ->select(['id', 'subject_code', 'subject_ids', 'course_codes'])
                 ->where('school_year', $schoolYear)
-                ->where('semester', $semester)
-                ->get();
+                ->where('semester', $semester);
 
-            foreach ($classesWithSubjects as $class) {
-                if (empty($class->course_codes)) {
-                    continue;
-                }
-                if (! is_array($class->course_codes)) {
-                    continue;
-                }
-                $courseCodesAsStrings = array_map(strval(...), $class->course_codes);
-                if (! in_array((string) $student->course_id, $courseCodesAsStrings)) {
-                    continue;
-                }
+            if ($student->school_id !== null) {
+                $classesQuery->where(function ($query) use ($student): void {
+                    $query->where('school_id', $student->school_id)
+                        ->orWhereNull('school_id');
+                });
+            }
 
-                if (! empty($class->subject_ids) && is_array($class->subject_ids)) {
-                    foreach (Subject::query()->whereIn('id', $class->subject_ids)->get() as $subject) {
-                        $subjectsWithClasses->push($subject->code);
+            $courseIdStr = (string) $student->course_id;
+            $courseIdInt = (int) $student->course_id;
+            $classesQuery->whereNotNull('course_codes')
+                ->where(function ($query) use ($courseIdInt, $courseIdStr): void {
+                    $query->whereJsonContains('course_codes', $courseIdInt)
+                        ->orWhereJsonContains('course_codes', $courseIdStr);
+                });
+
+            $allSubjectIds = [];
+            $classesQuery->chunkById(500, function ($chunk) use ($courseIdStr, &$allSubjectIds, $subjectsWithClasses): void {
+                foreach ($chunk as $class) {
+                    if (! is_array($class->course_codes)) {
+                        continue;
+                    }
+                    $courseCodesAsStrings = array_map(strval(...), $class->course_codes);
+                    if (! in_array($courseIdStr, $courseCodesAsStrings, true)) {
+                        continue;
+                    }
+
+                    if (! empty($class->subject_ids) && is_array($class->subject_ids)) {
+                        foreach ($class->subject_ids as $subjectId) {
+                            if (is_numeric($subjectId) && (int) $subjectId > 0) {
+                                $allSubjectIds[(int) $subjectId] = (int) $subjectId;
+                            }
+                        }
+                    }
+
+                    if (! empty($class->subject_code)) {
+                        $codes = array_map(trim(...), explode(',', (string) $class->subject_code));
+                        foreach ($codes as $code) {
+                            if ($code !== '') {
+                                $subjectsWithClasses->push($code);
+                            }
+                        }
                     }
                 }
+            });
 
-                if (! empty($class->subject_code)) {
-                    $codes = array_map(trim(...), explode(',', (string) $class->subject_code));
-                    foreach ($codes as $code) {
-                        if ($code !== '') {
+            if ($allSubjectIds !== []) {
+                foreach (array_chunk(array_values($allSubjectIds), 500) as $idBatch) {
+                    foreach (Subject::query()->whereIn('id', $idBatch)->pluck('code') as $code) {
+                        if (is_string($code) && $code !== '') {
                             $subjectsWithClasses->push($code);
                         }
                     }
@@ -1269,9 +1299,14 @@ final class EnrollmentRegistrationController extends Controller
         } catch (Throwable) {
             // If the Classes lookup fails, continue with an empty "has_classes" set.
         }
-        $subjectsWithClasses = $subjectsWithClasses->unique();
+        $subjectsWithClasses = $subjectsWithClasses->unique()->values();
 
-        $search = (string) ($validated['search'] ?? '');
+        $search = mb_trim((string) ($validated['search'] ?? ''));
+        $page = max(1, (int) ($validated['page'] ?? 1));
+        $perPage = isset($validated['per_page'])
+            ? min(200, max(1, (int) $validated['per_page']))
+            : (isset($validated['page']) ? 50 : 200);
+        $offset = ($page - 1) * $perPage;
 
         $subjectsQuery = Subject::query()
             ->with('course')
@@ -1284,11 +1319,15 @@ final class EnrollmentRegistrationController extends Controller
             });
         }
 
+        $total = (clone $subjectsQuery)->count();
+
         $subjects = $subjectsQuery
             ->orderBy('academic_year')
             ->orderBy('semester')
             ->orderBy('code')
-            ->limit(200)
+            ->orderBy('id')
+            ->offset($offset)
+            ->limit($perPage)
             ->get()
             ->map(function (Subject $subject) use ($subjectsWithClasses, $feeCalculator, $feeConfiguration, $resolvedLectureRate, $resolvedLaboratoryRate): array {
                 $standardQuote = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
@@ -1334,6 +1373,16 @@ final class EnrollmentRegistrationController extends Controller
                 'estimate_notice' => 'Estimated fees based on the current billing policy. Final fees are pinned when you submit and confirmed by the registrar.',
             ],
             'subjects' => $subjects,
+            'period' => [
+                'school_year' => $schoolYear,
+                'semester' => $semester,
+            ],
+            'pagination' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'has_more' => ($offset + $subjects->count()) < $total,
+            ],
         ]);
     }
 
@@ -1396,7 +1445,7 @@ final class EnrollmentRegistrationController extends Controller
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
             'proof_token' => ['nullable', 'string', 'max:256'],
-            'academic_year' => ['required', 'integer', 'in:1,2,3,4,5,11,12'],
+            'academic_year' => ['required', 'integer', 'min:1'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'subjects' => ['required', 'array', 'min:1'],
             'subjects.*.subject_id' => ['required', 'integer', 'distinct', 'exists:subject,id'],
@@ -1475,6 +1524,14 @@ final class EnrollmentRegistrationController extends Controller
                 'error' => $isTesdaPath
                     ? 'TESDA online enrollment is currently unavailable. Please contact the registrar.'
                     : 'College online enrollment is currently unavailable. Please contact the registrar.',
+            ]);
+        }
+
+        $configuredYearLevels = $this->resolveConfiguredYearLevels($student, $studentTypeValue, app(StudentConfigurationService::class));
+        $allowedYearValues = array_map(static fn (array $item): int => (int) $item['value'], $configuredYearLevels);
+        if ($allowedYearValues !== [] && ! in_array((int) $validated['academic_year'], $allowedYearValues, true)) {
+            throw ValidationException::withMessages([
+                'academic_year' => 'The selected year level is not available for your student configuration.',
             ]);
         }
 
@@ -2101,6 +2158,12 @@ final class EnrollmentRegistrationController extends Controller
             ? $student->status->value
             : (string) $student->status;
 
+        $yearLevels = $this->resolveConfiguredYearLevels(
+            $student,
+            $studentTypeValue,
+            app(StudentConfigurationService::class),
+        );
+
         return [
             'id' => $student->id,
             'student_id' => (string) $student->student_id,
@@ -2112,6 +2175,7 @@ final class EnrollmentRegistrationController extends Controller
             'student_type' => $studentTypeValue,
             'status' => $statusValue,
             'academic_year' => $student->academic_year,
+            'year_levels' => $yearLevels,
             'course' => $student->Course ? [
                 'id' => $student->Course->id,
                 'code' => $student->Course->code,
@@ -2709,5 +2773,42 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         return $filtered;
+    }
+
+    /**
+     * Resolve institution- and student-type-configured year levels.
+     *
+     * @return list<array{value: int, label: string}>
+     */
+    private function resolveConfiguredYearLevels(Student $student, string $studentTypeValue, StudentConfigurationService $configService): array
+    {
+        $typeKey = mb_strtolower(mb_trim($studentTypeValue));
+        if ($typeKey === '') {
+            $typeKey = 'college';
+        }
+
+        $config = $configService->get($student->school_id);
+        $rawLevels = $config['year_levels'][$typeKey] ?? null;
+
+        if (! is_array($rawLevels) || $rawLevels === []) {
+            $rawLevels = $config['year_levels']['college'] ?? [];
+        }
+
+        $levels = [];
+        foreach ($rawLevels as $item) {
+            if (! is_array($item) || ! isset($item['value']) || ! is_numeric($item['value'])) {
+                continue;
+            }
+            $value = (int) $item['value'];
+            if ($value <= 0) {
+                continue;
+            }
+            $label = is_string($item['label'] ?? null) && mb_trim($item['label']) !== ''
+                ? mb_trim($item['label'])
+                : "Level {$value}";
+            $levels[] = ['value' => $value, 'label' => $label];
+        }
+
+        return $levels;
     }
 }

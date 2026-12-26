@@ -255,6 +255,7 @@ export default function AdministratorSettingsIndex({ user, settings, scheduling_
                                             <SelectContent>
                                                 <SelectItem value="1">1st Semester</SelectItem>
                                                 <SelectItem value="2">2nd Semester</SelectItem>
+                                                <SelectItem value="3">Summer / 3rd Term</SelectItem>
                                             </SelectContent>
                                         </Select>
                                     </div>

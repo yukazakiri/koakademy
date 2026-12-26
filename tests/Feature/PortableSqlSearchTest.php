@@ -10,6 +10,7 @@ use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\Course;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\Subject;
@@ -92,19 +93,25 @@ it('filters the classes table by a course stored in the JSON subject array', fun
 });
 
 it('searches the enrollment and class feed APIs on sqlite', function (): void {
-    $course = Course::factory()->create();
+    $school = School::factory()->create();
+    $course = Course::factory()->create([
+        'school_id' => $school->id,
+    ]);
     $student = Student::factory()->create([
+        'school_id' => $school->id,
         'first_name' => 'Alicia',
         'last_name' => 'Mercado',
         'course_id' => $course->id,
     ]);
     $class = Classes::factory()->create([
+        'school_id' => $school->id,
         'classification' => 'college',
         'school_year' => '2024 - 2025',
         'semester' => 2,
     ]);
 
     $enrollment = StudentEnrollment::factory()->create([
+        'school_id' => $school->id,
         'student_id' => $student->id,
         'course_id' => $course->id,
         'school_year' => '2024 - 2025',
@@ -113,6 +120,7 @@ it('searches the enrollment and class feed APIs on sqlite', function (): void {
     ]);
 
     $classEnrollment = ClassEnrollment::factory()->create([
+        'school_id' => $school->id,
         'student_id' => $student->id,
         'class_id' => $class->id,
     ]);

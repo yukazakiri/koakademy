@@ -15,10 +15,11 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\NewAccessToken;
 
 final class MobileTokenAuthService
 {
-    public const string CHALLENGE_PREFIX = 'mobile-api-auth-challenge:';
+    public const string CHALLENGE_PREFIX = PendingMfaChallengeService::MOBILE_CHALLENGE_PREFIX;
 
     public const string CHALLENGE_CODE_SUFFIX = ':code';
 
@@ -29,6 +30,7 @@ final class MobileTokenAuthService
     public function __construct(
         private readonly SecurityAwareAppAuthentication $appAuthentication,
         private readonly SecurityAwareEmailAuthentication $emailAuthentication,
+        private readonly PendingMfaChallengeService $pendingMfa,
     ) {}
 
     public function canUseMobile(User $user): bool
@@ -95,13 +97,29 @@ final class MobileTokenAuthService
     {
         abort_if($user->fresh()?->suspended_at !== null, 403, 'Account access is unavailable.');
 
+        $token = $this->issueToken($user, $deviceName);
+
+        return $this->buildTokenResponse($user, $token, $statusMessage);
+    }
+
+    /**
+     * Mint a scoped Sanctum personal access token for an already-verified user.
+     * Callers holding a database row lock should invoke this inside the transaction
+     * so token creation cannot race with revocation.
+     */
+    public function issueToken(User $user, string $deviceName): NewAccessToken
+    {
         $cleanDevice = mb_trim($deviceName);
-        $token = $user->createToken(
+
+        return $user->createToken(
             $cleanDevice !== '' ? $cleanDevice : 'KoAkademy Mobile',
             [config('api.abilities.read'), config('api.abilities.write')],
             now()->addMinutes((int) config('sanctum.expiration')),
         );
+    }
 
+    public function buildTokenResponse(User $user, NewAccessToken $token, ?string $statusMessage = null): JsonResponse
+    {
         app(UserSecurityActivityService::class)->signedIn($user, 'sanctum');
         app(OnlineUserPresenceService::class)->recordFromApiRequest((int) $user->id, request());
 
@@ -230,11 +248,9 @@ final class MobileTokenAuthService
             ], 403);
         }
 
-        $challengeId = Str::random(64);
-        Cache::put(self::CHALLENGE_PREFIX.$challengeId, [
-            'user_id' => $user->id,
-            'device_name' => $deviceName,
-        ], now()->addMinutes(5));
+        $issued = $this->pendingMfa->issueMobileChallenge($user, $deviceName);
+        $challengeId = $issued['challenge_id'];
+        $expiresAt = $issued['expires_at'];
 
         $emailCodeSent = false;
 
@@ -259,7 +275,7 @@ final class MobileTokenAuthService
                 'challenge_id' => $challengeId,
                 'methods' => $methods,
                 'email_code_sent' => $emailCodeSent,
-                'expires_at' => now()->addMinutes(5)->toIso8601String(),
+                'expires_at' => $expiresAt->toIso8601String(),
             ],
         ], 202);
     }

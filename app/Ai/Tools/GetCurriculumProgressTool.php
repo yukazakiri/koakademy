@@ -148,7 +148,7 @@ final class GetCurriculumProgressTool implements Tool
         return [
             'student_id' => $schema->string()->required()->description('Student database ID or student number.'),
             'year_level' => $schema->integer()->description('Optional year level filter (1 to 5).'),
-            'semester' => $schema->integer()->enum([1, 2])->description('Optional semester filter (1 or 2).'),
+            'semester' => $schema->integer()->enum([1, 2, 3])->description('Optional semester filter (1, 2, or 3).'),
             'status' => $schema->string()->enum(['all', 'completed', 'in_progress', 'failed', 'deficient'])->description('Filter subjects by completion status.'),
             'summary_only' => $schema->boolean()->description('When true, returns only high-level academic summary and GWA instead of full subject list.'),
         ];

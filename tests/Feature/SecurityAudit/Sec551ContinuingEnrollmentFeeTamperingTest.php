@@ -2,13 +2,52 @@
 
 declare(strict_types=1);
 
+use App\Mail\EnrollmentIdentityVerificationMail;
 use App\Models\Course;
 use App\Models\GeneralSetting;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\Subject;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Str;
+
+function issueContinuingSubmitProofForTest(object $test, string $email, string $studentId): string
+{
+    Mail::fake();
+    $sessionCookie = (string) config('session.cookie');
+    $requestOtp = $test->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $email,
+        'student_id' => $studentId,
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $otp = null;
+    Mail::assertQueued(EnrollmentIdentityVerificationMail::class, function (EnrollmentIdentityVerificationMail $mail) use ($email, &$otp): bool {
+        if ($mail->hasTo(Str::lower($email))) {
+            $otp = $mail->otp;
+
+            return true;
+        }
+
+        return false;
+    });
+
+    expect($otp)->toBeString()->toHaveLength(6);
+
+    $cookieValue = $requestOtp->getCookie($sessionCookie)?->getValue();
+    $lookupRequest = $cookieValue !== null
+        ? $test->withCredentials()->withCookie($sessionCookie, $cookieValue)
+        : $test;
+    $lookup = $lookupRequest->postJson(route('enrollment.lookup'), [
+        'email' => $email,
+        'student_id' => $studentId,
+        'verification_code' => $otp,
+    ])->assertOk()->assertJsonPath('matched', true);
+
+    return (string) $lookup->json('submit_proof');
+}
 
 beforeEach(function (): void {
     $school = School::factory()->create(['is_active' => true]);
@@ -44,9 +83,12 @@ it('recomputes continuing enrollment tuition fees server-side and ignores client
         'semester' => 1,
     ]);
 
+    $submitProof = issueContinuingSubmitProofForTest($this, 'tamper.student@example.com', '209901');
+
     $response = $this->post(route('enrollment.continuing.store'), [
         'email' => 'tamper.student@example.com',
         'student_id' => '209901',
+        'proof_token' => $submitProof,
         'academic_year' => 2,
         'subjects' => [
             [
@@ -104,9 +146,12 @@ it('rejects subjects belonging to a different course on continuing enrollment', 
         'laboratory' => 0,
     ]);
 
+    $submitProof = issueContinuingSubmitProofForTest($this, 'cross.course@example.com', '209902');
+
     $this->post(route('enrollment.continuing.store'), [
         'email' => 'cross.course@example.com',
         'student_id' => '209902',
+        'proof_token' => $submitProof,
         'academic_year' => 2,
         'subjects' => [
             [
@@ -127,7 +172,7 @@ it('rate limits public enrollment lookup endpoint', function (): void {
         $this->postJson(route('enrollment.lookup'), [
             'email' => 'enum@example.com',
             'student_id' => '999999',
-        ])->assertSuccessful();
+        ])->assertUnauthorized();
     }
 
     $this->postJson(route('enrollment.lookup'), [

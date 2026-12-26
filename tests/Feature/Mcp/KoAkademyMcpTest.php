@@ -2304,6 +2304,7 @@ it('performs student CRUD via MCP ManageStudentTool', function (): void {
             'course_code' => 'BSSE',
             'academic_year' => 1,
             'student_type' => 'college',
+            'birth_date' => '2004-12-10',
             'idempotency_key' => 'create-ada-1',
         ]);
 
@@ -2329,6 +2330,7 @@ it('performs student CRUD via MCP ManageStudentTool', function (): void {
             'course_code' => 'BSSE',
             'academic_year' => 1,
             'student_type' => 'college',
+            'birth_date' => '2004-12-10',
             'idempotency_key' => 'create-ada-1',
         ]);
 

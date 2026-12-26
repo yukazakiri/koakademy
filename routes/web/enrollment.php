@@ -26,6 +26,10 @@ Route::post('/enrollment', [EnrollmentRegistrationController::class, 'store'])
     ->middleware('throttle:public-enrollment-submit')
     ->name('enrollment.store');
 
+Route::post('/enrollment/identity-proof/request', [EnrollmentRegistrationController::class, 'requestIdentityProof'])
+    ->middleware('throttle:public-enrollment-otp-request')
+    ->name('enrollment.identity-proof.request');
+
 Route::post('/enrollment/lookup', [EnrollmentRegistrationController::class, 'lookup'])
     ->middleware('throttle:public-enrollment-lookup')
     ->name('enrollment.lookup');

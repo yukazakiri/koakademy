@@ -285,7 +285,7 @@ it('clears guest school context on completed two-factor authentication via passk
     $this->mock(VerifyPasskey::class)->shouldReceive('__invoke')->once()->andReturn($passkey);
 
     $this->withSession([
-        'auth.2fa.id' => $this->registrarB->id,
+        ...app(App\Services\Auth\PendingMfaChallengeService::class)->browserPayloadForUser($this->registrarB),
         'current_school_id' => $this->schoolA->id,
     ])->postJson('/two-factor-challenge/passkey-options', [])->assertOk();
 

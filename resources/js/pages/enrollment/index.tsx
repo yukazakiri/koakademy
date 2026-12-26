@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
@@ -33,6 +34,7 @@ import {
     GraduationCap,
     Loader2,
     LogIn,
+    Mail,
     PencilLine,
     School,
     Search,
@@ -226,6 +228,20 @@ interface EnrollmentInitialSelection {
     department?: string | null;
 }
 
+type MatchedStudentProp = {
+    id: number;
+    student_id: string;
+    first_name: string;
+    middle_name: string | null;
+    last_name: string;
+    full_name: string;
+    email: string | null;
+    student_type: string;
+    status: string;
+    academic_year: number | null;
+    course: { id: number; code: string; title: string; department: string | null } | null;
+};
+
 interface EnrollmentCreateProps {
     student_configuration: StudentConfiguration;
     departments: Department[];
@@ -239,6 +255,7 @@ interface EnrollmentCreateProps {
     currency_symbol?: string;
     school_name?: string;
     legal_notice?: ResolvedLegalNotice;
+    authenticated_student?: MatchedStudentProp | null;
 }
 
 const steps = [
@@ -390,8 +407,9 @@ export default function EnrollmentCreate({
     income_modes = [],
     default_income_mode = "annual",
     currency_symbol = "₱",
-    school_name,
+    school_name = "KoAkademy",
     legal_notice,
+    authenticated_student = null,
 }: EnrollmentCreateProps) {
     const { props } = usePage<{ branding?: Branding }>();
     const resolvedBranding = resolveBranding(props.branding);
@@ -444,25 +462,20 @@ export default function EnrollmentCreate({
     const [signatureCaptured, setSignatureCaptured] = useState(false);
 
     // Identify / returning-student flow
-    type MatchedStudent = {
-        id: number;
-        student_id: string;
-        first_name: string;
-        middle_name: string | null;
-        last_name: string;
-        full_name: string;
-        email: string | null;
-        student_type: string;
-        status: string;
-        academic_year: number | null;
-        course: { id: number; code: string; title: string; department: string | null } | null;
-    };
+    type MatchedStudent = MatchedStudentProp;
 
     const [mode, setMode] = useState<"identify" | "new">("identify");
-    const [lookupEmail, setLookupEmail] = useState("");
-    const [lookupStudentId, setLookupStudentId] = useState("");
+    const [lookupEmail, setLookupEmail] = useState(authenticated_student?.email ?? "");
+    const [lookupStudentId, setLookupStudentId] = useState(authenticated_student?.student_id ?? "");
     const [lookupLoading, setLookupLoading] = useState(false);
     const [lookupAttempted, setLookupAttempted] = useState(false);
+    const [lookupOtpSent, setLookupOtpSent] = useState(false);
+    const [lookupOtpSending, setLookupOtpSending] = useState(false);
+    const lookupOtpRequestSeqRef = useRef(0);
+    const [lookupOtpCode, setLookupOtpCode] = useState("");
+    const [lookupOtpNotice, setLookupOtpNotice] = useState<string | null>(null);
+    const [lookupError, setLookupError] = useState<string | null>(null);
+    const [submitProof, setSubmitProof] = useState<string | null>(null);
     const [matchedStudent, setMatchedStudent] = useState<MatchedStudent | null>(null);
 
     // Continuing-student form state
@@ -1176,22 +1189,94 @@ export default function EnrollmentCreate({
     };
 
     // --- Identify / returning-student handlers ---
-    const handleLookup = async () => {
-        if (!lookupEmail.trim() || !lookupStudentId.trim()) {
+    const isAuthenticatedMatch = Boolean(
+        authenticated_student &&
+            authenticated_student.email &&
+            lookupEmail.trim().toLowerCase() === authenticated_student.email.trim().toLowerCase() &&
+            lookupStudentId.trim() === authenticated_student.student_id.trim(),
+    );
+
+    const handleRequestLookupCode = async () => {
+        if (lookupOtpSending) return;
+        const requestedEmail = lookupEmail.trim();
+        const requestedStudentId = lookupStudentId.trim();
+        if (!requestedEmail || !requestedStudentId) {
             toast.error("Please enter both your email and Student ID.");
             return;
         }
-        setLookupLoading(true);
+        const requestSeq = ++lookupOtpRequestSeqRef.current;
+        setLookupOtpSending(true);
+        setLookupError(null);
         try {
-            const { data: payload } = await axios.post<{ matched: boolean; student?: MatchedStudent }>("/enrollment/lookup", {
-                email: lookupEmail.trim(),
-                student_id: lookupStudentId.trim(),
+            const { data: payload } = await axios.post<{ sent?: boolean; message?: string }>("/enrollment/identity-proof/request", {
+                email: requestedEmail,
+                student_id: requestedStudentId,
+                action: "continuing_lookup",
+            });
+            if (requestSeq !== lookupOtpRequestSeqRef.current) return;
+            setLookupOtpSent(true);
+            setLookupOtpCode("");
+            setLookupOtpNotice(
+                payload.message ||
+                    "If a matching student record is found, we have sent a 6-digit verification code to the email address on file.",
+            );
+            toast.success("Check your email for your 6-digit verification code.");
+        } catch (error: unknown) {
+            if (requestSeq !== lookupOtpRequestSeqRef.current) return;
+            const err = error as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } };
+            const message =
+                err.response?.data?.message ||
+                (err.response?.data?.errors && Object.values(err.response.data.errors)[0]?.[0]) ||
+                "We couldn't send a verification code right now. Please try again.";
+            setLookupError(message);
+            toast.error(message);
+        } finally {
+            if (requestSeq === lookupOtpRequestSeqRef.current) {
+                setLookupOtpSending(false);
+            }
+        }
+    };
+
+    const handleLookup = async (overrideEmail?: string, overrideStudentId?: string, skipOtp?: boolean) => {
+        const targetEmail = (overrideEmail ?? lookupEmail).trim();
+        const targetStudentId = (overrideStudentId ?? lookupStudentId).trim();
+
+        if (!targetEmail || !targetStudentId) {
+            toast.error("Please enter both your email and Student ID.");
+            return;
+        }
+
+        const useSession = Boolean(skipOtp || isAuthenticatedMatch);
+        if (!useSession && !/^\d{6}$/.test(lookupOtpCode.trim())) {
+            setLookupError("Please enter the 6-digit verification code sent to your email.");
+            toast.error("Please enter the 6-digit verification code sent to your email.");
+            return;
+        }
+
+        setLookupLoading(true);
+        setLookupError(null);
+        try {
+            const { data: payload } = await axios.post<{
+                matched: boolean;
+                student?: MatchedStudent;
+                subjects_proof?: string;
+                submit_proof?: string;
+            }>("/enrollment/lookup", {
+                email: targetEmail,
+                student_id: targetStudentId,
+                verification_code: useSession ? undefined : lookupOtpCode.trim(),
             });
 
             setLookupAttempted(true);
 
             if (payload.matched && payload.student) {
                 setMatchedStudent(payload.student);
+                setLookupEmail(targetEmail);
+                setLookupStudentId(targetStudentId);
+                setSubmitProof(payload.submit_proof ?? null);
+                setLookupOtpSent(false);
+                setLookupOtpCode("");
+                setLookupOtpNotice(null);
 
                 // Default to the student's current year level on file so 2nd-semester,
                 // Summer, 5th-year, and SHS students are not inadvertently shifted to the wrong year.
@@ -1203,23 +1288,37 @@ export default function EnrollmentCreate({
                 setSubjectSearch("");
                 setAvailableSubjects([]);
                 setCourseInfo(null);
-                // Fire-and-forget: pre-load the course + subject list for step 2.
-                void fetchContinuingSubjects(lookupEmail.trim(), lookupStudentId.trim());
+                // Pre-load the course + subject list using the scoped single-use subjects proof (or session).
+                void fetchContinuingSubjects(targetEmail, targetStudentId, payload.subjects_proof ?? null);
                 toast.success(`Welcome back, ${payload.student.first_name}!`);
             } else {
                 setMatchedStudent(null);
-                toast.info("We couldn't find a matching record. You can register as a new applicant below.");
+                setSubmitProof(null);
+                toast.error("We could not verify your identity. Please check your details or request a new code.");
             }
-        } catch (error) {
-            toast.error("We couldn't verify your record right now. Please try again.");
+        } catch (error: unknown) {
+            setMatchedStudent(null);
+            setSubmitProof(null);
+            const err = error as { response?: { data?: { message?: string } } };
+            const message =
+                err.response?.data?.message || "We could not verify your identity. Please check your code or request a new one.";
+            setLookupError(message);
+            toast.error(message);
         } finally {
             setLookupLoading(false);
         }
     };
 
     const handleResetLookup = () => {
+        lookupOtpRequestSeqRef.current += 1;
+        setLookupOtpSending(false);
         setMatchedStudent(null);
         setLookupAttempted(false);
+        setLookupOtpSent(false);
+        setLookupOtpCode("");
+        setLookupOtpNotice(null);
+        setLookupError(null);
+        setSubmitProof(null);
         setContinuingYear("");
         setContinuingSemester("");
         setContinuingStep(0);
@@ -1229,16 +1328,23 @@ export default function EnrollmentCreate({
         setSubjectSearch("");
     };
 
-    const fetchContinuingSubjects = async (email: string, studentId: string) => {
+    const fetchContinuingSubjects = async (email: string, studentId: string, proofToken: string | null) => {
         setSubjectsLoading(true);
         try {
             const { data: payload } = await axios.post<{ course: CourseInfo; subjects: SubjectOption[] }>("/enrollment/subjects", {
                 email,
                 student_id: studentId,
+                proof_token: proofToken || undefined,
             });
             setCourseInfo(payload.course);
             setAvailableSubjects(payload.subjects ?? []);
-        } catch (error) {
+        } catch (error: unknown) {
+            const err = error as { response?: { status?: number; data?: { message?: string } } };
+            if (err.response?.status === 401 || err.response?.status === 403) {
+                toast.error(err.response?.data?.message || "Your verification session expired. Please verify your identity again.");
+                handleResetLookup();
+                return;
+            }
             toast.error("Could not load subjects for your course. Please try again.");
         } finally {
             setSubjectsLoading(false);
@@ -1359,6 +1465,7 @@ export default function EnrollmentCreate({
             {
                 email: lookupEmail.trim(),
                 student_id: lookupStudentId.trim(),
+                proof_token: submitProof || undefined,
                 academic_year: continuingYear || "1",
                 semester: continuingSemester || undefined,
                 subjects: selectedSubjects.map((s) => ({
@@ -1381,6 +1488,12 @@ export default function EnrollmentCreate({
                         setData("consent", false);
                         setPrivacyGateCompleted(false);
                         requestAnimationFrame(() => staleNoticeAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+                        return;
+                    }
+                    if (typeof errs.identity_proof === "string") {
+                        toast.error(errs.identity_proof);
+                        handleResetLookup();
+                        return;
                     }
                     const first = Object.values(errs)[0];
                     if (typeof first === "string") {
@@ -1670,64 +1783,170 @@ export default function EnrollmentCreate({
                             <CardContent className="space-y-5 p-6 sm:p-8">
                                 <div className="flex items-start gap-3">
                                     <div className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg">
-                                        <Search className="h-5 w-5" />
+                                        <ShieldCheck className="h-5 w-5" />
                                     </div>
                                     <div>
                                         <h3 className="text-foreground text-lg font-semibold">Continuing / Returning student?</h3>
                                         <p className="text-muted-foreground mt-1 text-sm">
-                                            Enter the email and Student ID on file to enroll for the current term without re-entering your personal
-                                            details.
+                                            {authenticated_student
+                                                ? "You are signed in. Continue directly with your linked student record below."
+                                                : "To protect your student record, we'll email a one-time 6-digit verification code to the address on file before showing your profile."}
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="grid gap-4 sm:grid-cols-2">
-                                    <div className="space-y-2">
-                                        <Label htmlFor="lookup-email">School Email</Label>
-                                        <Input
-                                            id="lookup-email"
-                                            type="email"
-                                            placeholder="you@example.com"
-                                            value={lookupEmail}
-                                            autoComplete="email"
-                                            onChange={(e) => setLookupEmail(e.target.value)}
-                                            onKeyDown={(e) => {
-                                                if (e.key === "Enter") handleLookup();
-                                            }}
-                                        />
+                                {authenticated_student && authenticated_student.email ? (
+                                    <div className="border-primary/30 bg-primary/5 flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+                                        <div className="space-y-0.5">
+                                            <p className="text-foreground text-sm font-semibold">{authenticated_student.full_name}</p>
+                                            <p className="text-muted-foreground font-mono text-xs">
+                                                ID {authenticated_student.student_id} &middot; {authenticated_student.email}
+                                            </p>
+                                        </div>
+                                        <Button
+                                            onClick={() =>
+                                                void handleLookup(authenticated_student.email ?? "", authenticated_student.student_id, true)
+                                            }
+                                            disabled={lookupLoading}
+                                            size="sm"
+                                            className="shrink-0 gap-2"
+                                        >
+                                            {lookupLoading ? (
+                                                <>
+                                                    <Loader2 className="h-4 w-4 animate-spin" /> Loading&hellip;
+                                                </>
+                                            ) : (
+                                                <>
+                                                    Continue re-enrollment <ArrowRight className="h-4 w-4" />
+                                                </>
+                                            )}
+                                        </Button>
                                     </div>
-                                    <div className="space-y-2">
-                                        <Label htmlFor="lookup-student-id">Student ID</Label>
-                                        <Input
-                                            id="lookup-student-id"
-                                            placeholder="e.g. 200123 or 2026-00123"
-                                            value={lookupStudentId}
-                                            onChange={(e) => setLookupStudentId(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ""))}
-                                            onKeyDown={(e) => {
-                                                if (e.key === "Enter") handleLookup();
-                                            }}
-                                        />
-                                    </div>
-                                </div>
+                                ) : (
+                                    <>
+                                        <div className="grid gap-4 sm:grid-cols-2">
+                                            <div className="space-y-2">
+                                                <Label htmlFor="lookup-email">School Email</Label>
+                                                <Input
+                                                    id="lookup-email"
+                                                    type="email"
+                                                    disabled={lookupOtpSent || lookupOtpSending}
+                                                    placeholder="you@example.com"
+                                                    value={lookupEmail}
+                                                    autoComplete="email"
+                                                    onChange={(e) => {
+                                                        setLookupEmail(e.target.value);
+                                                        setLookupError(null);
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === "Enter" && !lookupOtpSent && !lookupOtpSending) void handleRequestLookupCode();
+                                                    }}
+                                                />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label htmlFor="lookup-student-id">Student ID</Label>
+                                                <Input
+                                                    id="lookup-student-id"
+                                                    disabled={lookupOtpSent || lookupOtpSending}
+                                                    placeholder="e.g. 200123 or 2026-00123"
+                                                    value={lookupStudentId}
+                                                    onChange={(e) => {
+                                                        setLookupStudentId(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ""));
+                                                        setLookupError(null);
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === "Enter" && !lookupOtpSent && !lookupOtpSending) void handleRequestLookupCode();
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
 
-                                <Button onClick={handleLookup} disabled={lookupLoading} size="lg" className="w-full gap-2">
-                                    {lookupLoading ? (
-                                        <>
-                                            <Loader2 className="h-4 w-4 animate-spin" /> Verifying&hellip;
-                                        </>
-                                    ) : (
-                                        <>
-                                            <Search className="h-4 w-4" /> Find my record
-                                        </>
-                                    )}
-                                </Button>
+                                        {lookupOtpSent && (
+                                            <div className="border-primary/25 bg-primary/5 space-y-3 rounded-lg border p-4">
+                                                <div className="flex items-start gap-2.5 text-sm">
+                                                    <Mail className="text-primary mt-0.5 h-4 w-4 shrink-0" />
+                                                    <span className="text-foreground text-xs leading-relaxed">
+                                                        {lookupOtpNotice ||
+                                                            "If a matching student record is found, we have sent a 6-digit verification code to the email address on file."}
+                                                    </span>
+                                                </div>
+                                                <div className="flex flex-col items-center gap-2 sm:items-start">
+                                                    <Label htmlFor="lookup-otp" className="text-xs font-semibold">
+                                                        6-Digit Verification Code
+                                                    </Label>
+                                                    <InputOTP
+                                                        id="lookup-otp"
+                                                        maxLength={6}
+                                                        value={lookupOtpCode}
+                                                        onChange={(val) => {
+                                                            setLookupOtpCode(val.replace(/\D/g, ""));
+                                                            setLookupError(null);
+                                                        }}
+                                                    >
+                                                        <InputOTPGroup>
+                                                            <InputOTPSlot index={0} />
+                                                            <InputOTPSlot index={1} />
+                                                            <InputOTPSlot index={2} />
+                                                            <InputOTPSlot index={3} />
+                                                            <InputOTPSlot index={4} />
+                                                            <InputOTPSlot index={5} />
+                                                        </InputOTPGroup>
+                                                    </InputOTP>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-3 text-xs">
+                                                    <button
+                                                        type="button"
+                                                        disabled={lookupOtpSending}
+                                                        onClick={() => void handleRequestLookupCode()}
+                                                        className="text-primary font-medium hover:underline disabled:opacity-50"
+                                                    >
+                                                        {lookupOtpSending ? "Sending..." : "Resend code"}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleResetLookup}
+                                                        className="text-muted-foreground hover:text-foreground hover:underline"
+                                                    >
+                                                        Change email or Student ID
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
 
-                                {lookupAttempted && !matchedStudent && (
-                                    <div className="border-border/60 bg-muted/40 text-muted-foreground flex gap-2.5 rounded-lg border p-3 text-sm">
-                                        <Sparkles className="text-primary/70 mt-0.5 h-4 w-4 shrink-0" />
+                                        {!lookupOtpSent ? (
+                                            <Button onClick={() => void handleRequestLookupCode()} disabled={lookupOtpSending} size="lg" className="w-full gap-2">
+                                                {lookupOtpSending ? (
+                                                    <>
+                                                        <Loader2 className="h-4 w-4 animate-spin" /> Sending verification code&hellip;
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Mail className="h-4 w-4" /> Send verification code
+                                                    </>
+                                                )}
+                                            </Button>
+                                        ) : (
+                                            <Button onClick={() => void handleLookup()} disabled={lookupLoading} size="lg" className="w-full gap-2">
+                                                {lookupLoading ? (
+                                                    <>
+                                                        <Loader2 className="h-4 w-4 animate-spin" /> Verifying&hellip;
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <ShieldCheck className="h-4 w-4" /> Verify &amp; find my record
+                                                    </>
+                                                )}
+                                            </Button>
+                                        )}
+                                    </>
+                                )}
+
+                                {(lookupError || (lookupAttempted && !matchedStudent)) && (
+                                    <div className="border-destructive/30 bg-destructive/5 text-destructive flex gap-2.5 rounded-lg border p-3 text-sm">
+                                        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
                                         <span>
-                                            We couldn&apos;t find a student record matching that email + Student ID. If you&apos;re new, continue as a
-                                            new applicant below.
+                                            {lookupError ||
+                                                "We could not verify your identity. If you're new, continue as a new applicant below."}
                                         </span>
                                     </div>
                                 )}

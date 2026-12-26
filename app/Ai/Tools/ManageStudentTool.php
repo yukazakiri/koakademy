@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Ai\Tools;
 
+use App\Enums\Gender;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
-use App\Models\Course;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\StudentConfigurationService;
 use App\Services\StudentDataTransferService;
+use App\Services\StudentProgramResolver;
 use App\Services\TenantContext;
 use Carbon\Carbon;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -31,8 +33,10 @@ final class ManageStudentTool implements Approvable, Tool
 
     public function __construct(
         private ?StudentDataTransferService $transferService = null,
+        private ?StudentProgramResolver $programResolver = null,
     ) {
         $this->transferService ??= app(StudentDataTransferService::class);
+        $this->programResolver ??= app(StudentProgramResolver::class);
     }
 
     public function description(): Stringable|string
@@ -113,10 +117,11 @@ final class ManageStudentTool implements Approvable, Tool
                         'last_name' => $s->string()->description('Student last name.'),
                         'middle_name' => $s->string()->description('Middle name.'),
                         'email' => $s->string()->description('Student email address.'),
+                        'course_id' => $s->integer()->description('Course database ID in the active school.'),
                         'course_code' => $s->string()->description('Program code (e.g. BSIT, BSHM).'),
                         'academic_year' => $s->integer()->description('Year level 1-5.'),
                         'status' => $s->string()->description('Student status (enrolled, applicant, etc.).'),
-                        'gender' => $s->string()->description('Gender: Male, Female, Other.'),
+                        'gender' => $s->string()->enum(Gender::values())->description('Gender: male, female, other, or prefer_not_to_say (case-insensitive legacy values such as Male, Female, M, F, Other, and Prefer not to say are normalized).'),
                         'student_type' => $s->string()->description('college, shs, tesda, or dhrt.'),
                         'birth_date' => $s->string()->description('Verified date of birth in YYYY-MM-DD format (before today). Required when creating a new student; optional when updating an existing student.'),
                     ])
@@ -141,7 +146,7 @@ final class ManageStudentTool implements Approvable, Tool
             'student_type' => $schema->string()->enum(['college', 'shs', 'tesda', 'dhrt'])->description('Supported school student category.'),
             'lrn' => $schema->string()->description('External identifier when enabled by the school.'),
             'status' => $schema->string()->enum(['enrolled', 'applicant', 'graduated', 'on_leave', 'dropped'])->description('Student status.'),
-            'gender' => $schema->string()->enum(['Male', 'Female', 'Other'])->description('Student gender.'),
+            'gender' => $schema->string()->enum(Gender::values())->description('Student gender: male, female, other, or prefer_not_to_say (case-insensitive legacy values such as Male, Female, M, F, Other, and Prefer not to say are normalized).'),
             'birth_date' => $schema->string()->description('Verified date of birth in YYYY-MM-DD format (before today). Required for create; optional for update (omitting preserves the existing birth_date and age).'),
             'reason' => $schema->string()->description('Reason for status change, archiving, soft delete, or transfer.'),
         ];
@@ -232,34 +237,37 @@ final class ManageStudentTool implements Approvable, Tool
             'academic_year' => 'nullable|integer|between:1,99',
             'student_type' => 'nullable|string|in:college,shs,tesda,dhrt',
             'lrn' => 'nullable|string|max:32',
-            'gender' => 'nullable|string|in:Male,Female,Other',
+            'gender' => 'nullable|string|max:32',
             'birth_date' => 'required|date|before:today',
             'status' => 'nullable|string',
         ]);
 
+        try {
+            $gender = Gender::normalizeInput($validated['gender'] ?? null);
+        } catch (InvalidArgumentException $e) {
+            return json_encode(['error' => true, 'message' => $e->getMessage()]);
+        }
+
         $schoolId = $this->resolveSchoolId(Auth::user());
-        $courseId = $validated['course_id'] ?? null;
-        if ($courseId !== null) {
-            $course = $this->findScopedCourseById((int) $courseId, $schoolId);
-            if (! $course instanceof Course) {
-                return json_encode(['error' => true, 'message' => 'The specified course_id does not belong to the selected school.']);
-            }
-            $courseId = $course->id;
-        } elseif (filled($validated['course_code'] ?? null)) {
-            $course = $this->findScopedCourseByCode((string) $validated['course_code'], $schoolId);
-            $courseId = $course?->id;
+        $studentConfig = app(StudentConfigurationService::class);
+        $studentType = StudentType::from($validated['student_type'] ?? ($studentConfig->get($schoolId)['default_type'] ?? StudentType::College->value));
+
+        try {
+            $courseId = $this->programResolver->resolveId(
+                $schoolId,
+                $validated['course_id'] ?? null,
+                $validated['course_code'] ?? null,
+                $studentType,
+                required: $studentType !== StudentType::SeniorHighSchool,
+            );
+        } catch (InvalidArgumentException $e) {
+            return json_encode(['error' => true, 'message' => $e->getMessage()]);
         }
 
-        if (! $courseId) {
-            $defaultCourse = $this->findDefaultScopedCourse($schoolId);
-            $courseId = $defaultCourse?->id ?? 1;
-        }
-
-        $studentType = StudentType::from($validated['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($schoolId)['default_type']);
         $birthDate = Carbon::parse((string) $validated['birth_date']);
 
         try {
-            return DB::transaction(function () use ($validated, $courseId, $studentType, $schoolId, $birthDate) {
+            return DB::transaction(function () use ($validated, $courseId, $studentType, $schoolId, $studentConfig, $gender, $birthDate) {
                 $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                     ...$validated, 'student_type' => $studentType->value,
                     'academic_year' => $validated['academic_year'] ?? 1,
@@ -270,14 +278,14 @@ final class ManageStudentTool implements Approvable, Tool
                     'institution_id' => $schoolId,
                     'school_id' => $schoolId,
                     'student_type' => $studentType->value,
-                    'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value, $schoolId)['enabled'] ? ($validated['lrn'] ?? null) : null,
+                    'lrn' => $studentConfig->externalFor($studentType->value, $schoolId)['enabled'] ? ($validated['lrn'] ?? null) : null,
                     'first_name' => $validated['first_name'],
                     'last_name' => $validated['last_name'],
                     'middle_name' => $validated['middle_name'] ?? null,
                     'email' => $validated['email'],
                     'course_id' => $courseId,
                     'academic_year' => $validated['academic_year'] ?? 1,
-                    'gender' => $validated['gender'] ?? 'prefer_not_to_say',
+                    'gender' => $gender ?? Gender::PreferNotToSay->value,
                     'birth_date' => $birthDate->format('Y-m-d'),
                     'age' => $birthDate->age,
                     'status' => $validated['status'] ?? StudentStatus::Applicant->value,
@@ -316,7 +324,7 @@ final class ManageStudentTool implements Approvable, Tool
             'course_code' => 'nullable|string|max:50',
             'academic_year' => 'nullable|integer|between:1,99',
             'status' => 'nullable|string',
-            'gender' => 'nullable|string',
+            'gender' => 'nullable|string|max:32',
             'birth_date' => 'nullable|date|before:today',
         ]);
 
@@ -325,19 +333,26 @@ final class ManageStudentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => "Student '{$validated['student_id']}' not found."]);
         }
 
+        try {
+            $gender = array_key_exists('gender', $validated)
+                ? Gender::normalizeInput($validated['gender'])
+                : null;
+        } catch (InvalidArgumentException $e) {
+            return json_encode(['error' => true, 'message' => $e->getMessage()]);
+        }
+
         $schoolId = $this->resolveSchoolId(Auth::user());
-        $courseId = $validated['course_id'] ?? null;
-        if ($courseId !== null) {
-            $course = $this->findScopedCourseById((int) $courseId, $schoolId);
-            if (! $course instanceof Course) {
-                return json_encode(['error' => true, 'message' => 'The specified course_id does not belong to the selected school.']);
-            }
-            $courseId = $course->id;
-        } elseif (filled($validated['course_code'] ?? null)) {
-            $course = $this->findScopedCourseByCode((string) $validated['course_code'], $schoolId);
-            if ($course instanceof Course) {
-                $courseId = $course->id;
-            }
+
+        try {
+            $courseId = $this->programResolver->resolveId(
+                $schoolId,
+                $validated['course_id'] ?? null,
+                $validated['course_code'] ?? null,
+                $student->student_type,
+                required: false,
+            );
+        } catch (InvalidArgumentException $e) {
+            return json_encode(['error' => true, 'message' => $e->getMessage()]);
         }
 
         $birthDate = filled($validated['birth_date'] ?? null)
@@ -352,7 +367,7 @@ final class ManageStudentTool implements Approvable, Tool
             'course_id' => $courseId,
             'academic_year' => $validated['academic_year'] ?? null,
             'status' => $validated['status'] ?? null,
-            'gender' => $validated['gender'] ?? null,
+            'gender' => $gender,
             'birth_date' => $birthDate?->format('Y-m-d'),
             'age' => $birthDate?->age,
         ], fn ($val) => $val !== null);
@@ -361,7 +376,7 @@ final class ManageStudentTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'No valid fields provided to update.']);
         }
 
-        app(\App\Services\StudentConfigurationService::class)->validatePartialUpdate($updates, $student);
+        app(StudentConfigurationService::class)->validatePartialUpdate($updates, $student);
         $student->update($updates);
         $student->refresh();
 
@@ -428,7 +443,7 @@ final class ManageStudentTool implements Approvable, Tool
             'students.*.course_id' => 'nullable|integer',
             'students.*.academic_year' => 'nullable|integer|between:1,99',
             'students.*.student_type' => 'nullable|string|in:college,shs,tesda,dhrt',
-            'students.*.gender' => 'nullable|string|in:Male,Female,Other',
+            'students.*.gender' => 'nullable',
             'students.*.birth_date' => 'nullable|date|before:today',
             'students.*.status' => 'nullable|string',
         ]);
@@ -438,6 +453,8 @@ final class ManageStudentTool implements Approvable, Tool
         $errors = [];
 
         $schoolId = $this->resolveSchoolId($user);
+        $studentConfig = app(StudentConfigurationService::class);
+        $defaultStudentType = (string) ($studentConfig->get($schoolId)['default_type'] ?? StudentType::College->value);
 
         try {
             // Authorize every row upfront before allocating identifiers or mutating any record.
@@ -448,35 +465,30 @@ final class ManageStudentTool implements Approvable, Tool
                 }
             }
 
-            $defaultCourse = $this->findDefaultScopedCourse($schoolId);
-
-            DB::transaction(function () use ($validated, &$created, &$updated, &$errors, $defaultCourse, $schoolId, $canCreate, $canUpdate) {
+            DB::transaction(function () use ($validated, &$created, &$updated, &$errors, $schoolId, $studentConfig, $defaultStudentType, $canCreate, $canUpdate) {
                 foreach ($validated['students'] as $idx => $sData) {
                     try {
                         $existing = $this->findExistingStudentForBatchUpsert($sData, $schoolId);
                         // Re-check inside the transaction to prevent TOCTOU or intra-batch collision bypasses.
                         $this->authorizeBatchUpsertRow($existing, $canCreate, $canUpdate);
 
-                        $courseId = $sData['course_id'] ?? null;
-                        if ($courseId !== null) {
-                            $course = $this->findScopedCourseById((int) $courseId, $schoolId);
-                            if (! $course instanceof Course) {
-                                throw new InvalidArgumentException('Specified course does not belong to the selected school.');
-                            }
-                            $courseId = $course->id;
-                        } elseif (filled($sData['course_code'] ?? null)) {
-                            $c = $this->findScopedCourseByCode((string) $sData['course_code'], $schoolId);
-                            $courseId = $c?->id;
-                        }
-                        if (! $courseId && ! $existing) {
-                            $courseId = $defaultCourse?->id ?? 1;
-                        }
+                        $gender = array_key_exists('gender', $sData)
+                            ? Gender::normalizeInput($sData['gender'])
+                            : null;
 
                         $birthDate = filled($sData['birth_date'] ?? null)
                             ? Carbon::parse((string) $sData['birth_date'])
                             : null;
-
                         if ($existing instanceof Student) {
+                            $effectiveStudentType = $existing->student_type ?? ($sData['student_type'] ?? $defaultStudentType);
+                            $courseId = $this->programResolver->resolveId(
+                                $schoolId,
+                                $sData['course_id'] ?? null,
+                                $sData['course_code'] ?? null,
+                                $effectiveStudentType,
+                                required: false,
+                            );
+
                             $updates = array_filter([
                                 'first_name' => $sData['first_name'] ?? null,
                                 'last_name' => $sData['last_name'] ?? null,
@@ -485,13 +497,13 @@ final class ManageStudentTool implements Approvable, Tool
                                 'course_id' => $courseId,
                                 'academic_year' => $sData['academic_year'] ?? null,
                                 'status' => $sData['status'] ?? null,
-                                'gender' => $sData['gender'] ?? null,
+                                'gender' => $gender,
                                 'birth_date' => $birthDate?->format('Y-m-d'),
                                 'age' => $birthDate?->age,
                             ], fn ($val) => $val !== null);
 
                             if (! empty($updates)) {
-                                app(\App\Services\StudentConfigurationService::class)->validatePartialUpdate($updates, $existing);
+                                $studentConfig->validatePartialUpdate($updates, $existing);
                                 $existing->update($updates);
                                 $existing->refresh();
                             }
@@ -510,7 +522,14 @@ final class ManageStudentTool implements Approvable, Tool
                                 throw new InvalidArgumentException('birth_date (YYYY-MM-DD, before today) is required when creating a new student.');
                             }
 
-                            $studentType = StudentType::from($sData['student_type'] ?? app(\App\Services\StudentConfigurationService::class)->get($schoolId)['default_type']);
+                            $studentType = StudentType::from($sData['student_type'] ?? $defaultStudentType);
+                            $courseId = $this->programResolver->resolveId(
+                                $schoolId,
+                                $sData['course_id'] ?? null,
+                                $sData['course_code'] ?? null,
+                                $studentType,
+                                required: $studentType !== StudentType::SeniorHighSchool,
+                            );
 
                             $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                                 ...$sData, 'student_type' => $studentType->value,
@@ -522,14 +541,14 @@ final class ManageStudentTool implements Approvable, Tool
                                 'institution_id' => $schoolId,
                                 'school_id' => $schoolId,
                                 'student_type' => $studentType->value,
-                                'lrn' => app(\App\Services\StudentConfigurationService::class)->externalFor($studentType->value, $schoolId)['enabled'] ? ($sData['lrn'] ?? null) : null,
+                                'lrn' => $studentConfig->externalFor($studentType->value, $schoolId)['enabled'] ? ($sData['lrn'] ?? null) : null,
                                 'first_name' => $sData['first_name'],
                                 'last_name' => $sData['last_name'],
                                 'middle_name' => $sData['middle_name'] ?? null,
                                 'email' => $sData['email'],
                                 'course_id' => $courseId,
                                 'academic_year' => $sData['academic_year'] ?? 1,
-                                'gender' => $sData['gender'] ?? 'prefer_not_to_say',
+                                'gender' => $gender ?? Gender::PreferNotToSay->value,
                                 'birth_date' => $birthDate->format('Y-m-d'),
                                 'age' => $birthDate->age,
                                 'status' => $sData['status'] ?? StudentStatus::Applicant->value,
@@ -811,42 +830,6 @@ final class ManageStudentTool implements Approvable, Tool
             : null;
 
         return $tenantSchoolId ?? ($user instanceof User ? $user->school_id : null);
-    }
-
-    private function findScopedCourseById(int $courseId, ?int $schoolId): ?Course
-    {
-        $course = Course::query()->withoutSchoolScope()->find($courseId);
-        if (! $course instanceof Course) {
-            return null;
-        }
-
-        if ($schoolId !== null && $course->school_id !== null && (int) $course->school_id !== (int) $schoolId) {
-            return null;
-        }
-
-        return $course;
-    }
-
-    private function findScopedCourseByCode(string $code, ?int $schoolId): ?Course
-    {
-        $query = Course::query()->withoutSchoolScope()->where('code', $code);
-
-        if ($schoolId !== null) {
-            return (clone $query)->where('school_id', $schoolId)->first()
-                ?? (clone $query)->whereNull('school_id')->first();
-        }
-
-        return $query->first();
-    }
-
-    private function findDefaultScopedCourse(?int $schoolId): ?Course
-    {
-        if ($schoolId !== null) {
-            return Course::query()->withoutSchoolScope()->where('school_id', $schoolId)->first()
-                ?? Course::query()->withoutSchoolScope()->whereNull('school_id')->first();
-        }
-
-        return Course::query()->first();
     }
 
     private function isPreviewRequested(Request $request): bool

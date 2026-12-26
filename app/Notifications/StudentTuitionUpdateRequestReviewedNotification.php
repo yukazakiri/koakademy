@@ -31,7 +31,7 @@ final class StudentTuitionUpdateRequestReviewedNotification extends Notification
         $this->request->loadMissing(['resolvedTransaction', 'tuitionAdjustment']);
         $resolved = $this->request->status === StudentTuitionUpdateRequest::StatusResolved;
         $studentName = (string) ($notifiable->name ?? $notifiable->email ?? 'Student');
-        $period = "{$this->request->school_year} · ".($this->request->semester === 1 ? '1st' : '2nd').' Semester';
+        $period = \App\Support\AcademicTerm::formatPeriod((string) $this->request->school_year, $this->request->semester);
 
         $subject = $resolved
             ? "Tuition Update Request #{$this->request->id} Resolved ({$period})"

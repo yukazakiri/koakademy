@@ -607,7 +607,11 @@ it('accepts tesda and dhrt student types and respects external identifier config
     $studentConfig->update($config, $this->school->id);
 
     $dept = Department::factory()->create(['school_id' => $this->school->id]);
-    Course::factory()->create(['department_id' => $dept->id, 'code' => 'TESDA1']);
+    Course::factory()->create([
+        'department_id' => $dept->id,
+        'code' => 'TESDA1',
+        'curriculum_kind' => 'tesda_qualification',
+    ]);
 
     $this->actingAs($this->admin);
     $tool = new AiManageStudentTool;

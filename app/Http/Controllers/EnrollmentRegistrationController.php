@@ -448,6 +448,9 @@ final class EnrollmentRegistrationController extends Controller
             }
         }
 
+        $uploadedDocuments = [];
+        $transactionCommitted = false;
+
         try {
             /** @var array{student: ?Student, duplicates: Collection<int, Student>} $registrationResult */
             $registrationResult = app(ClassEnrollmentService::class)->runRetryableTransaction(function () use (
@@ -466,7 +469,12 @@ final class EnrollmentRegistrationController extends Controller
                 $normalizedEmail,
                 $normalizedFirst,
                 $normalizedLast,
+                &$uploadedDocuments,
             ): array {
+                // Reset any files stored during an earlier retry attempt before re-checking or re-uploading.
+                $this->cleanupUploadedDocuments($uploadedDocuments);
+                $uploadedDocuments = [];
+
                 app(IdentifierGenerator::class)->sequenceFor(IdentifierGenerator::Student, lock: true, schoolId: $resolvedSchoolId);
 
                 $lockedDuplicates = $this->findDuplicateApplicants(
@@ -672,6 +680,7 @@ final class EnrollmentRegistrationController extends Controller
 
                 return ['student' => $student, 'duplicates' => collect()];
             });
+            $transactionCommitted = true;
         } catch (LegacyTuitionCreationException $exception) {
             Log::error('Public applicant enrollment rolled back because legacy tuition creation failed.', [
                 'course_id' => $courseId,
@@ -683,6 +692,10 @@ final class EnrollmentRegistrationController extends Controller
                 'error' => 'We could not complete your tuition assessment right now. Your registration was not saved. Please try again or contact the registrar.',
             ]);
         } finally {
+            if (! $transactionCommitted) {
+                $this->cleanupUploadedDocuments($uploadedDocuments);
+            }
+
             if ($switchedTenant) {
                 if ($previousSchool !== null) {
                     $tenantContext->setApiSchool($previousSchool);
@@ -2590,53 +2603,87 @@ final class EnrollmentRegistrationController extends Controller
         $disk = Storage::disk('private');
         $basePath = sprintf('enrollment-documents/%s', $studentId);
 
-        foreach ($documents as $index => $documentData) {
-            if (! is_array($documentData)) {
-                continue;
-            }
-            if (! isset($documentData['file'])) {
-                continue;
-            }
-            /** @var UploadedFile|null $file */
-            $file = $documentData['file'];
-            if (! $file instanceof UploadedFile) {
-                continue;
-            }
-            if (! $file->isValid()) {
-                continue;
-            }
+        try {
+            foreach ($documents as $index => $documentData) {
+                if (! is_array($documentData) || ! isset($documentData['file'])) {
+                    continue;
+                }
+                /** @var UploadedFile|null $file */
+                $file = $documentData['file'];
+                if (! $file instanceof UploadedFile) {
+                    continue;
+                }
+                if (! $file->isValid()) {
+                    throw ValidationException::withMessages([
+                        "documents.{$index}.file" => 'One of the uploaded documents could not be processed. Please re-attach the file and try again.',
+                    ]);
+                }
 
-            $rawType = $request->input("documents.{$index}.type") ?? ($documentData['type'] ?? null);
-            $type = is_string($rawType) && mb_trim($rawType) !== '' ? mb_trim($rawType) : 'unknown';
-            $originalName = $file->getClientOriginalName();
-            $extension = $file->getClientOriginalExtension();
+                $rawType = $request->input("documents.{$index}.type") ?? ($documentData['type'] ?? null);
+                $type = is_string($rawType) && mb_trim($rawType) !== '' ? mb_trim($rawType) : 'unknown';
+                $originalName = $file->getClientOriginalName();
+                $extension = $file->getClientOriginalExtension();
 
-            // Generate a unique filename: type_timestamp_hash.ext
-            $filename = sprintf(
-                '%s_%s_%s.%s',
-                preg_replace('/[^a-zA-Z0-9-]/', '_', mb_strtolower($type)),
-                now()->format('Ymd_His'),
-                mb_substr(md5($index.$originalName), 0, 8),
-                $extension
-            );
+                // Generate a unique filename: type_timestamp_hash.ext
+                $filename = sprintf(
+                    '%s_%s_%s.%s',
+                    preg_replace('/[^a-zA-Z0-9-]/', '_', mb_strtolower($type)),
+                    now()->format('Ymd_His'),
+                    mb_substr(md5($index.$originalName), 0, 8),
+                    $extension
+                );
 
-            $path = $disk->putFileAs($basePath, $file, $filename);
+                $path = $disk->putFileAs($basePath, $file, $filename);
 
-            if ($path === false) {
-                continue;
+                if ($path === false) {
+                    throw ValidationException::withMessages([
+                        "documents.{$index}.file" => 'Failed to store the uploaded document. Please try submitting again.',
+                    ]);
+                }
+
+                $uploadedDocuments[] = [
+                    'type' => $type,
+                    'path' => $path,
+                    'original_name' => $originalName,
+                    'size' => $file->getSize() ?: 0,
+                    'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
+                    'uploaded_at' => format_timestamp_now(),
+                ];
             }
+        } catch (Throwable $exception) {
+            $this->cleanupUploadedDocuments($uploadedDocuments);
 
-            $uploadedDocuments[] = [
-                'type' => $type,
-                'path' => $path,
-                'original_name' => $originalName,
-                'size' => $file->getSize() ?: 0,
-                'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
-                'uploaded_at' => format_timestamp_now(),
-            ];
+            throw $exception;
         }
 
         return $uploadedDocuments;
+    }
+
+    /**
+     * Best-effort cleanup of newly stored private applicant documents.
+     *
+     * @param  array<int, array{path?: string}>  $uploadedDocuments
+     */
+    private function cleanupUploadedDocuments(array $uploadedDocuments): void
+    {
+        if ($uploadedDocuments === []) {
+            return;
+        }
+
+        $disk = Storage::disk('private');
+
+        foreach ($uploadedDocuments as $stored) {
+            $path = $stored['path'] ?? null;
+            if (! is_string($path) || $path === '') {
+                continue;
+            }
+
+            try {
+                $disk->delete($path);
+            } catch (Throwable) {
+                // Best-effort cleanup of newly written files on failure/rollback.
+            }
+        }
     }
 
     /**

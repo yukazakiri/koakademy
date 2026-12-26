@@ -331,7 +331,7 @@ export default function TuitionUpdateRequestShow({
                         </div>
                         <p className="text-muted-foreground text-xs">
                             Submitted {request.submitted_at ? new Date(request.submitted_at).toLocaleString() : "—"} · {request.school_year} (
-                            {request.semester === 1 ? "1st" : "2nd"} Semester)
+                            {request.semester === 1 ? "1st Semester" : request.semester === 2 ? "2nd Semester" : request.semester === 3 ? "Summer / 3rd Term" : `Term ${request.semester}`})
                         </p>
                     </div>
 

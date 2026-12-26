@@ -69,7 +69,7 @@ final class GetStudentFinancialSummaryTool extends Tool
             'student' => ['nullable', 'string', 'max:120'],
             'student_id' => ['nullable'],
             'school_year' => ['nullable', 'string', 'max:20'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'include_payments' => ['nullable', 'boolean'],
             'payment_limit' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
@@ -118,7 +118,7 @@ final class GetStudentFinancialSummaryTool extends Tool
             'student' => $schema->string()->max(120)->description('Student number, full name, or email (staff only; students automatically resolve themselves).'),
             'student_id' => $schema->string()->description('Alias for "student"; accepts the internal student record ID as well.'),
             'school_year' => $schema->string()->max(20)->description('Optional school year filter (e.g. 2026-2027). Omit to return every term on record.'),
-            'semester' => $schema->integer()->enum([1, 2])->description('Optional semester filter (1 or 2).'),
+            'semester' => $schema->integer()->enum([1, 2, 3])->description('Optional semester filter (1, 2, or 3).'),
             'include_payments' => $schema->boolean()->description('Include the payment history list. Default true.'),
             'payment_limit' => $schema->integer()->min(1)->max(50)->description('Maximum payment records to return. Default 10.'),
         ];

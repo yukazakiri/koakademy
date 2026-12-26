@@ -982,8 +982,8 @@ final class AdministratorEnrollmentManagementController extends Controller
                 'code' => $se->subject?->code ?? 'Unknown',
                 'title' => $se->subject?->title ?? 'Untitled subject',
                 'units' => (float) ($se->subject?->units ?? 0),
-                'lecture_fee' => (float) ($se->lecture ?? 0),
-                'lab_fee' => (float) ($se->laboratory ?? 0),
+                'lecture_fee' => (float) ($se->lecture_fee ?? 0),
+                'lab_fee' => (float) ($se->laboratory_fee ?? 0),
             ])->values()->all(),
             'total_units' => $totalUnits,
             'class_enrollments_count' => $activeClassEnrollments->count(),
@@ -6009,6 +6009,7 @@ final class AdministratorEnrollmentManagementController extends Controller
 
         $classes = Classes::query()
             ->whereIn('id', $classIds)
+            ->orderBy('id')
             ->lockForUpdate()
             ->get()
             ->keyBy('id');
@@ -6022,7 +6023,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             $enrolledCount = ClassEnrollment::query()
                 ->where('class_id', $classId)
                 ->where('student_id', '!=', $studentId)
-                ->where('status', true)
+                ->activeSeat()
                 ->count();
 
             if ($enrolledCount >= $class->maximum_slots) {

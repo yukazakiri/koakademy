@@ -664,6 +664,9 @@ it('returns revenue breakdown report data', function (): void {
         'payment_method' => 'Cash',
         'status' => 'paid',
         'transaction_date' => now(),
+        'school_year' => $schoolYear,
+        'semester' => $semester,
+        'academic_period_source' => Transaction::PERIOD_SOURCE_EXPLICIT,
         'settlements' => ['id_replacement' => 75.50],
         'user_id' => $user->id,
     ]);
@@ -672,6 +675,9 @@ it('returns revenue breakdown report data', function (): void {
         'payment_method' => 'Cash',
         'status' => 'paid',
         'transaction_date' => now(),
+        'school_year' => $schoolYear,
+        'semester' => $semester,
+        'academic_period_source' => Transaction::PERIOD_SOURCE_EXPLICIT,
         'settlements' => ['lace_replacement' => 30.00],
         'user_id' => $user->id,
     ]);

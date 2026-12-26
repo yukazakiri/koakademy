@@ -1,5 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SUPPORTED_CURRENCIES } from "@/lib/currency";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -424,8 +425,11 @@ export default function SystemManagementBrandPage({ user, branding, access }: Sy
                                             <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent>
-                                            <SelectItem value="PHP">PHP ₱ - Philippine Peso</SelectItem>
-                                            <SelectItem value="USD">USD $ - US Dollar</SelectItem>
+                                            {SUPPORTED_CURRENCIES.map((currencyOption) => (
+                                                <SelectItem key={currencyOption.code} value={currencyOption.code}>
+                                                    {currencyOption.optionLabel}
+                                                </SelectItem>
+                                            ))}
                                         </SelectContent>
                                     </Select>
                                 </div>

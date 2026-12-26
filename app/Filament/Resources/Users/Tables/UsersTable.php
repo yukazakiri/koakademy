@@ -6,6 +6,7 @@ namespace App\Filament\Resources\Users\Tables;
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Support\LocalAvatar;
 use Exception;
 use Filament\Actions\Action;
@@ -28,8 +29,10 @@ use Filament\Tables\Filters\TrashedFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Str;
 use STS\FilamentImpersonate\Actions\Impersonate;
 
 final class UsersTable
@@ -178,8 +181,21 @@ final class UsersTable
                                 ->required(),
                         ])
                         ->action(function (User $record, array $data): void {
-                            $record->password = Hash::make($data['new_password']);
-                            $record->save();
+                            DB::transaction(function () use ($record, $data): void {
+                                $locked = PendingMfaChallengeService::lockUser($record->getKey());
+                                if (! $locked instanceof User) {
+                                    return;
+                                }
+
+                                $locked->forceFill([
+                                    'password' => Hash::make($data['new_password']),
+                                    'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                                    'remember_token' => Str::random(60),
+                                ])->save();
+                                $locked->tokens()->delete();
+                                $locked->revokeMcpOAuthTokens();
+                            });
+
                             Notification::make()
                                 ->title('Password Changed')
                                 ->body("Password updated for {$record->name}")

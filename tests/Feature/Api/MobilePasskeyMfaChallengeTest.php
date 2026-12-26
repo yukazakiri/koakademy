@@ -196,23 +196,29 @@ it('rejects invalid, missing, expired, or cross-user passkey challenge options r
     $this->postJson('/api/v1/auth/challenge/passkey/options', ['challenge_id' => str_repeat('z', 64)])
         ->assertNotFound();
 
+    $pendingMfa = app(App\Services\Auth\PendingMfaChallengeService::class);
     $emailChallengeId = str_repeat('e', 64);
-    Cache::put(MobileTokenAuthService::CHALLENGE_PREFIX.$emailChallengeId, [
-        'user_id' => $userWithoutPasskey->id,
-        'device_name' => 'Phone',
-    ], now()->addMinutes(5));
+    Cache::put(
+        MobileTokenAuthService::CHALLENGE_PREFIX.$emailChallengeId,
+        $pendingMfa->mobilePayloadForUser($userWithoutPasskey, 'Phone'),
+        now()->addMinutes(5),
+    );
 
     $this->postJson('/api/v1/auth/challenge/passkey/options', ['challenge_id' => $emailChallengeId])
         ->assertNotFound();
 
     $suspendedChallengeId = str_repeat('s', 64);
-    Cache::put(MobileTokenAuthService::CHALLENGE_PREFIX.$suspendedChallengeId, [
-        'user_id' => $suspendedUser->id,
-        'device_name' => 'Phone',
-    ], now()->addMinutes(5));
+    Cache::put(
+        MobileTokenAuthService::CHALLENGE_PREFIX.$suspendedChallengeId,
+        $pendingMfa->mobilePayloadForUser($suspendedUser, 'Phone'),
+        now()->addMinutes(5),
+    );
 
     $this->postJson('/api/v1/auth/challenge/passkey/options', ['challenge_id' => $suspendedChallengeId])
-        ->assertForbidden();
+        ->assertUnauthorized()
+        ->assertJsonPath('code', 'CHALLENGE_INVALIDATED');
+
+    expect(Cache::has(MobileTokenAuthService::CHALLENGE_PREFIX.$suspendedChallengeId))->toBeFalse();
 });
 
 it('rejects cross-user assertions, mismatched bound options, invalid WebAuthn assertions, and assertion replay', function (): void {
@@ -346,10 +352,11 @@ it('masks passkey verification exceptions, accepts JSON passkey strings, and loc
 
     // Locked-out account cannot mint fresh passkey challenge options either.
     $lockedChallengeId = str_repeat('l', 64);
-    Cache::put(MobileTokenAuthService::CHALLENGE_PREFIX.$lockedChallengeId, [
-        'user_id' => $user->id,
-        'device_name' => 'Phone',
-    ], now()->addMinutes(5));
+    Cache::put(
+        MobileTokenAuthService::CHALLENGE_PREFIX.$lockedChallengeId,
+        app(App\Services\Auth\PendingMfaChallengeService::class)->mobilePayloadForUser($user, 'Phone'),
+        now()->addMinutes(5),
+    );
 
     $this->postJson('/api/v1/auth/challenge/passkey/options', ['challenge_id' => $lockedChallengeId])
         ->assertStatus(429)

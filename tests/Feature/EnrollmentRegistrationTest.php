@@ -470,7 +470,7 @@ it('auto assigns first year subjects and open classes when enabled', function ()
         [
             'semester' => 1,
             'school_starting_date' => now()->startOfYear()->toDateString(),
-            'school_ending_date' => now()->endOfYear()->toDateString(),
+            'school_ending_date' => now()->startOfYear()->addYear()->toDateString(),
             'more_configs' => [
                 'enrollment_pipeline' => [
                     'submitted_label' => 'Submitted',
@@ -492,6 +492,7 @@ it('auto assigns first year subjects and open classes when enabled', function ()
     $schoolYear = $settings->getSchoolYearString();
 
     $class = Classes::factory()->create([
+        'school_id' => $course->school_id,
         'subject_id' => $subject->id,
         'subject_ids' => [$subject->id],
         'subject_code' => $subject->code,

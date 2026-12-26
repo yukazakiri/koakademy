@@ -13,6 +13,10 @@ on:
         description: Existing stable tag to recover (strict vX.Y.Z; exclusive with version)
         required: false
         type: string
+      validated_run:
+        description: Failed Delivery run ID for the exact tag commit (optional; reuse its successful validation)
+        required: false
+        type: string
       version:
         description: New stable version to request (strict X.Y.Z; exclusive with tag)
         required: false
@@ -37,8 +41,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
     outputs:
+      reuse_validation: ${{ steps.manual.outputs.reuse_validation || 'false' }}
       mode: ${{ steps.source.outputs.mode }}
       source_sha: ${{ steps.source.outputs.source_sha }}
       recovery_tag: ${{ steps.source.outputs.recovery_tag }}
@@ -81,6 +87,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RECOVERY_TAG: ${{ inputs.tag }}
           MANUAL_VERSION: ${{ inputs.version }}
+          VALIDATED_RUN: ${{ inputs.validated_run }}
           SOURCE_REF: ${{ github.ref }}
         run: |
           if [[ "${SOURCE_REF}" != "refs/heads/master" ]]; then
@@ -91,6 +98,13 @@ jobs:
           if [[ -n "${RECOVERY_TAG}" && -n "${MANUAL_VERSION}" ]] ||
              [[ -z "${RECOVERY_TAG}" && -z "${MANUAL_VERSION}" ]]; then
             printf 'Provide exactly one of tag (recovery) or version (new release).\n' >&2
+            exit 1
+          fi
+
+          reuse_validation=false
+          if [[ -n "${VALIDATED_RUN}" ]] &&
+             [[ -z "${RECOVERY_TAG}" || ! "${VALIDATED_RUN}" =~ ^[0-9]+$ ]]; then
+            printf 'validated_run requires tag recovery and a numeric run ID.\n' >&2
             exit 1
           fi
 
@@ -110,16 +124,18 @@ jobs:
               exit 1
             fi
 
-            # Verify the recovery tag has a published GitHub release created by automation
-            release_info="$(gh release view "${RECOVERY_TAG}" --json isDraft,author 2>/dev/null || echo '{}')"
-            is_published="$(jq -r '.isDraft == false' <<<"${release_info}")"
-            author_login="$(jq -r '.author.login // ""' <<<"${release_info}")"
-            
-            if [[ "${is_published}" != "true" ]] || [[ "${author_login}" != "github-actions[bot]" ]]; then
-              printf 'Recovery tag %s must have a published GitHub release created by automation.\n' \
-                "${RECOVERY_TAG}" >&2
-              printf 'Found: isDraft=%s, author=%s\n' "${is_published}" "${author_login}" >&2
-              exit 1
+            # A failed stable delivery may have left the intentional Release Please draft.
+            # Drafts can be invisible to a read-only token. With prior-run evidence
+            # below, trust the stable delivery plan for the exact tag instead.
+            if [[ -z "${VALIDATED_RUN}" ]]; then
+              release_info="$(gh release view "${RECOVERY_TAG}" --json isDraft,author,tagName,isPrerelease)"
+              jq --exit-status --arg tag "${RECOVERY_TAG}" '
+                .tagName == $tag and .isPrerelease == false and
+                .isDraft == false and .author.login == "github-actions[bot]"
+              ' <<<"${release_info}" >/dev/null || {
+                printf 'Draft or non-bot release recovery requires the failed Delivery run ID.\n' >&2
+                exit 1
+              }
             fi
 
             # Verify the tag commit is reachable from the current master branch
@@ -138,6 +154,52 @@ jobs:
               printf 'Recovery tag %s commit must be an ancestor of master.\n' \
                 "${RECOVERY_TAG}" >&2
               exit 1
+            fi
+
+            if [[ -n "${VALIDATED_RUN}" ]]; then
+              # Recover only a reviewed release metadata commit whose exact source
+              # already passed every required job in a trusted master-push Delivery.
+              version="${RECOVERY_TAG#v}"
+              [[ "$(git show "${source_sha}:.release-please-manifest.json" | jq -er '."."')" == "${version}" ]]
+              [[ "$(git show "${source_sha}:version.json" | jq -er '.version')" == "${version}" ]]
+              git show "${source_sha}:CHANGELOG.md" | grep -F "## [${version}]" >/dev/null
+
+              run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${VALIDATED_RUN}")"
+              jq --exit-status --arg repo "${GITHUB_REPOSITORY}" --arg sha "${source_sha}" '
+                .path == ".github/workflows/delivery.yml" and
+                .event == "push" and .head_branch == "master" and
+                .head_repository.full_name == $repo and .head_sha == $sha and
+                .status == "completed" and .conclusion == "failure"
+              ' <<<"${run}" >/dev/null
+
+              jobs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${VALIDATED_RUN}/jobs?per_page=100")"
+              jq --exit-status '
+                [.[].jobs[]] as $jobs |
+                [
+                  "Validate trusted source",
+                  "Validate delivery source / Classify pull request",
+                  "Validate delivery source / Frontend build and dependency audits",
+                  "Validate delivery source / Static checks",
+                  "Validate delivery source / Extension lifecycle",
+                  "Validate delivery source / Pest suite (1/4)",
+                  "Validate delivery source / Pest suite (2/4)",
+                  "Validate delivery source / Pest suite (3/4)",
+                  "Validate delivery source / Pest suite (4/4)",
+                  "Validate delivery source / Workflow security",
+                  "Validate delivery source / Documentation production build",
+                  "Validate delivery source / required",
+                  "Maintain release PR"
+                ] | all(.[]; . as $name | any($jobs[]; .name == $name and .conclusion == "success")) and
+                any($jobs[];
+                  .name == "Select delivery channel" and
+                  any(.steps[]; .name == "Determine delivery plan" and .conclusion == "success") and
+                  any(.steps[]; .name == "Require protected production approvals for stable delivery" and
+                    (.conclusion == "success" or .conclusion == "failure"))
+                )
+              ' <<<"${jobs}" >/dev/null
+              printf 'Reusing complete validation for immutable tag %s from Delivery run %s.\n' \
+                "${RECOVERY_TAG}" "${VALIDATED_RUN}"
+              reuse_validation=true
             fi
 
             mode=recovery
@@ -182,6 +244,7 @@ jobs:
 
           {
             printf 'mode=%s\n' "${mode}"
+            printf 'reuse_validation=%s\n' "${reuse_validation}"
             printf 'source_sha=%s\n' "${source_sha}"
             printf 'recovery_tag=%s\n' "${RECOVERY_TAG}"
             printf 'manual_version=%s\n' "${MANUAL_VERSION}"
@@ -215,6 +278,7 @@ jobs:
 
   validate:
     name: Validate delivery source
+    if: needs.trust.outputs.reuse_validation != 'true'
     needs:
       - trust
     permissions:
@@ -254,20 +318,59 @@ jobs:
           manifest-file: .release-please-manifest.json
           release-as: ${{ needs.trust.outputs.manual_version }}
 
+  recovery-audit:
+    name: Recheck live dependency advisories for recovered source
+    if: needs.trust.outputs.mode == 'recovery' && needs.trust.outputs.reuse_validation == 'true'
+    needs:
+      - trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out immutable recovery source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.trust.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Set up patched PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.5.12"
+          coverage: none
+          tools: composer:v2
+
+      - name: Set up patched Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Audit current PHP advisories
+        run: composer audit --locked --abandoned=report
+
+      - name: Audit current JavaScript production advisories
+        run: bash scripts/audit-production-deps.sh
+
   prepare:
     name: Select delivery channel
     if: >-
       always() &&
       needs.trust.result == 'success' &&
-      needs.validate.result == 'success' &&
+      (
+        needs.validate.result == 'success' ||
+        (needs.trust.outputs.mode == 'recovery' && needs.trust.outputs.reuse_validation == 'true' && needs.validate.result == 'skipped' && needs.recovery-audit.result == 'success')
+      ) &&
       (needs.release-please.result == 'success' || needs.release-please.result == 'skipped')
     needs:
       - trust
       - validate
       - release-please
+      - recovery-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
     outputs:
       publish: ${{ steps.plan.outputs.publish }}

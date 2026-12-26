@@ -1,0 +1,46 @@
+---
+title: Deploy with OpenShip
+description: Run KoAkademy application roles on OpenShip with independently managed stateful dependencies.
+---
+
+Use this operator-managed example if your deployment platform already builds or runs container images, routes web traffic, and connects services on private networks. OpenShip is distinct from [Red Hat OpenShift](/koakademy/self-hosting/openshift/). This is an application topology and release procedure, not an automated OpenShip installer or a claim that every version of the platform has been tested.
+
+## Architecture
+
+Retain your existing PostgreSQL, Redis, and Gotenberg services. Deploy KoAkademy's HTTP service separately from its background processing; only the HTTP service receives public traffic.
+
+| Role | Container configuration | Public access |
+| --- | --- | --- |
+| Web | `CONTAINER_MODE=http`, port `8000`, health path `/up` | Via TLS ingress |
+| Queue worker | `CONTAINER_MODE=horizon` | None |
+| Scheduler | `CONTAINER_MODE=scheduler`; one scheduler instance | None |
+| Migration | One-off job on the target release image, not a persistent service | None |
+
+Use the same reviewed stable image or digest for every application role. The repository's [production Compose manifest](https://github.com/yukazakiri/koakademy/blob/master/compose.production.yaml) and [container entrypoint](https://github.com/yukazakiri/koakademy/blob/master/docker/start-container) define the role configuration.
+
+## Configure a new deployment
+
+1. Provision or identify the internal PostgreSQL, Redis, and Gotenberg endpoints. Do not expose their ports publicly.
+2. Select the image from a reviewed stable release. Use the same release for web, worker, scheduler, and migration. Avoid mutable edge tags for school production traffic.
+3. Configure secrets and runtime settings using the platform's protected environment mechanism. Set the same `APP_KEY` and application URLs, database connection, Redis credentials, and storage settings for all roles. See [Configuration](/koakademy/self-hosting/configuration/) for the settings and required proxy headers.
+4. Set `AUTO_MIGRATE=false` for every persistent application role. Set `HORIZON_IN_HTTP_CONTAINER=false` on the web service when Horizon runs separately. Do not enable automatic migration through the legacy `RUN_MIGRATIONS` setting.
+5. Provide persistent `/app/storage`. Separate containers on the same host may share a local volume, but a multi-node deployment needs storage accessible from every role that reads or writes those files. Configure public upload and private export storage independently.
+6. Run `php artisan migrate --force --no-interaction` as a one-off task from the reviewed image with the real service network, storage, and environment. Continue only after it succeeds.
+7. Start the web, queue, and scheduler roles; route TLS traffic to the web port. Check `/up` and complete `/setup` for a new database only.
+
+## Update an existing deployment
+
+:::caution[Waitlist FIFO upgrade]
+When applying the FIFO waitlist migration to an existing database for the first time, follow the [maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window). Pause automated rollout and rollback, drain every writer, and verify a restorable backup before the guarded migration command. A standard redeploy cannot establish these conditions.
+:::
+
+For a reviewed, backward-compatible release:
+
+1. Record current image identities and deployment settings and verify [backup recovery](/koakademy/self-hosting/backup-recovery/).
+2. Preserve the existing database, Redis service, and storage mappings. State-service upgrades are independent changes.
+3. Run the release migration once from the target image. Do not run the old container's migration command or start new application roles if the job fails.
+4. Update each application role to the same verified target image. Start-first updates may reduce traffic interruption if the platform supports them and schema, queues, and storage are compatible. Do not assume zero downtime.
+5. Verify the deployed image for each role, HTTP health, admin and portal login, queue processing, scheduler execution, and PDF generation with test data. Monitor logs for regressions.
+
+Image rollback does not undo database changes. If the old release is incompatible with the current schema, keep access blocked and choose recovery based on the writes accepted since the backup.
+

@@ -4,7 +4,15 @@ description: Deploy, upgrade, back up, and recover KoAkademy.
 ---
 
 
-This is the production runbook for the supported Linux one-line installer and manual Docker Compose alternative.
+Use this runbook to install, upgrade, or recover an existing deployment. Choose the procedure by the state of your database, not just by the deployment platform.
+
+| Situation | Procedure |
+| --- | --- |
+| New installation | [Install on Linux](/koakademy/self-hosting/installation/) |
+| Existing installation; backward-compatible release | [Rolling updates](#zero-interruption-updates) |
+| First application of the FIFO waitlist migration to an existing database | [Maintenance window](#waitlist-fifo-maintenance-window) |
+| Failed deployment, lost data, or disaster | [Backup and recovery](/koakademy/self-hosting/backup-recovery/) |
+| Existing deployment platform with independently managed data services | [OpenShip example](/koakademy/self-hosting/openship/) or your platform's deployment guide |
 
 ## Supported Swarm architecture
 
@@ -23,39 +31,11 @@ unreleased `master` commit and uses the mutable `edge-frankenphp` image.
 
 ## First deployment
 
-Before installation, point the production domain to the VPS and make ports 80/443 available:
+Follow the [installation guide](/koakademy/self-hosting/installation/) to download and inspect the stable release installer, configure the domain, and complete the first-run setup. The installer preserves an active Swarm manager and installs Docker if needed. It verifies the HTTPS health endpoint after migration and rollout.
 
-```sh
-curl -fsSL https://github.com/yukazakiri/koakademy/releases/latest/download/install.sh | bash
-```
+Before inviting users, verify admin login, storage, queues, PDF generation, and mail, and rehearse [backup recovery](/koakademy/self-hosting/backup-recovery/). Local application storage is suitable for a single node with a persistent volume and tested backups; multi-node deployments need shared storage.
 
-For a non-interactive installation such as `koakademy.koamishin.com`, pass the domain through the environment:
-
-```sh
-curl -fsSL https://github.com/yukazakiri/koakademy/releases/latest/download/install.sh \
-  | env KOAKADEMY_DOMAIN=koakademy.koamishin.com bash
-```
-
-The bootstrap can be started as a normal user. It self-elevates only for
-Docker, Swarm, and `/opt/koakademy` operations, then adds the invoking user to
-Docker's `docker` group. Activate the change in the current shell with
-`newgrp docker`, or log out and back in, before using Docker without `sudo`.
-Docker-group membership grants root-equivalent access to the host.
-
-The process installs Docker if necessary, initializes Swarm if it is inactive, preserves an active manager, creates an attachable overlay network, creates Docker Secrets, starts Caddy and dependencies, runs one migration job, starts the app, and verifies `https://koakademy.koamishin.com/up`.
-
-Complete `https://koakademy.koamishin.com/setup`, then check `https://koakademy.koamishin.com/admin`. The initial local application volume is suitable for a new single node only; configure external S3/R2 and backups before production reliance.
-
-For an unreleased `master` build in staging without a domain, use the edge
-bootstrap. It publishes the app directly on port `8000`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/yukazakiri/koakademy/master/scripts/install.sh | bash -s -- edge
-```
-
-Open `http://127.0.0.1:8000/setup`, or pass `--port 8080` to choose another
-port. Edge is not a stable or production-supported release and may change or
-break without notice.
+For staging, the unreleased edge channel is available but unsupported for production; do not attach an edge deployment to production data.
 
 ## Day-two operations
 
@@ -63,7 +43,7 @@ break without notice.
 koakademy status
 koakademy update
 koakademy update --stable
-koakademy update --edge
+# Use --edge only in a separate staging environment.
 koakademy configure storage r2
 koakademy configure mail smtp
 koakademy configure search enable
@@ -83,7 +63,7 @@ The command retains the preceding image:
 koakademy rollback
 ```
 
-Rollback changes application code only. It never runs `migrate:rollback` or restores a database automatically. If the deployed migration is incompatible with old code, restore the recorded database backup and previous image together during a maintenance window.
+Rollback changes application code only. It never runs `migrate:rollback` or restores a database automatically. If the migration is incompatible with old code, keep traffic blocked and choose a recovery plan after assessing writes accepted since the backup. Restoring the old database and image together may discard those writes; see [backup and recovery](/koakademy/self-hosting/backup-recovery/).
 
 ## Waitlist FIFO maintenance window
 
@@ -191,19 +171,21 @@ older snapshot; keep writers stopped and use a reviewed forward fix or
 reconcile the new data before restoring. Never replay the same queue work
 against two database timelines.
 
-## Zero-interruption updates
+<span id="zero-interruption-updates"></span>
+
+## Rolling updates for compatible releases
 
 :::caution[Waitlist FIFO upgrade]
 If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) instead.
 :::
 
-KoAkademy coordinates infrastructure cutover and live browser sessions so portal users can finish grading, enrollment, and form entry without being abruptly kicked out on every release:
+These mechanisms reduce interruption for compatible releases when the ingress, shared storage, retention settings, and overlapping capacity are configured correctly. They do not guarantee zero downtime, successful requests, protection of unsaved browser input, or safe rollback after a schema change:
 
 1. **Start-first health-gated rollouts & decoupled Horizon**: The Swarm stack (`scripts/swarm-stack.yml`) and production Compose stack (`compose.production.yaml`) run Horizon in its own `horizon` service (`HORIZON_IN_HTTP_CONTAINER=false`, `stop_grace_period: 30m`) while the web `app` service uses `order: start-first`, `failure_action: rollback`, `stop_grace_period: 30s`, and shared cache-backed maintenance state (`APP_MAINTENANCE_DRIVER=cache`, `APP_MAINTENANCE_STORE=redis`).
-2. **Retained Vite build assets**: On HTTP container startup (`RETAIN_PREVIOUS_BUILD_ASSETS=true`), hashed files from `/app/public/build/assets` are copied additively into `/app/storage/app/build-assets` and symlinked back while keeping each container's `/app/public/build/manifest.json` local. Open browser tabs and overlapping replicas during `start-first` rollouts continue resolving previous JS/CSS chunks for `BUILD_ASSETS_RETENTION_DAYS` (default `7` days) without 404 errors.
-3. **Soft Inertia version updates**: Instead of immediately forcing a `409 Conflict` full-page reload on the next click (`INERTIA_SOFT_VERSION_UPDATES=true`), the server returns the normal Inertia page response alongside updated `appBuild` metadata. Active tabs display a non-blocking *"Update ready"* notification and seamlessly transition to the new build on the next clean cross-page navigation once no forms are dirty or dialogs are open.
+2. **Retained Vite build assets**: On HTTP container startup (`RETAIN_PREVIOUS_BUILD_ASSETS=true`), hashed files from `/app/public/build/assets` are copied additively into `/app/storage/app/build-assets` and symlinked back while keeping each container's `/app/public/build/manifest.json` local. Open browser tabs and overlapping replicas during `start-first` rollouts continue resolving previous JS/CSS chunks for `BUILD_ASSETS_RETENTION_DAYS` (default `7` days) while those files remain accessible to all web replicas; this does not cover API compatibility.
+3. **Soft Inertia version updates**: Instead of immediately forcing a `409 Conflict` full-page reload on the next click (`INERTIA_SOFT_VERSION_UPDATES=true`), the server returns the normal Inertia page response alongside updated `appBuild` metadata. Active tabs display a non-blocking *"Update ready"* notification and can transition to the new build on the next clean cross-page navigation once no forms are dirty or dialogs are open.
 4. **Breaking-release escape hatch**: If a deployment introduces a breaking frontend/API contract that requires every open tab to hard-reload immediately, increment `INERTIA_FORCE_RELOAD_VERSION` (for example, `INERTIA_FORCE_RELOAD_VERSION=2`).
-5. **Expand-and-contract database migrations**: Because `php artisan migrate --force` runs before the new `app` replicas roll out (or under a blocking lock via `php artisan app:migrate-locked` when `AUTO_MIGRATE=true` and `AUTO_MIGRATE_LOCK=true` are used for unattended PaaS auto-deploys), schema changes must remain backward-compatible with the currently running release (add nullable columns/tables in Release N, backfill asynchronously, and drop legacy columns only in Release N+1).
+5. **Expand-and-contract database migrations**: Because `php artisan migrate --force` runs before the new `app` replicas roll out (or under a blocking lock via `php artisan app:migrate-locked` when explicitly enabled for a reviewed compatible deployment), schema changes must remain backward-compatible with the currently running release (add nullable columns/tables in Release N, backfill asynchronously, and drop legacy columns only in Release N+1).
 
 ## The migration release step
 
@@ -219,14 +201,14 @@ replica races itself.
 
 The release order is:
 
-1. Back up the database. `koakademy update` takes a PostgreSQL dump before it
-   migrates.
+1. Review the target release and verify a restorable database backup. `koakademy update` takes a PostgreSQL dump before it migrates, but a dump alone does not establish restorability.
+
 2. Run `php artisan migrate --force` once, in a dedicated job against the
    same database. The installer and `koakademy update` do this for you; a
    manual deployment runs it in a one-off container.
 3. Roll out the application. The new replicas start against the migrated
    schema.
-4. Verify the health endpoint.
+4. Verify the health endpoint, deployed image identities, queue and scheduler status, and critical workflows using test records.
 
 ```sh
 docker compose --env-file .env -f compose.production.yaml run --rm app php artisan migrate --force --no-interaction
@@ -236,10 +218,7 @@ The installer runs the same command as a one-shot Swarm job before the
 application rollout, and `koakademy update` runs it before it replaces the
 application service.
 
-Rollback never reverses a migration. `koakademy rollback` restores the
-previous application image only. If a migration is not compatible with the
-previous code, restore the recorded database backup and the previous image
-together during a maintenance window.
+Rollback never reverses a migration. `koakademy rollback` restores the previous application image only. If the previous code is incompatible with the migrated schema, keep traffic blocked and assess any new writes before recovery. A database restore can lose those writes.
 
 ## Module releases and upgrades
 
@@ -303,14 +282,7 @@ koakademy update --image local/koakademy-custom:v1.30.0-franken
 
 ## Backups and recovery
 
-Back up and restore-test all of these:
-
-- PostgreSQL custom dumps in `/opt/koakademy/backups`
-- External upload and private-library buckets, including their retention/versioning policy
-- Persistent application storage, including `storage/app/extensions/` if the runtime installer is enabled
-- Docker Swarm manager state, which protects installer-created secrets
-
-The Redis volume is operational state, not the system of record. Losing `APP_KEY` can make encrypted application data unreadable.
+The database, local and external application storage, application key, deployment configuration, and release identity make up a recoverable installation. A PostgreSQL dump alone is not sufficient. Follow the [backup and recovery guide](/koakademy/self-hosting/backup-recovery/) to protect each component and rehearse a restore before an upgrade.
 
 ## Legacy Swarm migration
 
@@ -328,11 +300,11 @@ Never point both stacks at the same PostgreSQL database, Redis data, or storage 
 
 ## Manual Compose
 
-`compose.production.yaml` remains for operators who own their own edge proxy. It binds the application to `127.0.0.1:8000`, so the proxy must preserve `Host`, `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`. Use an exact stable image tag, protected `.env`, external S3-compatible storage, explicit migrations, and an application restart after configuration changes.
+`compose.production.yaml` remains for operators who own their own edge proxy. It binds the application to `127.0.0.1:8000`, so the proxy must preserve `Host`, `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`. Use an exact stable image tag, protected `.env`, persistent local storage on a single node or shared storage for multiple nodes, explicit migrations, and an application restart after configuration changes.
 
 ```sh
 docker compose --env-file .env -f compose.production.yaml pull app horizon scheduler
 docker compose --env-file .env -f compose.production.yaml run --rm app php artisan migrate --force --no-interaction
-docker compose --env-file .env -f compose.production.yaml up -d app horizon scheduler
+docker compose --env-file .env -f compose.production.yaml up -d --no-deps app horizon scheduler
 curl --fail --silent --show-error http://127.0.0.1:8000/up
 ```

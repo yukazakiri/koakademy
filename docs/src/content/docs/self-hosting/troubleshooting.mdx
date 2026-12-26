@@ -32,7 +32,8 @@ The installer fails rather than overwriting legacy `koakademy-*` services. Follo
 Check the migration job, private dependencies, and application task:
 
 ```sh
-docker service ps --no-trunc koakademy-migrate-<timestamp>
+docker service ls --filter name=koakademy-migrate
+# Inspect the actual migration job name returned above.
 docker service ps --no-trunc koakademy_postgres
 docker service ps --no-trunc koakademy_redis
 docker service ps --no-trunc koakademy_gotenberg
@@ -43,11 +44,24 @@ Common causes are a failed migration, insufficient memory, a full volume, or una
 
 ## Update failure
 
-`koakademy update` creates a PostgreSQL dump before migrations. It does not silently roll back code after a migration because schema reversal can lose data. Inspect the release notes, task logs, and backup path printed by the command. Use `koakademy rollback` only after confirming the prior code supports the new schema; otherwise restore the database and image together.
+`koakademy update` creates a PostgreSQL dump before migrations. It does not silently roll back code after a migration because schema reversal can lose data. Inspect the release notes, task logs, and backup path printed by the command. Use `koakademy rollback` only after confirming the prior code supports the new schema; otherwise keep access blocked and assess writes accepted after the backup before deciding on recovery. Follow [backup and recovery](/koakademy/self-hosting/backup-recovery/).
+
+## Queued jobs, scheduled work, or PDFs fail
+
+Once `/up` succeeds, check the dedicated service logs. The health endpoint does not prove that every dependent workflow works.
+
+```sh
+docker service ps koakademy_horizon
+docker service logs --tail=100 koakademy_horizon
+docker service logs --tail=100 koakademy_scheduler
+docker service logs --tail=100 koakademy_gotenberg
+```
+
+Look for failed jobs, authentication or connection errors, and insufficient resources. Redact student data and credentials before sharing logs. Do not clear Redis or retry all failed jobs indiscriminately; reconcile side effects first.
 
 ## Provider configuration failure
 
-Run the relevant configuration command again and check the app task after the rollout:
+First check the provider status, network, configuration and permissions. If correction requires changing a provider, use only the relevant command below and verify the app task after its rollout:
 
 ```sh
 koakademy configure storage r2

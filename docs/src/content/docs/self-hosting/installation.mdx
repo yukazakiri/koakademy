@@ -11,7 +11,7 @@ Use the release installer if you're starting with one Linux server and don't alr
 | --- | --- |
 | A new Linux VPS with ports 80 and 443 free | [The release installer](#quickstart-one-line-installer) below |
 | Docker Compose and your own reverse proxy | [Docker Compose](/koakademy/self-hosting/docker-compose/) |
-| A deployment platform | [Dokploy](/koakademy/self-hosting/dokploy/) or [Coolify](/koakademy/self-hosting/coolify/) |
+| A deployment platform | [Dokploy](/koakademy/self-hosting/dokploy/) or [Coolify](/koakademy/self-hosting/coolify/) or [OpenShip](/koakademy/self-hosting/openship/) |
 | Your own cluster | [Docker Swarm](/koakademy/self-hosting/docker-swarm/), [Kubernetes](/koakademy/self-hosting/kubernetes/), or [OpenShift](/koakademy/self-hosting/openshift/) |
 | Linux without Docker | [Standalone VPS reference](#standalone-vps-deployment-without-docker) |
 
@@ -35,14 +35,14 @@ The installer can set up Docker Engine if it isn't installed. Membership in the 
    less install.sh
    ```
 
-2. From a root shell, replace `school.example.com` with your real hostname, then run:
+2. From a normal user account with sudo access, replace `school.example.com` with your real hostname, then run:
 
    ```sh
    KOAKADEMY_DOMAIN=school.example.com bash install.sh
    ```
 
 3. Run `koakademy status` to check the services. Open `https://school.example.com/setup` with your real hostname and create the first administrator account.
-4. Sign in. Before inviting staff, verify [mail and storage](/koakademy/self-hosting/configuration/) and [practice restoring a backup](/koakademy/self-hosting/deployment/).
+4. Sign in. Before inviting staff, verify [mail and storage](/koakademy/self-hosting/configuration/) and [practice restoring a backup](/koakademy/self-hosting/backup-recovery/).
 
 If HTTPS doesn't open, check DNS and ports 80 and 443 first, then see [deployment troubleshooting](/koakademy/self-hosting/troubleshooting/).
 
@@ -68,16 +68,19 @@ koakademy status
 
 #### 2. Upgrades & Release Updates
 
-Update to the latest stable release. This command automatically takes a PostgreSQL snapshot under `/opt/koakademy/backups/`, updates the immutable image digest, runs database migrations, and performs a health-gated rolling restart. This is not a zero-downtime guarantee: check release notes and the [upgrade runbook](/koakademy/self-hosting/deployment/) for maintenance-required migrations, and verify backups and worker health first:
+Update within your installed channel, or explicitly select a stable release. The command automatically takes a PostgreSQL dump under `/opt/koakademy/backups/`, updates the immutable image digest, runs database migrations, and performs a health-gated rolling restart. This is not a zero-downtime guarantee: check release notes and the [upgrade runbook](/koakademy/self-hosting/deployment/) for maintenance-required migrations, and verify backups and worker health first:
 
 ```sh
-# Update to latest stable release
+# Follow the installed release channel
 koakademy update
 
-# Explicitly pin a specific release version
-koakademy update --release v1.2.0
+# Explicitly select stable
+koakademy update --stable
 
-# Switch/Update to the edge channel (master branch)
+# Pin a published stable tag (replace TARGET_RELEASE with the exact tag)
+koakademy update --release "$TARGET_RELEASE"
+
+# Staging only: select the unreleased edge channel
 koakademy update --edge
 ```
 
@@ -147,7 +150,7 @@ Running remote privileged code is a trust decision. Download the matching stable
 ```sh
 curl -fSLO https://github.com/yukazakiri/koakademy/releases/latest/download/install.sh
 less install.sh
-env KOAKADEMY_DOMAIN=school.example bash install.sh
+env KOAKADEMY_DOMAIN=school.example.com bash install.sh
 ```
 
 Each stable release contains the bootstrap, operator command, Swarm bundle,
@@ -168,11 +171,16 @@ cd /opt/koakademy
 curl -fsSLO https://github.com/yukazakiri/koakademy/releases/latest/download/compose.production.yaml
 curl -fsSL https://github.com/yukazakiri/koakademy/releases/latest/download/default.env.production.example -o .env
 chmod 600 .env
-# Edit .env to set APP_URL, DB_PASSWORD, and REDIS_PASSWORD, then generate APP_KEY:
+# Edit .env: set APP_URL, DB_PASSWORD, REDIS_PASSWORD and APP_KEY.
+# Set KOAKADEMY_IMAGE to the verified release image from version.json.
+# Use the manifest and environment template from the same release.
+docker compose --env-file .env -f compose.production.yaml pull app horizon scheduler
 docker compose --env-file .env -f compose.production.yaml config --quiet
 docker compose --env-file .env -f compose.production.yaml up -d postgres redis gotenberg
 docker compose --env-file .env -f compose.production.yaml run --rm app php artisan migrate --force --no-interaction
-docker compose --env-file .env -f compose.production.yaml up -d app scheduler
+docker compose --env-file .env -f compose.production.yaml up -d app horizon scheduler
+docker compose --env-file .env -f compose.production.yaml ps
+curl --fail --silent --show-error http://127.0.0.1:8000/up
 ```
 
 Configure HTTPS in front of the Compose loopback port and complete `/setup`. Review [Configuration](/koakademy/self-hosting/configuration/) and [Deployment](/koakademy/self-hosting/deployment/) before accepting traffic.
@@ -181,7 +189,7 @@ Configure HTTPS in front of the Compose loopback port and complete `/setup`. Rev
 
 ## Standalone VPS Deployment (Without Docker)
 
-For operators running on dedicated bare metal, standard Linux VPS, or hardened operating environments that do not run container runtimes, KoAkademy can run directly on the host using **PHP 8.5**, **FrankenPHP**, and **systemd**.
+For operators running on dedicated bare metal, standard Linux VPS, or hardened operating environments that do not run container runtimes, this operator-maintained source installation reference uses **PHP 8.5**, **FrankenPHP**, and **systemd**.
 
 ### System Prerequisites
 
@@ -231,6 +239,8 @@ sudo mkdir -p /var/www/koakademy
 sudo chown -R $USER:$USER /var/www/koakademy
 git clone https://github.com/yukazakiri/koakademy.git /var/www/koakademy
 cd /var/www/koakademy
+# Set TARGET_RELEASE to the exact published stable release tag first.
+git checkout --detach "$TARGET_RELEASE"
 
 # Install production dependencies & build frontend assets
 composer install --no-dev --optimize-autoloader

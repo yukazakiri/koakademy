@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use Illuminate\Support\Facades\Route;
 use Laravel\Passkeys\Actions\VerifyPasskey;
 
@@ -142,7 +143,7 @@ test('passkey two factor returns to the oauth consent request', function () {
     ]);
     $this->mock(VerifyPasskey::class)->shouldReceive('__invoke')->once()->andReturn($passkey);
 
-    $this->withSession(['auth.2fa.id' => $user->id])
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user))
         ->postJson('/two-factor-challenge/passkey-options', [])->assertOk();
     $this->withSession(['url.intended' => 'http://localhost/oauth/authorize?client_id=test'])
         ->postJson('/two-factor-challenge/passkey-verify', ['credential' => oauthTestPasskeyCredential()])

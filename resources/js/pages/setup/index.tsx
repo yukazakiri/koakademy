@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { SUPPORTED_CURRENCIES } from "@/lib/currency";
 import { Head, useForm, usePage } from "@inertiajs/react";
 import {
     ArrowLeft,
@@ -175,7 +176,7 @@ const THEME_ACCENTS = [
     { name: "Zinc", value: "#27272a" },
 ];
 
-const QUICK_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "SGD", "JPY", "INR"];
+const QUICK_CURRENCIES = SUPPORTED_CURRENCIES.map((currency) => currency.code);
 
 const CURRENT_CALENDAR_YEAR = new Date().getFullYear();
 
@@ -333,7 +334,7 @@ export default function Setup() {
         const hasDates =
             Boolean(data.school_starting_date) && Boolean(data.school_ending_date) && data.school_ending_date > data.school_starting_date;
         const hasSemester = Boolean(data.semester);
-        const hasCurrency = data.country_code === "PH" ? Boolean(data.currency) : /^[A-Z]{3}$/.test(data.currency.trim());
+        const hasCurrency = data.country_code === "PH" ? Boolean(data.currency) : QUICK_CURRENCIES.includes(data.currency.trim().toUpperCase() as (typeof QUICK_CURRENCIES)[number]);
         return hasDates && hasSemester && hasCurrency;
     }, [data.school_starting_date, data.school_ending_date, data.semester, data.country_code, data.currency]);
 
@@ -456,7 +457,7 @@ export default function Setup() {
 
         if (currentStep === 4) {
             if (!isStep4Valid) {
-                toast.error("Please provide valid school dates and a 3-letter currency code.");
+                toast.error("Please provide valid school dates and a supported currency code.");
                 return;
             }
             setCurrentStep(5);
@@ -485,7 +486,7 @@ export default function Setup() {
             return;
         }
         if (!isStep4Valid) {
-            toast.error("Academic dates and a 3-letter currency code are required.");
+            toast.error("Academic dates and a supported currency code are required.");
             setCurrentStep(4);
             return;
         }

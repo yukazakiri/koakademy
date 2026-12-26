@@ -89,7 +89,7 @@ Provide the external HTTPS endpoint and API key. KoAkademy enables the Scout Mei
 ## Module Marketplace
 
 The Marketplace reads the signed KoAkademy module catalog and combines it
-with the modules installed in the current application image. It is enabled by
+with the installed image packages and active runtime extensions. It is enabled by
 default in the installer and Swarm templates:
 
 ```dotenv
@@ -100,6 +100,8 @@ MODULE_REGISTRY_REQUIRE_SIGNATURE=true
 MODULE_REGISTRY_PUBLIC_KEY=iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc
 MODULE_REGISTRY_PUBLIC_KEY_FILE=
 MODULE_SCAN_VENDOR=true
+MODULE_ACTIVATOR=database
+MODULE_RUNTIME_INSTALL_ENABLED=true
 ```
 
 `MODULE_REGISTRY_PUBLIC_KEY_FILE` can provide the public key from a mounted
@@ -107,17 +109,9 @@ secret; use it when the deployment does not keep the key inline. Keep the
 public key aligned with the registry trust root and never put the private
 signing key in the application or its image.
 
-The Marketplace is read-only. It can enable or disable an installed module,
-but it does not run Composer or install code into a live container. To add a
-standalone module, declare the Composer package in the application, commit the
-lockfile, rebuild the image, run its migrations, and then enable it from
-**Administrators → Marketplace**. See the [module registry guide](https://github.com/yukazakiri/koakademy-modules/blob/master/docs/module-lifecycle.md)
-for the contributor and maintainer release process.
+With runtime installation enabled, super administrators can install or update compatible signed release archives into persistent application storage, in addition to enabling/disabling existing modules. It does not execute Composer to satisfy missing libraries. To use immutable deployments instead, set `MODULE_RUNTIME_INSTALL_ENABLED=false` and deliver changes through Composer, the lockfile, image/asset build and release migrations. Decide on the installation mode before deploying; check effective versions if migrating from a runtime overlay.
 
-The persistent module status file is initialized without overwriting existing
-choices. This preserves enabled bundled modules and administrator decisions
-during upgrades. A package that was not present in the previous image may
-appear disabled until an administrator enables it.
+The database-backed module state preserves enable/disable choices during upgrades; `modules_statuses.json` is an initialization and legacy rollback fallback. Code changes may require a worker reload. See [Module Registry](/koakademy/maintainers/module-registry/) for compatibility, storage, and recovery.
 
 ## Regulatory reporting
 

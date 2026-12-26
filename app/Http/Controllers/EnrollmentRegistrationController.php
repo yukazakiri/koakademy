@@ -16,7 +16,6 @@ use App\Enums\StudentType;
 use App\Exceptions\LegacyTuitionCreationException;
 use App\Http\Requests\StoreEnrollmentRegistrationRequest;
 use App\Mail\EnrollmentIdentityVerificationMail;
-use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Department;
@@ -30,6 +29,7 @@ use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
 use App\Notifications\DuplicateApplicationRecoveryNotification;
+use App\Services\ClassEnrollmentService;
 use App\Services\CurriculumCapabilityResolver;
 use App\Services\Enrollment\EnrollmentIdentityProofService;
 use App\Services\EnrollmentNotificationRecipientService;
@@ -464,7 +464,7 @@ final class EnrollmentRegistrationController extends Controller
 
         try {
             /** @var array{student: ?Student, duplicates: Collection<int, Student>} $registrationResult */
-            $registrationResult = $this->runRegistrationTransaction(function () use (
+            $registrationResult = app(ClassEnrollmentService::class)->runRetryableTransaction(function () use (
                 $request,
                 $payload,
                 $studentType,
@@ -495,7 +495,6 @@ final class EnrollmentRegistrationController extends Controller
                 if ($lockedDuplicates->isNotEmpty()) {
                     return ['student' => null, 'duplicates' => $lockedDuplicates];
                 }
-
                 $configuration = app(StudentConfigurationService::class);
                 $configuration->forget($resolvedSchoolId);
                 $configuration->assertRequiredFieldsSupported(['email', 'phone', 'civil_status', 'nationality', 'citizenship', 'religion', 'height', 'weight', 'birthplace', 'current_address', 'permanent_address'], $resolvedSchoolId);
@@ -2302,7 +2301,7 @@ final class EnrollmentRegistrationController extends Controller
         $feePolicy = app(EnrollmentFeePolicy::class);
 
         $subjectPayloads = [];
-        $classAssignments = [];
+        $candidateClassIdsBySubject = [];
         foreach ($subjects as $subject) {
             $subjectPayloads[] = [
                 'subject_id' => $subject->id,
@@ -2310,15 +2309,11 @@ final class EnrollmentRegistrationController extends Controller
                 'enrolled_lecture_units' => (int) $subject->lecture,
                 'enrolled_laboratory_units' => (int) $subject->laboratory,
             ];
-            $class = $this->findOpenClassForSubject(
+            $candidateClassIdsBySubject[(int) $subject->id] = $this->candidateClassIdsForSubject(
                 subject: $subject,
                 schoolYear: $schoolYear,
                 semester: $semester,
             );
-
-            if ($class instanceof Classes) {
-                $classAssignments[] = ['subject_id' => $subject->id, 'class_id' => $class->id];
-            }
         }
 
         $requirementEvidence = collect($uploadedDocuments)
@@ -2337,7 +2332,7 @@ final class EnrollmentRegistrationController extends Controller
                 'academic_year' => $targetAcademicYear,
             ],
             subjects: $subjectPayloads,
-            classAssignments: $classAssignments,
+            classAssignments: [],
             additionalFees: $additionalFees,
             billingOverrides: ['discount_percentage' => 0, 'downpayment' => 0],
             channel: 'public',
@@ -2345,18 +2340,21 @@ final class EnrollmentRegistrationController extends Controller
             requirementEvidence: $requirementEvidence,
         );
 
+        $classEnrollmentService = app(ClassEnrollmentService::class);
+
         $workflowCoordinator->submit($submission, function (StudentEnrollment $legacyEnrollment) use (
             $subjects,
             $course,
             $feeCalculator,
             $feePolicy,
             $subjectPayloads,
-            $classAssignments,
+            $candidateClassIdsBySubject,
             $schoolId,
             $student,
             $targetAcademicYear,
             $schoolYear,
             $semester,
+            $classEnrollmentService,
             $additionalFees,
         ): void {
             foreach ($additionalFees as $fee) {
@@ -2376,29 +2374,44 @@ final class EnrollmentRegistrationController extends Controller
             $feeConfiguration = $feePolicy->forEnrollment($legacyEnrollment);
             $subjectsById = $subjects->keyBy('id');
 
+            // Pre-lock all candidate classes across every subject in globally ascending ID order
+            // before reserving seats so concurrent public registrations and staff writers cannot deadlock.
+            $allCandidateClassIds = [];
+            foreach ($candidateClassIdsBySubject as $candidateIds) {
+                array_push($allCandidateClassIds, ...$candidateIds);
+            }
+            if ($allCandidateClassIds !== []) {
+                $classEnrollmentService->lockClassesInOrder($allCandidateClassIds);
+            }
+
             foreach ($subjectPayloads as $subjectPayload) {
                 $subjectModel = $subjectsById->get($subjectPayload['subject_id']);
                 $computedFees = $subjectModel instanceof Subject
                     ? $feeCalculator->subject($subjectModel->toArray(), $feeConfiguration, (bool) ($subjectPayload['is_modular'] ?? false))
                     : ['lecture_fee' => 0.0, 'laboratory_fee' => 0.0];
-                $classId = data_get(collect($classAssignments)->firstWhere('subject_id', $subjectPayload['subject_id']), 'class_id');
+                $candidateIds = $candidateClassIdsBySubject[(int) $subjectPayload['subject_id']] ?? [];
+                $reserved = $candidateIds !== []
+                    ? $classEnrollmentService->reserveFirstAvailableSeat(
+                        studentId: (int) $student->id,
+                        candidateClassIds: $candidateIds,
+                        attributes: ['school_id' => $schoolId],
+                        forceOverload: false,
+                        actor: null,
+                    )
+                    : null;
+
                 $legacyEnrollment->subjectsEnrolled()->create([
                     ...$subjectPayload,
                     'lecture_fee' => $computedFees['lecture_fee'],
                     'laboratory_fee' => $computedFees['laboratory_fee'],
-                    'class_id' => $classId,
+                    'class_id' => $reserved['class']->id ?? null,
+                    'section' => $reserved['class']->section ?? null,
                     'student_id' => $student->id,
                     'school_id' => $schoolId,
                     'academic_year' => $targetAcademicYear,
                     'school_year' => $schoolYear,
                     'semester' => $semester,
                 ]);
-                if ($classId) {
-                    ClassEnrollment::query()->firstOrCreate(
-                        ['student_id' => $student->id, 'class_id' => $classId],
-                        ['school_id' => $schoolId, 'status' => true],
-                    );
-                }
             }
             $tuition = app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
                 'subjectsEnrolled' => $subjectPayloads,
@@ -2412,7 +2425,10 @@ final class EnrollmentRegistrationController extends Controller
         });
     }
 
-    private function findOpenClassForSubject(Subject $subject, string $schoolYear, int $semester): ?Classes
+    /**
+     * @return list<int>
+     */
+    private function candidateClassIdsForSubject(Subject $subject, string $schoolYear, int $semester): array
     {
         $normalizedSchoolYear = GeneralSettingsService::normalizeSchoolYear($schoolYear);
         $configuredSchoolYear = app(GeneralSettingsService::class)->getGlobalSettingsModel()?->getSchoolYearString();
@@ -2431,7 +2447,8 @@ final class EnrollmentRegistrationController extends Controller
             ->whereIn('school_year', $schoolYearVariants)
             ->where('semester', $semester)
             ->where(function ($query) use ($subject, $subjectCode): void {
-                $query->whereJsonContains('subject_ids', (int) $subject->id)
+                $query->where('subject_id', $subject->id)
+                    ->orWhereJsonContains('subject_ids', (int) $subject->id)
                     ->orWhereJsonContains('subject_ids', (string) $subject->id)
                     ->orWhereRaw('LOWER(TRIM(subject_code)) = ?', [$subjectCode]);
             })
@@ -2442,30 +2459,16 @@ final class EnrollmentRegistrationController extends Controller
                 $query->whereJsonContains('course_codes', (int) $subject->course_id)
                     ->orWhereJsonContains('course_codes', (string) $subject->course_id);
             })
-            ->get();
+            ->pluck('id');
 
         if ($classes->isEmpty()) {
-            $classes = $baseQuery->get();
+            $classes = $baseQuery->pluck('id');
         }
 
-        foreach ($classes as $class) {
-            $maxSlots = (int) ($class->maximum_slots ?? 0);
-
-            if ($maxSlots <= 0) {
-                return $class;
-            }
-
-            $enrolledCount = ClassEnrollment::query()
-                ->where('class_id', $class->id)
-                ->where('status', true)
-                ->count();
-
-            if ($enrolledCount < $maxSlots) {
-                return $class;
-            }
-        }
-
-        return null;
+        return $classes
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->values()
+            ->all();
     }
 
     /**

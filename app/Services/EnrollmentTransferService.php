@@ -127,7 +127,7 @@ final readonly class EnrollmentTransferService
             ->where('school_year', $enrollment->school_year)
             ->where('semester', $enrollment->semester)
             ->whereRaw('LOWER(TRIM(section)) = LOWER(?)', [$cleanTarget])
-            ->withCount(['class_enrollments' => fn ($query) => $query->where('status', true)])
+            ->withCount(['class_enrollments' => fn ($query) => $query->activeSeat()])
             ->get();
 
         $movable = [];
@@ -226,9 +226,9 @@ final readonly class EnrollmentTransferService
                 app(EnrollmentWaitlistService::class)->assertWaitlistAssignmentAllowed((int) $subjectId, $enrollment->id);
             }
 
-            $targetClassIds = collect($preview['movable'])->pluck('to_class_id')->filter()->map(fn ($id): int => (int) $id)->unique()->values();
+            $targetClassIds = collect($preview['movable'])->pluck('to_class_id')->filter()->map(fn ($id): int => (int) $id)->unique()->sort()->values();
             $lockedClasses = $targetClassIds->isNotEmpty()
-                ? Classes::query()->whereIn('id', $targetClassIds)->lockForUpdate()->get()->keyBy('id')
+                ? Classes::query()->whereIn('id', $targetClassIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id')
                 : collect();
 
             foreach ($preview['movable'] as $move) {
@@ -245,7 +245,7 @@ final readonly class EnrollmentTransferService
                     $activeSeats = ClassEnrollment::query()
                         ->where('class_id', $newClassId)
                         ->where('student_id', '!=', $enrollment->student_id)
-                        ->where('status', true)
+                        ->activeSeat()
                         ->count();
                     if (! $forceOverload && $activeSeats >= $targetClass->maximum_slots) {
                         throw new RuntimeException("Section {$targetClass->section} filled up before transfer completed.");
@@ -575,7 +575,8 @@ final readonly class EnrollmentTransferService
                 $termClasses = Classes::query()
                     ->where('school_year', $enrollment->school_year)
                     ->where('semester', $enrollment->semester)
-                    ->withCount(['class_enrollments' => fn ($query) => $query->where('status', true)])
+                    ->withCount(['class_enrollments' => fn ($query) => $query->activeSeat()])
+                    ->orderBy('id')
                     ->lockForUpdate()
                     ->get();
 
@@ -609,6 +610,7 @@ final readonly class EnrollmentTransferService
                             $ce->restore();
                         }
                         $ce->status = true;
+                        $ce->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
                         $ce->save();
                         $reassignedClasses++;
                     }

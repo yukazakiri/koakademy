@@ -291,9 +291,9 @@ final readonly class BatchCohortEnrollmentService
                         overrideReason: $overrideHoldsReason,
                     );
 
-                    // Re-query class counts inside transaction for accurate capacity checks
+                    // Re-query and lock matching classes in ascending ID order for accurate capacity checks
                     $availableClasses = $autoAssign
-                        ? $this->findMatchingClassesForSubjects($subjects, $course->id, $schoolYear, $targetSemester)
+                        ? $this->findMatchingClassesForSubjects($subjects, $course->id, $schoolYear, $targetSemester, lockForUpdate: true)
                         : collect();
                     if ($availableClasses->isNotEmpty()) {
                         $availableClasses->loadMissing('schedules');
@@ -399,6 +399,12 @@ final readonly class BatchCohortEnrollmentService
                             $miscFee,
                             $downpayment,
                         ): void {
+                            $classEnrollmentService = app(ClassEnrollmentService::class);
+                            $hasClassAssignments = collect($subjectRows)->contains(fn (array $row): bool => ! empty($row['class_id']));
+                            if ($hasClassAssignments) {
+                                Student::withoutSchoolScope()->withTrashed()->whereKey($student->id)->lockForUpdate()->first();
+                            }
+
                             foreach ($subjectRows as $subjectData) {
                                 $classId = $subjectData['class_id'];
                                 $legacyEnrollment->subjectsEnrolled()->create([
@@ -410,16 +416,16 @@ final readonly class BatchCohortEnrollmentService
                                 ]);
 
                                 if ($classId) {
-                                    $classEnrollment = ClassEnrollment::query()->withTrashed()->firstOrNew([
-                                        'student_id' => $student->id,
-                                        'class_id' => $classId,
-                                    ]);
-                                    if ($classEnrollment->trashed()) {
-                                        $classEnrollment->restore();
-                                    }
-                                    $classEnrollment->status = true;
-                                    $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
-                                    $classEnrollment->save();
+                                    $classEnrollmentService->enrollOnceWhileLocked(
+                                        studentId: (int) $student->id,
+                                        classId: (int) $classId,
+                                        attributes: [
+                                            'school_id' => $student->school_id,
+                                            'status' => true,
+                                            'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
+                                        ],
+                                        restoreTrashed: true,
+                                    );
                                 }
                             }
 
@@ -497,8 +503,13 @@ final readonly class BatchCohortEnrollmentService
      * @param  Collection<int, Subject>  $subjects
      * @return Collection<int, Classes>
      */
-    private function findMatchingClassesForSubjects(Collection $subjects, int $courseId, string $schoolYear, int $semester): Collection
-    {
+    private function findMatchingClassesForSubjects(
+        Collection $subjects,
+        int $courseId,
+        string $schoolYear,
+        int $semester,
+        bool $lockForUpdate = false,
+    ): Collection {
         if ($subjects->isEmpty()) {
             return collect();
         }
@@ -506,10 +517,17 @@ final readonly class BatchCohortEnrollmentService
         $subjectIds = $subjects->pluck('id')->all();
         $subjectCodes = $subjects->pluck('code')->filter()->map(fn ($c): string => mb_strtolower(mb_trim((string) $c)))->all();
 
-        return Classes::query()
+        $query = Classes::query()
             ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
             ->where('semester', $semester)
-            ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
+            ->orderBy('id');
+
+        if ($lockForUpdate) {
+            $query->lockForUpdate();
+        }
+
+        return $query
+            ->withCount(['class_enrollments' => static fn ($q) => $q->activeSeat()])
             ->get()
             ->filter(function (Classes $class) use ($courseId, $subjectIds, $subjectCodes): bool {
                 $courseMatches = empty($class->course_codes)

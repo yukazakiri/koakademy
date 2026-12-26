@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password as PasswordBroker;
@@ -98,10 +99,11 @@ it('locks and destroys mobile API MFA challenges after repeated invalid verifica
     ]);
 
     $challengeId = str_repeat('a', 64);
-    Cache::put('mobile-api-auth-challenge:'.$challengeId, [
-        'user_id' => $user->id,
-        'device_name' => 'Test Phone',
-    ], now()->addMinutes(5));
+    Cache::put(
+        'mobile-api-auth-challenge:'.$challengeId,
+        app(PendingMfaChallengeService::class)->mobilePayloadForUser($user, 'Test Phone'),
+        now()->addMinutes(5),
+    );
     Cache::put('mobile-api-auth-challenge:'.$challengeId.':code', Hash::make('123456'), now()->addMinutes(5));
 
     $this->postJson('/api/v1/auth/challenge/verify', [

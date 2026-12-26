@@ -17,11 +17,11 @@ use Closure;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
+use PDOException;
 use RuntimeException;
 
 final readonly class EnrollmentWaitlistService
@@ -40,6 +40,7 @@ final readonly class EnrollmentWaitlistService
 
     public function __construct(
         private GeneralSettingsService $settingsService,
+        private ClassEnrollmentService $classEnrollmentService,
     ) {}
 
     /**
@@ -71,7 +72,7 @@ final readonly class EnrollmentWaitlistService
         $termClasses = Classes::query()
             ->with(['Faculty'])
             ->forAcademicPeriod($resolvedYear, $resolvedSemester)
-            ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
+            ->withCount(['class_enrollments' => static fn ($q) => $q->activeSeat()])
             ->get();
 
         $unassignedBase = $this->termSubjectEnrollmentsQuery($resolvedYear, $resolvedSemester);
@@ -314,6 +315,10 @@ final readonly class EnrollmentWaitlistService
         bool $overrideScheduleConflicts = false,
         ?string $fifoOverrideReason = null,
     ): void {
+        if ($forceOverload && ! $this->classEnrollmentService->canOverrideCapacity($actor)) {
+            throw new RuntimeException('You are not authorized to override class seat capacity.');
+        }
+
         $this->runQueueTransaction(function () use ($subjectEnrollment, $class, $actor, $forceOverload, $overrideScheduleConflicts, $fifoOverrideReason): void {
             if ($subjectEnrollment->subject_id === null || $subjectEnrollment->enrollment_id === null) {
                 throw new RuntimeException('Only subject enrollments linked to an enrollment and subject can be assigned to a class.');
@@ -327,70 +332,60 @@ final readonly class EnrollmentWaitlistService
             }
 
             $studentEnrollment = $this->assertActiveSubjectEnrollment($subjectEnrollment);
+            $lockedCandidate = Classes::query()->whereKey($class->id)->lockForUpdate()->first();
+            $this->assertClassCompatible($lockedCandidate, $subjectEnrollment, $studentEnrollment);
 
-            $lockedClass = Classes::query()
-                ->with('schedules')
-                ->whereKey($class->id)
-                ->lockForUpdate()
-                ->first();
+            $reservation = $this->classEnrollmentService->reserveSeat(
+                studentId: (int) $subjectEnrollment->student_id,
+                classId: (int) $class->id,
+                attributes: ['school_id' => $subjectEnrollment->school_id ?? $studentEnrollment->school_id],
+                forceOverload: $forceOverload,
+                actor: $actor,
+                restoreTrashed: true,
+                afterClassLocked: function (Classes $lockedClass) use ($subjectEnrollment, $studentEnrollment, $actor, $fifoOverrideReason, $overrideScheduleConflicts): void {
+                    $lockedClass->loadMissing('schedules');
 
-            $this->assertClassCompatible($lockedClass, $subjectEnrollment, $studentEnrollment);
+                    $this->assertClassCompatible($lockedClass, $subjectEnrollment, $studentEnrollment);
 
-            $this->assertWaitlistAssignmentAllowed(
-                $subjectEnrollment->subject_id,
-                $subjectEnrollment->enrollment_id,
-                $actor,
-                $fifoOverrideReason,
-                schoolYear: (string) $subjectEnrollment->school_year,
-                semester: (int) $subjectEnrollment->semester,
+                    $this->assertWaitlistAssignmentAllowed(
+                        $subjectEnrollment->subject_id,
+                        $subjectEnrollment->enrollment_id,
+                        $actor,
+                        $fifoOverrideReason,
+                        schoolYear: (string) $subjectEnrollment->school_year,
+                        semester: (int) $subjectEnrollment->semester,
+                    );
+
+                    if (! $overrideScheduleConflicts) {
+                        $existingClasses = ClassEnrollment::query()
+                            ->where('student_id', $subjectEnrollment->student_id)
+                            ->activeSeat()
+                            ->where('class_id', '!=', $lockedClass->id)
+                            ->whereHas('class', static function ($q) use ($subjectEnrollment): void {
+                                $q->forAcademicPeriod((string) $subjectEnrollment->school_year, (int) $subjectEnrollment->semester);
+                            })
+                            ->with('class.schedules')
+                            ->get()
+                            ->pluck('class')
+                            ->filter(static fn ($c): bool => $c instanceof Classes);
+
+                        $conflictService = app(Scheduling\ScheduleConflictService::class);
+                        foreach ($existingClasses as $existingClass) {
+                            if ($conflictService->hasScheduleConflict($lockedClass, $existingClass)) {
+                                throw new RuntimeException(sprintf(
+                                    'Section %s (%s) conflicts with %s (%s).',
+                                    (string) $lockedClass->section,
+                                    (string) $lockedClass->subject_code,
+                                    (string) $existingClass->subject_code,
+                                    (string) $existingClass->section,
+                                ));
+                            }
+                        }
+                    }
+                },
             );
 
-            $enrolledCount = ClassEnrollment::query()
-                ->where('class_id', $lockedClass->id)
-                ->where('student_id', '!=', $subjectEnrollment->student_id)
-                ->where('status', true)
-                ->count();
-            if (! $forceOverload && $lockedClass->maximum_slots > 0 && $enrolledCount >= $lockedClass->maximum_slots) {
-                throw new RuntimeException(sprintf('Section %s (%s) is at full capacity (%d/%d).', $lockedClass->section, $lockedClass->subject_code, $enrolledCount, $lockedClass->maximum_slots));
-            }
-
-            if (! $overrideScheduleConflicts) {
-                $existingClasses = ClassEnrollment::query()
-                    ->where('student_id', $subjectEnrollment->student_id)
-                    ->where('status', true)
-                    ->where('class_id', '!=', $lockedClass->id)
-                    ->whereHas('class', static function ($q) use ($subjectEnrollment): void {
-                        $q->forAcademicPeriod((string) $subjectEnrollment->school_year, (int) $subjectEnrollment->semester);
-                    })
-                    ->with('class.schedules')
-                    ->get()
-                    ->pluck('class')
-                    ->filter(static fn ($c): bool => $c instanceof Classes);
-
-                $conflictService = app(Scheduling\ScheduleConflictService::class);
-                foreach ($existingClasses as $existingClass) {
-                    if ($conflictService->hasScheduleConflict($lockedClass, $existingClass)) {
-                        throw new RuntimeException(sprintf(
-                            'Section %s (%s) conflicts with %s (%s).',
-                            (string) $lockedClass->section,
-                            (string) $lockedClass->subject_code,
-                            (string) $existingClass->subject_code,
-                            (string) $existingClass->section,
-                        ));
-                    }
-                }
-            }
-
-            $classEnrollment = ClassEnrollment::query()->withTrashed()->firstOrNew([
-                'student_id' => $subjectEnrollment->student_id,
-                'class_id' => $lockedClass->id,
-            ]);
-            if ($classEnrollment->trashed()) {
-                $classEnrollment->restore();
-            }
-            $classEnrollment->status = true;
-            $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
-            $classEnrollment->save();
+            $lockedClass = $reservation['class'];
 
             // Update SubjectEnrollment cleanly without triggering duplicate deletion
             $subjectEnrollment->forceFill([
@@ -425,6 +420,10 @@ final readonly class EnrollmentWaitlistService
     ): EnrollmentClassWaitlist {
         $overrideReason = $this->normalizeReason($fifoOverrideReason);
 
+        if ($forceOverload && ! $this->classEnrollmentService->canOverrideCapacity($actor)) {
+            throw new RuntimeException('You are not authorized to override class seat capacity.');
+        }
+
         if ($overrideReason !== null && ! $this->canOverrideFifo($actor)) {
             throw new RuntimeException('You are not authorized to override the waitlist FIFO order.');
         }
@@ -455,6 +454,8 @@ final readonly class EnrollmentWaitlistService
             if ($classId !== null) {
                 $class = Classes::query()->whereKey($classId)->lockForUpdate()->first();
                 $this->assertClassCompatible($class, $subjectEnrollment, $studentEnrollment);
+
+                $this->assignClass($subjectEnrollment, $class, $actor, $forceOverload, fifoOverrideReason: $overrideReason);
             } else {
                 $subject = $subjectEnrollment->subject;
                 if (! $subject instanceof Subject) {
@@ -464,20 +465,59 @@ final readonly class EnrollmentWaitlistService
                 $courseId = $studentEnrollment->course_id ?? $subjectEnrollment->student?->course_id;
                 $termClasses = Classes::query()
                     ->forAcademicPeriod((string) $lockedWaitlist->school_year, $lockedWaitlist->semester)
-                    ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
+                    ->withCount(['class_enrollments' => static fn ($q) => $q->activeSeat()])
                     ->get();
 
-                $class = $this->compatibleClassesForEnrollment($termClasses, $subjectEnrollment, $studentEnrollment, $subject, $courseId)
-                    ->filter(fn (Classes $c): bool => $forceOverload || $this->hasAvailableSlot($c))
-                    ->sortBy('class_enrollments_count')
-                    ->first();
+                $compatibleCandidates = $this->compatibleClassesForEnrollment($termClasses, $subjectEnrollment, $studentEnrollment, $subject, $courseId)
+                    ->sortBy(fn (Classes $c): array => [
+                        $this->hasAvailableSlot($c) ? 0 : 1,
+                        (int) ($c->class_enrollments_count ?? 0),
+                        (int) $c->id,
+                    ])
+                    ->values();
 
-                if (! $class instanceof Classes) {
+                if ($compatibleCandidates->isEmpty()) {
                     throw new RuntimeException('No open section is currently available for this subject.');
                 }
-            }
 
-            $this->assignClass($subjectEnrollment, $class, $actor, $forceOverload, fifoOverrideReason: $overrideReason);
+                // Lock all compatible candidates in globally ascending ID order so a
+                // concurrent seat loss on candidate A cleanly falls through to candidate B.
+                $this->classEnrollmentService->lockClassesInOrder(
+                    $compatibleCandidates->pluck('id')->map(intval(...))->values()->all(),
+                );
+
+                $assigned = false;
+                $lastFailure = null;
+                foreach ($compatibleCandidates as $candidate) {
+                    try {
+                        $this->assignClass($subjectEnrollment, $candidate, $actor, false, fifoOverrideReason: $overrideReason);
+                        $assigned = true;
+                        break;
+                    } catch (WaitlistAssignmentBlocked $exception) {
+                        throw $exception;
+                    } catch (RuntimeException $exception) {
+                        $lastFailure = $exception;
+                    }
+                }
+
+                if (! $assigned && $forceOverload) {
+                    foreach ($compatibleCandidates as $candidate) {
+                        try {
+                            $this->assignClass($subjectEnrollment, $candidate, $actor, true, fifoOverrideReason: $overrideReason);
+                            $assigned = true;
+                            break;
+                        } catch (WaitlistAssignmentBlocked $exception) {
+                            throw $exception;
+                        } catch (RuntimeException $exception) {
+                            $lastFailure = $exception;
+                        }
+                    }
+                }
+
+                if (! $assigned) {
+                    throw new RuntimeException('No open section is currently available for this subject.', previous: $lastFailure);
+                }
+            }
 
             return $lockedWaitlist->fresh(['promotedClass', 'promotedBy', 'fifoOverriddenBy']);
         });
@@ -760,7 +800,7 @@ final readonly class EnrollmentWaitlistService
 
         $termClasses = Classes::query()
             ->forAcademicPeriod($resolvedYear, $resolvedSemester)
-            ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
+            ->withCount(['class_enrollments' => static fn ($q) => $q->activeSeat()])
             ->get();
 
         // Maintain in-memory seat counters so capacity is respected across the whole batch
@@ -768,7 +808,7 @@ final readonly class EnrollmentWaitlistService
 
         $activePairs = ClassEnrollment::query()
             ->whereIn('class_id', $termClasses->pluck('id'))
-            ->where('status', true)
+            ->activeSeat()
             ->get(['student_id', 'class_id'])
             ->mapWithKeys(fn (ClassEnrollment $ce): array => [$ce->student_id.':'.$ce->class_id => true]);
 
@@ -909,7 +949,8 @@ final readonly class EnrollmentWaitlistService
 
         return ClassEnrollment::query()->where('class_id', $classId)
             ->where('student_id', $enrollment->student_id)
-            ->activeForNotices()
+            ->activeSeat()
+            ->orderBy('id')
             ->lockForUpdate()->first() instanceof ClassEnrollment;
     }
 
@@ -941,7 +982,7 @@ final readonly class EnrollmentWaitlistService
             ->selectRaw('1')
             ->whereColumn('class_enrollments.class_id', 'subject_enrollments.class_id')
             ->whereColumn('class_enrollments.student_id', 'subject_enrollments.student_id')
-            ->where('class_enrollments.status', true)
+            ->activeSeat()
             ->whereHas('class', static function (Builder $class): void {
                 $class->whereRaw("REPLACE(classes.school_year, ' ', '') = REPLACE(subject_enrollments.school_year, ' ', '')")
                     ->whereColumn('classes.semester', 'subject_enrollments.semester');
@@ -1271,7 +1312,7 @@ final readonly class EnrollmentWaitlistService
             ->where('semester', $subjectEnrollment->semester)
             ->whereHas('class_enrollments', fn (Builder $query) => $query
                 ->where('student_id', $subjectEnrollment->student_id)
-                ->where('status', true))
+                ->activeSeat())
             ->get();
 
         if ($subjectEnrollment->class_id !== null && $rosterClasses->contains('id', $subjectEnrollment->class_id)) {
@@ -1374,7 +1415,7 @@ final readonly class EnrollmentWaitlistService
         while (true) {
             try {
                 return DB::transaction($callback, attempts: 3);
-            } catch (QueryException $exception) {
+            } catch (PDOException $exception) {
                 if (! $this->isRetryableQueueWriteFailure($exception)) {
                     throw $exception;
                 }
@@ -1399,26 +1440,9 @@ final readonly class EnrollmentWaitlistService
      * a read transaction to a write transaction at the same time. Retrying the
      * whole transaction is the supported way to resolve that lock upgrade.
      */
-    private function isRetryableQueueWriteFailure(QueryException $exception): bool
+    private function isRetryableQueueWriteFailure(PDOException $exception): bool
     {
-        if ($exception instanceof UniqueConstraintViolationException) {
-            return true;
-        }
-
-        $message = mb_strtolower($exception->getMessage());
-
-        foreach ([
-            'database is locked',
-            'database table is locked',
-            'deadlock',
-            'could not serialize access',
-        ] as $needle) {
-            if (str_contains($message, $needle)) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->classEnrollmentService->isRetryableLockFailure($exception);
     }
 
     /**

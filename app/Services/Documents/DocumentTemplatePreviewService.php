@@ -177,8 +177,8 @@ final readonly class DocumentTemplatePreviewService
                 ],
             ],
             'total_amount' => 10730.00,
-            'currency_code' => 'PHP',
-            'currency_symbol' => '₱',
+            'currency_code' => $previewCurrencyCode = \App\Support\Currency::normalize(app(\App\Settings\SiteSettings::class)->getCurrency()),
+            'currency_symbol' => $previewCurrencySymbol = \App\Support\Currency::symbol($previewCurrencyCode),
             'school' => [
                 'name' => $branding['name'],
                 'tagline' => $branding['tagline'],
@@ -203,7 +203,8 @@ final readonly class DocumentTemplatePreviewService
             'template' => $resolved,
             'school_year' => '2026-2027',
             'semester' => '1st Semester',
-            'currency_symbol' => '₱',
+            'currency_code' => $previewCurrencyCode,
+            'currency_symbol' => $previewCurrencySymbol,
         ];
     }
 

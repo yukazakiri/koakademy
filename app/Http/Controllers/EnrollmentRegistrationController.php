@@ -1188,7 +1188,7 @@ final class EnrollmentRegistrationController extends Controller
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
             'search' => ['nullable', 'string', 'max:100'],
-            'academic_year' => ['nullable', 'integer', 'in:1,2,3,4,5,11,12'],
+            'academic_year' => ['nullable', 'integer', 'min:1'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'page' => ['nullable', 'integer', 'min:1'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
@@ -1238,6 +1238,19 @@ final class EnrollmentRegistrationController extends Controller
 
         if (! $student->course_id) {
             return response()->json([], 404);
+        }
+
+        $studentTypeValue = $student->student_type instanceof StudentType
+            ? $student->student_type->value
+            : (string) $student->student_type;
+        if (isset($validated['academic_year'])) {
+            $configuredYearLevels = $this->resolveConfiguredYearLevels($student, $studentTypeValue, app(StudentConfigurationService::class));
+            $allowedYearValues = array_map(static fn (array $item): int => (int) $item['value'], $configuredYearLevels);
+            if ($allowedYearValues !== [] && ! in_array((int) $validated['academic_year'], $allowedYearValues, true)) {
+                throw ValidationException::withMessages([
+                    'academic_year' => 'The selected year level is not available for your student configuration.',
+                ]);
+            }
         }
 
         $schoolYear = $settings->getSystemDefaultSchoolYearString();

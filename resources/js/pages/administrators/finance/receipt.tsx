@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { formatCurrencyAmount } from "@/lib/currency";
 import { payments } from "@/routes/administrators/finance";
 import { create, resendReceipt } from "@/routes/administrators/finance/payments";
 import { Head, Link, useForm } from "@inertiajs/react";
@@ -65,11 +66,7 @@ interface ReceiptProps {
 }
 
 function formatCurrency(amount: number, currency: string): string {
-    return new Intl.NumberFormat(currency === "USD" ? "en-US" : "en-PH", {
-        style: "currency",
-        currency,
-        minimumFractionDigits: 2,
-    }).format(amount || 0);
+    return formatCurrencyAmount(amount || 0, currency);
 }
 
 function formatSettlementLabel(key: string): string {

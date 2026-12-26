@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatCurrencyAmount } from "@/lib/currency";
 import { User } from "@/types/user";
 import { Head, Link, router, usePage } from "@inertiajs/react";
 import { Banknote, FileSpreadsheet, Plus, Receipt, Search, UserRound } from "lucide-react";
@@ -62,11 +63,7 @@ export default function PaymentsPage({ user, payments, summary, filters }: Payme
     const [method, setMethod] = useState(filters.method || "all");
     const [status, setStatus] = useState(filters.status || "all");
 
-    const formatCurrency = (amount: number) =>
-        new Intl.NumberFormat(currency === "USD" ? "en-US" : "en-PH", {
-            style: "currency",
-            currency,
-        }).format(amount || 0);
+    const formatCurrency = (amount: number) => formatCurrencyAmount(amount || 0, currency);
 
     const submitFilters = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();

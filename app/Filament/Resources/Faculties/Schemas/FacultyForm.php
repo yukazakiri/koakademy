@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\Faculties\Schemas;
 
-use App\Support\Database\SqlDialect;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
@@ -39,8 +38,8 @@ final class FacultyForm
                         ->required()
                         ->unique(ignoreRecord: true)
                         ->maxLength(255)
-                        ->default(fn (): string => self::generateNextFacultyId())
-                        ->helperText('Auto-generated based on the latest faculty ID (can be modified)'),
+                        ->default(fn (): string => app(\App\Services\IdentifierGenerator::class)->preview(\App\Services\IdentifierGenerator::Staff))
+                        ->helperText('Preview of the next configured staff ID (reserved automatically on save; edit to assign manually)'),
                     TextInput::make('first_name')
                         ->required()
                         ->maxLength(255)
@@ -137,22 +136,5 @@ final class FacultyForm
                 ])->columns(2),
 
         ];
-    }
-
-    private static function generateNextFacultyId(): string
-    {
-        $query = \App\Models\Faculty::query();
-
-        $latestFaculty = $query
-            ->orderByRaw(SqlDialect::integerCast($query, 'faculty_id_number').' DESC')
-            ->first();
-
-        if (! $latestFaculty || ! $latestFaculty->faculty_id_number) {
-            return '1';
-        }
-
-        $latestId = (int) $latestFaculty->faculty_id_number;
-
-        return (string) ($latestId + 1);
     }
 }

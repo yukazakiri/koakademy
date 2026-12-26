@@ -689,6 +689,30 @@ final class GeneralSettingsService
     }
 
     /**
+     * Synchronize the effective currency across both SiteSettings and GeneralSetting.
+     */
+    public function syncCurrency(string $currency, ?GeneralSetting $generalSetting = null, bool $saveSiteSettings = true): string
+    {
+        $normalized = \App\Support\Currency::normalize($currency);
+
+        if ($saveSiteSettings) {
+            $siteSettings = app(\App\Settings\SiteSettings::class);
+            $siteSettings->currency = $normalized;
+            $siteSettings->save();
+        }
+
+        $target = $generalSetting ?? GeneralSetting::query()->first();
+        if ($target instanceof GeneralSetting && $target->currency !== $normalized) {
+            $target->currency = $normalized;
+            $target->save();
+        }
+
+        $this->replaceGlobalSettings($target ?? $this->generalSetting);
+
+        return $normalized;
+    }
+
+    /**
      * Get the current school year in the canonical spaced format.
      * e.g., "2024 - 2025"
      */

@@ -1398,8 +1398,8 @@ final class AdministratorSystemManagementController extends Controller
         $siteSettings->default_country_code = $validated['default_country_code'] ?? null;
         $siteSettings->save();
 
-        if ($normalizedCurrency !== null && ($generalSetting = GeneralSetting::query()->first()) !== null) {
-            $generalSetting->update(['currency' => $normalizedCurrency]);
+        if ($normalizedCurrency !== null) {
+            app(GeneralSettingsService::class)->syncCurrency($normalizedCurrency, saveSiteSettings: false);
         }
 
         return Redirect::back()->with('success', 'Brand settings updated successfully. Logo has been converted for all formats — favicon, PWA icons, and OG image.');

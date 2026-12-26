@@ -53,16 +53,27 @@ export function formatCurrencyAmount(amount: number | string | null | undefined,
     return `${safe < 0 ? "-" : ""}${def.symbol}${formatted}`;
 }
 
+const RECOGNIZED_CURRENCY_CODES_PATTERN = new RegExp(
+    `^(?:${SUPPORTED_CURRENCIES.map((definition) => definition.code).join("|")})(?=[\\s\\d.,()+-]|$)`,
+    "i",
+);
+
 export function parseCurrencyAmount(raw: string): number {
     const trimmed = raw.trim();
     if (!trimmed) return Number.NaN;
-    const isParentheticalNegative = /^\(.*\)$/.test(trimmed);
-    const cleaned = trimmed
-        .replace(/^\(|\)$/g, "")
+    const withoutDecoration = trimmed
         .replace(/(?:CA|A|S)\$/gi, "")
         .replace(/[₱$€£¥,\s]/g, "")
-        .replace(/^[A-Z]{3}/i, "")
+        .replace(RECOGNIZED_CURRENCY_CODES_PATTERN, "");
+    const isParentheticalNegative = /^\(.*\)$/.test(withoutDecoration);
+    const cleaned = (isParentheticalNegative ? withoutDecoration.slice(1, -1) : withoutDecoration)
+        .replace(/(?:CA|A|S)\$/gi, "")
+        .replace(/[₱$€£¥,\s]/g, "")
+        .replace(RECOGNIZED_CURRENCY_CODES_PATTERN, "")
         .trim();
+    if (!cleaned || !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) {
+        return Number.NaN;
+    }
     const value = Number(cleaned);
     if (!Number.isFinite(value)) return Number.NaN;
     return isParentheticalNegative ? -Math.abs(value) : value;

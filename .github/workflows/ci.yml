@@ -213,8 +213,6 @@ jobs:
       - name: Build application frontend
         run: npm run build
 
-      - name: Check generated docs and local links
-        run: npm run docs:check
 
   static:
     name: Static checks

@@ -1,101 +1,37 @@
 ---
-title: Specialized Extensions
-description: Community domain modules and the licensed consolidated school reporting extension.
+title: Extension catalogue
+description: Installed community extensions, optional runtime packages, and licensed capabilities.
 ---
 
-# Specialized Extensions
+KoAkademy includes community extensions in its standard application dependency manifest. Which screens appear depends on the installed version, module activation, your school's features and your permissions.
 
-Koakademy installs its six established community domain extensions from their
-dedicated Composer repositories into `vendor/`. Forms is also a Composer package.
-The licensed reporting prototype remains in `Modules/EnterpriseReporting` until
-it is extracted and released. The `Modules\\...` PHP namespaces stay unchanged.
-Installation-wide module changes take effect after workers are restarted or rolled. Purchased enterprise capabilities are activated separately
-for each school and take effect on subsequent requests.
+## Community extensions
 
----
+| Extension | What it is for |
+| --- | --- |
+| **Announcements** | School announcements and targeted communications |
+| **Cashier** | Student balances and payment posting |
+| **Forms** | Surveys, evaluations, invitations and reviewed profile updates |
+| **Inventory** | Stock, suppliers, equipment and borrowings |
+| **Library System** | Catalog, circulation and research archives |
+| **Notification Center** | Templates and queued notifications |
+| **Online Resources** | School and class link hubs, with QR codes |
+| **Student Medical Records** | Clinic visits and restricted medical records |
 
-## 1. Announcements Module (`Modules\Announcement`)
+![Library workspace](../../../assets/screenshots/library.png)
 
-The Announcements module coordinates school-wide and targeted communications across all user portals:
+Online Resources supports school link hubs and class resources with QR code exports. Class access follows the instructor and student enrollment rules. Forms supports configurable fields, invitations and reviewed submissions. For practical steps in each module, see [optional modules](/koakademy/user-guide/modules/).
 
-- **Audience Targeting:** Publish bulletins globally, or restrict visibility to specific schools, roles (e.g. Faculty only, Students only), academic departments, or degree programs.
-- **Top Banner Alerts:** Urgent alerts (such as typhoon class cancellations or emergency advisories) can be pinned as a high-visibility global banner across all portals.
-- **Scheduled Publishing:** Specify publication and expiration dates so announcements publish and archive automatically.
-- **Rich Media & Attachments:** Supports rich text formatting, downloadable PDF memos, and embedded imagery.
+## Licensed enterprise extension
 
----
+Consolidated School Reporting (`Modules/EnterpriseReporting`) provides comparisons and CSV exports across eligible schools. Each participating school requires a signed license and explicit capability activation. The user also needs the relevant permissions and access to the selected schools. See [enterprise extensions](/koakademy/development/enterprise-extensions/).
 
-## 2. Cashier Module (`Modules\Cashier`)
+HR Management is catalog-listed but is not a default production dependency. A catalog listing is not an installation or a guarantee of compatibility.
 
-The Cashier module provides counter operations for tuition collections, miscellaneous fee payments, and daily financial reconciliation:
+## Manage extensions
 
-- **Rapid Counter Register:** Barcode and ID scanner lookup pulls up student balances in under one second.
-- **Official Receipt (OR) Registry:** Sequenced, auditable receipt numbers with automatic voiding workflows and supervisor approval gates.
-- **Multi-Tender Payments:** Accept Cash, Cheques (with bank branch and clearing dates), POS credit/debit card terminals, and mobile e-wallets.
-- **Cash Drawer Balancing:** End-of-day reconciliation comparing physical cash drawer balances against expected electronic ledger totals.
+Open **Administrators → Extensions & licenses** as an authorized administrator. Installed modules may be enabled or disabled; this does not delete data. If runtime installation is enabled, compatible signed releases may be installed, updated or rolled back from the Marketplace. Operators who require immutable images can disable runtime installation and use Composer/image builds instead.
 
----
+An activation switch is different from changing PHP code. After a code update, verify module migrations, permissions and worker health, and restart workers where needed. Per-school licensed capabilities remain independent of installation-wide module state.
 
-## 3. Inventory & Asset Management (`Modules\Inventory`)
-
-The Inventory module tracks physical equipment, campus facilities, classroom furnishings, and IT hardware across buildings and rooms:
-
-- **Asset Catalog & Categorization:** Classifies assets (Computer equipment, Laboratory instruments, Office furniture, AV equipment) with serial numbers and barcodes.
-- **Location & Room Tracking:** Maps assets to specific buildings, floors, and classrooms (`Room`).
-- **Custodian Accountability:** Issues Memorandum Receipts (MR) to faculty and staff members accountable for assigned hardware.
-- **Maintenance & Stock Ledger:** Logs maintenance history, repair tickets, depreciation schedules, and inventory disposal.
-
----
-
-## 4. Library Management System (`Modules\LibrarySystem`)
-
-The Library System handles physical book cataloging, circulation desk operations, and student research archives:
-
-![Digital Library and Academic Repository](../../../assets/screenshots/library.png)
-
-- **Book Catalog & Classification:** Catalogs volumes with ISBN, Dewey Decimal classification, author profiles, and barcode tracking.
-- **Circulation Desk:** Fast barcode scanning for checkout and return transactions, enforcing borrowing periods based on user role (e.g. 3 days for students, 14 days for faculty).
-- **Overdue Fines Engine:** Automated daily fine calculations for late returns, with automatic clearance hold integration.
-- **Theses & Research Paper Archive:** Digital repository for undergraduate theses, capstone projects, and faculty research papers with searchable abstracts.
-
----
-
-## 5. Notification Center (`Modules\NotificationCenter`)
-
-The Notification Center coordinates automated transactional communications across multiple channels:
-
-- **Template Engine:** Customizable notification templates with dynamic merge tags (e.g. `{student_name}`, `{amount_due}`, `{class_name}`).
-- **Multi-Channel Dispatch:** Dispatches messages via database notifications (in-portal bell alerts), email (SMTP/SES), and SMS gateways.
-- **Batch Broadcast Queues:** Leverages background queue workers to broadcast notices to thousands of students without blocking web requests.
-- **Event Triggers:** Automated dispatches on enrollment approval, grade publication, payment receipt, and clearance holds.
-
----
-
-## 6. Student Medical Records (`Modules\StudentMedicalRecords`)
-
-The Clinic module provides student clinic records with application permission controls:
-
-- **Student Health Profiles:** Tracks blood type, chronic illnesses, severe allergies, immunization records, and emergency contact details.
-- **Clinic Visit Encounters:** Records date/time, presenting symptoms, nursing diagnosis, administered medication, and recommended action.
-- **Medical Clearances:** Issues digital medical clearances required for physical education, collegiate athletics, and internship deployment.
-- **Confidentiality Boundaries:** Clinic notes are strictly isolated: faculty and general administrative staff cannot access private health records.
-
----
-
-## Consolidated School Reporting (`Modules\EnterpriseReporting`)
-
-The first enterprise extension compares enrollment, student records, and course
-counts across selected licensed schools for a common school year and semester.
-It includes a CSV export. Each participating school needs a signed license and
-explicit activation, and the user needs enrollment viewing permission and
-access to every selected school. See
-[Enterprise Extensions](/koakademy/development/enterprise-extensions/) for setup.
-
-## Extensions & Licenses and Standalone Packages
-
-These extensions and the [Forms Module](https://github.com/yukazakiri/koakademy-module-forms) are maintained in their dedicated repositories and distributed through the [Koakademy Module Registry](https://github.com/yukazakiri/koakademy-modules). See [Module ownership and migration](/koakademy/maintainers/module-ownership/) for contribution and release order. `extensions/starter/` is the development template, not the installation directory for production packages.
-
-Administrators manage installed modules and school capabilities from
-**Administrators → Extensions & licenses**. Changing an installation-wide module
-state requires a worker restart or rollout. Importing a school license or
-activating a purchased capability does not require a new application image.
+For technical package ownership and compatible versions, see the [package inventory](/koakademy/maintainers/module-ownership/) and [module registry](/koakademy/maintainers/module-registry/).

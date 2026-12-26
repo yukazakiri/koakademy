@@ -309,6 +309,16 @@ final class AppServiceProvider extends ServiceProvider
 
         RateLimiter::for('mcp-token', fn (Request $request): Limit => Limit::perMinute(20)->by($request->ip()));
 
+        RateLimiter::for('public-enrollment-otp-request', function (Request $request): array {
+            $normalizedEmail = mb_strtolower(mb_trim((string) $request->input('email')));
+
+            return [
+                Limit::perMinute(5)->by('ip:'.$request->ip()),
+                Limit::perMinute(3)->by('email:'.$normalizedEmail.'|ip:'.$request->ip()),
+                Limit::perMinutes(10, 6)->by('email:'.$normalizedEmail),
+            ];
+        });
+
         RateLimiter::for('public-enrollment-lookup', function (Request $request): array {
             $normalizedEmail = mb_strtolower(mb_trim((string) $request->input('email')));
 

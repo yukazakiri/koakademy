@@ -12,6 +12,7 @@ use App\Models\ClassPost;
 use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use Exception;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -40,6 +41,7 @@ final class ClassPostController extends Controller
         $query = ClassPost::with(['class'])->orderBy('created_at', 'desc');
 
         $policy = app(ClassPostPolicy::class);
+        $policy->scopeToAccessibleSchool($query, $user);
 
         if ($user->isStudentRole()) {
             $student = $policy->resolveAuthenticatedStudent($user);
@@ -141,9 +143,13 @@ final class ClassPostController extends Controller
      */
     public function show(Request $request, int $id): JsonResponse
     {
-        $query = ClassPost::with(['class']);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
 
-        if ($request->boolean('with_trashed', false)) {
+        $query = ClassPost::with(['class']);
+        app(ClassPostPolicy::class)->scopeToAccessibleSchool($query, $user);
+
+        if ($request->boolean('with_trashed', false) && $this->usesSoftDeletes()) {
             $query->withTrashed();
         }
 
@@ -171,7 +177,10 @@ final class ClassPostController extends Controller
      */
     public function update(ClassPostFormRequest $request, int $id): JsonResponse
     {
-        $post = ClassPost::with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $post = $this->findScopedPostOrFail($user, $id);
         $this->authorize('update', $post);
 
         try {
@@ -220,9 +229,12 @@ final class ClassPostController extends Controller
     /**
      * Remove the specified class post.
      */
-    public function destroy(int $id): JsonResponse
+    public function destroy(Request $request, int $id): JsonResponse
     {
-        $post = ClassPost::with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $post = $this->findScopedPostOrFail($user, $id);
         $this->authorize('delete', $post);
 
         try {
@@ -251,9 +263,16 @@ final class ClassPostController extends Controller
     /**
      * Restore a soft-deleted class post.
      */
-    public function restore(int $id): JsonResponse
+    public function restore(Request $request, int $id): JsonResponse
     {
-        $post = ClassPost::onlyTrashed()->with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        if (! $this->usesSoftDeletes()) {
+            abort(404, 'Class post not found');
+        }
+
+        $post = $this->findScopedPostOrFail($user, $id, onlyTrashed: true);
         $this->authorize('restore', $post);
 
         try {
@@ -276,9 +295,12 @@ final class ClassPostController extends Controller
     /**
      * Force delete a class post permanently.
      */
-    public function forceDestroy(int $id): JsonResponse
+    public function forceDestroy(Request $request, int $id): JsonResponse
     {
-        $post = ClassPost::withTrashed()->with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $post = $this->findScopedPostOrFail($user, $id, withTrashed: $this->usesSoftDeletes());
         $this->authorize('forceDelete', $post);
 
         try {
@@ -315,6 +337,8 @@ final class ClassPostController extends Controller
         $class = Classes::findOrFail($classId);
         $policy = app(ClassPostPolicy::class);
 
+        abort_unless($policy->canAccessClass($user, $class), 404);
+
         abort_unless(
             $policy->hasBroadListAccess($user)
             || ($user->isFaculty() && $policy->ownsClass($user, $class))
@@ -325,6 +349,7 @@ final class ClassPostController extends Controller
         $query = ClassPost::where('class_id', $classId)
             ->with(['class'])
             ->orderBy('created_at', 'desc');
+        $policy->scopeToAccessibleSchool($query, $user);
 
         if ($user->isStudentRole()) {
             $student = $policy->resolveAuthenticatedStudent($user);
@@ -353,7 +378,10 @@ final class ClassPostController extends Controller
      */
     public function uploadAttachment(Request $request, int $id): JsonResponse
     {
-        $post = ClassPost::with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $post = $this->findScopedPostOrFail($user, $id);
         $this->authorize('update', $post);
 
         $request->validate([
@@ -392,13 +420,18 @@ final class ClassPostController extends Controller
     /**
      * Delete a specific attachment from a post.
      */
-    public function deleteAttachment(int $id, int $attachmentIndex): JsonResponse
+    public function deleteAttachment(Request $request, int $id, int $attachmentIndex): JsonResponse
     {
-        $post = ClassPost::with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $post = $this->findScopedPostOrFail($user, $id);
         $this->authorize('update', $post);
 
         try {
-            if (! $post->attachments || ! isset($post->attachments[$attachmentIndex])) {
+            $attachments = $post->attachments ?? [];
+
+            if (! isset($attachments[$attachmentIndex])) {
                 return response()->json([
                     'message' => 'Attachment not found',
                     'data' => null,
@@ -406,11 +439,12 @@ final class ClassPostController extends Controller
             }
 
             // Delete the file from storage
-            Storage::disk('private')->delete($post->attachments[$attachmentIndex]);
-            Storage::disk('public')->delete($post->attachments[$attachmentIndex]);
+            Storage::disk('private')->delete($attachments[$attachmentIndex]);
+            Storage::disk('public')->delete($attachments[$attachmentIndex]);
 
             // Remove from array
-            array_splice($post->attachments, $attachmentIndex, 1);
+            array_splice($attachments, $attachmentIndex, 1);
+            $post->attachments = $attachments;
             $post->save();
 
             return response()->json([
@@ -431,7 +465,10 @@ final class ClassPostController extends Controller
      */
     public function downloadAttachment(Request $request, int $id, int $attachmentIndex): StreamedResponse
     {
-        $post = ClassPost::with('class')->findOrFail($id);
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $post = $this->findScopedPostOrFail($user, $id);
         $this->authorize('view', $post);
 
         $attachments = $post->attachments ?? [];
@@ -462,5 +499,25 @@ final class ClassPostController extends Controller
         return Storage::disk($disk)->download($path, basename($path), [
             'X-Content-Type-Options' => 'nosniff',
         ]);
+    }
+
+    private function findScopedPostOrFail(User $user, int $id, bool $withTrashed = false, bool $onlyTrashed = false): ClassPost
+    {
+        $query = ClassPost::with('class');
+
+        if ($onlyTrashed) {
+            $query->onlyTrashed();
+        } elseif ($withTrashed) {
+            $query->withTrashed();
+        }
+
+        app(ClassPostPolicy::class)->scopeToAccessibleSchool($query, $user);
+
+        return $query->findOrFail($id);
+    }
+
+    private function usesSoftDeletes(): bool
+    {
+        return in_array(SoftDeletes::class, class_uses_recursive(ClassPost::class), true);
     }
 }

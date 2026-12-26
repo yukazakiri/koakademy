@@ -1,11 +1,11 @@
 ---
 title: Model Context Protocol (MCP) Server
-description: Complete reference for KoAkademy's persona-scoped Model Context Protocol (MCP) server — 79 tools, 8 resources (including 4 interactive MCP UI Apps), 8 guided workflow prompts, OAuth/Sanctum scopes, and security architecture.
+description: Complete reference for KoAkademy's persona-scoped Model Context Protocol (MCP) server — tools, resources, guided workflows, OAuth/Sanctum scopes, and security controls.
 ---
 
 # Model Context Protocol (MCP) Server
 
-KoAkademy exposes a production-hardened **Model Context Protocol (MCP)** HTTP server (`KoAkademy` v2.0.0) that enables AI clients — such as OpenCode, Claude Desktop, Cursor, ChatGPT, VS Code, or custom enterprise agents — to inspect, analyze, and safely execute school operations across three isolated personas: **Administrators**, **Faculty**, and **Students**.
+KoAkademy exposes a beta **Model Context Protocol (MCP)** HTTP server (`KoAkademy` v2.0.0) that enables AI clients — such as OpenCode, Claude Desktop, Cursor, ChatGPT, VS Code, or custom enterprise agents — to inspect, analyze, and safely execute school operations across three isolated personas: **Administrators**, **Faculty**, and **Students**.
 
 Every request executes under the authenticated caller's account, enforces strict school multi-tenancy, filters visible tools/resources/prompts dynamically by role and permission, logs calls to a redacted audit trail, and requires explicit preview-before-commit confirmation on high-impact mutations.
 
@@ -110,11 +110,11 @@ See [Create a Module](/koakademy/maintainers/create-module/) for the extension m
 
 ---
 
-## Tool Catalog (79 Registered Tools)
+## Tool catalog
 
-All tool names below are the exact JSON-RPC `tools/call` identifiers advertised by `tools/list`.
+The names below describe the core reference surface. Use `tools/list` with the caller's credentials to discover the live, permitted tool names and schemas; installed modules, roles, scopes, features and the deployed release can change the result.
 
-### 1. Core & Shared Context (11 Tools)
+### 1. Core & Shared Context
 
 Available across personas according to the access column below. Always invoke `get-my-context-tool` first at the start of an agent session.
 
@@ -134,7 +134,7 @@ Available across personas according to the access column below. Always invoke `g
 
 ---
 
-### 2. Admin-Only Institutional Analytics (6 Tools)
+### 2. Admin-Only Institutional Analytics
 
 Strictly restricted to administrators. Never visible or callable by faculty or student accounts. Tools marked **UI App** also render an interactive HTML dashboard in MCP App-capable hosts.
 
@@ -149,7 +149,7 @@ Strictly restricted to administrators. Never visible or callable by faculty or s
 
 ---
 
-### 3. Agent-Guided Admin Operations, Triage & Governance (13 Tools)
+### 3. Agent-Guided Admin Operations, Triage & Governance
 
 Designed for safe, preview-first administrative automation with confirmation gates and idempotency keys.
 
@@ -171,7 +171,7 @@ Designed for safe, preview-first administrative automation with confirmation gat
 
 ---
 
-### 4. Core Admin Student, Curriculum, Enrollment, Scheduling & Forensics Tools (25 Tools)
+### 4. Core Admin Student, Curriculum, Enrollment, Scheduling & Forensics Tools
 
 #### Student Directory, Bulk Upsert & Lifecycle
 
@@ -227,11 +227,11 @@ Pass `"prerequisites"` as an array of subject codes (e.g. `["CS101", "MATH101"]`
 
 ---
 
-### 5. Faculty Class-Scoped Suite (11 Tools)
+### 5. Faculty Class-Scoped Suite
 
 Visible and callable **only** by authenticated faculty accounts with a verified faculty profile in the active school. Every operation enforces class ownership (`assertFacultyOwnsClass`) — faculty can never view or modify classes assigned to another instructor.
 
-#### Read Tools (7)
+#### Read tools
 
 | Tool Name | Description |
 | --- | --- |
@@ -243,7 +243,7 @@ Visible and callable **only** by authenticated faculty accounts with a verified 
 | `get-class-posts-and-submissions-tool` | Lists announcements, assignments, activities, quizzes, and student submission/grading status for an owned class. |
 | `get-faculty-deadlines-tool` | Lists active institutional deadlines (grading cutoffs, syllabus submissions, tasks) applicable to the faculty member and their classes. |
 
-#### Write Tools (4 — Requires `mcp:write` + `mcp_write_enabled`)
+#### Write Tools (Requires `mcp:write` + `mcp_write_enabled`)
 
 | Tool Name | Mode | Description & Safety Gates |
 | --- | --- | --- |
@@ -254,11 +254,11 @@ Visible and callable **only** by authenticated faculty accounts with a verified 
 
 ---
 
-### 6. Student Self-Scoped Suite (13 Tools)
+### 6. Student Self-Scoped Suite
 
 Visible and callable **only** by authenticated student accounts, strictly scoped to the caller's own record. Students can never query peer records, draft class posts, or unpublished grades.
 
-#### Read Tools (9 — Available with `mcp:read` / `mcp:use`)
+#### Read Tools (Available with `mcp:read` / `mcp:use`)
 
 | Tool Name | Description |
 | --- | --- |
@@ -272,7 +272,7 @@ Visible and callable **only** by authenticated student accounts, strictly scoped
 | `list-campus-events-tool` | Upcoming public and student-visible campus events alongside the student's RSVP status. |
 | `list-my-help-tickets-tool` | Own campus help tickets and staff replies. |
 
-#### Opt-In Safe Self-Service Tools (4 — Requires `mcp_student_self_service_enabled` + `mcp:student-action`)
+#### Opt-In Safe Self-Service Tools (Requires `mcp_student_self_service_enabled` + `mcp:student-action`)
 
 Hidden from `tools/list` and blocked on direct invocation unless both the school's `mcp_student_self_service_enabled` switch and the caller's `mcp:student-action` scope are active.
 
@@ -285,7 +285,7 @@ Hidden from `tools/list` and blocked on direct invocation unless both the school
 
 ---
 
-## Resources & Interactive MCP UI Apps (8 Resources)
+## Resources and interactive MCP UI apps
 
 ### Context Snapshot Resources (`application/json`)
 
@@ -309,7 +309,7 @@ Admin-only visual dashboards rendered inside MCP UI App-compatible clients (such
 
 ---
 
-## Guided Workflow Prompts (8 Prompts)
+## Guided workflow prompts
 
 Prompts provide structured, preview-first multi-step instructions tailored to each persona.
 

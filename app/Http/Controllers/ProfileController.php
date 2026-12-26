@@ -22,6 +22,7 @@ use App\Models\Student;
 use App\Models\User;
 use App\Notifications\SecurityActivityNotification;
 use App\Services\Auth\AccountEmailChangeService;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\BetaAccessService;
 use App\Services\DigitalIdCardService;
 use App\Services\FeatureToggleRegistry;
@@ -1071,26 +1072,37 @@ final class ProfileController extends Controller
                 ->withErrors($validator->errors());
         }
 
-        // Verify current password when the account already has one provisioned.
-        if ($hasPassword && ! Hash::check((string) $request->current_password, $user->password)) {
+        // Verify current password against a locked row so concurrent updates cannot race.
+        $updated = DB::transaction(function () use ($request, $user): ?User {
+            $locked = PendingMfaChallengeService::lockUser($user->getKey());
+            abort_unless($locked instanceof User, 404);
+
+            if ($locked->hasProvisionedPassword() && ! Hash::check((string) $request->current_password, $locked->password)) {
+                return null;
+            }
+
+            $locked->markPasswordProvisioned(true);
+            $locked->forceFill([
+                'password' => Hash::make($request->password),
+                'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ])->save();
+
+            $locked->tokens()->delete();
+            $locked->revokeMcpOAuthTokens();
+
+            return $locked;
+        });
+
+        if (! $updated instanceof User) {
             return back()
                 ->withErrors(['current_password' => 'The current password is incorrect.']);
         }
 
-        $user->markPasswordProvisioned(true);
-        $user->forceFill([
-            'password' => Hash::make($request->password),
-            'session_version' => ((int) ($user->session_version ?? 0)) + 1,
-            'remember_token' => Str::random(60),
-        ])->save();
-
-        $user->tokens()->delete();
-        $user->revokeMcpOAuthTokens();
-
         $request->session()->regenerate();
-        $request->session()->put('user_session_version', (int) $user->session_version);
-        app(UserSecurityActivityService::class)->record($user, 'password_changed', 'success');
-        $user->notify(new SecurityActivityNotification(
+        $request->session()->put('user_session_version', (int) $updated->session_version);
+        app(UserSecurityActivityService::class)->record($updated, 'password_changed', 'success');
+        $updated->notify(new SecurityActivityNotification(
             actionTitle: $hasPassword ? 'Password Changed' : 'Password Created',
             actionSummary: $hasPassword
                 ? 'Your account password was changed and other active sessions/tokens were signed out.'

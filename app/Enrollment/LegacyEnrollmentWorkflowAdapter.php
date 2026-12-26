@@ -340,6 +340,9 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                     'settlements' => ['others' => $separateTransactionFee->amount], // Put in 'others' category
                     'status' => 'Paid',
                     'transaction_date' => $transactionDate,
+                    'school_year' => $studentEnrollment->school_year,
+                    'semester' => (int) $studentEnrollment->semester,
+                    'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
                     'invoicenumber' => $transactionNumber,
                     'signature' => $generalSettings?->enable_signatures && $signatureData
                             ? $signatureData
@@ -380,6 +383,9 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 'settlements' => $settlements,
                 'status' => 'Paid', // Assuming paid upon verification
                 'transaction_date' => $transactionDate,
+                'school_year' => $studentEnrollment->school_year,
+                'semester' => (int) $studentEnrollment->semester,
+                'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
                 'invoicenumber' => $invoiceNumber,
                 'signature' => $generalSettings?->enable_signatures && $signatureData
                         ? $signatureData
@@ -785,10 +791,12 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $hasAmbiguousLegacyPayments = StudentTransaction::query()
                     ->where('student_id', $enrollmentRecord->student_id)
                     ->whereNull('student_enrollment_id')
-                    ->whereHas('transaction', fn ($query) => $query->forAcademicPeriod(
-                        str_replace(' ', '', (string) $enrollmentRecord->school_year),
-                        (int) $enrollmentRecord->semester,
-                    ))
+                    ->whereHas('transaction', fn ($query) => $query->where(function ($tx) use ($enrollmentRecord): void {
+                        $tx->forAcademicPeriod(
+                            str_replace(' ', '', (string) $enrollmentRecord->school_year),
+                            (int) $enrollmentRecord->semester,
+                        )->orWhere(fn ($unattributed) => $unattributed->unattributedPeriod());
+                    }))
                     ->exists();
                 if ($hasAmbiguousLegacyPayments) {
                     throw new Exception(

@@ -264,16 +264,12 @@ as Announcement:
 6. Container startup runs `modules:sync-statuses` after migrations. It records
    installed package metadata without overwriting existing enabled/disabled
    choices or clearing restart-required markers.
-7. Open **Administrators → Marketplace** and enable the installed module if it
-   is disabled, then roll the workers when the Marketplace reports that a
-   restart is required.
+7. Open **Administrators → Extensions & licenses** and enable the installed module if it is disabled. Activation uses dynamic access checks; after a code change verify all workers, and reload them if needed.
 8. After every replica has been updated and verified healthy, run
    `php artisan modules:sync-statuses --acknowledge-restart` once to clear the
    completed rollout marker.
 
-Refreshing Marketplace only refreshes signed catalog information. It does not
-install Composer packages, rebuild frontend assets, run migrations, or restart
-Swarm. Module activation state is stored in the `module_installations` database
+Refreshing Marketplace only refreshes signed catalog information. It does not install code, rebuild assets, migrate, or restart Swarm. Where enabled, a separate signed runtime-install action can apply compatible extension archives under persistent storage and run module migrations. See [Module Registry](/koakademy/maintainers/module-registry/) for prerequisites and rollback limits. Module activation state is stored in the `module_installations` database
 table; `modules_statuses.json` remains a first-boot and rollback fallback.
 Existing source-tree modules under `Modules/` also do not receive updates from
 their standalone repositories until the application is deliberately migrated
@@ -311,6 +307,7 @@ Back up and restore-test all of these:
 
 - PostgreSQL custom dumps in `/opt/koakademy/backups`
 - External upload and private-library buckets, including their retention/versioning policy
+- Persistent application storage, including `storage/app/extensions/` if the runtime installer is enabled
 - Docker Swarm manager state, which protects installer-created secrets
 
 The Redis volume is operational state, not the system of record. Losing `APP_KEY` can make encrypted application data unreadable.

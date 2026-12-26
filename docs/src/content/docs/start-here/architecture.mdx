@@ -9,19 +9,39 @@ KoAkademy is a modular Laravel monolith packaged as a FrankenPHP image. Inertia 
 ## Supported production runtime
 
 ```text
-Browser
+School staff, faculty, students and API clients
   -> Caddy HTTPS on ports 80/443
-  -> private FrankenPHP application service
-       -> PostgreSQL: durable source of record
-       -> Redis: sessions, queues, cache
-       -> Gotenberg: PDF rendering
-       -> persistent app volume or external S3/R2
-       -> optional external SMTP/Sequenzy and Meilisearch
+      -> FrankenPHP web service
+           -> Laravel routes, policies and school context
+           -> Domain services and enabled modules
+
+Same release image
+  -> Web service: requests and responses
+  -> Horizon worker: queued jobs
+  -> Scheduler: scheduled tasks
+
+Shared dependencies (private network)
+  -> PostgreSQL: durable records
+  -> Redis: sessions, queues and cache
+  -> Gotenberg: PDF rendering
+  -> Persistent app volume or external S3/R2
+  -> Optional SMTP/Sequenzy and Meilisearch
 ```
 
 The one-line installer deploys that topology as a single-node Swarm. Caddy is the only public service. Database, Redis, Gotenberg, and application ports are private to the overlay. Local volumes make this a simple single-node design, not multi-node high availability.
 
 Docker Secrets are the infrastructure credential boundary. The app loads secrets at task start; provider changes redeploy FrankenPHP because persistent workers retain booted configuration. The web application reports mail status but never has Docker socket authority or writes provider credentials.
+
+| Runtime service | Responsibility |
+| --- | --- |
+| Web | HTTP requests, Filament administration, Inertia/React portals and API access. |
+| Horizon | Background jobs, including exports and notifications. |
+| Scheduler | Periodic application tasks. |
+| PostgreSQL | Persistent institutional data. |
+| Redis | Queue, cache and session state. |
+| Gotenberg | PDF conversion. |
+
+The web, queue and scheduler services run the same application release; they are not separately versioned microservices. See [deployment](/koakademy/self-hosting/deployment/) and [queues and PDFs](/koakademy/system/queues-pdf/) for operating details.
 
 ## Application boundaries
 

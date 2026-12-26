@@ -1,23 +1,57 @@
 ---
-title: Maintain the docs
-description: Find the right source file and check the docs before opening a pull request.
+title: Maintain the documentation
+description: Editorial standards, verification, and publishing for KoAkademy's canonical documentation.
 ---
+
+KoAkademy's documentation serves four audiences: school users, system operators, integration developers, and contributors. Write for the reader who needs to complete the task, not the person who implemented the feature.
 
 ## Find the source
 
-The core repository is the canonical documentation source. Most site pages are MDX files under `docs/src/content/docs/`. Find the page by its URL, then edit the matching file. For example, `/koakademy/user-guide/student-portal/` comes from `user-guide/student-portal.mdx` in that directory.
+The core repository is the canonical source. Most website pages are MDX files in `docs/src/content/docs/`. For example, `/koakademy/user-guide/student-portal/` comes from `user-guide/student-portal.mdx`.
 
-The contribution guide is the exception. Edit the repository’s `CONTRIBUTING.md` and run `npm run docs:sync`. Do not edit the generated MDX file.
+The contribution guide is the exception. Edit the repository's `CONTRIBUTING.md` and run `npm run docs:sync`. Do not edit the generated MDX file.
 
 ## Write for the reader’s task
 
-- Verify behavior against the current implementation, dependency manifest, routes and focused tests. Distinguish shipped capabilities, opt-in features and roadmap items; do not promise compliance, uptime or benchmarks without evidence.
-- Tell readers what they can do, where to start, and what to check before saving. Keep menu and button names consistent with the app.
-- Put setup, commands, and deployment details in the self-hosting or development guides. Keep everyday workflows in the school guides.
-- Use sample data, not real student records. Label example policies and fee amounts so readers don’t mistake them for defaults.
-- Keep an existing route when changing a title. To add a page to the sidebar, edit `docs/astro.config.mjs`. Link to sibling guides using their published `/koakademy/` paths. Update the package inventory when production Composer dependencies change.
+Choose one main purpose per page. The [Diátaxis framework](https://diataxis.fr/) provides a useful distinction:
+
+| Purpose | Reader's question | KoAkademy example |
+| --- | --- | --- |
+| Tutorial | How do I learn this? | Configure a first enrollment blueprint using sample records. |
+| How-to guide | How do I complete a task? | Record a payment, submit grades, or upgrade a server. |
+| Reference | What are the exact facts? | API routes, permissions, environment variables, CLI options. |
+| Explanation | How does this work? | School isolation, grade-release policy, or extension lifecycle. |
+
+Use the title in frontmatter as the only H1. Start the body with a short description of the outcome, then use H2 and H3 headings. Don't duplicate the title in the body.
+
+### Write a procedure
+
+1. State who can perform the task and what must be configured.
+2. Give the exact navigation path using the labels displayed by the current application.
+3. Number actions in the order readers perform them. Begin each step with an action verb.
+4. Describe the expected result and how to verify it.
+5. Explain common blockers, recovery options and where to get help.
+
+Use short paragraphs, active voice, present tense and consistent product terminology. Bold interface labels; use code formatting for paths, commands, variables and identifiers. Define abbreviations on first use. Prefer a link to a canonical reference over pasting it into another guide.
+
+### Protect readers and institutional records
+
+- Verify behavior against the implementation, dependency manifest, routes and focused tests. Document the release or commit when behavior differs by version; do not present a development-only feature as available in a stable deployment.
+- Separate availability, installation, entitlement and permissions. A route or package existing in source does not mean every user can access it.
+- Put irreversible-action warnings **before** the relevant step. Explain the impact, prerequisites, safer alternative, and verification or recovery path.
+- Use sample data, never real student records, screenshots with identifiable students, secrets, production logs or personal information. Label sample fees, policies and names as examples, not defaults.
+- Avoid absolute claims about uptime, compliance, security or performance without verifiable evidence.
+- Include screenshots only when they clarify a decision, and use descriptive alt text. Update them if the UI changes; keep text instructions usable without images.
+
+## Keep changes discoverable
+
+Keep existing URLs and heading anchors where possible. Change a page title without changing its filename. Add new pages to `docs/astro.config.mjs`; link using published `/koakademy/` paths. If a heading needs to change, retain a compatible anchor where existing links rely on it. Update the package inventory when production Composer dependencies change.
+
+A pull request that changes a user-facing workflow, permission, state, setting, supported API, installation requirement or migration behavior should update the relevant guidance or explain why no documentation change is needed. Keep the most authoritative explanation in one place.
 
 ## Check the result
+
+From the repository root:
 
 ```sh
 npm run docs:check
@@ -25,10 +59,19 @@ npm --prefix docs ci
 npm --prefix docs run build
 ```
 
-The build checks the rendered pages and their internal links and headings under the GitHub Pages path. To check your page in a browser, run `npm --prefix docs run dev` and open the local URL printed in the terminal.
+The build checks rendered links and section anchors under the GitHub Pages path. For a visual review, run `npm --prefix docs run dev`, open the address printed by the terminal, and check the page with a narrow screen as well as a desktop viewport. Verify headings, code blocks, tables, warnings and navigation. For changed procedures, exercise the steps on a test instance where feasible; otherwise describe the validation limit in the pull request.
+
+Before opening a PR:
+
+- [ ] The intended reader and outcome are clear.
+- [ ] UI labels, permissions, configuration examples and workflow states match the source or a tested release.
+- [ ] Existing routes and necessary anchors still work.
+- [ ] New or changed pages have a useful description and navigation entry.
+- [ ] Commands and examples have been checked; no institutional data or credentials are included.
+- [ ] Documentation checks and the rendered build pass.
 
 ## Publish
 
-Open a pull request. GitHub CI builds the docs with the same link check. Once the change is merged to `master`, the Pages workflow publishes it to the [docs site](https://yukazakiri.github.io/koakademy/).
+Open a pull request. GitHub CI builds the documentation with the link checker. After merge to `master`, the Pages workflow publishes to the [reference documentation site](https://yukazakiri.github.io/koakademy/).
 
-The separate [KoAkademy website repository](https://github.com/koamishin/koakademy-docs) builds the same native Starlight site from an explicitly pinned core commit using `KOAKADEMY_DOCS_SITE` to set its own origin. It publishes under `/koakademy/` and links legacy URLs to the corresponding canonical build. Do not copy MDX into standalone Astro pages; update the pin through a reviewed synchronization PR instead.
+The separate [KoAkademy website repository](https://github.com/koamishin/koakademy-docs) builds the same native Starlight site from an explicitly pinned core commit using `KOAKADEMY_DOCS_SITE`. It publishes under `/koakademy/` and preserves legacy routes. Do not copy MDX into standalone Astro pages. Update the pin through a reviewed synchronization PR after the canonical change merges, then verify the deployed `/koakademy/source-version.json` marker and a representative changed guide.

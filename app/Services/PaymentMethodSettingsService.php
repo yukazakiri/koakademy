@@ -1,0 +1,170 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Enums\PaymentMethod;
+use App\Models\GeneralSetting;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\In;
+
+/**
+ * Manages institution-configured payment methods for recording settlements.
+ * Does not imply payment-gateway integration; stable identifiers are preserved
+ * even when methods are renamed or disabled so historical records remain readable.
+ */
+final readonly class PaymentMethodSettingsService
+{
+    private const string CONFIG_KEY = 'payment_methods';
+
+    /**
+     * @return list<array{value: string, label: string, enabled: bool, is_cash: bool, requires_reference: bool}>
+     */
+    public function all(): array
+    {
+        $configured = GeneralSetting::query()->first()?->more_configs[self::CONFIG_KEY] ?? null;
+        if (! is_array($configured) || $configured === []) {
+            return $this->defaults();
+        }
+
+        $methods = [];
+        $seen = [];
+        foreach ($configured as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $value = mb_trim((string) ($item['value'] ?? ''));
+            if ($value === '' || isset($seen[$value])) {
+                continue;
+            }
+            $seen[$value] = true;
+            $label = mb_trim((string) ($item['label'] ?? ''));
+            $isCash = (bool) ($item['is_cash'] ?? ($value === PaymentMethod::Cash->value));
+
+            $methods[] = [
+                'value' => mb_substr($value, 0, 64),
+                'label' => mb_substr($label !== '' ? $label : $value, 0, 80),
+                'enabled' => (bool) ($item['enabled'] ?? true),
+                'is_cash' => $isCash,
+                'requires_reference' => (bool) ($item['requires_reference'] ?? ! $isCash),
+            ];
+        }
+
+        return $methods !== [] ? $methods : $this->defaults();
+    }
+
+    /**
+     * @return list<array{value: string, label: string, enabled: bool, is_cash: bool, requires_reference: bool}>
+     */
+    public function enabled(): array
+    {
+        return array_values(array_filter($this->all(), static fn (array $method): bool => $method['enabled']));
+    }
+
+    /**
+     * @return list<array{value: string, label: string, is_cash: bool, requires_reference: bool}>
+     */
+    public function options(): array
+    {
+        return array_map(
+            static fn (array $method): array => [
+                'value' => $method['value'],
+                'label' => $method['label'],
+                'is_cash' => $method['is_cash'],
+                'requires_reference' => $method['requires_reference'],
+            ],
+            $this->enabled(),
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function enabledValues(): array
+    {
+        return array_column($this->enabled(), 'value');
+    }
+
+    public function isEnabled(string $value): bool
+    {
+        return in_array(mb_trim($value), $this->enabledValues(), true);
+    }
+
+    public function isCash(string $value): bool
+    {
+        $needle = mb_trim($value);
+        foreach ($this->all() as $method) {
+            if ($method['value'] === $needle) {
+                return $method['is_cash'];
+            }
+        }
+
+        return $needle === PaymentMethod::Cash->value;
+    }
+
+    public function labelFor(string $value): string
+    {
+        $needle = mb_trim($value);
+        foreach ($this->all() as $method) {
+            if ($method['value'] === $needle) {
+                return $method['label'];
+            }
+        }
+
+        return PaymentMethod::tryFrom($needle)?->label() ?? $needle;
+    }
+
+    public function validationRule(): In
+    {
+        return Rule::in($this->enabledValues());
+    }
+
+    /**
+     * @param  list<array{value: string, label?: string, enabled?: bool, is_cash?: bool, requires_reference?: bool}>  $methods
+     */
+    public function update(array $methods): void
+    {
+        $normalized = [];
+        $seen = [];
+
+        foreach ($methods as $item) {
+            $value = mb_trim((string) ($item['value'] ?? ''));
+            if ($value === '' || isset($seen[$value])) {
+                continue;
+            }
+            $seen[$value] = true;
+            $label = mb_trim((string) ($item['label'] ?? ''));
+            $isCash = (bool) ($item['is_cash'] ?? ($value === PaymentMethod::Cash->value));
+            $normalized[] = [
+                'value' => mb_substr($value, 0, 64),
+                'label' => mb_substr($label !== '' ? $label : $value, 0, 80),
+                'enabled' => (bool) ($item['enabled'] ?? true),
+                'is_cash' => $isCash,
+                'requires_reference' => (bool) ($item['requires_reference'] ?? ! $isCash),
+            ];
+        }
+
+        $settings = GeneralSetting::firstOrCreateGlobal();
+        $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
+        $moreConfigs[self::CONFIG_KEY] = $normalized;
+        $settings->update(['more_configs' => $moreConfigs]);
+    }
+
+    /**
+     * @return list<array{value: string, label: string, enabled: bool, is_cash: bool, requires_reference: bool}>
+     */
+    private function defaults(): array
+    {
+        return array_map(
+            static fn (PaymentMethod $method): array => [
+                'value' => $method->value,
+                'label' => $method->label(),
+                'enabled' => true,
+                'is_cash' => $method === PaymentMethod::Cash,
+                'requires_reference' => $method !== PaymentMethod::Cash,
+            ],
+            PaymentMethod::cases(),
+        );
+    }
+}

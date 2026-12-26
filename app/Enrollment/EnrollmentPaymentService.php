@@ -82,10 +82,7 @@ final readonly class EnrollmentPaymentService
         }
 
         $paymentMethod = (string) ($payload['payment_method'] ?? PaymentMethod::Cash->value);
-        $validMethods = array_map(
-            fn (PaymentMethod $method): string => $method->value,
-            PaymentMethod::cases(),
-        );
+        $validMethods = app(\App\Services\PaymentMethodSettingsService::class)->enabledValues();
         if (! in_array($paymentMethod, $validMethods, true)) {
             return ActionResult::failure('The selected payment method is not supported.');
         }

@@ -1014,7 +1014,7 @@ final class FacultyController extends Controller
             ], 422);
         }
 
-        [$savedRecords, $summary] = \Illuminate\Support\Facades\DB::transaction(function () use ($submittedRecords, $enrollmentsById, $session, $class, $faculty): array {
+        [$savedRecords, $summary] = DB::transaction(function () use ($submittedRecords, $enrollmentsById, $session, $class, $faculty): array {
             $saved = [];
 
             foreach ($submittedRecords as $recordData) {

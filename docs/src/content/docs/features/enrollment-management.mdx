@@ -1,23 +1,44 @@
 ---
 title: Process an enrollment
-description: Check the application, complete the approvals that apply, and confirm the final status.
+description: Work through application approvals, verify the final status, and manage class waitlists.
 ---
 
-Use **Enrollments** in the admin workspace to work on an application. The exact steps depend on your school's enrollment rules and your staff role.
+Use **Enrollments** in the admin workspace. Your institution's enrollment blueprint and your staff permissions determine the actions available for each application.
 
 ## Review an application
 
-1. Check the active school, year, and semester.
-2. Find the student by student number and open the application for that term.
-3. Review the current step and any blockers. Check documents, subject or class assignments, and the tuition assessment where your role allows.
-4. Use the action shown for your step. If a document is missing or the assignment is wrong, resolve that item before approving the application.
-5. Check the resulting status. If another office is next, leave the record at that step rather than forcing it to completed.
+1. Select the school, academic year, and semester.
+2. Find the student's application for that term. Match the reference or student number, not just the name.
+3. Review the current workflow step and blockers: required documents, eligibility, subjects, class assignments, and assessment, where your role permits.
+4. Use the available action to complete your step. Resolve missing documents or incorrect assignments before approving.
+5. Check the new status. If another office is responsible for the next step, leave the enrollment there.
 
-For example, the registrar may verify documents and subjects, then hand the application to the cashier for payment verification. A school that has no minimum-payment rule may use a different sequence.
+For example, a registrar may verify documents and subjects, then hand the application to the cashier for payment verification. An enrollment with no minimum-payment gate can have a different sequence.
+
+## Review continuing enrollment
+
+Continuing enrollment uses the institution's configured programs and year levels, including custom year levels where configured, for the requested semester. The available choices are not limited to a fixed list of years or programs.
+
+When an expected choice is missing, check the institution's academic configuration, the selected semester, and the matched [enrollment blueprint](/koakademy/enrollment-policies/overview/). Use search to find entries in large program catalogs rather than creating duplicates.
+
+## Manage unassigned subjects and waitlists
+
+Open **Unassigned & Waitlist Queue** to review subject enrollments without an assigned section and waitlist entries for full sections.
+
+1. Confirm the term. Filter by program or search by student name or subject code.
+2. Review unassigned subjects and available sections before running **Auto-assign selected**, **Auto-assign filtered**, or **Auto-assign entire term**.
+3. For individual waitlist entries, choose an available section and use **Promote**. The earliest eligible queued entry has priority.
+4. Review the assignment and queue after the operation. A full section or unmet eligibility requirement can prevent an assignment.
+
+The FIFO (first-in, first-out) rule applies to direct assignments, automatic and bulk assignments, API assignments, and retries. A later or unqueued student cannot bypass an earlier eligible entry in the same subject and term. Cancelled, abandoned, missing, or already assigned entries do not block an eligible student. A student added again receives a new position; previous positions are retained for history.
+
+An authorized operator may use **Override** to promote out of order with an audit reason. Use it only for an approved exception and verify the successful assignment and audit record. A capacity override (**Force promote**) is not the same as a FIFO override.
 
 ## If the status looks wrong
 
-Check the enrollment history before making another change. An application waiting for payment isn't the same as an assessment with an outstanding balance. If a finalized record needs correcting, use the authorized reopen or undo action when it is available, record the reason, and review the resulting status.
+Review the enrollment history before taking another action. A payment awaiting verification is not the same as an assessment with an outstanding balance. If a finalized record needs correction, use the authorized reopen or undo action when available, record the reason, and verify its resulting status.
+
+Applicants can check their application through the school's status tracker using their registered email and a verification code. A cancelled application remains closed even if a related student record has a stale enrolled status. Self-service account activation requires a completed enrollment, an eligible applicant without an existing account, and enabled self-signup. Share the [student guide](/koakademy/user-guide/student-portal/#track-an-application-before-signing-in) with applicants who need to check their progress.
 
 ## Change the rules for future applications
 

@@ -3,8 +3,6 @@ title: Availability, eligibility, and documents
 description: Configure enrollment channels, dates, student checks, academic safeguards, and required documents in plain language.
 ---
 
-# Availability, eligibility, and required documents
-
 These stages decide whether a student may begin or continue the enrollment journey.
 
 ## Availability
@@ -14,6 +12,8 @@ Availability answers **when and where enrollment can start**.
 ### Enrollment channels
 
 Select every supported entry path: public registration, administrator-assisted enrollment, continuing enrollment, or API. If the policy engine is not active, legacy channel settings remain authoritative.
+
+Continuing enrollment options come from the institution’s configured academic levels, programs, year levels, and requested semester. Before testing a policy, check that the intended option is configured and available for that period.
 
 ### Date window
 
@@ -46,6 +46,8 @@ Each card states the behavior in plain language. Turn it on, choose accepted val
 
 For built-in “allowed” checks, an empty selection means all values are accepted. Prefer leaving a check unconfigured over selecting every existing program if future programs should also be allowed.
 
+Income brackets, where collected for student records, are institution-defined. If income collection is disabled, the bracket is not required; otherwise, only the current school’s configured options are accepted. Student income data is distinct from the blueprint’s eligibility rules. See [institution-defined income brackets](/koakademy/features/student-information-system/#institution-defined-income-brackets).
+
 ## Required documents
 
 Each document has:
@@ -59,7 +61,7 @@ Each document has:
 Each new policy enrollment receives its own requirement records. Before entering an enforcement step, every required item assigned to that step must be verified or explicitly waived by an authorized actor. A waiver always records the reason, actor, time, and workflow event.
 
 :::tip[Write instructions as the student sees them]
-“Upload a clear PDF of both sides; maximum 5 MB” is more useful than “Submit valid ID.”
+“Upload a clear PDF of both sides” is more useful than “Submit valid ID.” Include a file size limit only when it matches your school’s upload configuration.
 :::
 
 ## Common scenarios

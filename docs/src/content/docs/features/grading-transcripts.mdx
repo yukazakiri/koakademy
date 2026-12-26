@@ -1,33 +1,62 @@
 ---
 title: Grades and transcripts
-description: Understand the difference between recording, verifying, and releasing grades.
+description: Verify grades, manage release and clearance, and review student-facing results.
 ---
 
-A mark in a teacher’s gradebook isn’t necessarily visible to students. Schools can review grades before release, and can require clearance before students see posted final results.
+Recording a final grade, verifying it, and making it visible to students are separate actions. Check the school's release policy before promising when a student will see a result.
 
 ## From gradebook to student portal
 
-1. A teacher enters grades for the class and period, checks them, and sends them for verification. See the [teacher guide](/koakademy/user-guide/faculty-portal/#submit-grades-for-verification).
-2. An authorized staff member reviews the grades. Verify the class, term, and roster before continuing.
-3. An authorized staff member publishes the grades. Check the published status separately from the verification status.
-4. For a correction, follow the authorized procedure and publish the corrected result if required. Review what the student can see afterward.
+1. The teacher enters grades for the class and period and submits them for verification. See the [teacher guide](/koakademy/user-guide/faculty-portal/#submit-grades-for-verification).
+2. Authorized staff review the class, term, roster, and grades.
+3. If publication is required, use the student's **Checklist** to review the available final grades and select **Publish grades**.
+4. Check the student's visibility using **Student View Preview** where available. A published grade can still be hidden by a clearance requirement or active blocking hold.
 
 ## Final Grade Release and Clearance
 
-Administrators or authorized registrars can post a student's complete final-grade snapshot for a school year and semester before clearance is granted. When **Require grade-release clearance** is enabled, the student can view the posted final results for the current or a future semester only while that same semester's clearance is marked **Cleared**. Prelim and midterm scores remain visible. Prior semesters are not subject to this clearance requirement.
+The school can configure whether final grades require explicit publication, term clearance, or the absence of active blocking grade-release holds.
 
-- Granting clearance makes posted finals visible. Revoking it hides them again while the semester is current or future.
-- If an uncleared semester becomes historical, its posted grades become visible without clearance. The rule uses the installation's global academic year and semester, not the viewer's personal semester selection.
-- Previously migrated grade snapshots remain posted, but current and future semesters are subject to the same clearance gate. Staff must explicitly publish later corrections, including a correction reason.
-- Grade notifications are deferred while finals are hidden and queued when clearance makes them available. Notification delivery is checked again before sending.
-- Student portal pages, class-enrollment APIs, and student-facing MCP and academic-advisor checklist tools use the posted snapshot and clearance rule. Authorized staff continue to see live records.
+| Release setting | What it means |
+| --- | --- |
+| Require publication | Students see the published snapshot. Staff edits remain private until published again. |
+| Publication not required | Administrator-entered grades can become visible without a separate publication, subject to clearance and applicable holds. |
+| Require grade-release clearance | Final grades for the current or a future semester are visible only while that semester is cleared. |
+| Allow partial publication | An authorized staff member can force-publish available final grades. Subjects without grades remain in progress. |
+| Enforce grade holds | Active holds that block grade release prevent visibility while enforcement is enabled. |
 
----
+Prelim and midterm scores are not hidden by the final-grade clearance gate. Prior semesters bypass the clearance requirement; the calculation uses the installation's global academic year and semester, not a viewer's personal semester selection. Publication and applicable grade holds are separate checks.
+
+### Publish or correct a grade
+
+1. Open the student's **Checklist** for the correct school year and semester.
+2. Review all grades and the list of pending changes. If a final grade is still missing, complete it first, unless school policy explicitly permits partial publication.
+3. Select **Publish grades** or **Publish changes** as appropriate. Enter the correction reason when updating already published grades.
+4. Review the result in **Student View Preview**. If publication is disabled, check the live records and visibility instead.
+
+When partial publication is enabled, **Force publish** is available for a term with at least one entered grade. This does not invent grades for incomplete subjects.
+
+If release must be withdrawn, use the authorized retraction action and record the reason. Do not delete the grade merely to remove it from student view.
+
+### Grant or revoke clearance
+
+1. Open the student's term clearance section and find the applicable semester.
+2. Select the clearance management action and confirm whether the student is cleared to view final grades for that semester.
+3. Record remarks as appropriate and save.
+4. Review the resulting visibility. Revoking clearance hides current or future final grades again if the clearance requirement applies.
+
+Notifications for published grades can be deferred until grades become visible; eligibility is checked again before delivery. Student-facing portal and API/checklist views follow the same release rules. Authorized staff continue to see live records within their permissions.
+
+### Troubleshoot a missing final grade
+
+- Confirm that a final grade was entered and verified.
+- If explicit publication is required, check the term's published snapshot and whether edits are pending.
+- Check term clearance and active blocking grade-release holds.
+- Confirm the correct school and term. Do not change global policy just to resolve one student's missing grade.
 
 ## How to read a weighted average
 
-A general weighted average (GWA) gives more weight to subjects with more units. Multiply each included grade by its units, add those products, then divide by the total included units. For example, grades of 90 in a 3-unit subject and 80 in a 1-unit subject give **87.50**: (90 × 3 + 80 × 1) ÷ 4. Check your school’s grading scale and which subjects belong in the calculation before comparing results.
+A general weighted average (GWA) gives more weight to subjects with more units. Multiply each included grade by its units, add those products, and divide by the total included units. For example, grades of 90 in a 3-unit subject and 80 in a 1-unit subject give **87.50**: (90 × 3 + 80 × 1) ÷ 4. Check the school's grading scale and which subjects belong in the calculation before comparing results.
 
 ## Request an official transcript
 
-A grade view or screenshot is not an official transcript. Ask your school’s registrar to issue an official record. Staff should verify the student, completed terms, and correction history before issuing one.
+A grade view or screenshot is not an official transcript. Ask the registrar to issue an official record. Staff should verify the student, completed terms, and correction history before issuing one.

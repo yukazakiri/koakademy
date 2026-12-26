@@ -83,7 +83,7 @@ it('validates academic calendar fields', function (): void {
 
     actingAs($admin)
         ->put(route('administrators.system-management.academic-calendar.update'), [
-            'semester' => 3,
+            'semester' => 4,
             'school_starting_date' => 'invalid-date',
             'school_ending_date' => '2024-01-01',
             'maximum_registrar_year_level' => 8,

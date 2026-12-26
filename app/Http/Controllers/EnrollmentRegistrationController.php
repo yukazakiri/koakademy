@@ -329,6 +329,13 @@ final class EnrollmentRegistrationController extends Controller
         $course = Course::withoutSchoolScope()
             ->with(['department' => static fn ($query) => $query->withoutSchoolScope()])
             ->findOrFail($courseId);
+        if (! $course->is_active) {
+            return redirect()->back()->withErrors([
+                'course_id' => 'The selected program is no longer active or available for registration.',
+            ])->with('flash', [
+                'error' => 'The selected program is no longer active or available for registration.',
+            ]);
+        }
         $courseKind = $capabilityResolver->kindForCourse($course);
 
         if ($studentTypeValue === 'tesda' && $courseKind !== 'tesda_qualification') {

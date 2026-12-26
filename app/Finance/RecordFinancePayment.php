@@ -151,7 +151,7 @@ final readonly class RecordFinancePayment
                 }
                 if ($enrollment instanceof StudentEnrollment && $enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
                     $allowedMethods = data_get($enrollment->policySnapshot?->configuration, 'billing.allowed_payment_methods', []);
-                    if (is_array($allowedMethods) && $allowedMethods !== [] && ! in_array($paymentMethod->value, $allowedMethods, true)) {
+                    if (is_array($allowedMethods) && $allowedMethods !== [] && ! in_array($paymentMethod, $allowedMethods, true)) {
                         $this->fail('payment_method', 'The selected payment method is not allowed by this enrollment policy.');
                     }
                 }

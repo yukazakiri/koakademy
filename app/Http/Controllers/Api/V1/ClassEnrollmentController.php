@@ -54,7 +54,12 @@ final class ClassEnrollmentController extends Controller
             abort_if($request->hasAny(['has_grades', 'is_finalized', 'is_verified']), 403);
         }
 
-        $query = ClassEnrollment::with(['class', 'student'])->orderBy('created_at', 'desc');
+        $eagerLoads = ['class.subject', 'class.shsSubject', 'class.faculty', 'student'];
+        if (! $user->isStudentRole()) {
+            $eagerLoads[] = 'verifier';
+        }
+
+        $query = ClassEnrollment::with($eagerLoads)->orderBy('created_at', 'desc');
 
         $isPrivileged = $user->can('ViewAny:ClassEnrollment')
             || in_array($user->role, [
@@ -737,8 +742,13 @@ final class ClassEnrollmentController extends Controller
 
         abort_unless($isPrivileged || ($user->isFaculty() && $this->ownsClass($user, $class)), 403);
 
+        $eagerLoads = ['class.subject', 'class.shsSubject', 'class.faculty', 'student'];
+        if (! $user->isStudentRole()) {
+            $eagerLoads[] = 'verifier';
+        }
+
         $query = ClassEnrollment::where('class_id', $classId)
-            ->with(['class', 'student'])
+            ->with($eagerLoads)
             ->orderBy('created_at', 'desc');
 
         // Filter by canonical enrollment_status and/or legacy status

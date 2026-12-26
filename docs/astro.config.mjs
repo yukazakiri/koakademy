@@ -28,17 +28,20 @@ export default defineConfig({
             customCss: ["./src/styles/custom.css"],
             social: [{ icon: "github", label: "GitHub", href: "https://github.com/yukazakiri/koakademy" }],
             sidebar: [
-                { label: "Start here", collapsed: false, items: [
+                { label: "Getting started", collapsed: false, items: [
                     { slug: "start-here/introduction", label: "Choose a guide" },
                     { slug: "features", label: "What KoAkademy does" },
+                    { slug: "start-here/first-school", label: "Set up your first school" },
                 ] },
-                { label: "School guides", collapsed: true, items: [
+                { label: "User guides", collapsed: true, items: [
                     { slug: "user-guide/introduction", label: "Start using KoAkademy" },
                     { label: "User portals", collapsed: true, items: [
                         { slug: "user-guide/admin-portal", label: "Administrators and staff" },
                         { slug: "user-guide/faculty-portal", label: "Teachers" },
                         { slug: "user-guide/student-portal", label: "Students" },
                     ] },
+                ] },
+                { label: "School operations", collapsed: true, items: [
                     { label: "Daily operations", collapsed: true, items: [
                         { slug: "features/student-information-system", label: "Student records" },
                         { slug: "features/enrollment-management", label: "Process an enrollment" },
@@ -49,10 +52,15 @@ export default defineConfig({
                     { label: "School setup", collapsed: true, items: [
                         { slug: "user-guide/features-overview", label: "Feature access" },
                         { slug: "user-guide/color-themes", label: "Change appearance" },
-                        { slug: "user-guide/modules", label: "Use optional modules" },
-                        { slug: "features/bundled-modules", label: "Module catalogue" },
                         { slug: "features/portals-workspaces", label: "Compare portals" },
                     ] },
+                ] },
+                { label: "Modules and extensions", collapsed: true, items: [
+                    { slug: "user-guide/modules", label: "Use optional modules" },
+                    { slug: "features/bundled-modules", label: "Module catalogue" },
+                    { slug: "maintainers/create-module", label: "Create a module" },
+                    { slug: "maintainers/module-registry", label: "Module registry" },
+                    { slug: "maintainers/module-ownership", label: "Package inventory and ownership" },
                 ] },
                 { label: "Enrollment rules", collapsed: true, items: [
                     { slug: "enrollment-policies/overview", label: "How blueprints work" },
@@ -70,20 +78,21 @@ export default defineConfig({
                         { slug: "self-hosting/docker-compose", label: "Docker Compose" },
                         { slug: "self-hosting/docker-swarm", label: "Docker Swarm" },
                         { slug: "self-hosting/dokploy", label: "Dokploy" },
+                        { slug: "self-hosting/openship", label: "OpenShip" },
                         { slug: "self-hosting/coolify", label: "Coolify" },
                         { slug: "self-hosting/kubernetes", label: "Kubernetes" },
                         { slug: "self-hosting/openshift", label: "OpenShift" },
                     ] },
                     { label: "Operating KoAkademy", collapsed: true, items: [
                         { slug: "self-hosting/configuration", label: "Configure your instance" },
-                        { slug: "self-hosting/deployment", label: "Deploy, back up, and upgrade" },
+                        { slug: "self-hosting/deployment", label: "Deploy and upgrade" },
+                        { slug: "self-hosting/backup-recovery", label: "Back up and restore" },
                         { slug: "self-hosting/troubleshooting", label: "Troubleshoot a deployment" },
                         { slug: "self-hosting/faq", label: "Self-hosting FAQ" },
                     ] },
                 ] },
                 { label: "Development", collapsed: true, items: [
                     { slug: "start-here/development", label: "Run KoAkademy locally" },
-                    { slug: "start-here/contributing", label: "Contribute a change" },
                     { label: "Architecture", collapsed: true, items: [
                         { slug: "start-here/architecture", label: "Architecture overview" },
                         { slug: "system/architecture-domain", label: "Schools and data boundaries" },
@@ -98,9 +107,6 @@ export default defineConfig({
                         { slug: "development/enrollment-policy-extensions", label: "Extend enrollment rules" },
                         { slug: "development/regulatory-report-providers", label: "Regulatory report providers" },
                         { slug: "development/authority-code-imports", label: "Authority code imports" },
-                        { slug: "maintainers/create-module", label: "Create a module" },
-                        { slug: "maintainers/module-registry", label: "Module registry" },
-                        { slug: "maintainers/module-ownership", label: "Package inventory and ownership" },
                         { slug: "development/enterprise-extensions", label: "Enterprise extensions" },
                     ] },
                 ] },
@@ -109,10 +115,12 @@ export default defineConfig({
                     { slug: "api/admin-enrollment-api", label: "Enrollment and documents API" },
                     { slug: "api/developer-api", label: "Settings API" },
                     { slug: "api/student-verification-api", label: "Student verification API" },
+                    { slug: "api/mcp-client-setup", label: "Connect an MCP client" },
                     { slug: "api/mcp", label: "MCP reference" },
                     { slug: "features/ai-mcp", label: "MCP for school teams" },
                 ] },
-                { label: "Maintainers", collapsed: true, items: [
+                { label: "Project and contributing", collapsed: true, items: [
+                    { slug: "start-here/contributing", label: "Contribute a change" },
                     { slug: "maintainers/ci", label: "Continuous integration" },
                     { slug: "maintainers/releases", label: "Release a version" },
                     { slug: "maintainers/automation", label: "Repository automation" },

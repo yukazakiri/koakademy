@@ -3,6 +3,8 @@ title: CI Pipeline
 description: Required pull request validation for application, documentation, and workflow security.
 ---
 
+<span id="ci-pipeline"></span>
+
 `.github/workflows/ci.yml` runs for pull requests into `master`, explicit manual dispatches, and reusable calls from Delivery. Delivery passes the selected immutable source commit and requires the full suite before Release Please or container publication. This covers direct pushes, administrator merges, manual release requests, and tag recovery without relying on branch protection alone.
 
 CI is intentionally secret-free and fork-safe. Actions are commit-SHA pinned, checkout credentials are not persisted, permissions are scoped per job, event values are passed to shells through environment variables, and every job has a timeout.

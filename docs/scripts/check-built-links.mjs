@@ -22,6 +22,13 @@ const ids = new Map(
 );
 const problems = new Set();
 for (const [route, html] of pages) {
+    // Starlight renders the frontmatter title as the page's primary heading.
+    // Code examples are HTML-escaped; additional literal H1s indicate an
+    // author-provided duplicate or an invalid page heading hierarchy.
+    const primaryHeadings = Array.from(html.matchAll(/<h1\b[^>]*>/gi)).length;
+    if (primaryHeadings !== 1) {
+        problems.add(route + " must render exactly one H1 (found " + primaryHeadings + ")");
+    }
     for (const [, href] of html.matchAll(/<a\b[^>]*\shref="([^"]+)"/g)) {
         const destination = new URL(href, origin + route);
         if (destination.origin !== origin) continue;

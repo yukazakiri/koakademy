@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Auth\Notifications\ResetPassword as ResetPasswordNotification;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -57,18 +60,30 @@ final class PasswordResetController extends Controller
         $status = Password::broker('users')->reset(
             Arr::only($request->all(), ['email', 'password', 'password_confirmation', 'token']),
             function ($user, $password): void {
-                $user->markPasswordProvisioned(true);
-                $user->forceFill([
-                    'password' => $password,
-                    'session_version' => ((int) ($user->session_version ?? 0)) + 1,
-                ]);
+                $updated = null;
 
-                $user->setRememberToken(Str::random(60));
-                $user->save();
-                $user->tokens()->delete();
-                $user->revokeMcpOAuthTokens();
+                DB::transaction(function () use ($user, $password, &$updated): void {
+                    $locked = PendingMfaChallengeService::lockUser($user->getKey());
+                    if (! $locked instanceof User) {
+                        return;
+                    }
 
-                event(new PasswordReset($user));
+                    $locked->markPasswordProvisioned(true);
+                    $locked->forceFill([
+                        'password' => $password,
+                        'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                    ]);
+
+                    $locked->setRememberToken(Str::random(60));
+                    $locked->save();
+                    $locked->tokens()->delete();
+                    $locked->revokeMcpOAuthTokens();
+                    $updated = $locked;
+                });
+
+                if ($updated instanceof User) {
+                    event(new PasswordReset($updated));
+                }
             }
         );
 

@@ -194,7 +194,7 @@ final class StudentEnrollmentController extends Controller
         $validator = Validator::make($request->all(), [
             'student_id' => 'required|exists:students,id',
             'course_id' => 'required|exists:courses,id',
-            'semester' => 'required|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
             'academic_year' => 'required|integer|min:1|max:4',
             'remarks' => 'nullable|string',
             'subjects' => 'nullable|array',
@@ -321,7 +321,7 @@ final class StudentEnrollmentController extends Controller
         $validator = Validator::make($request->all(), [
             'student_id' => 'sometimes|exists:students,id',
             'course_id' => 'sometimes|exists:courses,id',
-            'semester' => 'sometimes|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true, sometimes: true),
             'academic_year' => 'sometimes|integer|min:1|max:4',
             'status' => 'sometimes|string',
             'remarks' => 'nullable|string',

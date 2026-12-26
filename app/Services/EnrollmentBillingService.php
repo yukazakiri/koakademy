@@ -293,6 +293,8 @@ final class EnrollmentBillingService
                 $txByStudent = Transaction::query()
                     ->join('student_transactions', 'transactions.id', '=', 'student_transactions.transaction_id')
                     ->whereIn('student_transactions.student_id', $studentIds)
+                    ->whereNull('student_transactions.student_enrollment_id')
+                    ->whereDoesntHave('paymentAllocations', static fn ($alloc) => $alloc->where('target_type', 'assessment'))
                     ->forAcademicPeriod($schoolYear, $semester)
                     ->whereIn('transactions.status', $paidStatuses)
                     ->select('transactions.*', 'student_transactions.student_id as pivot_student_id')

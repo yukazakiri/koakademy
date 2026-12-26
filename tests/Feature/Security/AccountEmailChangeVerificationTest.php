@@ -382,7 +382,7 @@ it('keeps email, recovery links, magic links, and email MFA on the old address w
     Notification::assertSentTo($user, MagicLoginLinkNotification::class, fn ($n, $channels, $notifiable): bool => $notifiable->email === 'owner.old@school.edu');
 
     Notification::fake();
-    $this->withSession(['auth.2fa.id' => $user->id])
+    $this->withSession(app(App\Services\Auth\PendingMfaChallengeService::class)->browserPayloadForUser($user))
         ->postJson(route('two-factor.send-email'))
         ->assertOk();
     Notification::assertSentTo($user, FilamentEmailAuthenticationCode::class, fn ($n, $channels, $notifiable): bool => $notifiable->email === 'owner.old@school.edu');

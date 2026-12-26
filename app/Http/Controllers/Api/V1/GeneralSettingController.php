@@ -87,7 +87,7 @@ final class GeneralSettingController extends Controller
             'school_portal_enabled' => 'nullable|boolean',
             'online_enrollment_enabled' => 'nullable|boolean',
             'school_portal_maintenance' => 'nullable|boolean',
-            'semester' => 'nullable|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'enrollment_courses' => 'nullable|array',
             'enrollment_courses.*' => 'exists:courses,id',
             'school_portal_logo' => 'nullable|string|max:255',
@@ -204,7 +204,7 @@ final class GeneralSettingController extends Controller
             'school_portal_enabled' => 'nullable|boolean',
             'online_enrollment_enabled' => 'nullable|boolean',
             'school_portal_maintenance' => 'nullable|boolean',
-            'semester' => 'nullable|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'enrollment_courses' => 'nullable|array',
             'enrollment_courses.*' => 'exists:courses,id',
             'school_portal_logo' => 'nullable|string|max:255',
@@ -483,7 +483,7 @@ final class GeneralSettingController extends Controller
     public function updateUserSemester(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'semester' => 'required|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
         ]);
 
         if ($validator->fails()) {
@@ -571,7 +571,7 @@ final class GeneralSettingController extends Controller
     public function updateUserPreferences(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'semester' => 'sometimes|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true, sometimes: true),
             'school_year_start' => 'sometimes|integer|min:2000|max:2100',
         ]);
 

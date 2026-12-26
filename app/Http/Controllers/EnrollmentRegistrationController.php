@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Data\Enrollment\EnrollmentContext;
 use App\Data\Enrollment\EnrollmentSubmissionData;
 use App\Enrollment\EnrollmentFeeCalculator;
+use App\Enrollment\EnrollmentFeePolicy;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enrollment\PublicApplicantContextResolver;
@@ -2185,26 +2186,17 @@ final class EnrollmentRegistrationController extends Controller
             : collect();
 
         $course = Course::withoutSchoolScope()->find($courseId);
-        $lecturePerUnit = (float) ($course?->lec_per_unit ?? 0);
-        $laboratoryPerUnit = (float) ($course?->lab_per_unit ?? 0);
         $feeCalculator = app(EnrollmentFeeCalculator::class);
-        $feeConfiguration = [
-            ...EnrollmentFeeCalculator::Defaults,
-            'course_lecture_rate_per_unit' => $lecturePerUnit,
-            'course_laboratory_rate_per_unit' => $laboratoryPerUnit,
-        ];
+        $feePolicy = app(EnrollmentFeePolicy::class);
 
         $subjectPayloads = [];
         $classAssignments = [];
         /** @var array<int, Classes> $assignedClassesBySubjectId */
         $assignedClassesBySubjectId = [];
         foreach ($subjects as $subject) {
-            $computedFees = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
             $subjectPayloads[] = [
                 'subject_id' => $subject->id,
                 'is_modular' => false,
-                'lecture_fee' => $computedFees['lecture_fee'],
-                'laboratory_fee' => $computedFees['laboratory_fee'],
                 'enrolled_lecture_units' => (int) $subject->lecture,
                 'enrolled_laboratory_units' => (int) $subject->laboratory,
             ];
@@ -2257,6 +2249,10 @@ final class EnrollmentRegistrationController extends Controller
         );
 
         $workflowCoordinator->submit($submission, function (StudentEnrollment $legacyEnrollment) use (
+            $subjects,
+            $course,
+            $feeCalculator,
+            $feePolicy,
             $subjectPayloads,
             $assignedClassesBySubjectId,
             $schoolId,
@@ -2275,11 +2271,25 @@ final class EnrollmentRegistrationController extends Controller
             if ($subjectPayloads === []) {
                 return;
             }
-            foreach ($subjectPayloads as $subject) {
-                $class = $assignedClassesBySubjectId[(int) $subject['subject_id']] ?? null;
+
+            if ($course instanceof Course && ! $legacyEnrollment->relationLoaded('course')) {
+                $legacyEnrollment->setRelation('course', $course);
+            }
+
+            $feeConfiguration = $feePolicy->forEnrollment($legacyEnrollment);
+            $subjectsById = $subjects->keyBy('id');
+
+            foreach ($subjectPayloads as $subjectPayload) {
+                $subjectModel = $subjectsById->get($subjectPayload['subject_id']);
+                $computedFees = $subjectModel instanceof Subject
+                    ? $feeCalculator->subject($subjectModel->toArray(), $feeConfiguration, (bool) ($subjectPayload['is_modular'] ?? false))
+                    : ['lecture_fee' => 0.0, 'laboratory_fee' => 0.0];
+                $class = $assignedClassesBySubjectId[(int) $subjectPayload['subject_id']] ?? null;
                 $classId = $class?->id;
                 $legacyEnrollment->subjectsEnrolled()->create([
-                    ...$subject,
+                    ...$subjectPayload,
+                    'lecture_fee' => $computedFees['lecture_fee'],
+                    'laboratory_fee' => $computedFees['laboratory_fee'],
                     'class_id' => $classId,
                     'section' => $class?->section,
                     'student_id' => $student->id,

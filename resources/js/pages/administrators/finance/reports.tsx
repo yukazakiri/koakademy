@@ -1030,6 +1030,7 @@ export default function ReportsPage({ user, filters }: ReportsProps) {
                                         <SelectContent>
                                             <SelectItem value="1">1st Semester</SelectItem>
                                             <SelectItem value="2">2nd Semester</SelectItem>
+                                            <SelectItem value="3">Summer / 3rd Term</SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </div>
@@ -1207,6 +1208,7 @@ export default function ReportsPage({ user, filters }: ReportsProps) {
                                         <SelectContent>
                                             <SelectItem value="1">1st Semester</SelectItem>
                                             <SelectItem value="2">2nd Semester</SelectItem>
+                                            <SelectItem value="3">Summer / 3rd Term</SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </div>
@@ -1417,6 +1419,7 @@ export default function ReportsPage({ user, filters }: ReportsProps) {
                                         <SelectContent>
                                             <SelectItem value="1">1st Semester</SelectItem>
                                             <SelectItem value="2">2nd Semester</SelectItem>
+                                            <SelectItem value="3">Summer / 3rd Term</SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </div>
@@ -1599,6 +1602,7 @@ export default function ReportsPage({ user, filters }: ReportsProps) {
                                         <SelectContent>
                                             <SelectItem value="1">1st Semester</SelectItem>
                                             <SelectItem value="2">2nd Semester</SelectItem>
+                                            <SelectItem value="3">Summer / 3rd Term</SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </div>

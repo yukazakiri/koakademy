@@ -102,7 +102,7 @@ const errorText = (errors?: string[] | Record<string, string[]>): string => {
     return Object.values(errors).flat().join(" ");
 };
 
-const tuitionLabel = (tuition: OpenTuition) => `SY ${tuition.school_year} · ${tuition.semester === 1 ? "1st" : "2nd"} semester`;
+const tuitionLabel = (tuition: OpenTuition) => `SY ${tuition.school_year} · ${tuition.semester === 1 ? "1st Semester" : tuition.semester === 2 ? "2nd Semester" : tuition.semester === 3 ? "Summer / 3rd Term" : `Term ${tuition.semester}`}`;
 
 const parseCharge = (value: string): Pick<LedgerRow, "charge_type" | "charge_id"> => {
     const [type, identifier] = value.trim().toLocaleLowerCase().split(":", 2);

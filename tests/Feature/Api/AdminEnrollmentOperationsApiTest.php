@@ -319,3 +319,79 @@ it('handles load changes, transfers, waitlists auto-assign, and batch preview/ex
         ])
         ->assertSuccessful();
 });
+
+it('previews and executes program shifts with overrides and fee-change approval via Sanctum API', function (): void {
+    $this->altCourse->update(['lec_per_unit' => 600, 'lab_per_unit' => 0, 'miscelaneous' => 1200]);
+    Subject::factory()->create([
+        'school_id' => $this->school->id,
+        'course_id' => $this->altCourse->id,
+        'code' => 'IT101',
+        'title' => 'Intro to IT',
+        'academic_year' => 1,
+        'semester' => 1,
+        'lecture' => 3,
+        'laboratory' => 0,
+    ]);
+
+    $enrollment = StudentEnrollment::query()->create([
+        'student_id' => $this->student->id,
+        'course_id' => $this->course->id,
+        'academic_year' => 1,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'status' => 'Enrolled',
+        'school_id' => $this->school->id,
+    ]);
+    $tuition = StudentTuition::query()->create([
+        'enrollment_id' => $enrollment->id,
+        'student_id' => $this->student->id,
+        'school_year' => '2025 - 2026',
+        'semester' => 1,
+        'academic_year' => 1,
+        'total_lectures' => 1500,
+        'total_tuition' => 1500,
+        'total_miscelaneous_fees' => 1000,
+        'overall_tuition' => 2500,
+        'total_balance' => 2500,
+        'status' => 'Pending',
+    ]);
+
+    $preview = $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollment->id}/transfers/preview", [
+            'transfer_type' => 'program_shift',
+            'target_course_id' => $this->altCourse->id,
+            'target_year_level' => 1,
+            'approved_miscellaneous_fee' => 900,
+        ])
+        ->assertSuccessful()
+        ->json('data');
+
+    // 3 * 600 + 900 = 2700
+    expect((float) $preview['new_tuition_total'])->toBe(2700.0)
+        ->and($preview['requires_fee_change_approval'])->toBeTrue();
+
+    // Missing confirm_fee_change fails with 422
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollment->id}/transfers/program", [
+            'target_course_id' => $this->altCourse->id,
+            'target_year_level' => 1,
+            'approved_miscellaneous_fee' => 900,
+            'reason' => 'API program shift without confirmation.',
+        ])
+        ->assertUnprocessable();
+
+    $this->actingAs($this->admin, 'sanctum')
+        ->postJson("/api/v1/admin/enrollments/{$enrollment->id}/transfers/program", [
+            'target_course_id' => $this->altCourse->id,
+            'target_year_level' => 1,
+            'approved_miscellaneous_fee' => 900,
+            'expected_new_tuition_total' => 2700.0,
+            'confirm_fee_change' => true,
+            'reason' => 'Confirmed API program shift.',
+        ])
+        ->assertSuccessful()
+        ->assertJsonPath('data.new_tuition_total', 2700);
+
+    expect((float) $tuition->fresh()->overall_tuition)->toBe(2700.0)
+        ->and((float) $tuition->fresh()->total_miscelaneous_fees)->toBe(900.0);
+});

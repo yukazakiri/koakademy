@@ -113,7 +113,7 @@ const concernMeta: Record<string, { label: string; hint: string; icon: typeof Re
 };
 
 function formatPeriod(period: { school_year: string; semester: number }) {
-    return `${period.school_year} · ${period.semester === 1 ? "1st" : "2nd"} Semester`;
+    return `${period.school_year} · ${period.semester === 1 ? "1st Semester" : period.semester === 2 ? "2nd Semester" : period.semester === 3 ? "Summer / 3rd Term" : `Term ${period.semester}`}`;
 }
 
 type LocalReceiptEntry = {

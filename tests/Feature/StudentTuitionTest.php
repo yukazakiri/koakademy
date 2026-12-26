@@ -105,6 +105,9 @@ it('deducts an actual cashier payment only once from the balance', function () {
         'status' => 'Paid',
         'invoicenumber' => 'INV-DOUBLE-001',
         'transaction_date' => '2026-04-15 12:00:00',
+        'school_year' => $tuition->school_year,
+        'semester' => $tuition->semester,
+        'academic_period_source' => Transaction::PERIOD_SOURCE_EXPLICIT,
     ]);
 
     $transaction->forceFill([

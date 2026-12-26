@@ -29,6 +29,40 @@ beforeEach(function (): void {
     $this->admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $this->school->id]);
 });
 
+function issueBillingTestProofs($test, Student $student): array
+{
+    Illuminate\Support\Facades\Mail::fake();
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $test->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $test->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $lookup = $test->postJson(route('enrollment.lookup'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'verification_code' => $otp,
+    ])->assertOk()->assertJsonPath('matched', true);
+
+    return [
+        'subjects_proof' => (string) $lookup->json('subjects_proof'),
+        'submit_proof' => (string) $lookup->json('submit_proof'),
+    ];
+}
+
 it('keeps legacy mode quotes, persisted fees, and flash summaries aligned for normal, NSTP, and modular lab subjects', function (): void {
     Feature::deactivate(DynamicEnrollmentPolicies::class);
 
@@ -70,9 +104,11 @@ it('keeps legacy mode quotes, persisted fees, and flash summaries aligned for no
         'semester' => 1,
     ]);
 
+    $proofs = issueBillingTestProofs($this, $student);
     $quoteResponse = $this->postJson(route('enrollment.subjects'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofs['subjects_proof'],
         'academic_year' => 2,
         'semester' => 1,
     ])->assertSuccessful();
@@ -94,6 +130,7 @@ it('keeps legacy mode quotes, persisted fees, and flash summaries aligned for no
     $submit = $this->post(route('enrollment.continuing.store'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofs['submit_proof'],
         'academic_year' => 2,
         'semester' => 1,
         'subjects' => [
@@ -192,9 +229,11 @@ it('applies school-scoped dynamic billing policy rules when student.school_id is
     ], $this->admin);
     $manager->publish($policy, $policy->versions()->firstOrFail(), $this->admin);
 
+    $proofs = issueBillingTestProofs($this, $student);
     $quote = $this->postJson(route('enrollment.subjects'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofs['subjects_proof'],
         'academic_year' => 2,
         'semester' => 1,
     ])->assertSuccessful();
@@ -223,6 +262,7 @@ it('applies school-scoped dynamic billing policy rules when student.school_id is
     $submit = $this->post(route('enrollment.continuing.store'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofs['submit_proof'],
         'academic_year' => 2,
         'semester' => 1,
         'subjects' => [
@@ -305,9 +345,11 @@ it('preserves explicit zero billing settings and empty NSTP marker across quote 
     ], $this->admin);
     $manager->publish($policy, $policy->versions()->firstOrFail(), $this->admin);
 
+    $proofsV1 = issueBillingTestProofs($this, $student);
     $this->postJson(route('enrollment.subjects'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofsV1['subjects_proof'],
     ])->assertSuccessful()
         ->assertJsonPath('course.lec_per_unit', 0)
         ->assertJsonPath('course.lab_per_unit', 0)
@@ -328,9 +370,11 @@ it('preserves explicit zero billing settings and empty NSTP marker across quote 
     $v2 = $manager->saveDraft($policy, $nonZeroLectureConfig, 'Non-zero lecture rate with disabled NSTP marker', $this->admin);
     $manager->publish($policy, $v2, $this->admin);
 
+    $proofsV2 = issueBillingTestProofs($this, $student);
     $this->postJson(route('enrollment.subjects'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofsV2['subjects_proof'],
     ])->assertSuccessful()
         ->assertJsonPath('billing.nstp_code_marker', '')
         ->assertJsonPath('subjects.0.modular_quote.lecture_fee', 1000)
@@ -340,6 +384,7 @@ it('preserves explicit zero billing settings and empty NSTP marker across quote 
     $this->post(route('enrollment.continuing.store'), [
         'email' => $student->email,
         'student_id' => (string) $student->student_id,
+        'proof_token' => $proofsV2['submit_proof'],
         'academic_year' => 1,
         'semester' => 1,
         'subjects' => [
@@ -408,9 +453,11 @@ it('pins the active policy version at submit time and isolates existing enrollme
     $manager->publish($policy, $policy->versions()->firstOrFail(), $this->admin);
 
     // Quote under v1
+    $firstProofs = issueBillingTestProofs($this, $firstStudent);
     $this->postJson(route('enrollment.subjects'), [
         'email' => $firstStudent->email,
         'student_id' => (string) $firstStudent->student_id,
+        'proof_token' => $firstProofs['subjects_proof'],
     ])->assertSuccessful()
         ->assertJsonPath('billing.modular_fee', 1000)
         ->assertJsonPath('subjects.0.modular_quote.laboratory_fee', 1000);
@@ -426,6 +473,7 @@ it('pins the active policy version at submit time and isolates existing enrollme
     $this->post(route('enrollment.continuing.store'), [
         'email' => $firstStudent->email,
         'student_id' => (string) $firstStudent->student_id,
+        'proof_token' => $firstProofs['submit_proof'],
         'academic_year' => 2,
         'semester' => 1,
         'subjects' => [
@@ -454,9 +502,11 @@ it('pins the active policy version at submit time and isolates existing enrollme
     $course->update(['lec_per_unit' => 800, 'lab_per_unit' => 2000, 'miscelaneous' => '500']);
 
     // Second student submits under v3 + mutated course rates
+    $secondProofs = issueBillingTestProofs($this, $secondStudent);
     $this->post(route('enrollment.continuing.store'), [
         'email' => $secondStudent->email,
         'student_id' => (string) $secondStudent->student_id,
+        'proof_token' => $secondProofs['submit_proof'],
         'academic_year' => 2,
         'semester' => 1,
         'subjects' => [

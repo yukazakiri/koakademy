@@ -31,7 +31,7 @@ final class StatementOfAccountVerificationController extends Controller
                 'document_number' => $issuance->document_number,
                 'student' => $this->maskName((string) data_get($snapshot, 'student.name', '')),
                 'student_number' => $this->maskNumber((string) data_get($snapshot, 'student.student_no', '')),
-                'term' => sprintf('%s Semester, A.Y. %s', data_get($snapshot, 'filters.semester') === 1 ? '1st' : '2nd', data_get($snapshot, 'filters.school_year')),
+                'term' => sprintf('%s, A.Y. %s', \App\Support\AcademicTerm::label(data_get($snapshot, 'filters.semester')), data_get($snapshot, 'filters.school_year')),
                 'assessment' => (float) data_get($snapshot, 'tuition.overall_tuition', 0),
                 'payments' => (float) data_get($snapshot, 'tuition.total_paid', 0),
                 'balance' => (float) data_get($snapshot, 'tuition.total_balance', 0),

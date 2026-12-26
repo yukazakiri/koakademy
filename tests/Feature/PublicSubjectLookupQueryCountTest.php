@@ -96,11 +96,18 @@ it('filters candidate classes in the database, batches subject_ids lookups, and 
     ]);
 
     $runLookup = function () use ($student): array {
+        $proofToken = app(App\Services\Enrollment\EnrollmentIdentityProofService::class)->issueActionProof(
+            action: App\Services\Enrollment\EnrollmentIdentityProofService::ACTION_CONTINUING_SUBJECTS,
+            student: $student,
+            email: (string) $student->email,
+            studentNumber: (string) $student->student_id,
+        );
         DB::flushQueryLog();
         DB::enableQueryLog();
         $res = $this->postJson('/enrollment/subjects', [
             'email' => $student->email,
             'student_id' => $student->student_id,
+            'proof_token' => $proofToken,
         ])->assertOk();
         $queries = count(DB::getQueryLog());
         DB::disableQueryLog();

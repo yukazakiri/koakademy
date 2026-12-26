@@ -143,6 +143,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                 'last_name' => "Case{$i}",
                 'email' => $case['email'],
                 'course_code' => 'BSIT',
+                'birth_date' => '2004-05-10',
                 'gender' => $case['gender'],
             ])), true);
 
@@ -158,6 +159,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
             'last_name' => 'Gender',
             'email' => 'ai.omitted@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
         ])), true);
 
         expect($omittedResponse['success'] ?? false)->toBeTrue();
@@ -171,6 +173,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
             'last_name' => 'Gender',
             'email' => 'ai.invalid@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'alien',
         ])), true);
 
@@ -266,6 +269,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Legacy',
                     'email' => 'batch.new.legacy@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 'Female',
                 ],
                 [
@@ -273,6 +277,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Omitted',
                     'email' => 'batch.new.omitted@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                 ],
                 [
                     'first_name' => 'Existing',
@@ -291,6 +296,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Row',
                     'email' => 'batch.invalid@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 'mystery',
                 ],
                 [
@@ -298,6 +304,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Row',
                     'email' => 'batch.nonstring@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 123,
                 ],
                 [
@@ -305,6 +312,7 @@ describe('AI ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Row',
                     'email' => 'batch.toolong@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => str_repeat('a', 40),
                 ],
             ],
@@ -349,6 +357,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
             'last_name' => 'Male',
             'email' => 'mcp.male@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'Male',
         ]);
         $createMale->assertOk()->assertStructuredContent(fn ($json) => $json->where('success', true)->etc());
@@ -362,6 +371,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
             'last_name' => 'Hyphen',
             'email' => 'mcp.pns@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'prefer-not-to-say',
         ]);
         $createPns->assertOk()->assertStructuredContent(fn ($json) => $json->where('success', true)->etc());
@@ -374,6 +384,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
             'last_name' => 'Omitted',
             'email' => 'mcp.omitted@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
         ]);
         $createOmitted->assertOk()->assertStructuredContent(fn ($json) => $json->where('success', true)->etc());
         expect(Student::query()->where('email', 'mcp.omitted@example.com')->firstOrFail()->gender)->toBe('prefer_not_to_say');
@@ -385,6 +396,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
             'last_name' => 'Invalid',
             'email' => 'mcp.invalid@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'invalid_choice',
         ]);
         $createInvalid->assertOk()->assertStructuredContent(fn ($json) => $json->where('error', true)->etc());
@@ -424,6 +436,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'One',
                     'email' => 'mcp.batch.1@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 'F',
                 ],
                 [
@@ -431,6 +444,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Two',
                     'email' => 'mcp.batch.2@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 'Prefer not to say',
                 ],
                 [
@@ -438,6 +452,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Omitted',
                     'email' => 'mcp.batch.3@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                 ],
                 [
                     'student_id' => (string) $maleStudent->id,
@@ -449,6 +464,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'Invalid',
                     'email' => 'mcp.batch.invalid@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 'not_real',
                 ],
                 [
@@ -456,6 +472,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'NonString',
                     'email' => 'mcp.batch.nonstring@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => 123,
                 ],
                 [
@@ -463,6 +480,7 @@ describe('MCP ManageStudentTool gender normalization', function (): void {
                     'last_name' => 'TooLong',
                     'email' => 'mcp.batch.toolong@example.com',
                     'course_code' => 'BSIT',
+                    'birth_date' => '2004-05-10',
                     'gender' => str_repeat('x', 40),
                 ],
             ],
@@ -515,6 +533,7 @@ describe('StatAggregates canonical gender counting', function (): void {
             'last_name' => 'Male',
             'email' => 'stats.ai.male@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'Male',
         ]));
 
@@ -524,6 +543,7 @@ describe('StatAggregates canonical gender counting', function (): void {
             'last_name' => 'Other',
             'email' => 'stats.ai.other@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'Other',
         ]));
 
@@ -533,6 +553,7 @@ describe('StatAggregates canonical gender counting', function (): void {
             'last_name' => 'Female',
             'email' => 'stats.mcp.female@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'Female',
         ])->assertOk();
 
@@ -542,6 +563,7 @@ describe('StatAggregates canonical gender counting', function (): void {
             'last_name' => 'PreferNot',
             'email' => 'stats.mcp.pns@example.com',
             'course_code' => 'BSIT',
+            'birth_date' => '2004-05-10',
             'gender' => 'Prefer not to say',
         ])->assertOk();
 

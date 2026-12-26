@@ -169,6 +169,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
         'first_name' => 'No',
         'last_name' => 'Program',
         'email' => 'noprogram.ai@active.edu',
+        'birth_date' => '2004-05-10',
     ]);
     expect($aiCreate['error'] ?? false)->toBeTrue()
         ->and(Student::query()->withoutSchoolScope()->where('email', 'noprogram.ai@active.edu')->exists())->toBeFalse();
@@ -179,6 +180,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
             'first_name' => 'No',
             'last_name' => 'BatchProgram',
             'email' => 'noprogram.aibatch@active.edu',
+            'birth_date' => '2004-05-10',
         ]],
     ]);
     expect($aiBatch['created_count'] ?? -1)->toBe(0)
@@ -190,6 +192,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
         'first_name' => 'No',
         'last_name' => 'McpProgram',
         'email' => 'noprogram.mcp@active.edu',
+        'birth_date' => '2004-05-10',
     ]);
     expect($mcpCreate['error'] ?? false)->toBeTrue()
         ->and(Student::query()->withoutSchoolScope()->where('email', 'noprogram.mcp@active.edu')->exists())->toBeFalse();
@@ -201,6 +204,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
             'first_name' => 'No',
             'last_name' => 'McpPreview',
             'email' => 'noprogram.mcppreview@active.edu',
+            'birth_date' => '2004-05-10',
         ]],
     ]);
     expect($mcpPreview['created_count'] ?? -1)->toBe(0)
@@ -212,6 +216,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
             'first_name' => 'No',
             'last_name' => 'McpBatch',
             'email' => 'noprogram.mcpbatch@active.edu',
+            'birth_date' => '2004-05-10',
         ]],
     ]);
     expect($mcpBatch['created_count'] ?? -1)->toBe(0)
@@ -224,6 +229,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
         'first_name' => 'Shs',
         'last_name' => 'Ai',
         'email' => 'shs.ai@active.edu',
+        'birth_date' => '2004-05-10',
         'student_type' => 'shs',
         'academic_year' => 11,
     ]);
@@ -237,6 +243,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
             'first_name' => 'Shs',
             'last_name' => 'AiBatch',
             'email' => 'shs.aibatch@active.edu',
+            'birth_date' => '2004-05-10',
             'student_type' => 'shs',
             'academic_year' => 11,
         ]],
@@ -250,6 +257,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
         'first_name' => 'Shs',
         'last_name' => 'Mcp',
         'email' => 'shs.mcp@active.edu',
+        'birth_date' => '2004-05-10',
         'student_type' => 'shs',
         'academic_year' => 11,
     ]);
@@ -262,6 +270,7 @@ it('requires a valid program for non-SHS student creation and leaves omitted SHS
             'first_name' => 'Shs',
             'last_name' => 'McpBatch',
             'email' => 'shs.mcpbatch@active.edu',
+            'birth_date' => '2004-05-10',
             'student_type' => 'shs',
             'academic_year' => 11,
         ]],
@@ -288,6 +297,7 @@ it('rejects unknown, empty, inactive, cross-school, and unassigned programs on A
         'first_name' => 'Bad',
         'last_name' => 'AiCreate',
         'email' => "bad.aicreate.{$scenario}@active.edu",
+        'birth_date' => '2004-05-10',
         ...$programArgs,
     ]);
     expect($aiCreate['error'] ?? false)->toBeTrue();
@@ -314,6 +324,7 @@ it('rejects unknown, empty, inactive, cross-school, and unassigned programs on A
                 'first_name' => 'Bad',
                 'last_name' => 'AiBatchNew',
                 'email' => "bad.aibatch.{$scenario}@active.edu",
+                'birth_date' => '2004-05-10',
                 ...$programArgs,
             ],
             [
@@ -341,6 +352,7 @@ it('rejects unknown, empty, inactive, cross-school, and unassigned programs on A
         'first_name' => 'Bad',
         'last_name' => 'McpCreate',
         'email' => "bad.mcpcreate.{$scenario}@active.edu",
+        'birth_date' => '2004-05-10',
         ...$programArgs,
     ]);
     expect($mcpCreate['error'] ?? false)->toBeTrue();
@@ -367,6 +379,7 @@ it('rejects unknown, empty, inactive, cross-school, and unassigned programs on A
                 'first_name' => 'Bad',
                 'last_name' => 'McpBatchNew',
                 'email' => "bad.mcpbatch.{$scenario}@active.edu",
+                'birth_date' => '2004-05-10',
                 ...$programArgs,
             ],
             [
@@ -437,6 +450,7 @@ it('rejects ambiguous case-insensitive course codes instead of picking the first
         'first_name' => 'Ambig',
         'last_name' => 'Ai',
         'email' => 'ambig.ai@active.edu',
+        'birth_date' => '2004-05-10',
         'course_code' => ' DupProg ',
     ]);
     expect($aiCreate['error'] ?? false)->toBeTrue()
@@ -456,6 +470,7 @@ it('rejects ambiguous case-insensitive course codes instead of picking the first
         'first_name' => 'Ambig',
         'last_name' => 'Mcp',
         'email' => 'ambig.mcp@active.edu',
+        'birth_date' => '2004-05-10',
         'course_code' => 'DUPPROG',
     ]);
     expect($mcpCreate['error'] ?? false)->toBeTrue()
@@ -467,6 +482,7 @@ it('rejects ambiguous case-insensitive course codes instead of picking the first
             'first_name' => 'Ambig',
             'last_name' => 'McpBatch',
             'email' => 'ambig.mcpbatch@active.edu',
+            'birth_date' => '2004-05-10',
             'course_code' => 'dupprog',
         ]],
     ]);
@@ -484,6 +500,7 @@ it('enforces TESDA program compatibility and rejects changing student_type onto 
         'first_name' => 'Bad',
         'last_name' => 'Tesda',
         'email' => 'bad.tesda.ai@active.edu',
+        'birth_date' => '2004-05-10',
         'student_type' => 'tesda',
         'course_id' => $this->collegeCourse->id,
     ]);
@@ -495,6 +512,7 @@ it('enforces TESDA program compatibility and rejects changing student_type onto 
         'first_name' => 'Bad',
         'last_name' => 'TesdaMcp',
         'email' => 'bad.tesda.mcp@active.edu',
+        'birth_date' => '2004-05-10',
         'student_type' => 'tesda',
         'course_code' => $this->collegeCourse->code,
     ]);
@@ -529,6 +547,7 @@ it('enforces TESDA program compatibility and rejects changing student_type onto 
         'first_name' => 'Good',
         'last_name' => 'Tesda',
         'email' => 'good.tesda.ai@active.edu',
+        'birth_date' => '2004-05-10',
         'student_type' => 'tesda',
         'course_code' => ' css-nc2 ',
     ]);
@@ -540,6 +559,7 @@ it('enforces TESDA program compatibility and rejects changing student_type onto 
         'first_name' => 'Good',
         'last_name' => 'LegacyTesda',
         'email' => 'good.legacytesda.mcp@active.edu',
+        'birth_date' => '2004-05-10',
         'student_type' => 'tesda',
         'course_id' => $this->legacyTesdaCourse->id,
     ]);
@@ -557,6 +577,7 @@ it('assigns valid active same-school programs and preserves existing assignments
         'first_name' => 'Grace',
         'last_name' => 'Hopper',
         'email' => 'grace.valid@active.edu',
+        'birth_date' => '2004-05-10',
         'course_id' => $this->otherCollegeCourse->id,
         'course_code' => ' bsit ',
     ]);

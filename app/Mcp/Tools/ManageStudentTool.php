@@ -122,6 +122,8 @@ final class ManageStudentTool extends Tool
                 'deleted_at' => $student->deleted_at?->toIso8601String(),
                 'year_level' => $student->academic_year,
                 'program' => $student->Course?->code,
+                'birth_date' => $student->birth_date?->format('Y-m-d'),
+                'age' => $student->age,
             ];
 
             if ($canViewEquity) {
@@ -167,7 +169,7 @@ final class ManageStudentTool extends Tool
     {
         return [
             'action' => $schema->string()->enum(['create', 'update', 'batch_upsert', 'archive', 'soft_delete', 'restore', 'transfer_records', 'get'])->required()->description('Operation: create, update, batch_upsert, archive, soft_delete, restore, transfer_records, get.'),
-            'students' => $schema->array()->description('List of up to 100 student rows for batch_upsert. Supports creating new students (requires first_name, last_name, email) and partial updates on existing students matched by student_id, email, or lrn.')->items(
+            'students' => $schema->array()->description('List of up to 100 student rows for batch_upsert. Supports creating new students (requires first_name, last_name, email, and a verified birth_date in YYYY-MM-DD format before today) and partial updates on existing students matched by student_id, email, or lrn (birth_date is optional on updates).')->items(
                 $schema->object(fn ($s) => [
                     'student_id' => $s->string()->description('Existing student database ID or student number to match for update.'),
                     'lrn' => $s->string()->description('External identifier / 12-digit Learner Reference Number.'),
@@ -177,7 +179,7 @@ final class ManageStudentTool extends Tool
                     'email' => $s->string()->description('Student email address (required when creating a new student; also used to match existing students).'),
                     'phone' => $s->string()->description('Contact phone number.'),
                     'address' => $s->string()->description('Mailing / residential address.'),
-                    'birth_date' => $s->string()->description('Date of birth (YYYY-MM-DD).'),
+                    'birth_date' => $s->string()->description('Verified date of birth in YYYY-MM-DD format (before today). Required when creating a new student; optional when updating an existing student.'),
                     'course_id' => $s->integer()->description('Degree program database ID in the active school.'),
                     'course_code' => $s->string()->description('Program code in the active school (e.g. BSCS, BSHM).'),
                     'academic_year' => $s->integer()->description('Configured year or grade level.'),
@@ -199,7 +201,7 @@ final class ManageStudentTool extends Tool
             'email' => $schema->string()->description('Student email address.'),
             'phone' => $schema->string()->description('Contact phone number.'),
             'address' => $schema->string()->description('Mailing / residential address.'),
-            'birth_date' => $schema->string()->description('Date of birth (YYYY-MM-DD).'),
+            'birth_date' => $schema->string()->description('Verified date of birth in YYYY-MM-DD format (before today). Required for create; optional for update (omitting preserves the existing birth_date and age).'),
             'gender' => $schema->string()->enum(Gender::values())->description('Gender: male, female, other, or prefer_not_to_say (case-insensitive legacy values such as Male, Female, M, F, Other, and Prefer not to say are normalized).'),
             'course_code' => $schema->string()->description('Degree program code in the active school (e.g. BSCS).'),
             'course_id' => $schema->integer()->description('Degree program database ID in the active school.'),
@@ -268,7 +270,7 @@ final class ManageStudentTool extends Tool
             'student_type' => ['nullable', 'string', 'in:college,shs,tesda,dhrt'],
             'lrn' => ['nullable', 'string', 'max:32'],
             'gender' => ['nullable', 'string', 'max:32'],
-            'birth_date' => ['nullable', 'date'],
+            'birth_date' => ['required', 'date', 'before:today'],
             'status' => ['nullable', 'string'],
             'idempotency_key' => ['nullable', 'string', 'max:96'],
             ...$this->equityRules(),
@@ -305,6 +307,8 @@ final class ManageStudentTool extends Tool
                             'name' => $existingStudent->full_name,
                             'email' => $existingStudent->email,
                             'status' => $existingStudent->status,
+                            'birth_date' => $existingStudent->birth_date?->format('Y-m-d'),
+                            'age' => $existingStudent->age,
                         ],
                     ]);
                 }
@@ -327,14 +331,12 @@ final class ManageStudentTool extends Tool
             return Response::structured(['error' => true, 'message' => $e->getMessage()]);
         }
 
-        $student = DB::transaction(function () use ($validated, $courseId, $studentType, $school, $idempotencyKey, $equity, $gender, $studentConfig) {
+        $birthDate = Carbon::parse((string) $validated['birth_date']);
+        $student = DB::transaction(function () use ($validated, $courseId, $studentType, $school, $idempotencyKey, $equity, $gender, $studentConfig, $birthDate) {
             $newStudentId = app(\App\Services\IdentifierGenerator::class)->assignForNewStudent([
                 ...$validated, 'student_type' => $studentType->value,
                 'academic_year' => $validated['academic_year'] ?? 1,
             ], $school->id);
-            $birthDate = filled($validated['birth_date'] ?? null)
-                ? Carbon::parse($validated['birth_date'])
-                : now()->subYears(18);
 
             $newStudent = Student::query()->create([
                 'student_id' => $newStudentId,
@@ -375,6 +377,8 @@ final class ManageStudentTool extends Tool
                 'name' => $student->full_name,
                 'email' => $student->email,
                 'status' => $student->status,
+                'birth_date' => $student->birth_date?->format('Y-m-d'),
+                'age' => $student->age,
             ],
         ];
 
@@ -397,7 +401,7 @@ final class ManageStudentTool extends Tool
             'email' => ['nullable', 'email', 'max:150'],
             'phone' => ['nullable', 'string', 'max:30'],
             'address' => ['nullable', 'string', 'max:500'],
-            'birth_date' => ['nullable', 'date'],
+            'birth_date' => ['nullable', 'date', 'before:today'],
             'gender' => ['nullable', 'string', 'max:32'],
             'course_id' => ['nullable', 'integer'],
             'course_code' => ['nullable', 'string', 'max:50'],
@@ -445,7 +449,7 @@ final class ManageStudentTool extends Tool
         }
 
         $birthDate = filled($validated['birth_date'] ?? null)
-            ? Carbon::parse($validated['birth_date'])
+            ? Carbon::parse((string) $validated['birth_date'])
             : null;
 
         $lrnValue = null;
@@ -491,6 +495,8 @@ final class ManageStudentTool extends Tool
                 'program' => $student->Course?->code,
                 'year_level' => $student->academic_year,
                 'status' => $student->status,
+                'birth_date' => $student->birth_date?->format('Y-m-d'),
+                'age' => $student->age,
             ],
         ];
 
@@ -518,7 +524,7 @@ final class ManageStudentTool extends Tool
             'students.*.email' => ['nullable', 'email', 'max:150'],
             'students.*.phone' => ['nullable', 'string', 'max:30'],
             'students.*.address' => ['nullable', 'string', 'max:500'],
-            'students.*.birth_date' => ['nullable', 'date'],
+            'students.*.birth_date' => ['nullable', 'date', 'before:today'],
             'students.*.student_id' => ['nullable'],
             'students.*.lrn' => ['nullable', 'string', 'max:32'],
             'students.*.course_code' => ['nullable', 'string', 'max:50'],
@@ -590,7 +596,7 @@ final class ManageStudentTool extends Tool
                 }
 
                 $birthDate = filled($sData['birth_date'] ?? null)
-                    ? Carbon::parse($sData['birth_date'])
+                    ? Carbon::parse((string) $sData['birth_date'])
                     : null;
 
                 if ($existing instanceof Student) {
@@ -650,6 +656,8 @@ final class ManageStudentTool extends Tool
                             'name' => $existing->full_name,
                             'email' => $updates['email'] ?? $existing->email,
                             'status' => $updates['status'] ?? $existing->status,
+                            'birth_date' => $updates['birth_date'] ?? $existing->birth_date?->format('Y-m-d'),
+                            'age' => $updates['age'] ?? $existing->age,
                             'would_update_fields' => array_keys($updates),
                         ];
                         $results[] = [
@@ -674,6 +682,8 @@ final class ManageStudentTool extends Tool
                             'name' => $existing->full_name,
                             'email' => $existing->email,
                             'status' => $existing->status,
+                            'birth_date' => $existing->birth_date?->format('Y-m-d'),
+                            'age' => $existing->age,
                             'updated_fields' => array_keys($updates),
                         ];
                         $results[] = [
@@ -688,7 +698,11 @@ final class ManageStudentTool extends Tool
                     }
                 } else {
                     if (blank($sData['first_name'] ?? null) || blank($sData['last_name'] ?? null) || blank($sData['email'] ?? null)) {
-                        throw new InvalidArgumentException('first_name, last_name, and email are required when creating a new student (no existing student matched student_id/email/lrn in this school).');
+                        throw new InvalidArgumentException('first_name, last_name, email, and birth_date are required when creating a new student (no existing student matched student_id/email/lrn in this school).');
+                    }
+
+                    if (! $birthDate instanceof Carbon) {
+                        throw new InvalidArgumentException('birth_date (YYYY-MM-DD, before today) is required when creating a new student (no existing student matched student_id/email/lrn in this school).');
                     }
 
                     $studentType = StudentType::from($sData['student_type'] ?? $defaultStudentType);
@@ -699,7 +713,6 @@ final class ManageStudentTool extends Tool
                         $studentType,
                         required: $studentType !== StudentType::SeniorHighSchool,
                     );
-                    $effectiveBirthDate = $birthDate ?? now()->subYears(18);
 
                     if ($previewOnly) {
                         $lrnEnabled = (bool) ($studentConfig->externalFor($studentType->value, $school->id)['enabled'] ?? false);
@@ -717,6 +730,8 @@ final class ManageStudentTool extends Tool
                             'course_id' => $courseId,
                             'academic_year' => (int) ($sData['academic_year'] ?? 1),
                             'status' => $sData['status'] ?? StudentStatus::Applicant->value,
+                            'birth_date' => $birthDate->format('Y-m-d'),
+                            'age' => $birthDate->age,
                         ];
                         $results[] = [
                             'row' => $rowNumber,
@@ -725,7 +740,7 @@ final class ManageStudentTool extends Tool
                             'email' => (string) $sData['email'],
                         ];
                     } else {
-                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $courseId, $gender, $effectiveBirthDate, $equity): Student {
+                        $newStudent = DB::transaction(function () use ($sData, $school, $studentType, $courseId, $gender, $birthDate, $equity): Student {
                             $studentAttributes = [
                                 ...$sData,
                                 'student_type' => $studentType->value,
@@ -749,8 +764,8 @@ final class ManageStudentTool extends Tool
                                 'course_id' => $courseId,
                                 'academic_year' => $sData['academic_year'] ?? 1,
                                 'gender' => $gender ?? Gender::PreferNotToSay->value,
-                                'birth_date' => $effectiveBirthDate->format('Y-m-d'),
-                                'age' => $effectiveBirthDate->age,
+                                'birth_date' => $birthDate->format('Y-m-d'),
+                                'age' => $birthDate->age,
                                 'status' => $sData['status'] ?? StudentStatus::Applicant->value,
                                 ...$equity,
                             ]);
@@ -762,6 +777,8 @@ final class ManageStudentTool extends Tool
                             'name' => $newStudent->full_name,
                             'email' => $newStudent->email,
                             'status' => $newStudent->status,
+                            'birth_date' => $newStudent->birth_date?->format('Y-m-d'),
+                            'age' => $newStudent->age,
                         ];
                         $results[] = [
                             'row' => $rowNumber,

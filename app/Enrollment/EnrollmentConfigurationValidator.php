@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Enrollment;
 
-use App\Enums\PaymentMethod;
 use Illuminate\Validation\ValidationException;
 
 final readonly class EnrollmentConfigurationValidator
@@ -114,10 +113,7 @@ final readonly class EnrollmentConfigurationValidator
         }
 
         $allowedPaymentMethods = data_get($configuration, 'billing.allowed_payment_methods', []);
-        $supportedPaymentMethods = array_map(
-            fn (PaymentMethod $method): string => $method->value,
-            PaymentMethod::cases(),
-        );
+        $supportedPaymentMethods = app(\App\Services\PaymentMethodSettingsService::class)->enabledValues();
         if (! is_array($allowedPaymentMethods)
             || collect($allowedPaymentMethods)->contains(fn (mixed $method): bool => ! is_string($method) || ! in_array($method, $supportedPaymentMethods, true))) {
             throw ValidationException::withMessages(['billing.allowed_payment_methods' => 'One or more payment methods are not supported.']);

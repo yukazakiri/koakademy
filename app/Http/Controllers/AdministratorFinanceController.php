@@ -25,6 +25,7 @@ use App\Services\EnrollmentBillingService;
 use App\Services\FinanceDocumentSettingsService;
 use App\Services\FinancialDocumentService;
 use App\Services\GeneralSettingsService;
+use App\Services\PaymentMethodSettingsService;
 use App\Services\TransactionReceiptDataService;
 use Carbon\Carbon;
 use DateTimeInterface;
@@ -382,7 +383,7 @@ final class AdministratorFinanceController extends Controller
             'fee_options' => FinancePaymentChargeCatalog::feeOptions(),
             'currency' => $settingsService->getCurrency(),
             'payment_workspace' => $this->paymentWorkspace($user),
-            'payment_methods' => PaymentMethod::options(),
+            'payment_methods' => app(PaymentMethodSettingsService::class)->options(),
             'ledger_resolve_url' => route('administrators.finance.payments.ledger.resolve', absolute: false),
             'batch_payment_url' => route('administrators.finance.payments.batch.store', absolute: false),
         ]);
@@ -905,7 +906,7 @@ final class AdministratorFinanceController extends Controller
             'filters' => [
                 'school_years' => $schoolYears,
                 'semesters' => \App\Support\AcademicTerm::values(),
-                'payment_methods' => array_column(PaymentMethod::cases(), 'value'),
+                'payment_methods' => app(PaymentMethodSettingsService::class)->enabledValues(),
                 'current_school_year' => $settingsService->getCurrentSchoolYearString(),
                 'current_semester' => $currentSemester,
             ],
@@ -1363,6 +1364,10 @@ final class AdministratorFinanceController extends Controller
         $workspace = data_get($user->preferences, 'finance.payment_workspace', []);
         $workspace = is_array($workspace) ? $workspace : [];
 
+        $paymentMethods = app(PaymentMethodSettingsService::class);
+        $defaultMethod = (string) ($workspace['default_payment_method'] ?? '');
+        $enabledMethods = $paymentMethods->enabledValues();
+
         return [
             'layout' => in_array($workspace['layout'] ?? null, ['guided', 'spreadsheet'], true)
                 ? $workspace['layout']
@@ -1373,8 +1378,9 @@ final class AdministratorFinanceController extends Controller
             'history_visibility' => in_array($workspace['history_visibility'] ?? null, ['auto', 'open', 'hidden'], true)
                 ? $workspace['history_visibility']
                 : 'auto',
-            'default_payment_method' => PaymentMethod::tryFrom((string) ($workspace['default_payment_method'] ?? ''))?->value
-                ?? PaymentMethod::Cash->value,
+            'default_payment_method' => ($defaultMethod !== '' && $paymentMethods->isEnabled($defaultMethod))
+                ? $defaultMethod
+                : ($enabledMethods[0] ?? PaymentMethod::Cash->value),
         ];
     }
 }

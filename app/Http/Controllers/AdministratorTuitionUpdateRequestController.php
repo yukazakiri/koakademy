@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Enums\PaymentMethod;
 use App\Finance\RecordFinancePayment;
 use App\Http\Requests\Administrators\AdjustAndResolveStudentTuitionUpdatePaymentRequest;
 use App\Http\Requests\Administrators\AdjustStudentTuitionUpdatePaymentRequest;
@@ -163,7 +162,7 @@ final class AdministratorTuitionUpdateRequestController extends Controller
             'matching_transactions' => $matchingTransactions,
             'other_transactions' => $otherTransactions,
             'matching_adjustments' => $matchingAdjustments,
-            'payment_methods' => PaymentMethod::options(),
+            'payment_methods' => app(\App\Services\PaymentMethodSettingsService::class)->options(),
             'can_manage' => $request->user()?->can('manage_tuition_fees') ?? false,
             'is_current_reviewer' => $tuitionUpdateRequest->reviewed_by_user_id === $request->user()?->id,
         ]);

@@ -254,6 +254,7 @@ type MatchedStudentProp = {
     student_type: string;
     status: string;
     academic_year: number | null;
+    year_levels?: { value: number; label: string }[];
     course: { id: number; code: string; title: string; department: string | null } | null;
 };
 
@@ -504,6 +505,10 @@ export default function EnrollmentCreate({
     const [selectedSubjects, setSelectedSubjects] = useState<SelectedContinuingSubject[]>([]);
     const [subjectSearch, setSubjectSearch] = useState("");
     const [subjectsLoading, setSubjectsLoading] = useState(false);
+    const [subjectsLoadingMore, setSubjectsLoadingMore] = useState(false);
+    const [subjectsPage, setSubjectsPage] = useState(1);
+    const [subjectsTotal, setSubjectsTotal] = useState(0);
+    const [subjectsHasMore, setSubjectsHasMore] = useState(false);
     const [programSearch, setProgramSearch] = useState("");
 
     // Requirements are resolved server-side from the published, matched policy.
@@ -1250,16 +1255,22 @@ export default function EnrollmentCreate({
                 setSelectedSubjects([]);
                 setSubjectSearch("");
                 setAvailableSubjects([]);
+                setSubjectsPage(1);
+                setSubjectsTotal(0);
+                setSubjectsHasMore(false);
+                setSubjectsLoadingMore(false);
                 setCourseInfo(null);
                 setBillingPolicy(null);
-                // Pre-load the course + subject list using the scoped single-use subjects proof (or session).
-                void fetchContinuingSubjects(
-                    targetEmail,
-                    targetStudentId,
-                    payload.subjects_proof ?? null,
-                    prevYear > 0 ? String(prevYear) : undefined,
-                    undefined,
-                );
+                // Pre-load the course + subject list using the scoped single-use subjects proof for guests.
+                // Authenticated session-bound matches load and refresh via the effect below with AbortController.
+                if (!useSession) {
+                    void fetchContinuingSubjects(targetEmail, targetStudentId, payload.subjects_proof ?? null, {
+                        academicYear: prevYear > 0 ? String(prevYear) : undefined,
+                        page: 1,
+                        perPage: 200,
+                        append: false,
+                    });
+                }
                 toast.success(`Welcome back, ${payload.student.first_name}!`);
             } else {
                 setMatchedStudent(null);
@@ -1298,33 +1309,69 @@ export default function EnrollmentCreate({
         setAvailableSubjects([]);
         setSelectedSubjects([]);
         setSubjectSearch("");
+        setSubjectsPage(1);
+        setSubjectsTotal(0);
+        setSubjectsHasMore(false);
+        setSubjectsLoadingMore(false);
     };
 
     const fetchContinuingSubjects = useCallback(
-        async (email: string, studentId: string, proofToken: string | null, academicYear?: string, semester?: string, signal?: AbortSignal) => {
-            setSubjectsLoading(true);
+        async (
+            email: string,
+            studentId: string,
+            proofToken: string | null,
+            options: {
+                academicYear?: string;
+                semester?: string;
+                search?: string;
+                page?: number;
+                perPage?: number;
+                append?: boolean;
+                signal?: AbortSignal;
+            } = {},
+        ) => {
+            const page = options.page ?? 1;
+            const perPage = options.perPage ?? 50;
+            const append = Boolean(options.append);
+            const signal = options.signal;
+
+            if (append) {
+                setSubjectsLoadingMore(true);
+            } else {
+                setSubjectsLoading(true);
+            }
+
             try {
                 const { data: payload } = await axios.post<{
                     course: ContinuingCourseInfo;
                     billing?: ContinuingBillingPolicy;
                     subjects: ContinuingSubjectOption[];
+                    pagination?: { page: number; per_page: number; total: number; has_more: boolean };
                 }>(
                     "/enrollment/subjects",
                     {
                         email,
                         student_id: studentId,
                         proof_token: proofToken || undefined,
-                        ...(academicYear ? { academic_year: Number(academicYear) } : {}),
-                        ...(semester ? { semester: Number(semester) } : {}),
+                        ...(options.academicYear ? { academic_year: Number(options.academicYear) } : {}),
+                        ...(options.semester ? { semester: Number(options.semester) } : {}),
+                        ...(options.search?.trim() ? { search: options.search.trim() } : {}),
+                        page,
+                        per_page: perPage,
                     },
                     { signal },
                 );
-                const nextSubjects = payload.subjects ?? [];
+                const incoming = payload.subjects ?? [];
                 const nextBilling = payload.billing ?? null;
                 setCourseInfo(payload.course);
                 setBillingPolicy(nextBilling);
-                setAvailableSubjects(nextSubjects);
-                setSelectedSubjects((prev) => repriceSelectedSubjects(prev, nextSubjects, nextBilling));
+                setAvailableSubjects((prev) =>
+                    append ? [...prev, ...incoming.filter((subject) => !prev.some((existing) => existing.id === subject.id))] : incoming,
+                );
+                setSelectedSubjects((prev) => repriceSelectedSubjects(prev, incoming, nextBilling));
+                setSubjectsPage(payload.pagination?.page ?? page);
+                setSubjectsTotal(payload.pagination?.total ?? incoming.length);
+                setSubjectsHasMore(Boolean(payload.pagination?.has_more));
             } catch (error: unknown) {
                 if (axios.isCancel(error)) {
                     return;
@@ -1338,7 +1385,12 @@ export default function EnrollmentCreate({
                 toast.error("Could not load subjects for your course. Please try again.");
             } finally {
                 if (!signal?.aborted) {
-                    setSubjectsLoading(false);
+                    if (append) {
+                        setSubjectsLoadingMore(false);
+                    } else {
+                        setSubjectsLoading(false);
+                        setSubjectsLoadingMore(false);
+                    }
                 }
             }
         },
@@ -1347,7 +1399,7 @@ export default function EnrollmentCreate({
 
     useEffect(() => {
         // Guest lookups consume a single-use subjects_proof inside handleLookup.
-        // Only re-fetch on year/semester changes for authenticated session-bound students.
+        // Only re-fetch on year/semester/search changes for authenticated session-bound students.
         if (!matchedStudent || !isAuthenticatedMatch) {
             return;
         }
@@ -1358,17 +1410,24 @@ export default function EnrollmentCreate({
         }
 
         const controller = new AbortController();
-        void fetchContinuingSubjects(
-            email,
-            studentId,
-            null,
-            continuingYear || (matchedStudent.academic_year ? String(matchedStudent.academic_year) : undefined),
-            continuingSemester || undefined,
-            controller.signal,
-        );
+        const delay = subjectSearch.trim() === "" ? 0 : 250;
+        const timer = setTimeout(() => {
+            void fetchContinuingSubjects(email, studentId, null, {
+                academicYear: continuingYear || (matchedStudent.academic_year ? String(matchedStudent.academic_year) : undefined),
+                semester: continuingSemester || undefined,
+                search: subjectSearch,
+                page: 1,
+                perPage: 50,
+                append: false,
+                signal: controller.signal,
+            });
+        }, delay);
 
-        return () => controller.abort();
-    }, [matchedStudent, isAuthenticatedMatch, continuingYear, continuingSemester, fetchContinuingSubjects]);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [matchedStudent, isAuthenticatedMatch, continuingYear, continuingSemester, subjectSearch, fetchContinuingSubjects]);
 
     const toggleContinuingSubject = (subject: ContinuingSubjectOption) => {
         setSelectedSubjects((prev) => {
@@ -1400,8 +1459,18 @@ export default function EnrollmentCreate({
         setSelectedSubjects((prev) =>
             prev.map((s) => {
                 if (s.subject_id !== subjectId) return s;
-                const subjectOption = availableSubjects.find((o) => o.id === subjectId);
-                if (!subjectOption) return { ...s, is_modular: isModular };
+                const subjectOption = availableSubjects.find((o) => o.id === subjectId) ?? {
+                    id: s.subject_id,
+                    code: s.code,
+                    title: s.title,
+                    lecture: s.lecture_units,
+                    laboratory: s.laboratory_units,
+                    academic_year: 0,
+                    semester: 0,
+                    lec_per_unit: s.lec_per_unit,
+                    lab_per_unit: s.lab_per_unit,
+                    has_classes: false,
+                };
                 const fees = resolveSubjectQuote(subjectOption, isModular, billingPolicy);
                 return {
                     ...s,
@@ -1415,10 +1484,13 @@ export default function EnrollmentCreate({
     };
 
     const filteredContinuingSubjects = useMemo(() => {
+        if (isAuthenticatedMatch) {
+            return availableSubjects;
+        }
         if (!subjectSearch.trim()) return availableSubjects;
         const q = subjectSearch.toLowerCase();
         return availableSubjects.filter((s) => s.code.toLowerCase().includes(q) || s.title.toLowerCase().includes(q));
-    }, [availableSubjects, subjectSearch]);
+    }, [isAuthenticatedMatch, availableSubjects, subjectSearch]);
 
     const continuingTotals = useMemo(
         () => calculateContinuingTotals(selectedSubjects, courseInfo, billingPolicy),
@@ -1454,7 +1526,7 @@ export default function EnrollmentCreate({
                 email: lookupEmail.trim(),
                 student_id: lookupStudentId.trim(),
                 proof_token: submitProof || undefined,
-                academic_year: continuingYear || "1",
+                academic_year: continuingYear || String(matchedStudent.year_levels?.[0]?.value ?? "1"),
                 semester: continuingSemester || undefined,
                 subjects: buildContinuingSubmissionSubjects(selectedSubjects),
                 consent: data.consent,
@@ -2134,18 +2206,23 @@ export default function EnrollmentCreate({
                                                 onValueChange={setContinuingYear}
                                                 className="grid grid-cols-2 gap-2 sm:grid-cols-5"
                                             >
-                                                {(matchedStudent.academic_year && matchedStudent.academic_year >= 11
-                                                    ? [
-                                                          { value: "11", label: "Grade 11" },
-                                                          { value: "12", label: "Grade 12" },
-                                                      ]
-                                                    : [
-                                                          { value: "1", label: "1st Year" },
-                                                          { value: "2", label: "2nd Year" },
-                                                          { value: "3", label: "3rd Year" },
-                                                          { value: "4", label: "4th Year" },
-                                                          { value: "5", label: "5th Year" },
-                                                      ]
+                                                {(matchedStudent.year_levels && matchedStudent.year_levels.length > 0
+                                                    ? matchedStudent.year_levels.map((item) => ({
+                                                          value: String(item.value),
+                                                          label: item.label,
+                                                      }))
+                                                    : matchedStudent.academic_year && matchedStudent.academic_year >= 11
+                                                      ? [
+                                                            { value: "11", label: "Grade 11" },
+                                                            { value: "12", label: "Grade 12" },
+                                                        ]
+                                                      : [
+                                                            { value: "1", label: "1st Year" },
+                                                            { value: "2", label: "2nd Year" },
+                                                            { value: "3", label: "3rd Year" },
+                                                            { value: "4", label: "4th Year" },
+                                                            { value: "5", label: "5th Year" },
+                                                        ]
                                                 ).map((opt) => (
                                                     <Label
                                                         key={opt.value}
@@ -2315,6 +2392,49 @@ export default function EnrollmentCreate({
                                             })
                                         )}
                                     </div>
+
+                                    {!subjectsLoading && subjectsTotal > 0 && (
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                                            <span>
+                                                Showing {availableSubjects.length} of {subjectsTotal} subject
+                                                {subjectsTotal === 1 ? "" : "s"}
+                                                {!isAuthenticatedMatch && subjectsHasMore ? " (sign in to load additional subjects)" : ""}
+                                            </span>
+                                            {isAuthenticatedMatch && subjectsHasMore && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={subjectsLoadingMore}
+                                                    onClick={() =>
+                                                        void fetchContinuingSubjects(
+                                                            (matchedStudent.email ?? lookupEmail).trim(),
+                                                            (matchedStudent.student_id || lookupStudentId).trim(),
+                                                            null,
+                                                            {
+                                                                academicYear:
+                                                                    continuingYear ||
+                                                                    (matchedStudent.academic_year ? String(matchedStudent.academic_year) : undefined),
+                                                                semester: continuingSemester || undefined,
+                                                                search: subjectSearch,
+                                                                page: subjectsPage + 1,
+                                                                perPage: 50,
+                                                                append: true,
+                                                            },
+                                                        )
+                                                    }
+                                                >
+                                                    {subjectsLoadingMore ? (
+                                                        <>
+                                                            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Loading&hellip;
+                                                        </>
+                                                    ) : (
+                                                        "Load more subjects"
+                                                    )}
+                                                </Button>
+                                            )}
+                                        </div>
+                                    )}
 
                                     {/* Selection summary */}
                                     <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">

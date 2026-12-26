@@ -195,24 +195,8 @@ final class EnrollmentRegistrationController extends Controller
                 ?? School::query()->orderBy('id')->value('name')
                 ?? (app(SiteSettings::class)->organization_name ?: 'the institution');
 
-            $incomeModes = collect(config('income_brackets.modes', []))
-                ->map(function (array $modeConfig, string $modeKey) use ($currencySymbol): array {
-                    $brackets = collect($modeConfig['brackets'] ?? [])
-                        ->map(fn (array $bracket, string $key): array => [
-                            'value' => $key,
-                            'label' => str_replace('{symbol}', $currencySymbol, (string) ($bracket['label'] ?? '')),
-                        ])
-                        ->values()
-                        ->all();
-
-                    return [
-                        'value' => $modeKey,
-                        'label' => (string) ($modeConfig['label'] ?? ucfirst($modeKey)),
-                        'brackets' => $brackets,
-                    ];
-                })
-                ->values()
-                ->all();
+            $incomePolicyService = app(\App\Services\IncomeBracketPolicyService::class);
+            $incomeModes = $incomePolicyService->modesForForm($resolvedTenantSchoolId);
 
             $requestedType = mb_strtolower(mb_trim((string) $request->query('type', '')));
             $requestedCourse = mb_trim((string) $request->query('course', ''));
@@ -301,7 +285,8 @@ final class EnrollmentRegistrationController extends Controller
                 'tesda_enrollment_enabled' => $tesdaEnabled,
                 'initial_selection' => $initialSelection,
                 'income_modes' => $incomeModes,
-                'default_income_mode' => (string) config('income_brackets.default_mode', 'annual'),
+                'income_collection_enabled' => $incomePolicyService->isEnabled($resolvedTenantSchoolId),
+                'default_income_mode' => $incomePolicyService->defaultMode($resolvedTenantSchoolId),
                 'student_configuration' => $studentConfiguration,
                 'currency_symbol' => $currencySymbol,
                 'school_name' => $schoolName,
@@ -463,6 +448,9 @@ final class EnrollmentRegistrationController extends Controller
             }
         }
 
+        $uploadedDocuments = [];
+        $transactionCommitted = false;
+
         try {
             /** @var array{student: ?Student, duplicates: Collection<int, Student>} $registrationResult */
             $registrationResult = app(ClassEnrollmentService::class)->runRetryableTransaction(function () use (
@@ -481,7 +469,12 @@ final class EnrollmentRegistrationController extends Controller
                 $normalizedEmail,
                 $normalizedFirst,
                 $normalizedLast,
+                &$uploadedDocuments,
             ): array {
+                // Reset any files stored during an earlier retry attempt before re-checking or re-uploading.
+                $this->cleanupUploadedDocuments($uploadedDocuments);
+                $uploadedDocuments = [];
+
                 app(IdentifierGenerator::class)->sequenceFor(IdentifierGenerator::Student, lock: true, schoolId: $resolvedSchoolId);
 
                 $lockedDuplicates = $this->findDuplicateApplicants(
@@ -687,6 +680,7 @@ final class EnrollmentRegistrationController extends Controller
 
                 return ['student' => $student, 'duplicates' => collect()];
             });
+            $transactionCommitted = true;
         } catch (LegacyTuitionCreationException $exception) {
             Log::error('Public applicant enrollment rolled back because legacy tuition creation failed.', [
                 'course_id' => $courseId,
@@ -698,6 +692,10 @@ final class EnrollmentRegistrationController extends Controller
                 'error' => 'We could not complete your tuition assessment right now. Your registration was not saved. Please try again or contact the registrar.',
             ]);
         } finally {
+            if (! $transactionCommitted) {
+                $this->cleanupUploadedDocuments($uploadedDocuments);
+            }
+
             if ($switchedTenant) {
                 if ($previousSchool !== null) {
                     $tenantContext->setApiSchool($previousSchool);
@@ -1149,8 +1147,9 @@ final class EnrollmentRegistrationController extends Controller
 
     /**
      * Return the subjects available for a returning student's course, scoped to
-     * the current academic period. Requires an authenticated bound student or a
-     * single-use `continuing_subjects` proof issued during verified lookup.
+     * the requested (or system default) academic period with search and
+     * pagination. Requires an authenticated bound student or a single-use
+     * `continuing_subjects` proof issued during verified lookup.
      */
     public function subjectsFor(
         Request $request,
@@ -1163,6 +1162,8 @@ final class EnrollmentRegistrationController extends Controller
             'search' => ['nullable', 'string', 'max:100'],
             'academic_year' => ['nullable', 'integer', 'in:1,2,3,4,5,11,12'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
             'proof_token' => ['nullable', 'string', 'max:256'],
         ]);
 
@@ -1212,7 +1213,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $schoolYear = $settings->getSystemDefaultSchoolYearString();
-        $semester = isset($validated['semester'])
+        $semester = isset($validated['semester']) && $validated['semester'] !== ''
             ? (int) $validated['semester']
             : $settings->getSystemDefaultSemester();
         $academicYear = isset($validated['academic_year'])
@@ -1236,19 +1237,10 @@ final class EnrollmentRegistrationController extends Controller
         // (mirrors the admin searchSubjects logic so the ⭐ indicator works).
         $subjectsWithClasses = collect();
         try {
-            $courseIdInt = (int) $student->course_id;
-            $courseIdString = (string) $student->course_id;
-            $allSubjectIds = [];
-
             $classesQuery = Classes::query()
                 ->select(['id', 'subject_code', 'subject_ids', 'course_codes'])
                 ->where('school_year', $schoolYear)
-                ->where('semester', $semester)
-                ->whereNotNull('course_codes')
-                ->where(function ($query) use ($courseIdInt, $courseIdString): void {
-                    $query->whereJsonContains('course_codes', $courseIdInt)
-                        ->orWhereJsonContains('course_codes', $courseIdString);
-                });
+                ->where('semester', $semester);
 
             if ($student->school_id !== null) {
                 $classesQuery->where(function ($query) use ($student): void {
@@ -1257,13 +1249,22 @@ final class EnrollmentRegistrationController extends Controller
                 });
             }
 
-            $classesQuery->chunkById(500, function ($classesChunk) use ($courseIdString, &$allSubjectIds, $subjectsWithClasses): void {
-                foreach ($classesChunk as $class) {
+            $courseIdStr = (string) $student->course_id;
+            $courseIdInt = (int) $student->course_id;
+            $classesQuery->whereNotNull('course_codes')
+                ->where(function ($query) use ($courseIdInt, $courseIdStr): void {
+                    $query->whereJsonContains('course_codes', $courseIdInt)
+                        ->orWhereJsonContains('course_codes', $courseIdStr);
+                });
+
+            $allSubjectIds = [];
+            $classesQuery->chunkById(500, function ($chunk) use ($courseIdStr, &$allSubjectIds, $subjectsWithClasses): void {
+                foreach ($chunk as $class) {
                     if (! is_array($class->course_codes)) {
                         continue;
                     }
                     $courseCodesAsStrings = array_map(strval(...), $class->course_codes);
-                    if (! in_array($courseIdString, $courseCodesAsStrings, true)) {
+                    if (! in_array($courseIdStr, $courseCodesAsStrings, true)) {
                         continue;
                     }
 
@@ -1300,7 +1301,12 @@ final class EnrollmentRegistrationController extends Controller
         }
         $subjectsWithClasses = $subjectsWithClasses->unique()->values();
 
-        $search = (string) ($validated['search'] ?? '');
+        $search = mb_trim((string) ($validated['search'] ?? ''));
+        $page = max(1, (int) ($validated['page'] ?? 1));
+        $perPage = isset($validated['per_page'])
+            ? min(200, max(1, (int) $validated['per_page']))
+            : (isset($validated['page']) ? 50 : 200);
+        $offset = ($page - 1) * $perPage;
 
         $subjectsQuery = Subject::query()
             ->with('course')
@@ -1313,11 +1319,15 @@ final class EnrollmentRegistrationController extends Controller
             });
         }
 
+        $total = (clone $subjectsQuery)->count();
+
         $subjects = $subjectsQuery
             ->orderBy('academic_year')
             ->orderBy('semester')
             ->orderBy('code')
-            ->limit(200)
+            ->orderBy('id')
+            ->offset($offset)
+            ->limit($perPage)
             ->get()
             ->map(function (Subject $subject) use ($subjectsWithClasses, $feeCalculator, $feeConfiguration, $resolvedLectureRate, $resolvedLaboratoryRate): array {
                 $standardQuote = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
@@ -1363,6 +1373,16 @@ final class EnrollmentRegistrationController extends Controller
                 'estimate_notice' => 'Estimated fees based on the current billing policy. Final fees are pinned when you submit and confirmed by the registrar.',
             ],
             'subjects' => $subjects,
+            'period' => [
+                'school_year' => $schoolYear,
+                'semester' => $semester,
+            ],
+            'pagination' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'has_more' => ($offset + $subjects->count()) < $total,
+            ],
         ]);
     }
 
@@ -1425,7 +1445,7 @@ final class EnrollmentRegistrationController extends Controller
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
             'proof_token' => ['nullable', 'string', 'max:256'],
-            'academic_year' => ['required', 'integer', 'in:1,2,3,4,5,11,12'],
+            'academic_year' => ['required', 'integer', 'min:1'],
             'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'subjects' => ['required', 'array', 'min:1'],
             'subjects.*.subject_id' => ['required', 'integer', 'distinct', 'exists:subject,id'],
@@ -1504,6 +1524,14 @@ final class EnrollmentRegistrationController extends Controller
                 'error' => $isTesdaPath
                     ? 'TESDA online enrollment is currently unavailable. Please contact the registrar.'
                     : 'College online enrollment is currently unavailable. Please contact the registrar.',
+            ]);
+        }
+
+        $configuredYearLevels = $this->resolveConfiguredYearLevels($student, $studentTypeValue, app(StudentConfigurationService::class));
+        $allowedYearValues = array_map(static fn (array $item): int => (int) $item['value'], $configuredYearLevels);
+        if ($allowedYearValues !== [] && ! in_array((int) $validated['academic_year'], $allowedYearValues, true)) {
+            throw ValidationException::withMessages([
+                'academic_year' => 'The selected year level is not available for your student configuration.',
             ]);
         }
 
@@ -2130,6 +2158,12 @@ final class EnrollmentRegistrationController extends Controller
             ? $student->status->value
             : (string) $student->status;
 
+        $yearLevels = $this->resolveConfiguredYearLevels(
+            $student,
+            $studentTypeValue,
+            app(StudentConfigurationService::class),
+        );
+
         return [
             'id' => $student->id,
             'student_id' => (string) $student->student_id,
@@ -2141,6 +2175,7 @@ final class EnrollmentRegistrationController extends Controller
             'student_type' => $studentTypeValue,
             'status' => $statusValue,
             'academic_year' => $student->academic_year,
+            'year_levels' => $yearLevels,
             'course' => $student->Course ? [
                 'id' => $student->Course->id,
                 'code' => $student->Course->code,
@@ -2632,53 +2667,87 @@ final class EnrollmentRegistrationController extends Controller
         $disk = Storage::disk('private');
         $basePath = sprintf('enrollment-documents/%s', $studentId);
 
-        foreach ($documents as $index => $documentData) {
-            if (! is_array($documentData)) {
-                continue;
-            }
-            if (! isset($documentData['file'])) {
-                continue;
-            }
-            /** @var UploadedFile|null $file */
-            $file = $documentData['file'];
-            if (! $file instanceof UploadedFile) {
-                continue;
-            }
-            if (! $file->isValid()) {
-                continue;
-            }
+        try {
+            foreach ($documents as $index => $documentData) {
+                if (! is_array($documentData) || ! isset($documentData['file'])) {
+                    continue;
+                }
+                /** @var UploadedFile|null $file */
+                $file = $documentData['file'];
+                if (! $file instanceof UploadedFile) {
+                    continue;
+                }
+                if (! $file->isValid()) {
+                    throw ValidationException::withMessages([
+                        "documents.{$index}.file" => 'One of the uploaded documents could not be processed. Please re-attach the file and try again.',
+                    ]);
+                }
 
-            $rawType = $request->input("documents.{$index}.type") ?? ($documentData['type'] ?? null);
-            $type = is_string($rawType) && mb_trim($rawType) !== '' ? mb_trim($rawType) : 'unknown';
-            $originalName = $file->getClientOriginalName();
-            $extension = $file->getClientOriginalExtension();
+                $rawType = $request->input("documents.{$index}.type") ?? ($documentData['type'] ?? null);
+                $type = is_string($rawType) && mb_trim($rawType) !== '' ? mb_trim($rawType) : 'unknown';
+                $originalName = $file->getClientOriginalName();
+                $extension = $file->getClientOriginalExtension();
 
-            // Generate a unique filename: type_timestamp_hash.ext
-            $filename = sprintf(
-                '%s_%s_%s.%s',
-                preg_replace('/[^a-zA-Z0-9-]/', '_', mb_strtolower($type)),
-                now()->format('Ymd_His'),
-                mb_substr(md5($index.$originalName), 0, 8),
-                $extension
-            );
+                // Generate a unique filename: type_timestamp_hash.ext
+                $filename = sprintf(
+                    '%s_%s_%s.%s',
+                    preg_replace('/[^a-zA-Z0-9-]/', '_', mb_strtolower($type)),
+                    now()->format('Ymd_His'),
+                    mb_substr(md5($index.$originalName), 0, 8),
+                    $extension
+                );
 
-            $path = $disk->putFileAs($basePath, $file, $filename);
+                $path = $disk->putFileAs($basePath, $file, $filename);
 
-            if ($path === false) {
-                continue;
+                if ($path === false) {
+                    throw ValidationException::withMessages([
+                        "documents.{$index}.file" => 'Failed to store the uploaded document. Please try submitting again.',
+                    ]);
+                }
+
+                $uploadedDocuments[] = [
+                    'type' => $type,
+                    'path' => $path,
+                    'original_name' => $originalName,
+                    'size' => $file->getSize() ?: 0,
+                    'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
+                    'uploaded_at' => format_timestamp_now(),
+                ];
             }
+        } catch (Throwable $exception) {
+            $this->cleanupUploadedDocuments($uploadedDocuments);
 
-            $uploadedDocuments[] = [
-                'type' => $type,
-                'path' => $path,
-                'original_name' => $originalName,
-                'size' => $file->getSize() ?: 0,
-                'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
-                'uploaded_at' => format_timestamp_now(),
-            ];
+            throw $exception;
         }
 
         return $uploadedDocuments;
+    }
+
+    /**
+     * Best-effort cleanup of newly stored private applicant documents.
+     *
+     * @param  array<int, array{path?: string}>  $uploadedDocuments
+     */
+    private function cleanupUploadedDocuments(array $uploadedDocuments): void
+    {
+        if ($uploadedDocuments === []) {
+            return;
+        }
+
+        $disk = Storage::disk('private');
+
+        foreach ($uploadedDocuments as $stored) {
+            $path = $stored['path'] ?? null;
+            if (! is_string($path) || $path === '') {
+                continue;
+            }
+
+            try {
+                $disk->delete($path);
+            } catch (Throwable) {
+                // Best-effort cleanup of newly written files on failure/rollback.
+            }
+        }
     }
 
     /**
@@ -2704,5 +2773,42 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         return $filtered;
+    }
+
+    /**
+     * Resolve institution- and student-type-configured year levels.
+     *
+     * @return list<array{value: int, label: string}>
+     */
+    private function resolveConfiguredYearLevels(Student $student, string $studentTypeValue, StudentConfigurationService $configService): array
+    {
+        $typeKey = mb_strtolower(mb_trim($studentTypeValue));
+        if ($typeKey === '') {
+            $typeKey = 'college';
+        }
+
+        $config = $configService->get($student->school_id);
+        $rawLevels = $config['year_levels'][$typeKey] ?? null;
+
+        if (! is_array($rawLevels) || $rawLevels === []) {
+            $rawLevels = $config['year_levels']['college'] ?? [];
+        }
+
+        $levels = [];
+        foreach ($rawLevels as $item) {
+            if (! is_array($item) || ! isset($item['value']) || ! is_numeric($item['value'])) {
+                continue;
+            }
+            $value = (int) $item['value'];
+            if ($value <= 0) {
+                continue;
+            }
+            $label = is_string($item['label'] ?? null) && mb_trim($item['label']) !== ''
+                ? mb_trim($item['label'])
+                : "Level {$value}";
+            $levels[] = ['value' => $value, 'label' => $label];
+        }
+
+        return $levels;
     }
 }

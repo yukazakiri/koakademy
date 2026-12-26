@@ -38,8 +38,10 @@ interface Props {
 }
 
 export default function HelpIndex({ user, tickets, submit_url }: Props) {
-    const { props } = usePage<{ branding?: { supportEmail?: string | null } }>();
-    const supportEmail = props.branding?.supportEmail || "support@koakademy.edu";
+    const { props } = usePage<{ branding?: { supportEmail?: string | null; supportPhone?: string | null; organizationAddress?: string | null } }>();
+    const supportEmail = props.branding?.supportEmail?.trim() || null;
+    const supportPhone = props.branding?.supportPhone?.trim() || null;
+    const organizationAddress = props.branding?.organizationAddress?.trim() || null;
     const fileInputRef = useRef<HTMLInputElement>(null);
     const { data, setData, post, processing, errors, reset } = useForm({
         type: "support",
@@ -301,7 +303,7 @@ export default function HelpIndex({ user, tickets, submit_url }: Props) {
                                             </div>
 
                                             <div className="flex items-center justify-between pt-4">
-                                                <p className="text-muted-foreground text-sm">We typically respond within 24 hours.</p>
+                                                <p className="text-muted-foreground text-sm">You can track updates for your submitted ticket on this page.</p>
                                                 <Button type="submit" disabled={processing} size="lg" className="min-w-[150px]">
                                                     {processing ? (
                                                         <>
@@ -426,19 +428,29 @@ export default function HelpIndex({ user, tickets, submit_url }: Props) {
                                 <CardTitle className="text-lg">Contact Info</CardTitle>
                             </CardHeader>
                             <CardContent className="space-y-4 text-sm">
-                                <div className="space-y-1">
-                                    <p className="font-medium">IT Support Office</p>
-                                    <p className="text-muted-foreground">Building A, Room 302</p>
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="font-medium">Email Us</p>
-                                    <p className="text-muted-foreground">{supportEmail}</p>
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="font-medium">Office Hours</p>
-                                    <p className="text-muted-foreground">Mon-Fri: 8:00 AM - 5:00 PM</p>
-                                    <p className="text-muted-foreground">Sat: 8:00 AM - 12:00 PM</p>
-                                </div>
+                                {organizationAddress && (
+                                    <div className="space-y-1">
+                                        <p className="font-medium">Support Location</p>
+                                        <p className="text-muted-foreground">{organizationAddress}</p>
+                                    </div>
+                                )}
+                                {supportEmail && (
+                                    <div className="space-y-1">
+                                        <p className="font-medium">Email Us</p>
+                                        <p className="text-muted-foreground">{supportEmail}</p>
+                                    </div>
+                                )}
+                                {supportPhone && (
+                                    <div className="space-y-1">
+                                        <p className="font-medium">Phone</p>
+                                        <p className="text-muted-foreground">{supportPhone}</p>
+                                    </div>
+                                )}
+                                {!organizationAddress && !supportEmail && !supportPhone && (
+                                    <p className="text-muted-foreground">
+                                        No external contact details have been configured. Use the support ticket form on this page to reach your institution.
+                                    </p>
+                                )}
                             </CardContent>
                         </Card>
 

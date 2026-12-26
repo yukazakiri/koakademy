@@ -17,43 +17,23 @@ Modules are managed via `nwidart/laravel-modules` and integrated with Filament t
 
 ### Installed domain extensions
 
-The six community extensions below are installed into `vendor/koakademy/` from
-their dedicated repositories. Their existing PHP namespaces remain stable.
-EnterpriseReporting currently remains bundled under `Modules/`; paid reporting
-requires a school license and explicit school activation:
+The current production package inventory is maintained in [Module ownership and migration](/koakademy/maintainers/module-ownership/). Community packages ship via Composer; EnterpriseReporting remains in the core source tree and uses signed school entitlements.
 
-| Module                    | Namespace                       | Purpose                                                                     |
-| ------------------------- | ------------------------------- | --------------------------------------------------------------------------- |
-| **Announcement**          | `Modules\Announcement`          | School-wide news and targeted broadcast banners                             |
-| **Cashier**               | `Modules\Cashier`               | In-person student balance lookup and cashier payment processing             |
-| **Inventory**             | `Modules\Inventory`             | Campus equipment tracking, suppliers, and stock ledger                      |
-| **LibrarySystem**         | `Modules\LibrarySystem`         | Book cataloging, borrow/return logs, and digital paper archives             |
-| **NotificationCenter**    | `Modules\NotificationCenter`    | Dynamic notification templates and batch broadcast jobs                     |
-| **StudentMedicalRecords** | `Modules\StudentMedicalRecords` | Confidential clinic visit notes and student medical profiles                |
-| **EnterpriseReporting**   | `Modules\EnterpriseReporting`   | Consolidated enrollment comparisons and CSV exports across licensed schools |
+Keep these controls separate:
 
-Enterprise capabilities use signed school entitlements in addition to module
-status, feature-release policy, and user permissions. See
-[Enterprise Extensions](/koakademy/development/enterprise-extensions/) for
-activation, packaging, and offline license issuance.
+| Control | Scope | Effect |
+| --- | --- | --- |
+| Installed version | Deployment | Code in the image or an active signed runtime overlay |
+| Module activation | Installation | Database-backed availability; disabled modules keep their data |
+| Feature flag | Configured scope | Enable a specific feature or staged rollout |
+| School entitlement | Individual school | Permit a licensed capability |
+| User permission | Authenticated actor | Authorize access to records and actions |
 
-### Standalone Composer Modules
+### Installation and activation
 
-Standalone modules (like the [Forms Module](https://github.com/yukazakiri/koakademy-module-forms)) are published as separate Composer packages on [Packagist](https://packagist.org/). The [KoAkademy Module Registry](https://github.com/yukazakiri/koakademy-modules) publishes the separately reviewed Marketplace catalog.
+Use Composer plus a custom image for reproducible, immutable deployments. If the signed runtime installer is enabled, authorized super administrators can install compatible catalog archives instead. Runtime installation does not resolve missing Composer libraries or compile host frontend assets.
 
-Installation is performed at the Composer level:
-
-```sh
-# Require the desired module package
-composer require koakademy/forms:^1.10
-
-# Run module database migrations
-php artisan migrate --force
-```
-
-:::note[Marketplace Enablement]
-The catalog under **Administrators → Extensions & licenses** displays available and installed modules. The Marketplace allows administrators to enable or disable installed modules, but it never executes arbitrary shell commands or modifies a running container at runtime.
-:::
+Use **Administrators → Extensions & licenses** to manage installed modules. Ordinary enable/disable uses dynamic availability checks. Code updates may require worker reloads or restarts. See [Module Registry](/koakademy/maintainers/module-registry/) for security, migrations, persistence and recovery.
 
 ## Feature Flags (Laravel Pennant)
 

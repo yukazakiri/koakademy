@@ -4,15 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Data\Enrollment\EnrollmentContext;
 use App\Enrollment\EnrollmentPolicyRegistry;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentRuleTiming;
+use App\Enrollment\PublicApplicantContextResolver;
 use App\Features\DynamicEnrollmentPolicies;
 use App\Http\Requests\ShowEnrollmentPolicyContextRequest;
 use App\Models\Course;
-use App\Models\School;
-use App\Services\GeneralSettingsService;
 use Illuminate\Http\JsonResponse;
 use Laravel\Pennant\Feature;
 
@@ -21,13 +19,15 @@ final readonly class EnrollmentPolicyContextController
     public function __construct(
         private EnrollmentPolicyResolver $resolver,
         private EnrollmentPolicyRegistry $registry,
-        private GeneralSettingsService $settings,
+        private PublicApplicantContextResolver $publicApplicantContext,
     ) {}
 
     public function __invoke(ShowEnrollmentPolicyContextRequest $request): JsonResponse
     {
         $validated = $request->validated();
-        $course = Course::query()->findOrFail((int) $validated['course_id']);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => static fn ($query) => $query->withoutSchoolScope()])
+            ->findOrFail((int) $validated['course_id']);
         $dynamic = Feature::active(DynamicEnrollmentPolicies::class);
 
         if (! $dynamic) {
@@ -40,14 +40,10 @@ final readonly class EnrollmentPolicyContextController
             ]);
         }
 
-        $context = new EnrollmentContext(
-            schoolId: $course->school_id === null ? $this->resolveSiteSchoolId() : (int) $course->school_id,
+        $context = $this->publicApplicantContext->resolve(
+            course: $course,
             studentType: (string) $validated['student_type'],
-            courseId: (int) $course->id,
-            schoolYear: $this->settings->getCurrentSchoolYearString(),
-            semester: $this->settings->getCurrentSemester(),
-            yearLevel: isset($validated['academic_year']) ? (int) $validated['academic_year'] : null,
-            channel: 'public',
+            submittedAcademicYear: isset($validated['academic_year']) ? (int) $validated['academic_year'] : null,
         );
         $compiled = $this->resolver->resolve($context);
         $failures = [];
@@ -65,6 +61,11 @@ final readonly class EnrollmentPolicyContextController
 
         return response()->json([
             'runtime' => 'policy_v1',
+            'term' => [
+                'school_year' => $context->schoolYear,
+                'semester' => $context->semester,
+                'year_level' => $context->yearLevel,
+            ],
             'requirements' => collect($compiled->configuration['requirements'] ?? [])
                 ->filter(fn (mixed $requirement): bool => is_array($requirement) && ($requirement['enabled'] ?? true) !== false)
                 ->map(fn (array $requirement): array => [
@@ -99,13 +100,5 @@ final readonly class EnrollmentPolicyContextController
             ['key' => '2x2_photo', 'label' => '2x2 ID Photo', 'description' => null, 'required' => true, 'enforcement_step' => null],
             ['key' => 'other', 'label' => 'Other Supporting Documents', 'description' => null, 'required' => false, 'enforcement_step' => null],
         ];
-    }
-
-    private function resolveSiteSchoolId(): ?int
-    {
-        $schoolId = School::query()->active()->orderBy('id')->value('id')
-            ?? School::query()->orderBy('id')->value('id');
-
-        return $schoolId === null ? null : (int) $schoolId;
     }
 }

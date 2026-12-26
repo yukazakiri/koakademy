@@ -517,6 +517,7 @@ it('manages student profiles with approval gates via ManageStudentTool', functio
         'course_code' => 'BSIT',
         'academic_year' => 1,
         'student_type' => 'college',
+        'birth_date' => '2004-08-26',
     ]);
 
     $createResult = json_decode((string) $tool->handle($createRequest), true);
@@ -983,6 +984,7 @@ it('supports batch student upserts, class schedules, and curriculum subjects via
                 'course_code' => 'BSHM',
                 'academic_year' => 1,
                 'status' => 'applicant',
+                'birth_date' => '2005-03-14',
             ],
         ],
     ])), true);

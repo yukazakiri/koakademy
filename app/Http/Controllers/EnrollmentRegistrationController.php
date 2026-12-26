@@ -181,7 +181,7 @@ final class EnrollmentRegistrationController extends Controller
                 ->values()
                 ->all();
 
-            $currencySymbol = app(SiteSettings::class)->getCurrency() === 'PHP' ? '₱' : (app(SiteSettings::class)->getCurrency() === 'USD' ? '$' : app(SiteSettings::class)->getCurrency());
+            $currencySymbol = \App\Support\Currency::symbol(app(SiteSettings::class)->getCurrency());
             $resolvedTenantSchoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
             $legalNotice = app(LegalNoticeSettingsService::class)->resolveForSchoolId(
                 $resolvedTenantSchoolId,

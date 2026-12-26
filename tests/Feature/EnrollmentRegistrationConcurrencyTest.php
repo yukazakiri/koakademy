@@ -366,14 +366,12 @@ it('allows ordinary non-duplicates, same-name different-DOB, null-email, soft-de
     ]))->assertRedirect(route('enrollment.create'))->assertSessionHas('flash.success');
 
     // 3. Same email and same name+DOB in a different school -> allowed (school-scoped)
-    app(TenantContext::class)->setCurrentSchool($schoolB);
     $this->post(route('enrollment.store'), makePublicFormPayload($courseB->id, [
         'first_name' => 'Jose',
         'last_name' => 'Rizal',
         'birth_date' => '2001-06-19',
         'email' => 'jose.1@example.com',
     ]))->assertRedirect(route('enrollment.create'))->assertSessionHas('flash.success');
-    app(TenantContext::class)->setCurrentSchool($schoolA);
 
     // 4. Soft-deleted student does not block new application
     $deleted = Student::withoutSchoolScope()->where('email', 'jose.2@example.com')->firstOrFail();

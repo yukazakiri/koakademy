@@ -2179,6 +2179,9 @@ final class AdminEnrollmentManagementApiController extends Controller
                 'settlements' => $settlements,
                 'status' => 'Paid',
                 'transaction_date' => now(),
+                'school_year' => $enrollment->school_year,
+                'semester' => (int) $enrollment->semester,
+                'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
                 'invoicenumber' => $invoice,
                 'user_id' => $admin->id,
             ]);

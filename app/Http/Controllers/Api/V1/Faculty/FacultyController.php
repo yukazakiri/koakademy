@@ -16,6 +16,7 @@ use App\Services\GradingSystemService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
 final class FacultyController extends Controller
@@ -1083,11 +1084,10 @@ final class FacultyController extends Controller
             ], 403);
         }
 
-        if ($enrollment->is_grades_finalized) {
+        if (($lockError = $enrollment->gradeLockError()) !== null) {
             return response()->json([
                 'error' => true,
-                'message' => 'Grades for this enrollment are already finalized and cannot be modified.',
-                'code' => 'GRADES_FINALIZED',
+                ...$lockError,
             ], 403);
         }
 
@@ -1118,35 +1118,81 @@ final class FacultyController extends Controller
 
         $data = $validator->validated();
 
-        $evaluation = $gradeEvaluation->calculate([
-            'prelim' => $data['prelim_grade'] ?? $enrollment->prelim_grade,
-            'midterm' => $data['midterm_grade'] ?? $enrollment->midterm_grade,
-            'final' => $data['finals_grade'] ?? $enrollment->finals_grade,
-        ], $policy);
-        $data['total_average'] = $evaluation['numeric_grade'];
-        $data['grading_components'] = $evaluation['components'];
-        $data['grade_symbol'] = $evaluation['symbol'];
-        $data['grade_outcome'] = $evaluation['outcome'];
-        $data['grade_quality_points'] = $evaluation['quality_points'];
-        $data['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+        $result = DB::transaction(function () use ($enrollmentId, $class, $data, $policy, $gradeEvaluation): array {
+            ClassEnrollment::acquireGradeWriteLock();
 
-        $enrollment->fill($data);
-        $enrollment->save();
+            $lockedEnrollment = ClassEnrollment::query()
+                ->whereKey($enrollmentId)
+                ->lockForUpdate()
+                ->first();
 
-        return response()->json([
-            'message' => 'Grades updated successfully.',
-            'data' => [
-                'enrollment_id' => $enrollment->id,
-                'class_id' => $enrollment->class_id,
-                'student_id' => $enrollment->student_id,
-                'prelim_grade' => $enrollment->prelim_grade,
-                'midterm_grade' => $enrollment->midterm_grade,
-                'finals_grade' => $enrollment->finals_grade,
-                'total_average' => $enrollment->total_average,
-                'is_finalized' => $enrollment->is_grades_finalized,
-                'remarks' => $enrollment->remarks,
-            ],
-        ]);
+            if (! $lockedEnrollment) {
+                return [
+                    'status' => 404,
+                    'payload' => [
+                        'error' => true,
+                        'message' => 'Enrollment not found.',
+                        'code' => 'NOT_FOUND',
+                    ],
+                ];
+            }
+
+            if ((int) $lockedEnrollment->class_id !== (int) $class->id) {
+                return [
+                    'status' => 403,
+                    'payload' => [
+                        'error' => true,
+                        'message' => 'Enrollment does not belong to this class.',
+                        'code' => 'FORBIDDEN',
+                    ],
+                ];
+            }
+
+            if (($lockError = $lockedEnrollment->gradeLockError()) !== null) {
+                return [
+                    'status' => 403,
+                    'payload' => [
+                        'error' => true,
+                        ...$lockError,
+                    ],
+                ];
+            }
+
+            $evaluation = $gradeEvaluation->calculate([
+                'prelim' => $data['prelim_grade'] ?? $lockedEnrollment->prelim_grade,
+                'midterm' => $data['midterm_grade'] ?? $lockedEnrollment->midterm_grade,
+                'final' => $data['finals_grade'] ?? $lockedEnrollment->finals_grade,
+            ], $policy);
+            $data['total_average'] = $evaluation['numeric_grade'];
+            $data['grading_components'] = $evaluation['components'];
+            $data['grade_symbol'] = $evaluation['symbol'];
+            $data['grade_outcome'] = $evaluation['outcome'];
+            $data['grade_quality_points'] = $evaluation['quality_points'];
+            $data['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+
+            $lockedEnrollment->fill($data);
+            $lockedEnrollment->save();
+
+            return [
+                'status' => 200,
+                'payload' => [
+                    'message' => 'Grades updated successfully.',
+                    'data' => [
+                        'enrollment_id' => $lockedEnrollment->id,
+                        'class_id' => $lockedEnrollment->class_id,
+                        'student_id' => $lockedEnrollment->student_id,
+                        'prelim_grade' => $lockedEnrollment->prelim_grade,
+                        'midterm_grade' => $lockedEnrollment->midterm_grade,
+                        'finals_grade' => $lockedEnrollment->finals_grade,
+                        'total_average' => $lockedEnrollment->total_average,
+                        'is_finalized' => $lockedEnrollment->is_grades_finalized,
+                        'remarks' => $lockedEnrollment->remarks,
+                    ],
+                ],
+            ];
+        });
+
+        return response()->json($result['payload'], $result['status']);
     }
 
     /**

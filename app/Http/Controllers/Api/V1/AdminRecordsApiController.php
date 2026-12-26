@@ -958,6 +958,8 @@ final class AdminRecordsApiController extends Controller
             'payment_method' => ['required', 'string', 'max:50'],
             'reference_number' => ['nullable', 'string', 'max:255'],
             'remarks' => ['nullable', 'string', 'max:500'],
+            'school_year' => ['nullable', 'string', 'max:20'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
         ]);
 
         $needle = mb_trim((string) $validated['student_query']);
@@ -1047,6 +1049,8 @@ final class AdminRecordsApiController extends Controller
             'remarks' => isset($validated['remarks']) && mb_trim((string) $validated['remarks']) !== ''
                 ? mb_trim((string) $validated['remarks'])
                 : null,
+            'school_year' => filled($validated['school_year'] ?? null) ? mb_trim((string) $validated['school_year']) : null,
+            'semester' => isset($validated['semester']) && $validated['semester'] !== '' ? (int) $validated['semester'] : null,
             'items' => $lineItemsForPayload,
         ]);
 

@@ -5,16 +5,17 @@ description: Find the right source file and check the docs before opening a pull
 
 ## Find the source
 
-Most site pages are MDX files under `docs/src/content/docs/`. Find the page by its URL, then edit the matching file. For example, `/koakademy/user-guide/student-portal/` comes from `user-guide/student-portal.mdx` in that directory.
+The core repository is the canonical documentation source. Most site pages are MDX files under `docs/src/content/docs/`. Find the page by its URL, then edit the matching file. For example, `/koakademy/user-guide/student-portal/` comes from `user-guide/student-portal.mdx` in that directory.
 
 The contribution guide is the exception. Edit the repository’s `CONTRIBUTING.md` and run `npm run docs:sync`. Do not edit the generated MDX file.
 
 ## Write for the reader’s task
 
+- Verify behavior against the current implementation, dependency manifest, routes and focused tests. Distinguish shipped capabilities, opt-in features and roadmap items; do not promise compliance, uptime or benchmarks without evidence.
 - Tell readers what they can do, where to start, and what to check before saving. Keep menu and button names consistent with the app.
 - Put setup, commands, and deployment details in the self-hosting or development guides. Keep everyday workflows in the school guides.
 - Use sample data, not real student records. Label example policies and fee amounts so readers don’t mistake them for defaults.
-- Keep an existing route when changing a title. To add a page to the sidebar, edit `docs/astro.config.mjs`. Link to sibling guides using their published `/koakademy/` paths.
+- Keep an existing route when changing a title. To add a page to the sidebar, edit `docs/astro.config.mjs`. Link to sibling guides using their published `/koakademy/` paths. Update the package inventory when production Composer dependencies change.
 
 ## Check the result
 
@@ -29,3 +30,5 @@ The build checks the rendered pages and their internal links and headings under 
 ## Publish
 
 Open a pull request. GitHub CI builds the docs with the same link check. Once the change is merged to `master`, the Pages workflow publishes it to the [docs site](https://yukazakiri.github.io/koakademy/).
+
+The separate [KoAkademy website repository](https://github.com/koamishin/koakademy-docs) builds the same native Starlight site from an explicitly pinned core commit using `KOAKADEMY_DOCS_SITE` to set its own origin. It publishes under `/koakademy/` and links legacy URLs to the corresponding canonical build. Do not copy MDX into standalone Astro pages; update the pin through a reviewed synchronization PR instead.

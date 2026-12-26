@@ -902,6 +902,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $student->loadMissing([
+            'school',
             'Course' => fn ($query) => $query->withoutSchoolScope()->with('department'),
             'DocumentLocation',
         ]);
@@ -922,6 +923,10 @@ final class EnrollmentRegistrationController extends Controller
         $terminalOutcome = $latestEnrollment?->terminal_outcome
             ? mb_strtolower((string) $latestEnrollment->terminal_outcome)
             : null;
+
+        $pipelineService = app(EnrollmentPipelineService::class);
+        $pendingStatus = mb_strtolower($pipelineService->getPendingStatus());
+        $departmentVerifiedStatus = mb_strtolower($pipelineService->getDepartmentVerifiedStatus());
 
         $isCancelledOrRejected = in_array($studentStatusValue, [
             StudentStatus::Rejected->value,
@@ -946,6 +951,7 @@ final class EnrollmentRegistrationController extends Controller
         $isApprovedStage = ! $isCancelledOrRejected && (
             $isEnrolled
             || in_array($studentStatusValue, StudentStatus::registerableValues(), true)
+            || ($departmentVerifiedStatus !== $pendingStatus && $enrollmentStatus === $departmentVerifiedStatus)
             || in_array($enrollmentStatus, [
                 'approved',
                 'verified',
@@ -1029,10 +1035,12 @@ final class EnrollmentRegistrationController extends Controller
 
         $studentConfig = app(StudentConfigurationService::class)->get($student->school_id);
         $allowStudentSelfSignup = (bool) ($studentConfig['signup']['allow_student_self_signup'] ?? true);
+        $hasActiveSchool = $student->school_id !== null && (bool) $student->school?->is_active;
 
         $canActivatePortal = ! $isCancelledOrRejected
             && ! $hasPortalAccount
             && $allowStudentSelfSignup
+            && $hasActiveSchool
             && in_array($studentStatusValue, StudentStatus::registerableValues(), true);
 
         $docLocation = $student->DocumentLocation;

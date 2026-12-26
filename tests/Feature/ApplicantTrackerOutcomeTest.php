@@ -61,6 +61,8 @@ it('does not mark pending or cancelled applicants as approved or eligible for po
 
     $lookupStatus('APP-2026-0001', 'pending@example.edu')
         ->assertOk()
+        ->assertJsonPath('application.timeline.1.state', 'current')
+        ->assertJsonPath('application.timeline.2.state', 'upcoming')
         ->assertJsonPath('application.can_activate_portal', false)
         ->assertJsonPath('application.signup_url', null);
 

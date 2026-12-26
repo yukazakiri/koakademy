@@ -307,7 +307,7 @@ final class ClassEnrollmentService
     public function runRetryableTransaction(Closure $callback, int $maxAttempts = self::MAX_LOCK_ATTEMPTS): mixed
     {
         if (DB::transactionLevel() > 0) {
-            return $callback();
+            return DB::transaction($callback);
         }
 
         $attempt = 0;

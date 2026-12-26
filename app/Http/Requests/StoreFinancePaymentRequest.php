@@ -29,6 +29,8 @@ final class StoreFinancePaymentRequest extends FormRequest
             'payment_method' => ['required', new Enum(PaymentMethod::class)],
             'reference_number' => ['nullable', 'string', 'max:255'],
             'remarks' => ['nullable', 'string', 'max:2000'],
+            'school_year' => ['nullable', 'string', 'max:20'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'items' => ['required', 'array', 'min:1', 'max:25'],
             'items.*.type' => ['required', 'string', Rule::in(['tuition', 'fee', 'item'])],
             'items.*.amount' => ['nullable', 'numeric', 'decimal:0,2', 'gt:0'],

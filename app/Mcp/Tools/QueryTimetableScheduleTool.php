@@ -48,7 +48,7 @@ final class QueryTimetableScheduleTool extends Tool
             'section' => ['nullable', 'string', 'max:50'],
             'day_of_week' => ['nullable', 'string', 'max:20'],
             'school_year' => ['nullable', 'string', 'max:20'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'check_availability' => ['nullable', 'boolean'],
             'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
         ]);
@@ -108,8 +108,8 @@ final class QueryTimetableScheduleTool extends Tool
             'school_year' => $schema->string()
                 ->description('Optional school year (e.g. 2026-2027). Defaults to current academic period.'),
             'semester' => $schema->integer()
-                ->enum([1, 2])
-                ->description('Optional semester (1 or 2). Defaults to current academic period.'),
+                ->enum([1, 2, 3])
+                ->description('Optional semester (1, 2, or 3). Defaults to current academic period.'),
             'check_availability' => $schema->boolean()
                 ->description('For room queries: whether to calculate and return open/available time intervals.'),
         ];

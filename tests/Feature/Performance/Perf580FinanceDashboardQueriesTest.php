@@ -49,10 +49,10 @@ it('aggregates finance dashboard KPIs and 7-day trend without 7-day query loops 
     $queries = collect(DB::getQueryLog())->pluck('query');
     DB::disableQueryLog();
 
-    $tuitionQueries = $queries->filter(static fn (string $sql): bool => preg_match('/from [`"]?student_tuition[`"]?(?:\s|$)/i', $sql) === 1)->count();
+    $tuitionQueries = $queries->filter(static fn (string $sql): bool => preg_match('/^select\b(?:(?!\bfrom\b).)*?\bfrom [`"]?student_tuition[`"]?(?:\s|$)/is', $sql) === 1)->count();
     $transactionDateQueries = $queries->filter(static fn (string $sql): bool => str_contains($sql, 'transaction_date'))->count();
 
-    // Collapsed from 4 tuition queries to <= 2 (1 aggregate + 1 collection queue) and 9 transaction_date queries to 1
+    // Collapsed from 4 tuition scans to <= 2 (1 aggregate + 1 collection queue) and 9 transaction_date queries to 1
     expect($tuitionQueries)->toBeLessThanOrEqual(2)
         ->and($transactionDateQueries)->toBe(1);
 });

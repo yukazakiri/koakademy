@@ -1663,7 +1663,7 @@ final class AdministratorSystemManagementController extends Controller
         $this->authorize('updateSchool', GeneralSetting::class);
 
         $validated = $request->validate([
-            'semester' => ['required', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
             'school_starting_date' => ['required', 'date'],
             'school_ending_date' => ['required', 'date', 'after_or_equal:school_starting_date'],
             'maximum_registrar_year_level' => ['nullable', 'integer', 'between:2,7'],

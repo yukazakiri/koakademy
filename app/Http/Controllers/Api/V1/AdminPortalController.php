@@ -28,6 +28,8 @@ use App\Models\StudentTuitionUpdateRequest;
 use App\Models\StudentTuitionUpdateRequestReceipt;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\AdministratorUserAccessService;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\ClassGradeReleaseStatusService;
 use App\Services\EnrollmentBillingService;
 use App\Services\GradeReleaseNotificationService;
@@ -1442,17 +1444,23 @@ final class AdminPortalController extends Controller
             return $this->insufficientAuthorityResponse('You cannot suspend or reactivate a user with equal or higher authority.');
         }
 
-        $isSuspending = $targetUser->suspended_at === null;
-        $targetUser->suspended_at = $isSuspending ? now() : null;
-        if ($isSuspending) {
-            $targetUser->session_version = ((int) ($targetUser->session_version ?? 0)) + 1;
-        }
-        $targetUser->save();
+        $isSuspending = DB::transaction(function () use ($targetUser): bool {
+            $locked = PendingMfaChallengeService::lockUser($targetUser->getKey());
+            abort_unless($locked instanceof User, 404);
 
-        if ($isSuspending) {
-            $targetUser->tokens()->delete();
-            $targetUser->revokeMcpOAuthTokens();
-        }
+            $suspending = $locked->suspended_at === null;
+            $locked->forceFill([
+                'suspended_at' => $suspending ? now() : null,
+            ])->save();
+
+            // Revoke existing sessions, tokens, and pending MFA challenges on both suspend
+            // and reactivate so pre-transition challenges can never be redeemed later.
+            app(AdministratorUserAccessService::class)->revokeAll($locked);
+
+            return $suspending;
+        });
+
+        $targetUser->refresh();
 
         return response()->json([
             'message' => $isSuspending ? 'User suspended and active mobile tokens revoked.' : 'User account reactivated.',
@@ -1473,19 +1481,15 @@ final class AdminPortalController extends Controller
             return $this->insufficientAuthorityResponse('You cannot revoke sessions for a user with equal or higher authority.');
         }
 
-        $targetUser->forceFill([
-            'session_version' => ((int) ($targetUser->session_version ?? 0)) + 1,
-        ])->save();
+        $revokedTokens = DB::transaction(function () use ($targetUser): int {
+            $locked = PendingMfaChallengeService::lockUser($targetUser->getKey());
+            abort_unless($locked instanceof User, 404);
 
-        $revokedTokens = $targetUser->tokens()->delete();
-        $targetUser->revokeMcpOAuthTokens();
-        try {
-            $sessionTable = (string) config('session.table', 'sessions');
-            if (Schema::hasTable($sessionTable)) {
-                DB::table($sessionTable)->where('user_id', $targetUser->id)->delete();
-            }
-        } catch (Throwable) {
-        }
+            $tokenCount = $locked->tokens()->count();
+            app(AdministratorUserAccessService::class)->revokeAll($locked);
+
+            return $tokenCount;
+        });
 
         return response()->json([
             'message' => "Signed out {$targetUser->name} ($revokedTokens API tokens revoked).",

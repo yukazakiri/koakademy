@@ -1085,11 +1085,7 @@ final class AdministratorStudentManagementController extends Controller
         $siteSettings = app(SiteSettings::class);
         $generatedAt = now()->format('F d, Y h:i A');
         $currencyCode = $siteSettings->getCurrency();
-        $currencySymbol = match ($currencyCode) {
-            'USD' => '$',
-            'EUR' => '€',
-            default => '₱',
-        };
+        $currencySymbol = \App\Support\Currency::symbol($currencyCode);
 
         $viewData = [
             'student' => [

@@ -31,12 +31,15 @@ This notice confirms that your subjects were approved. It is not confirmation of
 </x-mail::table>
 
 @if(!empty($tuition))
+@php
+    $emailCurrency = $currency_code ?? app(\App\Settings\SiteSettings::class)->getCurrency();
+@endphp
 ### Financial Summary
 <x-mail::panel>
-**Total Tuition:** ₱{{ number_format($tuition->overall_tuition ?? 0, 2) }}
+**Total Tuition:** {{ \App\Support\Currency::format($tuition->overall_tuition ?? 0, $emailCurrency) }}
 @if($downpaymentDue !== null)
 <br>
-**Downpayment Due:** ₱{{ number_format($downpaymentDue, 2) }}
+**Downpayment Due:** {{ \App\Support\Currency::format($downpaymentDue, $emailCurrency) }}
 @endif
 </x-mail::panel>
 

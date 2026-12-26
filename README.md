@@ -53,7 +53,7 @@ The Registrar Agent and Change Lab are planned. You can try Enrollment Blueprint
 | **Academic management** | Students, faculty, courses, programs, classes, schedules, attendance, grading, and reporting. |
 | **Role-focused portals** | Administrator, faculty, and student experiences for their daily tasks. |
 | **Finance and billing** | Tuition assessment, payment recording, statements, receipts, and reporting. |
-| **Optional modules** | Library, inventory, cashier, announcements, notification tools, student medical records, and Forms. |
+| **Optional modules** | Library, inventory, cashier, announcements, notification tools, student medical records, Forms, and Online Resources. |
 | **Administration** | Institution branding, role-based access controls, authentication options, and operator-managed infrastructure. |
 
 Features vary in maturity. Treat this as a **codebase to evaluate and improve**, not a fully audited school information system.
@@ -113,7 +113,7 @@ KoAkademy is a **modular Laravel monolith**, not a collection of separately host
 ```text
 app/           Laravel services, models, policies, jobs, and controllers
 resources/js/  React/Inertia portals and shared UI
-Modules/       Optional school-operation modules
+Modules/       Source-tree EnterpriseReporting extension
 database/      Migrations, factories, and seeders
 routes/        HTTP, API, and other route definitions
 tests/         Automated tests
@@ -142,7 +142,7 @@ We would rather be transparent about what's unfinished than surprise a school or
 | **Philippine-first workflows** | Enrollment, grading, finance, and registrar conventions were designed around Philippine institutions. Other countries and school systems will likely need changes. |
 | **Limited regulatory providers** | CHED E-Form B/C is the built-in reporting provider; other jurisdictions need their own adapters. |
 | **Small, evolving public API** | Only [documented endpoints](docs/src/content/docs/api/api-overview.mdx) are part of the beta contract. A general student CRUD API is not guaranteed. |
-| **Optional modules require installation** | Modules are distributed through Composer. The module catalogue and Marketplace do not automatically install packages into a running deployment. |
+| **Optional modules require installation** | Standard extensions ship through Composer. Compatible signed runtime archives may be installed through the Marketplace when enabled; other changes need an image build. Catalog visibility alone does not install a module. |
 | **No built-in high availability** | The default installer is single-node. It is not a multi-node failover solution, and recovery depends on tested backups and operator procedures. |
 | **Specific toolchain** | Development requires PHP 8.5.12+ and Node.js 22.23.4+ (`26.13.0` pinned in `.node-version` / `mise.toml`), or Docker / Dev Containers. Earlier PHP versions are not supported by the declared dependency constraints. |
 | **Volunteer maintenance** | Support, issue response, and releases are best-effort, without guaranteed turnaround times or an SLA. |

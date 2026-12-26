@@ -317,7 +317,7 @@ final readonly class EnrollmentLoadChangeService
                     $enrolledCount = ClassEnrollment::query()
                         ->where('class_id', $class->id)
                         ->where('student_id', '!=', $enrollment->student_id)
-                        ->where('status', true)
+                        ->activeSeat()
                         ->count();
                     if (! $forceOverload && $class->maximum_slots > 0 && $enrolledCount >= $class->maximum_slots) {
                         throw new RuntimeException(sprintf('Section %s for %s is full.', $class->section, $subject->code));
@@ -325,7 +325,7 @@ final readonly class EnrollmentLoadChangeService
 
                     $existingClasses = ClassEnrollment::query()
                         ->where('student_id', $enrollment->student_id)
-                        ->where('status', true)
+                        ->activeSeat()
                         ->where('class_id', '!=', $class->id)
                         ->whereHas('class', static function ($q) use ($enrollment): void {
                             $q->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester);

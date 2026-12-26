@@ -63,7 +63,7 @@ final class GeneralSettingController extends Controller
             'site_name' => 'nullable|string|max:255',
             'site_description' => 'nullable|string',
             'theme_color' => 'nullable|string|max:50',
-            'currency' => 'nullable|string|size:3',
+            'currency' => ['nullable', 'string', \App\Support\Currency::rule()],
             'support_email' => 'nullable|email|max:255',
             'support_phone' => 'nullable|string|max:50',
             'google_analytics_id' => 'nullable|string|max:50',
@@ -87,7 +87,7 @@ final class GeneralSettingController extends Controller
             'school_portal_enabled' => 'nullable|boolean',
             'online_enrollment_enabled' => 'nullable|boolean',
             'school_portal_maintenance' => 'nullable|boolean',
-            'semester' => 'nullable|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'enrollment_courses' => 'nullable|array',
             'enrollment_courses.*' => 'exists:courses,id',
             'school_portal_logo' => 'nullable|string|max:255',
@@ -117,8 +117,12 @@ final class GeneralSettingController extends Controller
         try {
             // The school keeps a single configuration: a second row would fight
             // the first one over which settings the application serves.
+            $payload = $validator->validated();
             $setting = GeneralSetting::firstOrCreateGlobal();
-            $setting->update($this->prepareSettingsPayload($setting, $validator->validated()));
+            $setting->update($this->prepareSettingsPayload($setting, $payload));
+            if (is_string($payload['currency'] ?? null) && mb_trim($payload['currency']) !== '') {
+                $this->settingsService->syncCurrency($payload['currency'], $setting);
+            }
 
             return response()->json([
                 'message' => 'General settings created successfully',
@@ -180,7 +184,7 @@ final class GeneralSettingController extends Controller
             'site_name' => 'nullable|string|max:255',
             'site_description' => 'nullable|string',
             'theme_color' => 'nullable|string|max:50',
-            'currency' => 'nullable|string|size:3',
+            'currency' => ['nullable', 'string', \App\Support\Currency::rule()],
             'support_email' => 'nullable|email|max:255',
             'support_phone' => 'nullable|string|max:50',
             'google_analytics_id' => 'nullable|string|max:50',
@@ -204,7 +208,7 @@ final class GeneralSettingController extends Controller
             'school_portal_enabled' => 'nullable|boolean',
             'online_enrollment_enabled' => 'nullable|boolean',
             'school_portal_maintenance' => 'nullable|boolean',
-            'semester' => 'nullable|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'enrollment_courses' => 'nullable|array',
             'enrollment_courses.*' => 'exists:courses,id',
             'school_portal_logo' => 'nullable|string|max:255',
@@ -232,7 +236,11 @@ final class GeneralSettingController extends Controller
         }
 
         try {
-            $setting->update($this->prepareSettingsPayload($setting, $validator->validated()));
+            $payload = $validator->validated();
+            $setting->update($this->prepareSettingsPayload($setting, $payload));
+            if (is_string($payload['currency'] ?? null) && mb_trim($payload['currency']) !== '') {
+                $this->settingsService->syncCurrency($payload['currency'], $setting);
+            }
 
             return response()->json([
                 'message' => 'General settings updated successfully',
@@ -483,7 +491,7 @@ final class GeneralSettingController extends Controller
     public function updateUserSemester(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'semester' => 'required|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
         ]);
 
         if ($validator->fails()) {
@@ -571,7 +579,7 @@ final class GeneralSettingController extends Controller
     public function updateUserPreferences(Request $request): JsonResponse
     {
         $validator = Validator::make($request->all(), [
-            'semester' => 'sometimes|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true, sometimes: true),
             'school_year_start' => 'sometimes|integer|min:2000|max:2100',
         ]);
 

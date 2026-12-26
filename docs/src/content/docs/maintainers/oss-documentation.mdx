@@ -110,8 +110,7 @@ story is:
   rollback.
 - Docker Compose remains a manual topology for operators who own the reverse
   proxy and environment configuration.
-- The Marketplace reads the signed module catalog and installed manifests. It
-  does not install Composer packages or mutate a running container.
+- The Marketplace reads the signed module catalog and installed manifests. With runtime installation enabled, it can install compatible verified release archives into persistent storage; it does not execute Composer to resolve new libraries. Immutable deployments can disable runtime installation.
 - Standalone module releases require a registry metadata update followed by an
   application lockfile/image update; legacy source-tree modules do not
   auto-switch to packages.

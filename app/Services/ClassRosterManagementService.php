@@ -123,7 +123,8 @@ final readonly class ClassRosterManagementService
             $studentId = (int) $student->id;
             /** @var ClassEnrollment|null $existingHere */
             $existingHere = $existingInThisClass->get($studentId);
-            $alreadyEnrolledHere = $existingHere instanceof ClassEnrollment && (bool) $existingHere->status;
+            $alreadyEnrolledHere = $existingHere instanceof ClassEnrollment
+                && in_array($existingHere->resolvedEnrollmentStatus(), ClassEnrollment::ACTIVE_ENROLLMENT_STATUSES, true);
             $sibling = $siblingMap[$studentId] ?? null;
             $holds = $holdSummaries[$studentId] ?? [
                 'active_count' => 0,
@@ -301,7 +302,8 @@ final readonly class ClassRosterManagementService
 
                 /** @var ClassEnrollment|null $existingHere */
                 $existingHere = $existingInThisClass->get($studentId);
-                if ($existingHere instanceof ClassEnrollment && (bool) $existingHere->status) {
+                if ($existingHere instanceof ClassEnrollment
+                    && in_array($existingHere->resolvedEnrollmentStatus(), ClassEnrollment::ACTIVE_ENROLLMENT_STATUSES, true)) {
                     $result['skipped'][] = [
                         'student_id' => $studentId,
                         'student_number' => $student->student_id,
@@ -814,14 +816,14 @@ final readonly class ClassRosterManagementService
                 ->with('student:id,student_id,first_name,last_name')
                 ->where('class_id', $lockedSource->id)
                 ->whereIn('student_id', $normalizedStudentIds)
-                ->where('status', true)
+                ->activeSeat()
                 ->get()
                 ->keyBy(fn (ClassEnrollment $enrollment): int => (int) $enrollment->student_id);
 
             $alreadyInTargetIds = ClassEnrollment::query()
                 ->where('class_id', $lockedTarget->id)
                 ->whereIn('student_id', $normalizedStudentIds)
-                ->where('status', true)
+                ->activeSeat()
                 ->pluck('student_id')
                 ->map(fn (mixed $id): int => (int) $id)
                 ->all();
@@ -1108,7 +1110,7 @@ final readonly class ClassRosterManagementService
     {
         return ClassEnrollment::query()
             ->where('class_id', $classId)
-            ->where('status', true)
+            ->activeSeat()
             ->count();
     }
 
@@ -1133,7 +1135,7 @@ final readonly class ClassRosterManagementService
         $siblingEnrollments = ClassEnrollment::query()
             ->whereIn('student_id', $studentIds)
             ->where('class_id', '!=', $class->id)
-            ->where('status', true)
+            ->activeSeat()
             ->whereHas('class', function (Builder $query) use ($subjectCode, $schoolYearVariants, $semester): void {
                 $query->where('subject_code', $subjectCode)
                     ->whereIn('school_year', $schoolYearVariants)
@@ -1190,7 +1192,7 @@ final readonly class ClassRosterManagementService
         /** @var Collection<int, ClassEnrollment> $termEnrollments */
         $termEnrollments = ClassEnrollment::query()
             ->whereIn('student_id', $studentIds)
-            ->where('status', true)
+            ->activeSeat()
             ->where('class_id', '!=', $targetClass->id)
             ->whereHas('class', function (Builder $query) use ($schoolYearVariants, $semester): void {
                 $query->whereIn('school_year', $schoolYearVariants)

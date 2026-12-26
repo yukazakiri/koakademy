@@ -36,13 +36,13 @@ You can deploy KoAkademy in Dokploy using either:
 
 By default, Docker Swarm and Compose stop the existing container before starting the new one (`order: stop-first`), resulting in a brief `502 Bad Gateway` error while the new container boots.
 
-To achieve seamless, zero-downtime updates:
+To reduce interruption during compatible releases (not a zero-downtime guarantee):
 - **`order: start-first`**: Docker starts the new container replica alongside the current running container.
 - **Container Healthcheck**: The internal `healthcheck` script probes `/health` (and supervisor processes).
 - **VIP Routing Gate**: Dokploy and Traefik keep routing user traffic to the old container until the new container reports `healthy` over the configured monitoring period.
-- **Automated Rollback**: If the new container fails its health checks during the monitor period, the update rolls back immediately without dropping traffic.
+- **Automated Rollback**: If the new container fails its health checks during the monitor period, the orchestrator can roll back the application image; database changes are not rolled back automatically.
 - **Decoupled Workers**: The web container runs with `HORIZON_IN_HTTP_CONTAINER="false"`, while Horizon and the scheduler run as dedicated services so queuing is not duplicated or interrupted during start-first web container rollovers.
-- **Retained Vite Assets & Soft Browser Updates**: On startup (`RETAIN_PREVIOUS_BUILD_ASSETS="true"`), each new `app` container copies its hashed `/app/public/build/assets/*` files additively into the shared `app-storage` volume (`/app/storage/app/build-assets`) while keeping `manifest.json` container-local. Combined with `INERTIA_SOFT_VERSION_UPDATES="true"`, active portal tabs never hit chunk `404`s during overlapping rollouts and receive a non-blocking *"Update ready"* prompt instead of an abrupt `409` hard reload mid-form.
+- **Retained Vite Assets & Soft Browser Updates**: On startup (`RETAIN_PREVIOUS_BUILD_ASSETS="true"`), each new `app` container copies its hashed `/app/public/build/assets/*` files additively into the shared `app-storage` volume (`/app/storage/app/build-assets`) while keeping `manifest.json` container-local. Combined with `INERTIA_SOFT_VERSION_UPDATES="true"`, active portal tabs can continue loading retained chunks during overlapping rollouts and receive a non-blocking *"Update ready"* prompt instead of an abrupt `409` hard reload mid-form.
 
 :::caution[Use Docker Stack (Swarm) Mode in Dokploy]
 Standard Docker Compose (`docker compose up -d`) ignores `deploy.update_config.order: start-first` and replaces containers `stop-first`, causing brief `502` errors during redeploys. When creating the Compose service in Dokploy, set **Compose Type** to **Stack** (Docker Swarm) so `start-first`, health-gated VIP routing, and automatic rollbacks are enforced.

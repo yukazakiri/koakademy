@@ -30,19 +30,16 @@ KoAkademy provides three purpose-built workspaces in addition to the Filament ad
 
 ## Optional modules
 
-Six bundled modules extend the platform: Announcements, Cashier, Inventory,
-Library System, Notification Center, and Student Medical Records. Standalone
-Composer modules such as Forms can add further workflows. Each installed module
-can be enabled or disabled per institution. See the [Modules guide](/koakademy/user-guide/modules/)
-and the [Module Registry guide](/koakademy/maintainers/module-registry/).
+The current application requires eight community Composer packages, including Forms and Online Resources. Installed modules are enabled or disabled across the installation; schools may also have individual feature settings and enterprise entitlements. See [optional modules](/koakademy/user-guide/modules/) and the [package inventory](/koakademy/maintainers/module-ownership/).
 
 ## How features are switched
 
-KoAkademy has three separate layers of feature control:
+KoAkademy has separate layers of feature control:
 
-1. **Module status** — installed code-level domains enabled or disabled from **Administrators → Marketplace**. The Marketplace does not install Composer packages; a standalone package must already be present in the application image.
+1. **Module status** — installed code-level domains enabled or disabled from **Administrators → Extensions & licenses**. A compatible signed runtime release can be installed if that installer is enabled; otherwise use Composer/image delivery.
 2. **Feature access** — runtime release policy at `/administrators/feature-toggles`. System administrators manage built-in role defaults, explicit user/role/school targets, named beta groups, percentage rollouts, and scheduled releases. This controls availability, not action permissions or code installation.
 3. **General settings** — institution-wide switches in General Settings, including the student portal, online enrollment, clearances, signature capture, QR codes, and the inventory and library modules.
+4. **School entitlement** — licensed enterprise capabilities require that school's signed entitlement and activation. User permissions are still enforced.
 
 :::note[What this does]
 Managed policies take effect on the next request without deleting records or assignments. Existing installations retain legacy feature behavior until an administrator deliberately adopts managed policy. The legacy Filament Features page is read-only.

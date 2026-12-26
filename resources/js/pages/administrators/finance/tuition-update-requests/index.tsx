@@ -258,7 +258,7 @@ export default function TuitionUpdateRequestsIndex({ user, requests, filters, st
                                                         </span>
                                                         <span>·</span>
                                                         <span>
-                                                            {req.school_year} ({req.semester === 1 ? "1st Sem" : "2nd Sem"})
+                                                            {req.school_year} ({req.semester === 1 ? "1st Sem" : req.semester === 2 ? "2nd Sem" : req.semester === 3 ? "Summer / 3rd" : `Term ${req.semester}`})
                                                         </span>
                                                         {req.receipt_number && (
                                                             <>

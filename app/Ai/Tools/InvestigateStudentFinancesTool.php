@@ -64,8 +64,8 @@ final class InvestigateStudentFinancesTool implements Tool
             'school_year' => $schema->string()
                 ->description('Optional school year (e.g. "2025 - 2026") to limit scope.'),
             'semester' => $schema->integer()
-                ->enum([1, 2])
-                ->description('Optional semester (1 or 2) to limit scope.'),
+                ->enum([1, 2, 3])
+                ->description('Optional semester (1, 2, or 3) to limit scope.'),
         ];
     }
 

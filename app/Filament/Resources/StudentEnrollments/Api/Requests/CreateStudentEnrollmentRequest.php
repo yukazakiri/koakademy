@@ -38,7 +38,7 @@ final class CreateStudentEnrollmentRequest extends FormRequest
                 ),
             ],
             'course_id' => 'required|exists:courses,id',
-            'semester' => 'required|integer|in:1,2',
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
             'academic_year' => 'required|integer|min:1|max:4',
             'remarks' => 'nullable|string',
 

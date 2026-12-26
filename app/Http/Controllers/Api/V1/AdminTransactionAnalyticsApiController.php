@@ -506,7 +506,7 @@ final class AdminTransactionAnalyticsApiController extends Controller
                 $schoolYear = "{$startYr}-{$endYr}";
             }
             $semester = (int) ($general?->semester ?? 1);
-            if (! in_array($semester, [1, 2, 3], true)) {
+            if (! \App\Support\AcademicTerm::isSupported($semester)) {
                 $semester = 1;
             }
             $query->forAcademicPeriod(str_replace('–', '-', $schoolYear), $semester);

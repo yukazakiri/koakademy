@@ -401,6 +401,9 @@ it('calculates the assessment preview balance from paid transactions', function 
             'tuition_fee' => 3000,
         ],
         'user_id' => $user->id,
+        'school_year' => $enrollment->school_year,
+        'semester' => $enrollment->semester,
+        'academic_period_source' => Transaction::PERIOD_SOURCE_EXPLICIT,
     ]);
 
     $transaction->forceFill([

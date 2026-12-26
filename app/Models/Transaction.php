@@ -439,7 +439,7 @@ final class Transaction extends Model
     {
         $parsedSchoolYear = $this->parseSchoolYearRange($schoolYear);
 
-        if ($parsedSchoolYear === null || ! in_array($semester, [1, 2, 3], true)) {
+        if ($parsedSchoolYear === null || ! \App\Support\AcademicTerm::isSupported($semester)) {
             return $query->whereNull('transactions.id');
         }
 

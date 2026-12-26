@@ -265,47 +265,83 @@ final class ClassEnrollmentController extends Controller
             $this->authorizeAction('update', $destinationClass);
         }
 
-        try {
-            $sourcePolicySchoolId = ($enrollment->class?->school ?? $enrollment->school)?->id;
-            $destinationPolicySchoolId = $destinationClass?->school?->id;
-            $policySchoolChanged = $destinationClass !== null && $destinationPolicySchoolId !== $sourcePolicySchoolId;
-            $hasStoredGrades = $enrollment->prelim_grade !== null
-                || $enrollment->midterm_grade !== null
-                || $enrollment->finals_grade !== null
-                || (is_array($enrollment->grading_components) && $enrollment->grading_components !== []);
+        $touchesGradeFields = $this->requestTouchesFields($request, $validated, ClassEnrollment::GRADE_MUTATION_FIELDS);
+        $touchesWorkflowFields = $this->requestTouchesFields($request, $validated, ClassEnrollment::GRADE_WORKFLOW_FIELDS);
+        $validated = Arr::except($validated, ClassEnrollment::GRADE_WORKFLOW_FIELDS);
 
-            if ($this->hasGradeInput($validated) || ($policySchoolChanged && $hasStoredGrades)) {
-                $policySchool = $destinationClass?->school ?? $enrollment->class?->school ?? $enrollment->school;
-                $policy = $this->resolveActivePolicy($policySchool, $gradingSystem);
-                if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
-                    return $this->symbolicPolicyResponse();
+        try {
+            $result = DB::transaction(function () use ($id, $validated, $destinationClass, $touchesGradeFields, $touchesWorkflowFields, $gradingSystem, $gradeEvaluation): array {
+                ClassEnrollment::acquireGradeWriteLock();
+
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with(['school', 'class.school'])
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $sourcePolicySchoolId = ($lockedEnrollment->class?->school ?? $lockedEnrollment->school)?->id;
+                $destinationPolicySchoolId = $destinationClass?->school?->id;
+                $policySchoolChanged = $destinationClass !== null && $destinationPolicySchoolId !== $sourcePolicySchoolId;
+                $hasStoredGrades = $lockedEnrollment->prelim_grade !== null
+                    || $lockedEnrollment->midterm_grade !== null
+                    || $lockedEnrollment->finals_grade !== null
+                    || (is_array($lockedEnrollment->grading_components) && $lockedEnrollment->grading_components !== []);
+
+                if (($touchesGradeFields || $touchesWorkflowFields || ($policySchoolChanged && $hasStoredGrades)) && ($lockError = $lockedEnrollment->gradeLockError()) !== null) {
+                    return [
+                        'status' => 403,
+                        'payload' => [
+                            'error' => true,
+                            ...$lockError,
+                        ],
+                    ];
                 }
 
-                $validated = [
-                    ...$validated,
-                    ...$this->evaluateGradePayload($enrollment, $validated, $policy, $gradeEvaluation),
+                $updateData = $validated;
+
+                if ($this->hasGradeInput($updateData) || ($policySchoolChanged && $hasStoredGrades)) {
+                    $policySchool = $destinationClass?->school ?? $lockedEnrollment->class?->school ?? $lockedEnrollment->school;
+                    $policy = $this->resolveActivePolicy($policySchool, $gradingSystem);
+                    if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
+                        return [
+                            'status' => 422,
+                            'payload' => [
+                                'message' => 'Symbolic grading policies require a final symbol workflow.',
+                            ],
+                        ];
+                    }
+
+                    $updateData = [
+                        ...$updateData,
+                        ...$this->evaluateGradePayload($lockedEnrollment, $updateData, $policy, $gradeEvaluation),
+                    ];
+                }
+
+                $statusAttributes = ClassEnrollment::resolveStatusAttributes(
+                    enrollmentStatusInput: $updateData['enrollment_status'] ?? null,
+                    hasEnrollmentStatus: array_key_exists('enrollment_status', $updateData),
+                    statusInput: $updateData['status'] ?? null,
+                    hasStatus: array_key_exists('status', $updateData),
+                    existing: $lockedEnrollment,
+                );
+                $updateData = [
+                    ...Arr::except($updateData, ['status', 'enrollment_status']),
+                    ...$statusAttributes,
                 ];
-            }
 
-            $statusAttributes = ClassEnrollment::resolveStatusAttributes(
-                enrollmentStatusInput: $validated['enrollment_status'] ?? null,
-                hasEnrollmentStatus: array_key_exists('enrollment_status', $validated),
-                statusInput: $validated['status'] ?? null,
-                hasStatus: array_key_exists('status', $validated),
-                existing: $enrollment,
-            );
-            $updatePayload = [
-                ...Arr::except($validated, ['status', 'enrollment_status']),
-                ...$statusAttributes,
-            ];
+                $lockedEnrollment->update($updateData);
+                $lockedEnrollment->load(['class', 'student']);
 
-            $enrollment->update($updatePayload);
-            $enrollment->load(['class', 'student']);
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Class enrollment updated successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student'])),
+                    ],
+                ];
+            });
 
-            return response()->json([
-                'message' => 'Class enrollment updated successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh()),
-            ], 200);
+            return response()->json($result['payload'], $result['status']);
 
         } catch (ValidationException $e) {
             throw $e;
@@ -418,26 +454,58 @@ final class ClassEnrollmentController extends Controller
                 'finals_grade',
                 'grading_components',
             ]);
-            $policy = $this->resolveActivePolicy($enrollment->class?->school ?? $enrollment->school, $gradingSystem);
+            $result = DB::transaction(function () use ($id, $validated, $gradingSystem, $gradeEvaluation): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-            if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
-                return $this->symbolicPolicyResponse();
-            }
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with(['school', 'class.school'])
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-            if ($this->hasGradeInput($validated)) {
-                $validated = [
-                    ...$validated,
-                    ...$this->evaluateGradePayload($enrollment, $validated, $policy, $gradeEvaluation),
+                if (($lockError = $lockedEnrollment->gradeLockError()) !== null) {
+                    return [
+                        'status' => 403,
+                        'payload' => [
+                            'error' => true,
+                            ...$lockError,
+                        ],
+                    ];
+                }
+
+                $policy = $this->resolveActivePolicy($lockedEnrollment->class?->school ?? $lockedEnrollment->school, $gradingSystem);
+
+                if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Symbolic grading policies require a final symbol workflow.',
+                        ],
+                    ];
+                }
+
+                $updateData = $validated;
+
+                if ($this->hasGradeInput($updateData)) {
+                    $updateData = [
+                        ...$updateData,
+                        ...$this->evaluateGradePayload($lockedEnrollment, $updateData, $policy, $gradeEvaluation),
+                    ];
+                }
+
+                $lockedEnrollment->update($updateData);
+                $lockedEnrollment->load(['class', 'student']);
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Grades updated successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student'])),
+                    ],
                 ];
-            }
+            });
 
-            $enrollment->update($validated);
-            $enrollment->load(['class', 'student']);
-
-            return response()->json([
-                'message' => 'Grades updated successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh()),
-            ], 200);
+            return response()->json($result['payload'], $result['status']);
 
         } catch (ValidationException $e) {
             throw $e;
@@ -462,91 +530,117 @@ final class ClassEnrollmentController extends Controller
         $enrollment = ClassEnrollment::with(['school', 'class.school'])->findOrFail($id);
         $this->authorizeGradeWrite($enrollment);
 
-        $policy = $this->resolveActivePolicy($enrollment->class?->school ?? $enrollment->school, $gradingSystem);
-        if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
-            return $this->symbolicPolicyResponse();
-        }
-
-        $min = (float) ($policy['numeric_min'] ?? 0);
-        $max = (float) ($policy['numeric_max'] ?? 100);
-        $componentScores = is_array($enrollment->grading_components) ? $enrollment->grading_components : [];
-        if ($enrollment->prelim_grade !== null) {
-            $componentScores['prelim'] = $enrollment->prelim_grade;
-        }
-        if ($enrollment->midterm_grade !== null) {
-            $componentScores['midterm'] = $enrollment->midterm_grade;
-        }
-        if ($enrollment->finals_grade !== null) {
-            $componentScores['final'] = $enrollment->finals_grade;
-            $componentScores['finals'] = $enrollment->finals_grade;
-        }
-
-        $policyComponents = is_array($policy['components'] ?? null) && $policy['components'] !== []
-            ? $policy['components']
-            : [
-                ['key' => 'prelim', 'label' => 'Prelim'],
-                ['key' => 'midterm', 'label' => 'Midterm'],
-                ['key' => 'finals', 'label' => 'Finals'],
-            ];
-
-        $dataToValidate = [];
-        $rules = [];
-        $missingLabels = [];
-        foreach ($policyComponents as $component) {
-            if (! is_array($component)) {
-                continue;
-            }
-            $key = (string) ($component['key'] ?? '');
-            if ($key === '') {
-                continue;
-            }
-            $label = (string) ($component['label'] ?? ucfirst($key));
-            $value = $componentScores[$key] ?? match ($key) {
-                'final' => $componentScores['finals'] ?? $enrollment->finals_grade,
-                'finals' => $componentScores['final'] ?? $enrollment->finals_grade,
-                'prelim' => $enrollment->prelim_grade,
-                'midterm' => $enrollment->midterm_grade,
-                default => null,
-            };
-            if ($value === null || $value === '') {
-                $missingLabels[] = $label;
-            }
-            $validationKey = match ($key) {
-                'prelim' => 'prelim_grade',
-                'midterm' => 'midterm_grade',
-                'final', 'finals' => 'finals_grade',
-                default => "grading_components.{$key}",
-            };
-            Arr::set($dataToValidate, $validationKey, $value);
-            $rules[$validationKey] = ['required', 'numeric', 'min:'.$min, 'max:'.$max];
-        }
-
-        if ($missingLabels !== []) {
-            return response()->json([
-                'message' => 'Cannot finalize grades. Required policy components must be entered first: '.implode(', ', $missingLabels).'.',
-                'data' => null,
-            ], 422);
-        }
-
-        $validator = Validator::make($dataToValidate, $rules, $this->gradeBoundsMessages($min, $max));
-
-        if ($validator->fails()) {
-            return response()->json([
-                'message' => $validator->errors()->first(),
-                'errors' => $validator->errors(),
-            ], 422);
-        }
-
         try {
-            $enrollment->fill($this->evaluateGradePayload($enrollment, [], $policy, $gradeEvaluation));
-            $enrollment->is_grades_finalized = true;
-            $enrollment->save();
-            $enrollment->load(['class', 'student']);
+            $result = DB::transaction(function () use ($id, $gradingSystem, $gradeEvaluation): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-            return response()->json([
-                'message' => 'Grades finalized successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh()),
-            ], 200);
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with(['school', 'class.school'])
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                $policy = $this->resolveActivePolicy($lockedEnrollment->class?->school ?? $lockedEnrollment->school, $gradingSystem);
+                if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Symbolic grading policies require a final symbol workflow.',
+                        ],
+                    ];
+                }
+
+                $min = (float) ($policy['numeric_min'] ?? 0);
+                $max = (float) ($policy['numeric_max'] ?? 100);
+                $componentScores = is_array($lockedEnrollment->grading_components) ? $lockedEnrollment->grading_components : [];
+                if ($lockedEnrollment->prelim_grade !== null) {
+                    $componentScores['prelim'] = $lockedEnrollment->prelim_grade;
+                }
+                if ($lockedEnrollment->midterm_grade !== null) {
+                    $componentScores['midterm'] = $lockedEnrollment->midterm_grade;
+                }
+                if ($lockedEnrollment->finals_grade !== null) {
+                    $componentScores['final'] = $lockedEnrollment->finals_grade;
+                    $componentScores['finals'] = $lockedEnrollment->finals_grade;
+                }
+
+                $policyComponents = is_array($policy['components'] ?? null) && $policy['components'] !== []
+                    ? $policy['components']
+                    : [
+                        ['key' => 'prelim', 'label' => 'Prelim'],
+                        ['key' => 'midterm', 'label' => 'Midterm'],
+                        ['key' => 'finals', 'label' => 'Finals'],
+                    ];
+
+                $dataToValidate = [];
+                $rules = [];
+                $missingLabels = [];
+                foreach ($policyComponents as $component) {
+                    if (! is_array($component)) {
+                        continue;
+                    }
+                    $key = (string) ($component['key'] ?? '');
+                    if ($key === '') {
+                        continue;
+                    }
+                    $label = (string) ($component['label'] ?? ucfirst($key));
+                    $value = $componentScores[$key] ?? match ($key) {
+                        'final' => $componentScores['finals'] ?? $lockedEnrollment->finals_grade,
+                        'finals' => $componentScores['final'] ?? $lockedEnrollment->finals_grade,
+                        'prelim' => $lockedEnrollment->prelim_grade,
+                        'midterm' => $lockedEnrollment->midterm_grade,
+                        default => null,
+                    };
+                    if ($value === null || $value === '') {
+                        $missingLabels[] = $label;
+                    }
+                    $validationKey = match ($key) {
+                        'prelim' => 'prelim_grade',
+                        'midterm' => 'midterm_grade',
+                        'final', 'finals' => 'finals_grade',
+                        default => "grading_components.{$key}",
+                    };
+                    Arr::set($dataToValidate, $validationKey, $value);
+                    $rules[$validationKey] = ['required', 'numeric', 'min:'.$min, 'max:'.$max];
+                }
+
+                if ($missingLabels !== []) {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Cannot finalize grades. Required policy components must be entered first: '.implode(', ', $missingLabels).'.',
+                            'data' => null,
+                        ],
+                    ];
+                }
+
+                $validator = Validator::make($dataToValidate, $rules, $this->gradeBoundsMessages($min, $max));
+
+                if ($validator->fails()) {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => $validator->errors()->first(),
+                            'errors' => $validator->errors(),
+                        ],
+                    ];
+                }
+
+                $lockedEnrollment->fill($this->evaluateGradePayload($lockedEnrollment, [], $policy, $gradeEvaluation));
+                $lockedEnrollment->is_grades_finalized = true;
+                $lockedEnrollment->save();
+                $lockedEnrollment->load(['class', 'student']);
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Grades finalized successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student'])),
+                    ],
+                ];
+            });
+
+            return response()->json($result['payload'], $result['status']);
 
         } catch (ValidationException $e) {
             throw $e;
@@ -571,33 +665,48 @@ final class ClassEnrollmentController extends Controller
         $this->authorizeGradeWrite($enrollment);
 
         try {
-            // Check if grades are finalized
-            if (! $enrollment->is_grades_finalized) {
-                return response()->json([
-                    'message' => 'Cannot verify grades. Grades must be finalized first.',
-                    'data' => null,
-                ], 422);
-            }
-
             $verifierId = Auth::id();
             $verificationNotes = $request->verificationNotes();
 
-            // Keep the write atomic: any failure below rolls the row back instead of
+            // Keep the lock check and write atomic: any failure below rolls the row back instead of
             // leaving a partially verified enrollment behind a 500 response.
-            DB::transaction(function () use ($enrollment, $verifierId, $verificationNotes): void {
-                $enrollment->is_grades_verified = true;
-                $enrollment->verified_by = $verifierId === null ? null : (int) $verifierId;
-                $enrollment->verified_at = now();
-                $enrollment->verification_notes = $verificationNotes;
+            $result = DB::transaction(function () use ($id, $verifierId, $verificationNotes): array {
+                ClassEnrollment::acquireGradeWriteLock();
 
-                $enrollment->save();
-                $enrollment->load(['class', 'student', 'verifier']);
+                $lockedEnrollment = ClassEnrollment::query()
+                    ->with('class')
+                    ->whereKey($id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                // Check if grades are finalized
+                if (! $lockedEnrollment->is_grades_finalized) {
+                    return [
+                        'status' => 422,
+                        'payload' => [
+                            'message' => 'Cannot verify grades. Grades must be finalized first.',
+                            'data' => null,
+                        ],
+                    ];
+                }
+
+                $lockedEnrollment->is_grades_verified = true;
+                $lockedEnrollment->verified_by = $verifierId === null ? null : (int) $verifierId;
+                $lockedEnrollment->verified_at = now();
+                $lockedEnrollment->verification_notes = $verificationNotes;
+
+                $lockedEnrollment->save();
+
+                return [
+                    'status' => 200,
+                    'payload' => [
+                        'message' => 'Grades verified successfully',
+                        'data' => new ClassEnrollmentResource($lockedEnrollment->fresh(['class', 'student', 'verifier'])),
+                    ],
+                ];
             });
 
-            return response()->json([
-                'message' => 'Grades verified successfully',
-                'data' => new ClassEnrollmentResource($enrollment->fresh(['class', 'student', 'verifier'])),
-            ], 200);
+            return response()->json($result['payload'], $result['status']);
 
         } catch (Exception $e) {
             return response()->json([
@@ -774,106 +883,167 @@ final class ClassEnrollmentController extends Controller
 
         $gradeRows = $validated['grades'];
 
-        $enrollmentIds = array_map(
+        $enrollmentIds = array_values(array_unique(array_map(
             static fn (array $gradeData): int => (int) $gradeData['enrollment_id'],
             $gradeRows
-        );
-
-        // Read every target enrollment with one query per chunk instead
-        // of one lookup (plus one relation load) per student.
-        $enrollments = collect();
-
-        foreach (BulkChunk::of($enrollmentIds) as $chunk) {
-            $enrollments = $enrollments->merge(
-                ClassEnrollment::query()
-                    ->with(['school', 'class.school'])
-                    ->where('class_id', $classId)
-                    ->whereIn('id', $chunk)
-                    ->get()
-            );
-        }
-
-        $enrollments = $enrollments->keyBy('id');
-
-        $policyCache = [];
-        $classSchoolKey = $class->school?->id ?? 0;
-        $errors = [];
-        $rows = [];
-        $changes = [];
-
-        foreach ($gradeRows as $index => $gradeData) {
-            $enrollmentId = (int) $gradeData['enrollment_id'];
-            $enrollment = $enrollments->get($enrollmentId);
-
-            if (! $enrollment instanceof ClassEnrollment) {
-                $errors[] = [
-                    'enrollment_id' => $enrollmentId,
-                    'error' => 'Class enrollment not found for the given class.',
-                ];
-
-                continue;
-            }
-
-            if (! $this->hasGradeInput($gradeData)) {
-                continue;
-            }
-
-            $enrollmentSchool = $enrollment->class?->school ?? $enrollment->school ?? $class->school;
-            $schoolKey = $enrollmentSchool?->id ?? 0;
-            $policy = $this->resolveActivePolicy($enrollmentSchool, $gradingSystem, $policyCache);
-
-            if ($schoolKey !== $classSchoolKey) {
-                if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
-                    return $this->symbolicPolicyResponse();
-                }
-
-                $rowMin = (float) ($policy['numeric_min'] ?? 0);
-                $rowMax = (float) ($policy['numeric_max'] ?? 100);
-                $rowGradeRules = ['nullable', 'numeric', 'min:'.$rowMin, 'max:'.$rowMax];
-                $rowValidator = Validator::make($gradeData, [
-                    'prelim_grade' => $rowGradeRules,
-                    'midterm_grade' => $rowGradeRules,
-                    'finals_grade' => $rowGradeRules,
-                    'grading_components' => ['nullable', 'array'],
-                    'grading_components.*' => $rowGradeRules,
-                ], $this->gradeBoundsMessages($rowMin, $rowMax));
-
-                if ($rowValidator->fails()) {
-                    $prefixedErrors = [];
-                    foreach ($rowValidator->errors()->messages() as $field => $messages) {
-                        $prefixedErrors["grades.{$index}.{$field}"] = $messages;
-                    }
-
-                    throw ValidationException::withMessages($prefixedErrors);
-                }
-            }
-
-            try {
-                $evaluated = $this->evaluateGradePayload($enrollment, $gradeData, $policy, $gradeEvaluation);
-            } catch (ValidationException $e) {
-                $prefixedErrors = [];
-                foreach ($e->errors() as $field => $messages) {
-                    $prefixedErrors["grades.{$index}.{$field}"] = $messages;
-                }
-
-                throw ValidationException::withMessages($prefixedErrors);
-            }
-            $payload = [
-                ...$evaluated,
-                'grading_components' => json_encode($evaluated['grading_components'], JSON_THROW_ON_ERROR),
-            ];
-
-            $rows[] = ['id' => $enrollmentId, ...$this->upsertRow($enrollment), ...$payload];
-            $changes[$enrollmentId] = [
-                'model' => $enrollment,
-                'old' => $enrollment->getRawOriginal(),
-                'new' => [...$enrollment->getRawOriginal(), ...$payload],
-            ];
-        }
+        )));
+        sort($enrollmentIds);
 
         try {
-            if ($rows !== []) {
-                DB::transaction(function () use ($rows, $changes, $activityLogger): void {
+            // Lock, check, evaluate, and write every target enrollment inside one transaction
+            // so concurrent finalization/verification cannot race with this bulk upsert.
+            $transactionResult = DB::transaction(function () use ($classId, $class, $gradeRows, $enrollmentIds, $gradingSystem, $gradeEvaluation, $activityLogger): array {
+                ClassEnrollment::acquireGradeWriteLock();
+
+                // Read every target enrollment with one query per chunk instead
+                // of one lookup (plus one relation load) per student.
+                $enrollments = collect();
+
+                foreach (BulkChunk::of($enrollmentIds) as $chunk) {
+                    $enrollments = $enrollments->merge(
+                        ClassEnrollment::query()
+                            ->with(['school', 'class.school'])
+                            ->where('class_id', $classId)
+                            ->whereIn('id', $chunk)
+                            ->orderBy('id')
+                            ->lockForUpdate()
+                            ->get()
+                    );
+                }
+
+                $enrollments = $enrollments->keyBy('id');
+
+                $lockedEnrollmentIds = [];
+                $lockedErrors = [];
+                $hasFinalized = false;
+
+                foreach ($enrollmentIds as $enrollmentId) {
+                    $enrollment = $enrollments->get($enrollmentId);
+
+                    if (! $enrollment instanceof ClassEnrollment) {
+                        continue;
+                    }
+
+                    $lockError = $enrollment->gradeLockError();
+                    if ($lockError === null) {
+                        continue;
+                    }
+
+                    if ((bool) $enrollment->is_grades_finalized) {
+                        $hasFinalized = true;
+                    }
+
+                    $lockedEnrollmentIds[] = $enrollmentId;
+                    $lockedErrors[] = [
+                        'enrollment_id' => $enrollmentId,
+                        'code' => $lockError['code'],
+                        'error' => $lockError['message'],
+                    ];
+                }
+
+                if ($lockedEnrollmentIds !== []) {
+                    return [
+                        'status' => 403,
+                        'payload' => [
+                            'error' => true,
+                            'message' => $hasFinalized
+                                ? 'Grades for one or more enrollments are already finalized or verified and cannot be modified. Unlock and unverify them through the registrar workflow first.'
+                                : 'Grades for one or more enrollments are already verified and cannot be modified. Unverify them through the registrar workflow first.',
+                            'code' => $hasFinalized ? 'GRADES_FINALIZED' : 'GRADES_VERIFIED',
+                            'locked_enrollment_ids' => $lockedEnrollmentIds,
+                            'data' => [
+                                'updated' => [],
+                                'errors' => $lockedErrors,
+                                'total_updated' => 0,
+                                'total_errors' => count($lockedErrors),
+                            ],
+                        ],
+                    ];
+                }
+
+                $policyCache = [];
+                $classSchoolKey = $class->school?->id ?? 0;
+                $errors = [];
+                $rows = [];
+                $changes = [];
+
+                foreach ($gradeRows as $index => $gradeData) {
+                    $enrollmentId = (int) $gradeData['enrollment_id'];
+                    $enrollment = $enrollments->get($enrollmentId);
+
+                    if (! $enrollment instanceof ClassEnrollment) {
+                        $errors[] = [
+                            'enrollment_id' => $enrollmentId,
+                            'error' => 'Class enrollment not found for the given class.',
+                        ];
+
+                        continue;
+                    }
+
+                    if (! $this->hasGradeInput($gradeData)) {
+                        continue;
+                    }
+
+                    $enrollmentSchool = $enrollment->class?->school ?? $enrollment->school ?? $class->school;
+                    $schoolKey = $enrollmentSchool?->id ?? 0;
+                    $policy = $this->resolveActivePolicy($enrollmentSchool, $gradingSystem, $policyCache);
+
+                    if ($schoolKey !== $classSchoolKey) {
+                        if (($policy['input_type'] ?? 'numeric') !== 'numeric') {
+                            return [
+                                'status' => 422,
+                                'payload' => [
+                                    'message' => 'Symbolic grading policies require a final symbol workflow.',
+                                ],
+                            ];
+                        }
+
+                        $rowMin = (float) ($policy['numeric_min'] ?? 0);
+                        $rowMax = (float) ($policy['numeric_max'] ?? 100);
+                        $rowGradeRules = ['nullable', 'numeric', 'min:'.$rowMin, 'max:'.$rowMax];
+                        $rowValidator = Validator::make($gradeData, [
+                            'prelim_grade' => $rowGradeRules,
+                            'midterm_grade' => $rowGradeRules,
+                            'finals_grade' => $rowGradeRules,
+                            'grading_components' => ['nullable', 'array'],
+                            'grading_components.*' => $rowGradeRules,
+                        ], $this->gradeBoundsMessages($rowMin, $rowMax));
+
+                        if ($rowValidator->fails()) {
+                            $prefixedErrors = [];
+                            foreach ($rowValidator->errors()->messages() as $field => $messages) {
+                                $prefixedErrors["grades.{$index}.{$field}"] = $messages;
+                            }
+
+                            throw ValidationException::withMessages($prefixedErrors);
+                        }
+                    }
+
+                    try {
+                        $evaluated = $this->evaluateGradePayload($enrollment, $gradeData, $policy, $gradeEvaluation);
+                    } catch (ValidationException $e) {
+                        $prefixedErrors = [];
+                        foreach ($e->errors() as $field => $messages) {
+                            $prefixedErrors["grades.{$index}.{$field}"] = $messages;
+                        }
+
+                        throw ValidationException::withMessages($prefixedErrors);
+                    }
+
+                    $payload = [
+                        ...$evaluated,
+                        'grading_components' => json_encode($evaluated['grading_components'], JSON_THROW_ON_ERROR),
+                    ];
+
+                    $rows[] = ['id' => $enrollmentId, ...$this->upsertRow($enrollment), ...$payload];
+                    $changes[$enrollmentId] = [
+                        'model' => $enrollment,
+                        'old' => $enrollment->getRawOriginal(),
+                        'new' => [...$enrollment->getRawOriginal(), ...$payload],
+                    ];
+                }
+
+                if ($rows !== []) {
                     foreach (array_chunk($rows, BulkChunk::size()) as $chunk) {
                         ClassEnrollment::upsert(
                             $chunk,
@@ -898,8 +1068,21 @@ final class ClassEnrollmentController extends Controller
                     foreach ($changes as $change) {
                         $activityLogger->updated($change['model'], $change['old'], $change['new']);
                     }
-                });
+                }
+
+                return [
+                    'status' => 200,
+                    'changes' => $changes,
+                    'errors' => $errors,
+                ];
+            });
+
+            if ($transactionResult['status'] !== 200) {
+                return response()->json($transactionResult['payload'], $transactionResult['status']);
             }
+
+            $changes = $transactionResult['changes'];
+            $errors = $transactionResult['errors'];
 
             $updated = [];
             $updatedIds = array_keys($changes);
@@ -937,12 +1120,34 @@ final class ClassEnrollmentController extends Controller
                 ],
             ], 200);
 
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to update grades',
                 'error' => config('app.debug') ? $e->getMessage() : 'An internal server error occurred.',
             ], 500);
         }
+    }
+
+    /**
+     * Determine whether the request payload includes any of the given fields,
+     * including explicit null or false values.
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  list<string>  $fields
+     */
+    private function requestTouchesFields(Request $request, array $validated, array $fields): bool
+    {
+        $payload = $request->all();
+
+        foreach ($fields as $field) {
+            if (array_key_exists($field, $validated) || array_key_exists($field, $payload)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

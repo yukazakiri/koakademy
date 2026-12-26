@@ -111,7 +111,7 @@ it('renders enriched show payload including fees, holds, waitlists, timeline, sa
         ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
             ->component('administrators/enrollments/show', false)
             ->where('enrollment.course_id', $course->id)
-            ->where('enrollment.semester_label', 'Summer')
+            ->where('enrollment.semester_label', 'Summer / 3rd Term')
             ->where('enrollment.remarks', 'Adviser verified summer load')
             ->where('enrollment.student.scholarship_type', ScholarshipType::Institutional->value)
             ->where('enrollment.subjects_enrolled.0.lecture_fee', 800)

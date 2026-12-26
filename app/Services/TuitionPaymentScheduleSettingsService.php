@@ -33,13 +33,38 @@ final readonly class TuitionPaymentScheduleSettingsService
     {
         $settings = GeneralSetting::firstOrCreateGlobal();
         $moreConfigs = is_array($settings->more_configs) ? $settings->more_configs : [];
+        $existingConfigured = is_array($moreConfigs[self::CONFIG_KEY] ?? null)
+            ? $moreConfigs[self::CONFIG_KEY]
+            : [];
         $normalizedProfiles = [];
 
         foreach (StudentType::cases() as $studentType) {
             $raw = is_array($configuration['profiles'][$studentType->value] ?? null)
                 ? $configuration['profiles'][$studentType->value]
                 : [];
-            $normalizedProfiles[$studentType->value] = $this->normalizeProfile($raw, $this->defaultProfile($studentType));
+            $fallback = $this->defaultProfile($studentType);
+            $existingRaw = is_array($existingConfigured['profiles'][$studentType->value] ?? null)
+                ? $existingConfigured['profiles'][$studentType->value]
+                : [];
+            $existingProfile = $this->normalizeProfile($existingRaw, $fallback);
+
+            if (isset($raw['installments']) && is_array($raw['installments']) && $raw['installments'] !== []) {
+                $candidateNormalized = $this->normalizeProfile($raw, $fallback);
+                $installmentsUnchanged = $candidateNormalized['installments'] === $existingProfile['installments'];
+                $normalizePercentages = static fn (array $map): array => array_map(
+                    static fn (mixed $value): float => round((float) $value, 2),
+                    $map,
+                );
+                $legacyChanged = (isset($raw['percentages']) && is_array($raw['percentages']) && $normalizePercentages($raw['percentages']) !== $normalizePercentages($existingProfile['percentages']))
+                    || (isset($raw['rounded_terms']) && is_array($raw['rounded_terms']) && array_values($raw['rounded_terms']) !== $existingProfile['rounded_terms'])
+                    || (isset($raw['remainder_term']) && (string) $raw['remainder_term'] !== $existingProfile['remainder_term']);
+
+                if ($installmentsUnchanged && $legacyChanged) {
+                    unset($raw['installments']);
+                }
+            }
+
+            $normalizedProfiles[$studentType->value] = $this->normalizeProfile($raw, $fallback);
         }
 
         $moreConfigs[self::CONFIG_KEY] = ['profiles' => $normalizedProfiles];

@@ -115,3 +115,25 @@ it('ignores null configuration keys so defaults apply while preserving explicit 
         'modular_fee' => 0.0,
     ]);
 });
+
+it('applies default NSTP multiplier once, charges zero lecture for lab-only subjects, and preserves zero rates', function (): void {
+    $calculator = new EnrollmentFeeCalculator;
+    $config = [
+        'course_lecture_rate_per_unit' => 500,
+        'course_laboratory_rate_per_unit' => 1000,
+    ];
+
+    $nstp = $calculator->subject(['code' => 'NSTP-1', 'lecture' => 3, 'laboratory' => 0], $config);
+    expect($nstp)->toBe(['lecture_fee' => 750.0, 'laboratory_fee' => 0.0, 'modular_fee' => 0.0]);
+    expect($calculator->subject(['code' => 'NSTP-1', 'lecture' => 3, 'laboratory' => 0], $config, false, $nstp))
+        ->toBe(['lecture_fee' => 750.0, 'laboratory_fee' => 0.0, 'modular_fee' => 0.0]);
+
+    $labOnly = $calculator->subject(['code' => 'LAB-101', 'lecture' => 0, 'laboratory' => 2], $config);
+    expect($labOnly)->toBe(['lecture_fee' => 0.0, 'laboratory_fee' => 1000.0, 'modular_fee' => 0.0]);
+
+    $zeroRate = $calculator->subject(
+        ['code' => 'IT-101', 'lecture' => 3, 'laboratory' => 1],
+        ['course_lecture_rate_per_unit' => 0, 'course_laboratory_rate_per_unit' => 0],
+    );
+    expect($zeroRate)->toBe(['lecture_fee' => 0.0, 'laboratory_fee' => 0.0, 'modular_fee' => 0.0]);
+});

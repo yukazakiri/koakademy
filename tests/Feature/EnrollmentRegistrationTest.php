@@ -949,3 +949,261 @@ it('allows metadata-based TESDA qualification enrollment without a TESDA departm
     'omitted department' => [[], 'tesda.metadata.omitted@example.com'],
     'TESDA department value' => [['department' => 'TESDA'], 'tesda.metadata.code@example.com'],
 ]);
+
+it('calculates legacy auto-assigned applicant fees with shared fee rules for normal, NSTP, and lab-only subjects without doubling multipliers', function () {
+    $school = app(App\Services\TenantContext::class)->getCurrentSchool();
+
+    $course = Course::factory()->create([
+        'school_id' => $school?->id,
+        'department' => 'TESDA',
+        'is_active' => true,
+        'lec_per_unit' => 500,
+        'lab_per_unit' => 1000,
+        'miscelaneous' => 3500,
+    ]);
+
+    $normalSubject = Subject::factory()->create([
+        'school_id' => $school?->id,
+        'course_id' => $course->id,
+        'code' => 'IT-101',
+        'lecture' => 3,
+        'laboratory' => 1,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    $nstpSubject = Subject::factory()->create([
+        'school_id' => $school?->id,
+        'course_id' => $course->id,
+        'code' => 'NSTP-1',
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    $labOnlySubject = Subject::factory()->create([
+        'school_id' => $school?->id,
+        'course_id' => $course->id,
+        'code' => 'LAB-101',
+        'lecture' => 0,
+        'laboratory' => 2,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    GeneralSetting::query()->updateOrCreate(
+        ['site_name' => 'KoAkademy'],
+        [
+            'semester' => 1,
+            'school_starting_date' => '2035-08-01',
+            'school_ending_date' => '2036-05-31',
+            'more_configs' => [
+                'enrollment_pipeline' => [
+                    'submitted_label' => 'Submitted',
+                    'steps' => [
+                        ['key' => 'pending', 'status' => 'Pending', 'label' => 'Pending', 'color' => 'yellow', 'allowed_roles' => [], 'action_type' => 'standard'],
+                    ],
+                    'entry_step_key' => 'pending',
+                    'completion_step_key' => 'pending',
+                    'automation' => [
+                        'auto_create_student_enrollment' => true,
+                        'auto_assign_subjects' => true,
+                        'default_new_applicant_to_first_year' => true,
+                    ],
+                ],
+            ],
+        ],
+    );
+
+    $this->post(route('enrollment.store'), [
+        'first_name' => 'Shared',
+        'last_name' => 'FeeRules',
+        'student_type' => 'tesda',
+        'course_id' => $course->id,
+        'birth_date' => '2001-05-10',
+        'gender' => 'female',
+        'nationality' => 'Filipino',
+        'address' => '123 Fee St',
+        'academic_year' => 1,
+        'income_bracket_mode' => 'annual',
+        'use_same_parent_income' => true,
+        'family_income_bracket' => 'below_250k',
+        'contacts' => [
+            'emergency_contact_name' => 'Jane Doe',
+            'emergency_contact_phone' => '09987654321',
+        ],
+        'parents' => [
+            'guardian_name' => 'Jane Doe',
+            'guardian_relationship' => 'Mother',
+            'guardian_contact' => '09987654321',
+        ],
+        'consent' => true,
+    ])->assertRedirect(route('enrollment.create'));
+
+    $student = Student::withoutSchoolScope()->where('first_name', 'Shared')->where('last_name', 'FeeRules')->firstOrFail();
+    $enrollment = StudentEnrollment::withoutSchoolScope()
+        ->with(['subjectsEnrolled.subject', 'studentTuition', 'course'])
+        ->where('student_id', $student->id)
+        ->firstOrFail();
+
+    expect($enrollment->workflow_runtime)->toBe(StudentEnrollment::WorkflowRuntimeLegacy);
+
+    $bySubject = $enrollment->subjectsEnrolled->keyBy('subject_id');
+    expect((float) $bySubject[$normalSubject->id]->lecture_fee)->toBe(2000.0)
+        ->and((float) $bySubject[$normalSubject->id]->laboratory_fee)->toBe(1000.0)
+        ->and((float) $bySubject[$nstpSubject->id]->lecture_fee)->toBe(750.0)
+        ->and((float) $bySubject[$nstpSubject->id]->laboratory_fee)->toBe(0.0)
+        ->and((float) $bySubject[$labOnlySubject->id]->lecture_fee)->toBe(0.0)
+        ->and((float) $bySubject[$labOnlySubject->id]->laboratory_fee)->toBe(1000.0);
+
+    $tuition = $enrollment->studentTuition;
+    expect($tuition)->not->toBeNull()
+        ->and((float) $tuition->total_lectures)->toBe(2750.0)
+        ->and((float) $tuition->total_laboratory)->toBe(2000.0)
+        ->and((float) $tuition->total_tuition)->toBe(4750.0)
+        ->and((float) $tuition->total_miscelaneous_fees)->toBe(3500.0)
+        ->and((float) $tuition->overall_tuition)->toBe(8250.0);
+
+    // Recalculating twice must preserve persisted NSTP fees without applying 0.5x again
+    $billingService = app(App\Services\EnrollmentBillingService::class);
+    $billingService->recalculateEnrollmentTuition($enrollment->fresh());
+    $billingService->recalculateEnrollmentTuition($enrollment->fresh());
+    $tuition->refresh();
+
+    expect((float) $tuition->total_lectures)->toBe(2750.0)
+        ->and((float) $tuition->total_laboratory)->toBe(2000.0)
+        ->and((float) $tuition->overall_tuition)->toBe(8250.0);
+
+    // Assessment services and admin summary agree on per-subject fees and totals
+    $assessment = app(App\Services\AssessmentFormDataService::class)->build($enrollment->fresh());
+    expect((float) $assessment['totals']['lecture'])->toBe(2750.0)
+        ->and((float) $assessment['totals']['laboratory'])->toBe(2000.0)
+        ->and((float) $assessment['tuition']['total_lectures'])->toBe(2750.0)
+        ->and((float) $assessment['tuition']['total_laboratory'])->toBe(2000.0)
+        ->and((float) $assessment['tuition']['overall_tuition'])->toBe(8250.0);
+
+    $admin = User::factory()->create(['role' => 'super_admin', 'school_id' => $school?->id]);
+    $summaryResponse = $this->actingAs($admin)
+        ->getJson(route('administrators.enrollments.summary', ['enrollment' => $enrollment->id]))
+        ->assertOk();
+
+    $summarySubjects = collect($summaryResponse->json('subjects'))->keyBy('code');
+    expect((float) $summarySubjects['IT-101']['lecture_fee'])->toBe(2000.0)
+        ->and((float) $summarySubjects['IT-101']['lab_fee'])->toBe(1000.0)
+        ->and((float) $summarySubjects['NSTP-1']['lecture_fee'])->toBe(750.0)
+        ->and((float) $summarySubjects['NSTP-1']['lab_fee'])->toBe(0.0)
+        ->and((float) $summarySubjects['LAB-101']['lecture_fee'])->toBe(0.0)
+        ->and((float) $summarySubjects['LAB-101']['lab_fee'])->toBe(1000.0);
+});
+
+it('preserves explicit zero rates and zero-unit subjects during legacy applicant auto-assignment', function () {
+    $school = app(App\Services\TenantContext::class)->getCurrentSchool();
+
+    $course = Course::factory()->create([
+        'school_id' => $school?->id,
+        'department' => 'TESDA',
+        'is_active' => true,
+        'lec_per_unit' => 0,
+        'lab_per_unit' => 0,
+        'miscelaneous' => 0,
+    ]);
+
+    Subject::factory()->create([
+        'school_id' => $school?->id,
+        'course_id' => $course->id,
+        'code' => 'NSTP-1',
+        'lecture' => 3,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    Subject::factory()->create([
+        'school_id' => $school?->id,
+        'course_id' => $course->id,
+        'code' => 'LAB-ZERO',
+        'lecture' => 0,
+        'laboratory' => 2,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    Subject::factory()->create([
+        'school_id' => $school?->id,
+        'course_id' => $course->id,
+        'code' => 'ZERO-001',
+        'lecture' => 0,
+        'laboratory' => 0,
+        'academic_year' => 1,
+        'semester' => 1,
+    ]);
+
+    GeneralSetting::query()->updateOrCreate(
+        ['site_name' => 'KoAkademy'],
+        [
+            'semester' => 1,
+            'school_starting_date' => '2035-08-01',
+            'school_ending_date' => '2036-05-31',
+            'more_configs' => [
+                'enrollment_pipeline' => [
+                    'submitted_label' => 'Submitted',
+                    'steps' => [
+                        ['key' => 'pending', 'status' => 'Pending', 'label' => 'Pending', 'color' => 'yellow', 'allowed_roles' => [], 'action_type' => 'standard'],
+                    ],
+                    'entry_step_key' => 'pending',
+                    'completion_step_key' => 'pending',
+                    'automation' => [
+                        'auto_create_student_enrollment' => true,
+                        'auto_assign_subjects' => true,
+                        'default_new_applicant_to_first_year' => true,
+                    ],
+                ],
+            ],
+        ],
+    );
+
+    $this->post(route('enrollment.store'), [
+        'first_name' => 'Zero',
+        'last_name' => 'Rates',
+        'student_type' => 'tesda',
+        'course_id' => $course->id,
+        'birth_date' => '2001-08-20',
+        'gender' => 'male',
+        'nationality' => 'Filipino',
+        'address' => '456 Zero St',
+        'academic_year' => 1,
+        'income_bracket_mode' => 'annual',
+        'use_same_parent_income' => true,
+        'family_income_bracket' => 'below_250k',
+        'contacts' => [
+            'emergency_contact_name' => 'Jane Doe',
+            'emergency_contact_phone' => '09987654321',
+        ],
+        'parents' => [
+            'guardian_name' => 'Jane Doe',
+            'guardian_relationship' => 'Mother',
+            'guardian_contact' => '09987654321',
+        ],
+        'consent' => true,
+    ])->assertRedirect(route('enrollment.create'));
+
+    $student = Student::withoutSchoolScope()->where('first_name', 'Zero')->where('last_name', 'Rates')->firstOrFail();
+    $enrollment = StudentEnrollment::withoutSchoolScope()
+        ->with(['subjectsEnrolled', 'studentTuition'])
+        ->where('student_id', $student->id)
+        ->firstOrFail();
+
+    expect($enrollment->subjectsEnrolled)->toHaveCount(3);
+    foreach ($enrollment->subjectsEnrolled as $se) {
+        expect((float) $se->lecture_fee)->toBe(0.0)
+            ->and((float) $se->laboratory_fee)->toBe(0.0);
+    }
+
+    expect($enrollment->studentTuition)->not->toBeNull()
+        ->and((float) $enrollment->studentTuition->total_lectures)->toBe(0.0)
+        ->and((float) $enrollment->studentTuition->total_laboratory)->toBe(0.0)
+        ->and((float) $enrollment->studentTuition->total_tuition)->toBe(0.0)
+        ->and((float) $enrollment->studentTuition->total_miscelaneous_fees)->toBe(0.0)
+        ->and((float) $enrollment->studentTuition->overall_tuition)->toBe(0.0);
+});

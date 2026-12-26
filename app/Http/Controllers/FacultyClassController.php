@@ -232,12 +232,16 @@ final class FacultyClassController extends Controller
         $payloads = app(ClassPostPayloadService::class);
 
         $classPosts = ClassPost::where('class_id', $class->id)
+            ->withCount([
+                'submissions as submission_count',
+                'submissions as graded_count' => static fn ($query) => $query->whereNotNull('points'),
+            ])
             ->latest()
             ->get()
             ->map(fn (ClassPost $post): array => [
                 ...$payloads->serialize($post),
-                'submission_count' => $post->submissions()->count(),
-                'graded_count' => $post->submissions()->whereNotNull('points')->count(),
+                'submission_count' => (int) ($post->submission_count ?? 0),
+                'graded_count' => (int) ($post->graded_count ?? 0),
             ]);
 
         $attendance = $this->buildAttendancePayload($class);
@@ -1811,19 +1815,33 @@ final class FacultyClassController extends Controller
     {
         $defaultSummary = $this->emptyStatusSummary();
 
-        // 1. Fetch Actual Sessions
+        // 1. Fetch lightweight session headers for full calendar history, and eager-load
+        //    per-student records only for the bounded recent window (top 10 sessions).
         $sessions = $class->attendanceSessions()
-            ->with([
-                'records.enrollment.student',
-                'faculty',
-            ])
+            ->with(['faculty'])
             ->latestFirst()
-            // ->limit(8) // Removed limit to ensure we see all for calendar, or handle pagination if list is too long. For now, we need all for calendar mapping?
-            // Actually, for the list view we might want a limit, but for calendar we need all.
-            // Let's keep the query separate if optimization is needed, but for now fetching all is safer for correct calendar mapping of "past" sessions.
-            // If performance becomes an issue, we should fetch "sessions within range" for calendar vs "recent sessions" for list.
-            // For this implementation, I'll fetch all to ensure the calendar works correctly.
             ->get();
+
+        $recentSessionIds = $sessions->take(10)->pluck('id')->all();
+        if ($recentSessionIds !== []) {
+            $loadedRecords = ClassAttendanceRecord::query()
+                ->whereIn('class_attendance_session_id', $recentSessionIds)
+                ->with(['enrollment.student'])
+                ->get()
+                ->groupBy('class_attendance_session_id');
+
+            foreach ($sessions as $session) {
+                if (in_array($session->id, $recentSessionIds, true)) {
+                    $session->setRelation('records', $loadedRecords->get($session->id, collect()));
+                } else {
+                    $session->setRelation('records', collect());
+                }
+            }
+        } else {
+            foreach ($sessions as $session) {
+                $session->setRelation('records', collect());
+            }
+        }
 
         $formattedSessions = $sessions->map(function (ClassAttendanceSession $session) use ($defaultSummary): array {
             $records = $session->records

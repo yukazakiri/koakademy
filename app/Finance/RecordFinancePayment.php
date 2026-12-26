@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Finance;
 
-use App\Enums\PaymentMethod;
 use App\Models\AdminTransaction;
 use App\Models\PaymentAllocation;
 use App\Models\Student;
@@ -70,8 +69,8 @@ final readonly class RecordFinancePayment
             $this->fail('student_id', 'The selected student no longer exists.');
         }
 
-        $paymentMethod = PaymentMethod::tryFrom((string) ($payload['payment_method'] ?? ''));
-        if (! $paymentMethod instanceof PaymentMethod) {
+        $paymentMethod = mb_trim((string) ($payload['payment_method'] ?? ''));
+        if ($paymentMethod === '' || ! app(\App\Services\PaymentMethodSettingsService::class)->isEnabled($paymentMethod)) {
             $this->fail('payment_method', 'Choose a supported payment method.');
         }
 
@@ -152,7 +151,7 @@ final readonly class RecordFinancePayment
                 }
                 if ($enrollment instanceof StudentEnrollment && $enrollment->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
                     $allowedMethods = data_get($enrollment->policySnapshot?->configuration, 'billing.allowed_payment_methods', []);
-                    if (is_array($allowedMethods) && $allowedMethods !== [] && ! in_array($paymentMethod->value, $allowedMethods, true)) {
+                    if (is_array($allowedMethods) && $allowedMethods !== [] && ! in_array($paymentMethod, $allowedMethods, true)) {
                         $this->fail('payment_method', 'The selected payment method is not allowed by this enrollment policy.');
                     }
                 }
@@ -236,14 +235,45 @@ final readonly class RecordFinancePayment
         );
         $resolvedTransactionType = $explicitSource ?? ($allInventoryItems ? 'campus_store' : 'cashier_web');
 
+        $tuitionPeriods = $tuitions
+            ->map(static fn ($tuition): ?array => ($tuition->school_year !== null && $tuition->semester !== null)
+                ? [
+                    'school_year' => \App\Services\GeneralSettingsService::normalizeSchoolYear((string) $tuition->school_year),
+                    'semester' => (int) $tuition->semester,
+                ]
+                : null)
+            ->filter()
+            ->unique(static fn (array $period): string => $period['school_year'].'|'.$period['semester'])
+            ->values();
+
+        $txSchoolYear = null;
+        $txSemester = null;
+        $txPeriodSource = null;
+
+        if ($tuitionPeriods->count() === 1) {
+            $onlyPeriod = $tuitionPeriods->first();
+            $txSchoolYear = $onlyPeriod['school_year'];
+            $txSemester = $onlyPeriod['semester'];
+            $txPeriodSource = Transaction::PERIOD_SOURCE_ALLOCATION;
+        } elseif ($tuitionPeriods->count() > 1) {
+            $txPeriodSource = Transaction::PERIOD_SOURCE_ALLOCATION;
+        } elseif (filled($payload['school_year'] ?? null) && isset($payload['semester']) && \App\Support\AcademicTerm::isSupported((int) $payload['semester'])) {
+            $txSchoolYear = \App\Services\GeneralSettingsService::normalizeSchoolYear((string) $payload['school_year']);
+            $txSemester = (int) $payload['semester'];
+            $txPeriodSource = Transaction::PERIOD_SOURCE_EXPLICIT;
+        }
+
         $transaction = Transaction::query()->create([
             'description' => filled($payload['remarks'] ?? null)
                 ? Str::limit((string) $payload['remarks'], 2000)
                 : Str::limit('Payment for '.implode(', ', array_unique($lineLabels)), 2000),
-            'payment_method' => $paymentMethod->value,
+            'payment_method' => $paymentMethod,
             'transaction_type' => $resolvedTransactionType,
             'status' => 'paid',
             'transaction_date' => now(),
+            'school_year' => $txSchoolYear,
+            'semester' => $txSemester,
+            'academic_period_source' => $txPeriodSource,
             'settlements' => $settlements,
             'invoicenumber' => filled($payload['reference_number'] ?? null) ? (string) $payload['reference_number'] : null,
             'user_id' => $cashier->id,

@@ -125,12 +125,13 @@ final readonly class SettingsShareService
     public function getSettings(?User $user = null): array
     {
         $resolvedUser = $user ?? Auth::user();
+        $tenantContext = app(TenantContext::class);
         $activeSchoolId = $resolvedUser instanceof User
-            ? $this->generalSettingsService->getActiveSchoolId()
+            ? $tenantContext->getCurrentSchoolId()
             : null;
 
         $availableSchools = $resolvedUser instanceof User
-            ? app(TenantContext::class)
+            ? $tenantContext
                 ->getAccessibleOrganizations()
                 ->map(static fn (School $school): array => [
                     'id' => $school->id,

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Support;
 
 use App\Models\Student;
-use App\Settings\SiteSettings;
 use BackedEnum;
 use Carbon\CarbonInterface;
 use DateTimeImmutable;
@@ -67,7 +66,7 @@ final class RegistrarStudentProfileWorkbook
             'separated' => 'Separated',
             'annulled' => 'Annulled',
         ]],
-        ['key' => 'nationality', 'label' => 'Nationality / Citizenship', 'group' => 'Personal', 'type' => 'choice', 'max' => 50, 'read' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'write' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'options' => [
+        ['key' => 'nationality', 'label' => 'Nationality / Citizenship', 'group' => 'Personal', 'type' => 'choice', 'allow_custom' => true, 'max' => 100, 'read' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'write' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'options' => [
             'Filipino' => 'Filipino',
             'American' => 'American',
             'Australian' => 'Australian',
@@ -84,7 +83,7 @@ final class RegistrarStudentProfileWorkbook
             'Vietnamese' => 'Vietnamese',
             'Other' => 'Other',
         ]],
-        ['key' => 'religion', 'label' => 'Religion', 'group' => 'Personal', 'type' => 'choice', 'max' => 50, 'read' => ['student.religion', 'personal.religion'], 'write' => ['student.religion', 'personal.religion'], 'options' => [
+        ['key' => 'religion', 'label' => 'Religion', 'group' => 'Personal', 'type' => 'choice', 'allow_custom' => true, 'max' => 100, 'read' => ['student.religion', 'personal.religion'], 'write' => ['student.religion', 'personal.religion'], 'options' => [
             'Roman Catholic' => 'Roman Catholic',
             'Islam' => 'Islam',
             'Iglesia ni Cristo' => 'Iglesia ni Cristo',
@@ -145,6 +144,7 @@ final class RegistrarStudentProfileWorkbook
         ['key' => 'is_magna_carta', 'label' => 'Magna Carta Beneficiary', 'group' => 'Origin and Equity', 'type' => 'boolean', 'read' => ['student.is_magna_carta'], 'write' => ['student.is_magna_carta']],
         ['key' => 'is_underprivileged', 'label' => 'Underprivileged', 'group' => 'Origin and Equity', 'type' => 'boolean', 'read' => ['student.is_underprivileged'], 'write' => ['student.is_underprivileged']],
         ['key' => 'is_first_generation', 'label' => 'First-generation Student', 'group' => 'Origin and Equity', 'type' => 'boolean', 'read' => ['student.is_first_generation'], 'write' => ['student.is_first_generation']],
+        ['key' => 'income_bracket_mode', 'label' => 'Income Basis', 'group' => 'Origin and Equity', 'type' => 'choice', 'read' => ['student.income_bracket_mode'], 'write' => ['student.income_bracket_mode'], 'options' => ['annual' => 'Annual Income', 'monthly' => 'Monthly Income']],
         ['key' => 'family_income_bracket', 'label' => 'Family Income Bracket', 'group' => 'Origin and Equity', 'type' => 'string', 'max' => 50, 'read' => ['student.family_income_bracket'], 'write' => ['student.family_income_bracket']],
         ['key' => 'father_income_bracket', 'label' => 'Father Income Bracket', 'group' => 'Origin and Equity', 'type' => 'string', 'max' => 50, 'read' => ['student.father_income_bracket'], 'write' => ['student.father_income_bracket']],
         ['key' => 'mother_income_bracket', 'label' => 'Mother Income Bracket', 'group' => 'Origin and Equity', 'type' => 'string', 'max' => 50, 'read' => ['student.mother_income_bracket'], 'write' => ['student.mother_income_bracket']],
@@ -221,16 +221,7 @@ final class RegistrarStudentProfileWorkbook
     /** @return list<array<string, mixed>> */
     public function fields(): array
     {
-        $mode = (string) config('income_brackets.default_mode', 'annual');
-        $currency = app(SiteSettings::class)->getCurrency();
-        $symbol = match ($currency) {
-            'PHP' => '₱',
-            'USD' => '$',
-            default => $currency,
-        };
-        $options = collect(config('income_brackets.modes.'.$mode.'.brackets', []))
-            ->mapWithKeys(fn (array $bracket, string $key): array => [$key => str_replace('{symbol}', $symbol, $bracket['label'])])
-            ->all();
+        $options = app(\App\Services\IncomeBracketPolicyService::class)->workbookOptions();
 
         return array_map(function (array $field) use ($options): array {
             if (in_array($field['key'], ['family_income_bracket', 'father_income_bracket', 'mother_income_bracket'], true) && $options !== []) {
@@ -313,7 +304,7 @@ final class RegistrarStudentProfileWorkbook
             : ['details.'.$field['key']];
     }
 
-    public function displayValue(string $key, mixed $value): string
+    public function displayValue(string $key, mixed $value, ?string $incomeMode = null): string
     {
         if ($value === null || $value === '') {
             return '';
@@ -326,6 +317,20 @@ final class RegistrarStudentProfileWorkbook
 
         if ($field['type'] === 'boolean') {
             return filter_var($value, FILTER_VALIDATE_BOOL) ? 'Yes' : 'No';
+        }
+
+        if (in_array($key, ['family_income_bracket', 'father_income_bracket', 'mother_income_bracket'], true) && $incomeMode !== null && $incomeMode !== '') {
+            $modeOptions = $this->incomeOptionsForMode($incomeMode);
+            if ($modeOptions !== []) {
+                foreach ($modeOptions as $optionKey => $label) {
+                    if (strcasecmp((string) $optionKey, (string) $value) === 0 || strcasecmp((string) $label, (string) $value) === 0) {
+                        return $label;
+                    }
+                }
+
+                // Do not guess a label from another mode when stored basis and bracket disagree.
+                return (string) $value;
+            }
         }
 
         if (isset($field['options'])) {
@@ -342,6 +347,12 @@ final class RegistrarStudentProfileWorkbook
         }
 
         return (string) $value;
+    }
+
+    /** @return array<string, string> */
+    public function incomeOptionsForMode(string $mode): array
+    {
+        return app(\App\Services\IncomeBracketPolicyService::class)->workbookOptions(null, $mode);
     }
 
     public function displayIntakeCategory(?string $value): string
@@ -420,6 +431,14 @@ final class RegistrarStudentProfileWorkbook
             $alias = $this->choiceAlias($key, $text);
             if ($alias !== null) {
                 return [$alias, null];
+            }
+
+            if (($field['allow_custom'] ?? false) === true) {
+                if (isset($field['max']) && mb_strlen($text) > $field['max']) {
+                    return [null, $field['label'].' may not exceed '.$field['max'].' characters.'];
+                }
+
+                return [$text, null];
             }
 
             return [null, $field['label'].' contains an unsupported value.'];

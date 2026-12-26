@@ -94,7 +94,7 @@ final readonly class BatchCohortEnrollmentService
 
         $lecRate = (float) ($course->lec_per_unit ?? 0);
         $labRate = (float) ($course->lab_per_unit ?? 0);
-        $miscFee = (float) ($course->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+        $miscFee = $course->getMiscellaneousFee();
 
         $subjectPayloads = $subjects->map(function (Subject $subject) use ($lecRate, $labRate, $classes): array {
             $lecUnits = (int) ($subject->lecture ?? 0);
@@ -124,6 +124,7 @@ final readonly class BatchCohortEnrollmentService
                 'code' => $course->code,
                 'title' => $course->title,
                 'miscellaneous_fee' => $miscFee,
+                'miscellaneous_fee_configured' => $miscFee !== null,
             ],
             'term' => [
                 'school_year' => $resolvedYear,
@@ -146,7 +147,11 @@ final readonly class BatchCohortEnrollmentService
             })->values()->all(),
             'subjects' => $subjectPayloads->all(),
             'available_sections' => $sections,
-            'estimated_tuition_per_student' => round($estimatedSubjectsTotal + $miscFee + $lateFee, 2),
+            'estimated_tuition_per_student' => $miscFee !== null
+                ? round($estimatedSubjectsTotal + $miscFee + $lateFee, 2)
+                : null,
+            'miscellaneous_fee_configured' => $miscFee !== null,
+            'missing_configuration' => $miscFee === null ? ['miscellaneous_fee'] : [],
             'late_fee_applied' => $lateFee,
             'enrollment_period' => $periodStatus,
         ];
@@ -196,9 +201,12 @@ final readonly class BatchCohortEnrollmentService
         $overrideHoldsReason = isset($data['override_holds_reason']) ? (string) $data['override_holds_reason'] : null;
         $promoteYearLevel = (bool) ($data['promote_student_year_level'] ?? true);
 
-        $miscFee = isset($data['miscellaneous_fee']) && $data['miscellaneous_fee'] !== null
-            ? (float) $data['miscellaneous_fee']
-            : (float) ($course->getMiscellaneousFee() ?? EnrollmentFeeCalculator::Defaults['miscellaneous_fee_fallback']);
+        $miscFee = isset($data['miscellaneous_fee']) && $data['miscellaneous_fee'] !== null && $data['miscellaneous_fee'] !== ''
+            ? round((float) $data['miscellaneous_fee'], 2)
+            : $course->getMiscellaneousFee();
+        if ($miscFee === null) {
+            throw new RuntimeException('Miscellaneous fee is not configured for this program. Set an explicit miscellaneous fee (including 0 if waived) before enrolling the cohort.');
+        }
         $downpayment = (float) ($data['downpayment'] ?? 0);
 
         $studentIds = array_values(array_unique(array_map(intval(...), $data['student_ids'] ?? [])));
@@ -283,9 +291,9 @@ final readonly class BatchCohortEnrollmentService
                         overrideReason: $overrideHoldsReason,
                     );
 
-                    // Re-query class counts inside transaction for accurate capacity checks
+                    // Re-query and lock matching classes in ascending ID order for accurate capacity checks
                     $availableClasses = $autoAssign
-                        ? $this->findMatchingClassesForSubjects($subjects, $course->id, $schoolYear, $targetSemester)
+                        ? $this->findMatchingClassesForSubjects($subjects, $course->id, $schoolYear, $targetSemester, lockForUpdate: true)
                         : collect();
                     if ($availableClasses->isNotEmpty()) {
                         $availableClasses->loadMissing('schedules');
@@ -391,6 +399,12 @@ final readonly class BatchCohortEnrollmentService
                             $miscFee,
                             $downpayment,
                         ): void {
+                            $classEnrollmentService = app(ClassEnrollmentService::class);
+                            $hasClassAssignments = collect($subjectRows)->contains(fn (array $row): bool => ! empty($row['class_id']));
+                            if ($hasClassAssignments) {
+                                Student::withoutSchoolScope()->withTrashed()->whereKey($student->id)->lockForUpdate()->first();
+                            }
+
                             foreach ($subjectRows as $subjectData) {
                                 $classId = $subjectData['class_id'];
                                 $legacyEnrollment->subjectsEnrolled()->create([
@@ -402,16 +416,16 @@ final readonly class BatchCohortEnrollmentService
                                 ]);
 
                                 if ($classId) {
-                                    $classEnrollment = ClassEnrollment::query()->withTrashed()->firstOrNew([
-                                        'student_id' => $student->id,
-                                        'class_id' => $classId,
-                                    ]);
-                                    if ($classEnrollment->trashed()) {
-                                        $classEnrollment->restore();
-                                    }
-                                    $classEnrollment->status = true;
-                                    $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
-                                    $classEnrollment->save();
+                                    $classEnrollmentService->enrollOnceWhileLocked(
+                                        studentId: (int) $student->id,
+                                        classId: (int) $classId,
+                                        attributes: [
+                                            'school_id' => $student->school_id,
+                                            'status' => true,
+                                            'enrollment_status' => ClassEnrollment::STATUS_ENROLLED,
+                                        ],
+                                        restoreTrashed: true,
+                                    );
                                 }
                             }
 
@@ -489,8 +503,13 @@ final readonly class BatchCohortEnrollmentService
      * @param  Collection<int, Subject>  $subjects
      * @return Collection<int, Classes>
      */
-    private function findMatchingClassesForSubjects(Collection $subjects, int $courseId, string $schoolYear, int $semester): Collection
-    {
+    private function findMatchingClassesForSubjects(
+        Collection $subjects,
+        int $courseId,
+        string $schoolYear,
+        int $semester,
+        bool $lockForUpdate = false,
+    ): Collection {
         if ($subjects->isEmpty()) {
             return collect();
         }
@@ -498,10 +517,17 @@ final readonly class BatchCohortEnrollmentService
         $subjectIds = $subjects->pluck('id')->all();
         $subjectCodes = $subjects->pluck('code')->filter()->map(fn ($c): string => mb_strtolower(mb_trim((string) $c)))->all();
 
-        return Classes::query()
+        $query = Classes::query()
             ->whereIn('school_year', StudentEnrollment::schoolYearVariants($schoolYear))
             ->where('semester', $semester)
-            ->withCount(['class_enrollments' => static fn ($q) => $q->where('status', true)])
+            ->orderBy('id');
+
+        if ($lockForUpdate) {
+            $query->lockForUpdate();
+        }
+
+        return $query
+            ->withCount(['class_enrollments' => static fn ($q) => $q->activeSeat()])
             ->get()
             ->filter(function (Classes $class) use ($courseId, $subjectIds, $subjectCodes): bool {
                 $courseMatches = empty($class->course_codes)

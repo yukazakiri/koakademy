@@ -6,6 +6,7 @@ use App\Enums\UserRole;
 use App\Features\Toggles\StudentDeveloperMode;
 use App\Features\Toggles\StudentInformationUpdates;
 use App\Features\Toggles\StudentSchedule;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -15,16 +16,21 @@ use Laravel\Pennant\Feature;
 beforeEach(function (): void {
     config(['activitylog.enabled' => false]);
 
+    $school = School::query()->first() ?? School::factory()->create();
+
     // Create a user with Student role
     $this->user = User::factory()->create([
         'role' => UserRole::Student,
         'email' => 'student@example.com',
+        'school_id' => $school->id,
     ]);
 
     // Create a student record associated with the user
     $this->student = Student::factory()->create([
         'user_id' => $this->user->id,
         'email' => 'student@example.com',
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
         'document_location_id' => null,
         'student_contact_id' => null,
         'student_parent_info' => null,
@@ -145,7 +151,7 @@ it('can update student profile information', function (): void {
         ->put(route('student.profile.student.update'), [
             'first_name' => 'Updated First',
             'last_name' => 'Updated Last',
-            'email' => 'updated_student@example.com',
+            'email' => $this->user->email,
             'phone' => '+63 912 345 6789',
             'address' => 'New Address',
             'birth_date' => '2000-01-01',
@@ -216,7 +222,7 @@ it('can update student profile information', function (): void {
     $this->student->refresh();
     expect($this->student->first_name)->toBe('Updated First');
     expect($this->student->last_name)->toBe('Updated Last');
-    expect($this->student->email)->toBe('updated_student@example.com');
+    expect($this->student->email)->toBe('student@example.com');
     expect($this->student->phone)->toBe('+63 912 345 6789');
     expect($this->student->address)->toBe('New Address');
     expect($this->student->birth_date->format('Y-m-d'))->toBe('2000-01-01');
@@ -256,9 +262,9 @@ it('can update student profile information', function (): void {
     expect($this->student->family_income_bracket)->toBe('below_250k');
     expect($this->student->profile_reporting_confirmed_at)->not->toBeNull();
 
-    // Check if user email is also updated
+    // User email remains unchanged until verified via the email change flow
     $this->user->refresh();
-    expect($this->user->email)->toBe('updated_student@example.com');
+    expect($this->user->email)->toBe('student@example.com');
 });
 
 it('accepts the prefer not to say gender choice', function (): void {
@@ -652,7 +658,7 @@ it('does not share the completion banner when important student information is c
         ->put(route('student.profile.student.update'), [
             'first_name' => 'Complete',
             'last_name' => 'Student',
-            'email' => 'complete_student@example.com',
+            'email' => $this->user->email,
             'phone' => '+63 912 345 6789',
             'address' => '123 Example Street, Sample City',
             'civil_status' => 'single',

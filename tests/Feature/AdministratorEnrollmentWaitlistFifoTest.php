@@ -36,7 +36,7 @@ use Spatie\Permission\PermissionRegistrar;
 function makeWaitlistScenario(int $studentCount = 2): array
 {
     $admin = User::factory()->create(['role' => UserRole::Admin]);
-    $course = Course::factory()->create(['code' => 'BSIT']);
+    $course = Course::factory()->create(['code' => 'BSIT', 'miscelaneous' => 0]);
     $subject = Subject::factory()->create([
         'course_id' => $course->id,
         'code' => 'IT101',
@@ -518,7 +518,7 @@ it('repairs legacy duplicate entries without assigning a historical position', f
 it('requires an authorized reason before overriding FIFO order', function (): void {
     $scenario = makeWaitlistScenario(2);
     $service = app(EnrollmentWaitlistService::class);
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $scenario['class']->school_id]);
 
     $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
     $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
@@ -576,12 +576,24 @@ it('leaves the override audit empty if the assignment fails', function (): void 
 });
 
 it('records an authorized override through the web endpoint and rejects unauthorized overrides', function (): void {
+    $school = School::factory()->create(['is_active' => true]);
     $scenario = makeWaitlistScenario(2);
+    $scenario['admin']->forceFill(['school_id' => $school->id])->save();
+    $scenario['course']->update(['school_id' => $school->id]);
+    $scenario['subject']->update(['school_id' => $school->id]);
+    $scenario['class']->update(['school_id' => $school->id]);
+    foreach ($scenario['entries'] as $entry) {
+        $entry['student']->update(['school_id' => $school->id]);
+        $entry['enrollment']->update(['school_id' => $school->id]);
+        $entry['subject_enrollment']->update(['school_id' => $school->id]);
+    }
     $service = app(EnrollmentWaitlistService::class);
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
 
     $first = $service->addToWaitlist($scenario['entries'][0]['subject_enrollment'], $scenario['admin']);
     $second = $service->addToWaitlist($scenario['entries'][1]['subject_enrollment'], $scenario['admin']);
+    $first->forceFill(['school_id' => $school->id])->save();
+    $second->forceFill(['school_id' => $school->id])->save();
 
     $this->actingAs($cashier)
         ->post(portalUrlForAdministrators("/administrators/enrollments/waitlists/{$second->id}/promote"), [
@@ -884,6 +896,7 @@ it('keeps active seats during web and API enrollment edits and repeated assignme
     $admin = $scenario['admin'];
     $admin->forceFill(['school_id' => $school->id])->save();
     $admin->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
+    $scenario['course']->update(['school_id' => $school->id]);
     $scenario['subject']->update(['school_id' => $school->id]);
     $class = $scenario['class'];
     $class->update(['school_id' => $school->id]);

@@ -10,11 +10,13 @@ use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\EnrollStat;
+use App\Exceptions\LegacyTuitionCreationException;
 use App\Features\DynamicEnrollmentPolicies;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
@@ -46,6 +48,7 @@ final class StudentContinuingEnrollmentService
         private readonly EnrollmentFeeCalculator $feeCalculator,
         private readonly EnrollmentWorkflowCoordinator $workflowCoordinator,
         private readonly EnrollmentService $enrollmentService,
+        private readonly EnrollmentNotificationRecipientService $notificationRecipients,
     ) {}
 
     /**
@@ -69,7 +72,7 @@ final class StudentContinuingEnrollmentService
 
         $course = $student->Course;
         $academicYear = max(1, min(6, (int) ($student->academic_year ?: 1)));
-        $miscFee = $course !== null ? (float) $course->getMiscellaneousFee() : 0.0;
+        $miscFee = $course?->getMiscellaneousFee();
 
         $subjects = [];
         $recommendedIds = [];
@@ -172,7 +175,8 @@ final class StudentContinuingEnrollmentService
             ],
             'term' => $state['current_term'],
             'currency' => $currencySymbol,
-            'miscellaneous_fee' => round($miscFee, 2),
+            'miscellaneous_fee' => $miscFee !== null ? round($miscFee, 2) : null,
+            'miscellaneous_fee_configured' => $miscFee !== null,
             'min_units' => self::MIN_UNITS,
             'max_units' => self::MAX_UNITS,
             'recommended_subject_ids' => $recommendedIds,
@@ -357,17 +361,20 @@ final class StudentContinuingEnrollmentService
                         ]);
                     }
 
-                    $this->enrollmentService->createStudentTuition($legacyEnrollment, [
+                    $tuition = $this->enrollmentService->createStudentTuition($legacyEnrollment, [
                         'subjectsEnrolled' => $computedSubjects,
                         'discount' => 0,
                         'downpayment' => 0,
                         'additionalFees' => [],
                     ]);
+                    if (! $tuition instanceof StudentTuition) {
+                        throw new LegacyTuitionCreationException('Failed to create the tuition assessment for continuing enrollment.');
+                    }
                 },
             );
         });
 
-        $this->notifyAdminsOfReEnrollment($enrollment, $student, $schoolYear, $semester);
+        $this->notifyAdminsOfReEnrollment($enrollment, $schoolYear, $semester);
 
         $enrollment->loadMissing('studentTuition');
         $tuition = $enrollment->studentTuition;
@@ -646,31 +653,12 @@ final class StudentContinuingEnrollmentService
         ];
     }
 
-    private function notifyAdminsOfReEnrollment(StudentEnrollment $enrollment, Student $student, string $schoolYear, int $semester): void
+    private function notifyAdminsOfReEnrollment(StudentEnrollment $enrollment, string $schoolYear, int $semester): void
     {
         try {
-            $enrollmentSchoolId = $enrollment->school_id;
-            $admins = User::query()
-                ->whereNotNull('role')
-                ->when($enrollmentSchoolId !== null, static function ($query) use ($enrollmentSchoolId): void {
-                    $query->where(static function ($schoolQuery) use ($enrollmentSchoolId): void {
-                        $schoolQuery->where('school_id', $enrollmentSchoolId)
-                            ->orWhereNull('school_id');
-                    });
-                })
-                ->whereIn('role', [
-                    'developer',
-                    'super_admin',
-                    'admin',
-                    'dean',
-                    'department_head',
-                    'program_chair',
-                    'registrar',
-                    'assistant_registrar',
-                ])
-                ->get();
+            $recipients = $this->notificationRecipients->continuingEnrollmentRecipients($enrollment);
 
-            if ($admins->isEmpty()) {
+            if ($recipients->isEmpty()) {
                 return;
             }
 
@@ -684,16 +672,14 @@ final class StudentContinuingEnrollmentService
             FilamentNotification::make()
                 ->title('New Mobile Re-Enrollment Submitted')
                 ->body(sprintf(
-                    '%s %s (ID: %s) submitted a continuing re-enrollment for %s, %s.',
-                    (string) $student->first_name,
-                    (string) $student->last_name,
-                    (string) $student->student_id,
+                    'Mobile continuing enrollment #%d was submitted for %s, %s.',
+                    $enrollment->id,
                     $semLabel,
                     $schoolYear,
                 ))
                 ->icon('heroicon-o-user-plus')
                 ->success()
-                ->sendToDatabase($admins);
+                ->sendToDatabase($recipients);
         } catch (Exception $e) {
             Log::warning('Admin notification failed for mobile continuing enrollment', [
                 'enrollment_id' => $enrollment->id,

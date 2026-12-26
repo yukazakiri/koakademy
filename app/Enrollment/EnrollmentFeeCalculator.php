@@ -11,13 +11,35 @@ final readonly class EnrollmentFeeCalculator
         'nstp_lecture_multiplier' => 0.5,
         'modular_laboratory_multiplier' => 1.0,
         'modular_fee' => 2400.0,
-        'miscellaneous_fee_fallback' => 3500.0,
+        'miscellaneous_fee_fallback' => null,
         'lecture_fee_basis' => 'combined_units',
         'laboratory_fee_basis' => 'flat_subject',
         'nstp_code_marker' => 'NSTP',
         'default_downpayment' => 3500.0,
         'miscellaneous_fee_override' => null,
     ];
+
+    /**
+     * Resolve an explicit miscellaneous fee without inventing historical defaults.
+     * Priority: policy override > pinned course fee > course record > existing assessment > explicit policy fallback.
+     * Explicit zero is valid and preserved; returns null when nothing is configured.
+     *
+     * @param  array<string, mixed>  $configuration
+     */
+    public static function resolveMiscellaneousFee(
+        array $configuration = [],
+        ?float $courseFee = null,
+        ?float $existingAssessedFee = null,
+    ): ?float {
+        $value = $configuration['miscellaneous_fee_override']
+            ?? $configuration['course_miscellaneous_fee']
+            ?? $courseFee
+            ?? $existingAssessedFee
+            ?? $configuration['miscellaneous_fee_fallback']
+            ?? null;
+
+        return $value === null ? null : round((float) $value, 2);
+    }
 
     /**
      * Missing amounts are calculated independently. Explicit zero is a valid override.
@@ -29,7 +51,10 @@ final readonly class EnrollmentFeeCalculator
      */
     public function subject(array $subject, array $configuration = [], bool $modular = false, array $assessedFees = []): array
     {
-        $configuration = [...self::Defaults, ...$configuration];
+        $configuration = [
+            ...self::Defaults,
+            ...array_filter($configuration, static fn (mixed $value): bool => $value !== null),
+        ];
         $lectureUnits = array_key_exists('enrolled_lecture_units', $assessedFees) && $assessedFees['enrolled_lecture_units'] !== null
             ? max(0.0, (float) $assessedFees['enrolled_lecture_units'])
             : max(0.0, (float) ($subject['lecture'] ?? 0));

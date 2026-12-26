@@ -82,10 +82,7 @@ final readonly class EnrollmentPaymentService
         }
 
         $paymentMethod = (string) ($payload['payment_method'] ?? PaymentMethod::Cash->value);
-        $validMethods = array_map(
-            fn (PaymentMethod $method): string => $method->value,
-            PaymentMethod::cases(),
-        );
+        $validMethods = app(\App\Services\PaymentMethodSettingsService::class)->enabledValues();
         if (! in_array($paymentMethod, $validMethods, true)) {
             return ActionResult::failure('The selected payment method is not supported.');
         }
@@ -270,6 +267,9 @@ final readonly class EnrollmentPaymentService
             'settlements' => $settlements,
             'status' => 'Paid',
             'transaction_date' => now(),
+            'school_year' => filled($enrollment->school_year) ? \App\Services\GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year) : null,
+            'semester' => $enrollment->semester !== null ? (int) $enrollment->semester : null,
+            'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
             'invoicenumber' => $invoiceNumber === '' ? null : $invoiceNumber,
             'signature' => $signature,
             'user_id' => $actorId,

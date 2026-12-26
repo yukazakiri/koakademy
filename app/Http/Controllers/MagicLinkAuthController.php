@@ -8,6 +8,7 @@ use App\Http\Requests\Auth\SendMagicLinkRequest;
 use App\Models\User;
 use App\Notifications\MagicLoginLinkNotification;
 use App\Services\Auth\MagicLinkTokenService;
+use App\Services\Auth\PendingMfaChallengeService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -18,7 +19,10 @@ use Inertia\Response;
 
 final class MagicLinkAuthController extends Controller
 {
-    public function __construct(private readonly MagicLinkTokenService $tokens) {}
+    public function __construct(
+        private readonly MagicLinkTokenService $tokens,
+        private readonly PendingMfaChallengeService $pendingMfa,
+    ) {}
 
     /**
      * Display the magic link sign-in request page.
@@ -138,8 +142,7 @@ final class MagicLinkAuthController extends Controller
         // Check for enabled 2FA login challenges
         if ($user->requiresTwoFactorChallenge()) {
             Auth::logout();
-            $request->session()->put('auth.2fa.id', $user->id);
-            $request->session()->put('auth.2fa.remember', $remember);
+            $this->pendingMfa->startBrowserChallenge($request, $user, $remember);
 
             return redirect()->route('two-factor.login');
         }

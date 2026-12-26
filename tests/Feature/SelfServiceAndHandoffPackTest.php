@@ -38,16 +38,19 @@ beforeEach(function (): void {
 it('allows an authenticated student to view, upload, and download their own registrar documents', function (): void {
     Storage::fake('private');
 
-    $course = Course::factory()->create();
+    $school = School::query()->first() ?? School::factory()->create();
+    $course = Course::factory()->create(['school_id' => $school->id]);
     $user = User::factory()->create([
         'role' => UserRole::Student,
         'email' => 'vault.student@example.test',
+        'school_id' => $school->id,
     ]);
     $student = Student::factory()->create([
         'user_id' => $user->id,
         'email' => 'vault.student@example.test',
         'student_id' => '20261001',
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'document_location_id' => null,
         'status' => StudentStatus::Enrolled,
     ]);
@@ -368,28 +371,80 @@ it('sends submission receipt, syncs uploaded applicant documents, and powers the
             ->where('prefill.email', 'maria.santos@example.test')
             ->where('prefill.reference_id', (string) $student->student_id));
 
-    // Unknown lookup returns 404.
-    $this->postJson(route('enrollment.status.check'), [
-        'email' => 'maria.santos@example.test',
-        'reference_id' => 'WRONG-ID',
-    ])->assertNotFound();
-
-    // Valid applicant status returns Under Review timeline.
+    // Unauthenticated lookup without verification code is rejected.
     $this->postJson(route('enrollment.status.check'), [
         'email' => 'maria.santos@example.test',
         'reference_id' => (string) $student->student_id,
+    ])->assertUnauthorized()->assertJsonPath('verification_required', true);
+
+    // Unknown lookup sends no OTP and returns the same generic response shape.
+    Mail::fake();
+    $wrongRequest = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => 'maria.santos@example.test',
+        'student_id' => 'WRONG-ID',
+        'action' => 'status_lookup',
+    ])->assertOk();
+    Mail::assertNothingSent();
+
+    $this->postJson(route('enrollment.status.check'), [
+        'email' => 'maria.santos@example.test',
+        'reference_id' => 'WRONG-ID',
+        'verification_code' => '123456',
+    ])->assertForbidden()->assertJsonPath('found', false);
+
+    // Valid applicant status requires verified single-use email OTP.
+    $sessionCookie = (string) config('session.cookie');
+    $validRequest = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => 'maria.santos@example.test',
+        'student_id' => (string) $student->student_id,
+        'action' => 'status_lookup',
+    ])->assertOk();
+    expect($validRequest->json())->toBe($wrongRequest->json());
+
+    $cookieValue = $validRequest->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $firstOtp = null;
+    Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$firstOtp): bool {
+        $firstOtp = $mail->otp;
+
+        return $mail->hasTo('maria.santos@example.test');
+    });
+
+    $this->postJson(route('enrollment.status.check'), [
+        'email' => 'maria.santos@example.test',
+        'reference_id' => (string) $student->student_id,
+        'verification_code' => $firstOtp,
     ])
         ->assertOk()
         ->assertJsonPath('found', true)
         ->assertJsonPath('application.reference_id', (string) $student->student_id)
         ->assertJsonPath('application.documents_on_file', 2);
 
-    // Once enrolled, status tracker exposes pre-filled /signup?email=... link.
+    // Once enrolled, a fresh single-use OTP exposes pre-filled /signup?email=... link.
     $student->update(['status' => StudentStatus::Enrolled]);
+
+    $secondOtp = null;
+    $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => 'maria.santos@example.test',
+        'student_id' => (string) $student->student_id,
+        'action' => 'status_lookup',
+    ])->assertOk();
+
+    Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use ($firstOtp, &$secondOtp): bool {
+        if ($mail->otp !== $firstOtp) {
+            $secondOtp = $mail->otp;
+        }
+
+        return $mail->hasTo('maria.santos@example.test');
+    });
 
     $this->postJson(route('enrollment.status.check'), [
         'email' => 'maria.santos@example.test',
         'reference_id' => (string) $student->student_id,
+        'verification_code' => $secondOtp ?? $firstOtp,
     ])
         ->assertOk()
         ->assertJsonPath('application.can_activate_portal', true)

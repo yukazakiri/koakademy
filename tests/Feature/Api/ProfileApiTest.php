@@ -14,6 +14,7 @@ use App\Models\Student;
 use App\Models\StudentContact;
 use App\Models\StudentParentsInfo;
 use App\Models\User;
+use App\Notifications\VerifyEmailChangeNotification;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
@@ -91,6 +92,7 @@ final class ProfileApiTest extends TestCase
         $response = $this->putJson('/api/v1/profile/me', [
             'name' => 'Elena R. Santos',
             'email' => 'elena.new@student.koakademy.edu',
+            'current_password' => 'password',
             'phone' => '+63 917 555 1234',
             'address' => '42 Katipunan Ave',
             'city' => 'Quezon City',
@@ -104,24 +106,35 @@ final class ProfileApiTest extends TestCase
         ]);
 
         $response->assertOk()
-            ->assertJsonPath('message', 'Profile updated successfully.')
+            ->assertJsonPath('email_change_pending', true)
             ->assertJsonPath('data.user.name', 'Elena R. Santos')
-            ->assertJsonPath('data.user.email', 'elena.new@student.koakademy.edu')
+            ->assertJsonPath('data.user.email', 'elena.old@student.koakademy.edu')
+            ->assertJsonPath('data.user.pending_email_change.new_email', 'elena.new@student.koakademy.edu')
             ->assertJsonPath('data.user.phone', '+63 917 555 1234')
             ->assertJsonPath('data.user.city', 'Quezon City')
             ->assertJsonPath('data.user.postal_code', '1108')
             ->assertJsonPath('data.user.bio', 'Computer Science sophomore.')
             ->assertJsonPath('data.user.website', 'https://elena.example.edu')
             ->assertJsonPath('data.user.role', UserRole::Student->value)
-            ->assertJsonPath('data.student.email', 'elena.new@student.koakademy.edu')
+            ->assertJsonPath('data.student.email', 'elena.old@student.koakademy.edu')
             ->assertJsonPath('data.student.phone', '+63 917 555 1234')
             ->assertJsonPath('data.student.address', '42 Katipunan Ave, Quezon City, Metro Manila, Philippines');
+
+        $notification = Notification::sent(
+            Notification::route('mail', 'elena.new@student.koakademy.edu'),
+            VerifyEmailChangeNotification::class,
+        )->first();
+        $this->assertInstanceOf(VerifyEmailChangeNotification::class, $notification);
+
+        $token = basename((string) parse_url($notification->confirmUrl, PHP_URL_PATH));
+        $this->post(route('email-change.confirm', ['token' => $token]))->assertRedirect();
 
         $user->refresh();
         $student->refresh();
 
         $this->assertSame(UserRole::Student, $user->role);
         $this->assertSame($school->id, $user->school_id);
+        $this->assertSame('elena.new@student.koakademy.edu', $user->email);
         $this->assertSame('elena.new@student.koakademy.edu', $student->email);
         $this->assertSame('+63 917 555 1234', $student->phone);
     }
@@ -154,14 +167,25 @@ final class ProfileApiTest extends TestCase
             ->assertJsonPath('data.user.phone', '+63 917 000 0001')
             ->assertJsonPath('data.user.bio', 'University Registrar');
 
-        // Duplicate email (case-insensitive) and unsafe website URL must return 422
+        // Unsafe website URL must return 422 before any email-change check runs
         $this->putJson('/api/v1/profile/me', [
             'name' => 'Marisol Reyes',
             'email' => mb_strtoupper($existingOther->email),
+            'current_password' => 'password',
             'website' => 'javascript:alert(1)',
         ])
             ->assertUnprocessable()
-            ->assertJsonValidationErrors(['email', 'website']);
+            ->assertJsonValidationErrors(['website']);
+
+        // Duplicate email (case-insensitive) must return 422 after valid reauthentication
+        $this->putJson('/api/v1/profile/me', [
+            'name' => 'Marisol Reyes',
+            'email' => mb_strtoupper($existingOther->email),
+            'current_password' => 'password',
+            'website' => 'https://marisol.example.edu',
+        ])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['email']);
 
         // Whitespace-only name must return 422
         $this->putJson('/api/v1/profile/me', [
@@ -317,6 +341,7 @@ final class ProfileApiTest extends TestCase
 
         $this->putJson('/api/v1/profile/faculty', [
             'email' => 'ramon.new@koakademy.edu',
+            'current_password' => 'password',
             'phone_number' => '+63 918 320 4419',
             'office_hours' => 'Mon & Wed 1:00 PM - 4:00 PM',
             'biography' => 'Associate Professor of Computer Science.',
@@ -325,15 +350,26 @@ final class ProfileApiTest extends TestCase
             'position' => 'Dean',
         ])
             ->assertOk()
-            ->assertJsonPath('message', 'Faculty profile updated successfully.')
-            ->assertJsonPath('data.user.email', 'ramon.new@koakademy.edu')
-            ->assertJsonPath('data.faculty.email', 'ramon.new@koakademy.edu')
+            ->assertJsonPath('email_change_pending', true)
+            ->assertJsonPath('data.user.email', 'ramon.old@koakademy.edu')
+            ->assertJsonPath('data.faculty.email', 'ramon.old@koakademy.edu')
+            ->assertJsonPath('data.user.pending_email_change.new_email', 'ramon.new@koakademy.edu')
             ->assertJsonPath('data.faculty.phone_number', '+63 918 320 4419')
             ->assertJsonPath('data.faculty.office_hours', 'Mon & Wed 1:00 PM - 4:00 PM')
             ->assertJsonPath('data.faculty.biography', 'Associate Professor of Computer Science.')
             ->assertJsonPath('data.faculty.gender', 'male');
 
+        $notification = Notification::sent(
+            Notification::route('mail', 'ramon.new@koakademy.edu'),
+            VerifyEmailChangeNotification::class,
+        )->first();
+        $this->assertInstanceOf(VerifyEmailChangeNotification::class, $notification);
+
+        $token = basename((string) parse_url($notification->confirmUrl, PHP_URL_PATH));
+        $this->post(route('email-change.confirm', ['token' => $token]))->assertRedirect();
+
         $this->assertSame('ramon.new@koakademy.edu', $user->fresh()?->email);
+        $this->assertSame('ramon.new@koakademy.edu', $faculty->fresh()?->email);
         $this->assertSame('Ph.D. in Computer Science', $faculty->fresh()?->education);
         $this->assertNotSame('Dean', $faculty->fresh()?->position);
 
@@ -499,19 +535,34 @@ final class ProfileApiTest extends TestCase
         $this->withToken($currentToken->plainTextToken)
             ->putJson('/api/v1/profile/me', [
                 'email' => 'VICTIM.UNCLAIMED@STUDENT.KOAKADEMY.EDU',
+                'current_password' => 'password',
             ])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['email']);
 
-        // Changing to an unused email succeeds, keeps the current token active, and revokes peer tokens.
+        // Changing to an unused email stays pending until verified; confirming rotates tokens and bumps session_version.
         $this->withToken($currentToken->plainTextToken)
             ->putJson('/api/v1/profile/me', [
                 'email' => 'brand.new.safe@student.koakademy.edu',
+                'current_password' => 'password',
             ])
             ->assertOk()
-            ->assertJsonPath('data.user.email', 'brand.new.safe@student.koakademy.edu');
+            ->assertJsonPath('email_change_pending', true)
+            ->assertJsonPath('data.user.email', 'unlinked.student@student.koakademy.edu');
 
-        $this->assertDatabaseHas('personal_access_tokens', ['id' => $currentToken->accessToken->id]);
+        $this->assertSame('unlinked.student@student.koakademy.edu', $attacker->fresh()?->email);
+
+        $notification = Notification::sent(
+            Notification::route('mail', 'brand.new.safe@student.koakademy.edu'),
+            VerifyEmailChangeNotification::class,
+        )->first();
+        $this->assertInstanceOf(VerifyEmailChangeNotification::class, $notification);
+
+        $token = basename((string) parse_url($notification->confirmUrl, PHP_URL_PATH));
+        $this->post(route('email-change.confirm', ['token' => $token]))->assertRedirect();
+
+        $this->assertSame('brand.new.safe@student.koakademy.edu', $attacker->fresh()?->email);
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $currentToken->accessToken->id]);
         $this->assertDatabaseMissing('personal_access_tokens', ['id' => $otherToken->accessToken->id]);
     }
 }

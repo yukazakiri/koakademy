@@ -157,7 +157,19 @@ final class FacultySignupService
             ]);
         }
 
-        if (User::query()->where('record_id', (string) $faculty->id)->exists()) {
+        if (User::query()
+            ->where('record_id', (string) $faculty->id)
+            ->whereNotNull('faculty_id_number')
+            ->exists()
+            || User::query()
+                ->where('record_id', (string) $faculty->id)
+                ->whereNotIn('role', [
+                    UserRole::Student->value,
+                    UserRole::GraduateStudent->value,
+                    UserRole::ShsStudent->value,
+                    UserRole::User->value,
+                ])
+                ->exists()) {
             throw ValidationException::withMessages([
                 'email' => ['This faculty record is already linked to a portal account. Please sign in instead.'],
             ]);

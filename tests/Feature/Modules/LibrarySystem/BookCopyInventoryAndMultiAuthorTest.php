@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Modules\LibrarySystem\Enums\CopyCondition;
@@ -28,10 +29,12 @@ beforeEach(function (): void {
 });
 
 it('manages individual physical copies, batch generation, and syncs title inventory counts', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
 
     $book = Book::factory()->create([
+        'school_id' => $school->id,
         'title' => 'Database System Concepts',
         'call_number' => 'QA76.9.D3',
         'location' => 'Main Stacks B-04',
@@ -82,16 +85,18 @@ it('manages individual physical copies, batch generation, and syncs title invent
 });
 
 it('syncs copy status and book inventory when borrowing and returning a specific BookCopy', function (): void {
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $book = Book::factory()->create(['total_copies' => 2, 'available_copies' => 2]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $book = Book::factory()->create(['school_id' => $school->id, 'total_copies' => 2, 'available_copies' => 2]);
 
-    $copy1 = $book->copies()->create(['accession_number' => 'CP-001', 'barcode' => 'BC-001']);
-    $copy2 = $book->copies()->create(['accession_number' => 'CP-002', 'barcode' => 'BC-002']);
+    $copy1 = $book->copies()->create(['school_id' => $school->id, 'accession_number' => 'CP-001', 'barcode' => 'BC-001']);
+    $copy2 = $book->copies()->create(['school_id' => $school->id, 'accession_number' => 'CP-002', 'barcode' => 'BC-002']);
     $book->syncInventoryCountsFromCopies();
 
     $stock = app(LibraryBorrowStockService::class);
 
     $record = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book->id,
         'book_copy_id' => $copy1->id,
         'user_id' => $student->id,
@@ -106,7 +111,7 @@ it('syncs copy status and book inventory when borrowing and returning a specific
         ->and($book->fresh()->available_copies)->toBe(1);
 
     // Cannot delete a currently borrowed copy
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     actingAs($librarian)
         ->deleteJson(route('administrators.library.books.copies.destroy', [$book, $copy1]))
         ->assertUnprocessable();
@@ -120,11 +125,12 @@ it('syncs copy status and book inventory when borrowing and returning a specific
 });
 
 it('supports multiple authors and material_type on books', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $primary = Author::factory()->create(['name' => 'Abraham Silberschatz']);
-    $co1 = Author::factory()->create(['name' => 'Henry F. Korth']);
-    $co2 = Author::factory()->create(['name' => 'S. Sudarshan']);
-    $category = Category::factory()->create();
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $primary = Author::factory()->create(['school_id' => $school->id, 'name' => 'Abraham Silberschatz']);
+    $co1 = Author::factory()->create(['school_id' => $school->id, 'name' => 'Henry F. Korth']);
+    $co2 = Author::factory()->create(['school_id' => $school->id, 'name' => 'S. Sudarshan']);
+    $category = Category::factory()->create(['school_id' => $school->id]);
 
     actingAs($librarian)
         ->post(route('administrators.library.books.store'), [

@@ -6,6 +6,7 @@ use App\Enums\UserRole;
 use App\Exports\Sheets\TuitionAdjustmentSpreadsheetTemplateSheet;
 use App\Exports\TuitionAdjustmentSpreadsheetTemplateExport;
 use App\Models\Course;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTuition;
@@ -23,7 +24,8 @@ use Spatie\Permission\Models\Permission;
 
 function spreadsheetImportUser(): User
 {
-    $user = User::factory()->create(['role' => UserRole::AccountingOfficer]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::AccountingOfficer, 'school_id' => $school->id]);
     foreach (['view_tuition_fees', 'manage_tuition_fees'] as $permission) {
         Permission::findOrCreate($permission, 'web');
     }
@@ -35,11 +37,13 @@ function spreadsheetImportUser(): User
 /** @return array{student: Student, enrollment: StudentEnrollment, tuition: StudentTuition} */
 function spreadsheetImportEnrollment(float $total = 12000): array
 {
-    $course = Course::factory()->create(['code' => 'BSA-'.Str::upper(Str::random(4))]);
-    $student = Student::factory()->create(['course_id' => $course->id, 'student_type' => 'college']);
+    $school = School::query()->first() ?? School::factory()->create();
+    $course = Course::factory()->create(['code' => 'BSA-'.Str::upper(Str::random(4)), 'school_id' => $school->id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id, 'student_type' => 'college']);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
         'academic_year' => 1,

@@ -4,13 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
-use App\Enums\PaymentMethod;
 use App\Finance\FinancePaymentChargeCatalog;
 use App\Models\User;
+use App\Services\PaymentMethodSettingsService;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\Rules\Enum;
 
 final class StoreFinancePaymentRequest extends FormRequest
 {
@@ -26,9 +25,11 @@ final class StoreFinancePaymentRequest extends FormRequest
     {
         return [
             'student_id' => ['required', 'integer', 'exists:students,id'],
-            'payment_method' => ['required', new Enum(PaymentMethod::class)],
+            'payment_method' => ['required', 'string', 'max:64', app(PaymentMethodSettingsService::class)->validationRule()],
             'reference_number' => ['nullable', 'string', 'max:255'],
             'remarks' => ['nullable', 'string', 'max:2000'],
+            'school_year' => ['nullable', 'string', 'max:20'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'items' => ['required', 'array', 'min:1', 'max:25'],
             'items.*.type' => ['required', 'string', Rule::in(['tuition', 'fee', 'item'])],
             'items.*.amount' => ['nullable', 'numeric', 'decimal:0,2', 'gt:0'],

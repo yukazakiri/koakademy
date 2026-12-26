@@ -485,8 +485,7 @@ HTML;
 
         if ($user->requiresTwoFactorChallenge()) {
             Auth::logout();
-            $request->session()->put('auth.2fa.id', $user->id);
-            $request->session()->put('auth.2fa.remember', false);
+            app(\App\Services\Auth\PendingMfaChallengeService::class)->startBrowserChallenge($request, $user, false);
 
             return redirect()->route('two-factor.login');
         }

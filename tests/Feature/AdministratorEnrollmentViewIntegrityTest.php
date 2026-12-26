@@ -30,12 +30,14 @@ beforeEach(function (): void {
 });
 
 it('blocks non-enrollment portal roles from viewing or mutating enrollment view endpoints', function (): void {
-    $guard = User::factory()->create(['role' => UserRole::SecurityGuard]);
-    $course = Course::factory()->create();
-    $student = Student::factory()->create(['course_id' => $course->id]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $guard = User::factory()->create(['role' => UserRole::SecurityGuard, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['school_id' => $school->id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id]);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
     ]);
@@ -72,14 +74,16 @@ it('blocks non-enrollment portal roles from viewing or mutating enrollment view 
 });
 
 it('renders enriched show payload including fees, holds, waitlists, timeline, safe return_to, and trashed records', function (): void {
-    $admin = User::factory()->create(['role' => UserRole::Registrar]);
-    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BS Information Technology', 'lec_per_unit' => 400, 'lab_per_unit' => 500]);
-    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT201', 'title' => 'Data Structures', 'lecture' => 2, 'laboratory' => 1]);
-    $student = Student::factory()->create(['course_id' => $course->id, 'scholarship_type' => ScholarshipType::Institutional]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['code' => 'BSIT', 'title' => 'BS Information Technology', 'lec_per_unit' => 400, 'lab_per_unit' => 500, 'school_id' => $school->id]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'IT201', 'title' => 'Data Structures', 'lecture' => 2, 'laboratory' => 1, 'school_id' => $school->id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'scholarship_type' => ScholarshipType::Institutional, 'school_id' => $school->id]);
 
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2025 - 2026',
         'semester' => 3,
         'academic_year' => 2,
@@ -90,6 +94,7 @@ it('renders enriched show payload including fees, holds, waitlists, timeline, sa
         'enrollment_id' => $enrollment->id,
         'student_id' => $student->id,
         'subject_id' => $subject->id,
+        'school_id' => $school->id,
         'academic_year' => 2,
         'school_year' => '2025 - 2026',
         'semester' => 3,
@@ -106,7 +111,7 @@ it('renders enriched show payload including fees, holds, waitlists, timeline, sa
         ->assertInertia(fn (AssertableInertia $page): AssertableInertia => $page
             ->component('administrators/enrollments/show', false)
             ->where('enrollment.course_id', $course->id)
-            ->where('enrollment.semester_label', 'Summer')
+            ->where('enrollment.semester_label', 'Summer / 3rd Term')
             ->where('enrollment.remarks', 'Adviser verified summer load')
             ->where('enrollment.student.scholarship_type', ScholarshipType::Institutional->value)
             ->where('enrollment.subjects_enrolled.0.lecture_fee', 800)
@@ -136,13 +141,14 @@ it('renders enriched show payload including fees, holds, waitlists, timeline, sa
 });
 
 it('prevents IDOR in updateTransaction and syncs transaction and tuition amounts when authorized', function (): void {
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
-    $course = Course::factory()->create();
-    $studentA = Student::factory()->create(['course_id' => $course->id]);
-    $studentB = Student::factory()->create(['course_id' => $course->id]);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['school_id' => $school->id]);
+    $studentA = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id]);
+    $studentB = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id]);
 
-    $enrollmentA = StudentEnrollment::factory()->create(['student_id' => $studentA->id, 'course_id' => $course->id]);
-    $enrollmentB = StudentEnrollment::factory()->create(['student_id' => $studentB->id, 'course_id' => $course->id]);
+    $enrollmentA = StudentEnrollment::factory()->create(['student_id' => $studentA->id, 'course_id' => $course->id, 'school_id' => $school->id]);
+    $enrollmentB = StudentEnrollment::factory()->create(['student_id' => $studentB->id, 'course_id' => $course->id, 'school_id' => $school->id]);
 
     $tuitionA = StudentTuition::query()->create([
         'enrollment_id' => $enrollmentA->id,
@@ -211,10 +217,12 @@ it('prevents IDOR in updateTransaction and syncs transaction and tuition amounts
 });
 
 it('reactivates released seats on enrollInClass, syncs SubjectEnrollment, and supports inline section swap and remarks', function (): void {
-    $registrar = User::factory()->create(['role' => UserRole::Registrar]);
-    $course = Course::factory()->create(['code' => 'BSHM']);
-    $subject = Subject::factory()->create(['course_id' => $course->id, 'code' => 'HM101', 'title' => 'Hospitality Intro']);
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
+    $registrar = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $school->id]);
+    $course = Course::factory()->create(['code' => 'BSHM', 'school_id' => $school->id]);
+    $subject = Subject::factory()->create(['course_id' => $course->id, 'school_id' => $school->id, 'code' => 'HM101', 'title' => 'Hospitality Intro']);
     $classA = Classes::factory()->create([
+        'school_id' => $school->id,
         'subject_id' => $subject->id,
         'subject_code' => 'HM101',
         'subject_ids' => [$subject->id],
@@ -225,6 +233,7 @@ it('reactivates released seats on enrollInClass, syncs SubjectEnrollment, and su
         'maximum_slots' => 30,
     ]);
     $classB = Classes::factory()->create([
+        'school_id' => $school->id,
         'subject_id' => $subject->id,
         'subject_code' => 'HM101',
         'subject_ids' => [$subject->id],
@@ -235,10 +244,11 @@ it('reactivates released seats on enrollInClass, syncs SubjectEnrollment, and su
         'maximum_slots' => 30,
     ]);
 
-    $student = Student::factory()->create(['course_id' => $course->id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id]);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2025 - 2026',
         'semester' => 1,
         'academic_year' => 1,
@@ -248,6 +258,7 @@ it('reactivates released seats on enrollInClass, syncs SubjectEnrollment, and su
         'enrollment_id' => $enrollment->id,
         'student_id' => $student->id,
         'subject_id' => $subject->id,
+        'school_id' => $school->id,
         'class_id' => null,
         'section' => null,
         'academic_year' => 1,
@@ -259,9 +270,11 @@ it('reactivates released seats on enrollInClass, syncs SubjectEnrollment, and su
     ClassEnrollment::query()->create([
         'student_id' => $student->id,
         'class_id' => $classA->id,
+        'school_id' => $school->id,
         'status' => false,
     ]);
     $waitlist = EnrollmentClassWaitlist::query()->create([
+        'school_id' => $school->id,
         'student_enrollment_id' => $enrollment->id,
         'student_id' => $student->id,
         'subject_enrollment_id' => $subjectEnrollment->id,
@@ -345,7 +358,7 @@ it('streams requirement evidence for enrolled students and supports prefilled re
         );
 
     // Prefilled Cashier Payment page
-    $cashier = User::factory()->create(['role' => UserRole::Cashier]);
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $student->school_id]);
     Spatie\Permission\Models\Permission::findOrCreate('View:Cashier', 'web');
     $cashier->givePermissionTo('View:Cashier');
     $this->actingAs($cashier)

@@ -75,6 +75,7 @@ final readonly class RegistrarEnrollmentDetailSheet implements FromArray, Should
                     ->map(fn (array $field): string => $this->workbook->displayValue(
                         $field['key'],
                         $profileValues[$field['key']] ?? null,
+                        isset($profileValues['income_bracket_mode']) ? (string) $profileValues['income_bracket_mode'] : null,
                     ))
                     ->all(),
             ];
@@ -141,12 +142,12 @@ final readonly class RegistrarEnrollmentDetailSheet implements FromArray, Should
             foreach ($this->workbook->fields() as $offset => $field) {
                 $column = Coordinate::stringFromColumnIndex(11 + $offset);
                 if ($field['type'] === 'boolean') {
-                    $choiceColumns[$column] = 'Yes,No';
+                    $choiceColumns[$column] = ['options' => 'Yes,No', 'allow_custom' => false];
                 } elseif ($field['type'] === 'choice' && is_array($field['options'] ?? null) && $field['options'] !== []) {
                     $labels = array_values($field['options']);
                     $optionsList = implode(',', $labels);
                     if (mb_strlen($optionsList) <= 255) {
-                        $choiceColumns[$column] = $optionsList;
+                        $choiceColumns[$column] = ['options' => $optionsList, 'allow_custom' => ($field['allow_custom'] ?? false) === true];
                     }
                 }
             }
@@ -158,8 +159,8 @@ final readonly class RegistrarEnrollmentDetailSheet implements FromArray, Should
                     $this->listValidation($delegate, "H{$row}", 'New freshman,Continuing first-year');
                 }
 
-                foreach ($choiceColumns as $column => $optionsList) {
-                    $this->listValidation($delegate, "{$column}{$row}", $optionsList);
+                foreach ($choiceColumns as $column => $meta) {
+                    $this->listValidation($delegate, "{$column}{$row}", $meta['options'], $meta['allow_custom']);
                 }
             }
 
@@ -173,13 +174,13 @@ final readonly class RegistrarEnrollmentDetailSheet implements FromArray, Should
         }];
     }
 
-    private function listValidation(Worksheet $sheet, string $coordinate, string $values): void
+    private function listValidation(Worksheet $sheet, string $coordinate, string $values, bool $allowCustom = false): void
     {
         $validation = $sheet->getCell($coordinate)->getDataValidation();
         $validation->setType(DataValidation::TYPE_LIST);
-        $validation->setErrorStyle(DataValidation::STYLE_STOP);
+        $validation->setErrorStyle($allowCustom ? DataValidation::STYLE_INFORMATION : DataValidation::STYLE_STOP);
         $validation->setAllowBlank(true);
-        $validation->setShowErrorMessage(true);
+        $validation->setShowErrorMessage(! $allowCustom);
         $validation->setShowDropDown(true);
         $validation->setError('Choose a value from the list.');
         $validation->setFormula1('"'.$values.'"');

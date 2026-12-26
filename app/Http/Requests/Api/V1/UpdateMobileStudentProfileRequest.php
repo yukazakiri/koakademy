@@ -4,11 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
-use App\Models\Student;
 use App\Models\User;
-use Closure;
 use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rule;
 
 final class UpdateMobileStudentProfileRequest extends FormRequest
 {
@@ -25,12 +22,6 @@ final class UpdateMobileStudentProfileRequest extends FormRequest
      */
     public function rules(): array
     {
-        /** @var User|null $user */
-        $user = $this->user();
-        $studentId = $user instanceof User
-            ? Student::withoutSchoolScope()->where('user_id', $user->id)->value('id')
-            : null;
-
         return [
             'first_name' => ['sometimes', 'required', 'string', 'max:255'],
             'middle_name' => ['sometimes', 'nullable', 'string', 'max:255'],
@@ -41,20 +32,6 @@ final class UpdateMobileStudentProfileRequest extends FormRequest
                 'string',
                 'email',
                 'max:255',
-                Rule::unique('users', 'email')->ignore($user?->id),
-                Rule::unique('students', 'email')->ignore($studentId),
-                static function (string $attribute, mixed $value, Closure $fail) use ($studentId): void {
-                    if (! is_string($value) || mb_trim($value) === '') {
-                        return;
-                    }
-                    $exists = Student::withoutSchoolScope()
-                        ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim($value))])
-                        ->when($studentId !== null, static fn ($q) => $q->where('id', '!=', $studentId))
-                        ->exists();
-                    if ($exists) {
-                        $fail('The email has already been taken.');
-                    }
-                },
             ],
             'phone' => ['sometimes', 'nullable', 'string', 'max:20'],
             'address' => ['sometimes', 'nullable', 'string', 'max:2000'],

@@ -607,7 +607,11 @@ it('accepts tesda and dhrt student types and respects external identifier config
     $studentConfig->update($config, $this->school->id);
 
     $dept = Department::factory()->create(['school_id' => $this->school->id]);
-    Course::factory()->create(['department_id' => $dept->id, 'code' => 'TESDA1']);
+    Course::factory()->create([
+        'department_id' => $dept->id,
+        'code' => 'TESDA1',
+        'curriculum_kind' => 'tesda_qualification',
+    ]);
 
     $this->actingAs($this->admin);
     $tool = new AiManageStudentTool;
@@ -622,6 +626,7 @@ it('accepts tesda and dhrt student types and respects external identifier config
                 'course_code' => 'TESDA1',
                 'student_type' => 'tesda',
                 'lrn' => '123456789012',
+                'birth_date' => '2004-05-10',
             ],
             [
                 'first_name' => 'Marco',
@@ -630,6 +635,7 @@ it('accepts tesda and dhrt student types and respects external identifier config
                 'course_code' => 'TESDA1',
                 'student_type' => 'dhrt',
                 'lrn' => '987654321098',
+                'birth_date' => '2003-11-22',
             ],
         ],
     ])), true);
@@ -665,6 +671,7 @@ it('accepts tesda and dhrt student types and respects external identifier config
                 'student_type' => 'shs',
                 'academic_year' => 11,
                 'lrn' => '123456789012',
+                'birth_date' => '2008-07-04',
             ],
         ],
     ])), true);
@@ -1110,6 +1117,7 @@ it('sets institution_id and school_id from resolveSchoolId in AI ManageStudentTo
         'last_name' => 'CreateUser',
         'email' => 'notenant.create@example.com',
         'course_code' => 'BSCS',
+        'birth_date' => '2004-09-15',
     ])), true);
 
     expect($createResult['success'] ?? false)->toBeTrue();
@@ -1126,6 +1134,7 @@ it('sets institution_id and school_id from resolveSchoolId in AI ManageStudentTo
                 'last_name' => 'BatchUser',
                 'email' => 'notenant.batch@example.com',
                 'course_code' => 'BSCS',
+                'birth_date' => '2004-10-20',
             ],
         ],
     ])), true);

@@ -145,9 +145,17 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             $discountedLecture = $totalLecture * (1 - $discount / 100);
             $discountedTuition = $discountedLecture + $totalLaboratory + $totalModularFee;
 
-            $miscellaneousFee = array_key_exists('miscellaneous_fee', $formData)
-                ? (float) $formData['miscellaneous_fee']
-                : (float) ($studentEnrollment->course?->getMiscellaneousFee() ?? 3500);
+            $miscellaneousFee = array_key_exists('miscellaneous_fee', $formData) && $formData['miscellaneous_fee'] !== null && $formData['miscellaneous_fee'] !== ''
+                ? round((float) $formData['miscellaneous_fee'], 2)
+                : EnrollmentFeeCalculator::resolveMiscellaneousFee(
+                    $this->feePolicy->forEnrollment($studentEnrollment),
+                    $studentEnrollment->course?->getMiscellaneousFee(),
+                );
+            if ($miscellaneousFee === null) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'miscellaneous_fee' => 'Miscellaneous fee is not configured for this program or enrollment policy. Set an explicit fee (including 0 if waived).',
+                ]);
+            }
 
             // Calculate additional fees total
             $additionalFeesTotal = 0;
@@ -332,6 +340,9 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                     'settlements' => ['others' => $separateTransactionFee->amount], // Put in 'others' category
                     'status' => 'Paid',
                     'transaction_date' => $transactionDate,
+                    'school_year' => $studentEnrollment->school_year,
+                    'semester' => (int) $studentEnrollment->semester,
+                    'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
                     'invoicenumber' => $transactionNumber,
                     'signature' => $generalSettings?->enable_signatures && $signatureData
                             ? $signatureData
@@ -372,6 +383,9 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 'settlements' => $settlements,
                 'status' => 'Paid', // Assuming paid upon verification
                 'transaction_date' => $transactionDate,
+                'school_year' => $studentEnrollment->school_year,
+                'semester' => (int) $studentEnrollment->semester,
+                'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
                 'invoicenumber' => $invoiceNumber,
                 'signature' => $generalSettings?->enable_signatures && $signatureData
                         ? $signatureData
@@ -777,10 +791,12 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $hasAmbiguousLegacyPayments = StudentTransaction::query()
                     ->where('student_id', $enrollmentRecord->student_id)
                     ->whereNull('student_enrollment_id')
-                    ->whereHas('transaction', fn ($query) => $query->forAcademicPeriod(
-                        str_replace(' ', '', (string) $enrollmentRecord->school_year),
-                        (int) $enrollmentRecord->semester,
-                    ))
+                    ->whereHas('transaction', fn ($query) => $query->where(function ($tx) use ($enrollmentRecord): void {
+                        $tx->forAcademicPeriod(
+                            str_replace(' ', '', (string) $enrollmentRecord->school_year),
+                            (int) $enrollmentRecord->semester,
+                        )->orWhere(fn ($unattributed) => $unattributed->unattributedPeriod());
+                    }))
                     ->exists();
                 if ($hasAmbiguousLegacyPayments) {
                     throw new Exception(

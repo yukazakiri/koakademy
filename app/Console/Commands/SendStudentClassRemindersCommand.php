@@ -109,10 +109,7 @@ final class SendStudentClassRemindersCommand extends Command
         $classIds = $todaySchedules->pluck('class_id')->filter()->unique()->values()->all();
         $enrollmentsByClass = ClassEnrollment::withoutSchoolScope()
             ->whereIn('class_id', $classIds)
-            ->where(static function ($q): void {
-                $q->whereNull('enrollment_status')
-                    ->orWhereIn('enrollment_status', ClassEnrollment::ACTIVE_ENROLLMENT_STATUSES);
-            })
+            ->activeForNotices()
             ->with(['student' => static fn ($q) => $q->withoutSchoolScope()])
             ->get()
             ->groupBy('class_id');

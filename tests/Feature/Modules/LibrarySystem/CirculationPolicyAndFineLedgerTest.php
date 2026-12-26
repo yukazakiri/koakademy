@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Modules\LibrarySystem\Models\Book;
@@ -37,7 +38,8 @@ it('resolves role-based default circulation policies and respects custom overrid
         ->and($policyService->policyFor($faculty)->max_active_loans)->toBe(10)
         ->and($policyService->policyFor($shs)->loan_days)->toBe(5);
 
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
     actingAs($librarian)
         ->post(route('administrators.library.policies.store'), [
             'patron_group' => 'student',
@@ -64,9 +66,10 @@ it('resolves role-based default circulation policies and respects custom overrid
 });
 
 it('calculates overdue fines with grace period and max cap, and tracks partial/full payment and waiver', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $book = Book::factory()->create();
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $book = Book::factory()->create(['school_id' => $school->id]);
 
     CirculationPolicy::query()->create([
         'patron_group' => 'student',
@@ -84,6 +87,7 @@ it('calculates overdue fines with grace period and max cap, and tracks partial/f
     ]);
 
     $record = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book->id,
         'user_id' => $student->id,
         'borrowed_at' => now()->subDays(12),

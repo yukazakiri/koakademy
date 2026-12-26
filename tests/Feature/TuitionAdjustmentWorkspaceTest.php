@@ -6,6 +6,7 @@ use App\Enums\UserRole;
 use App\Jobs\GenerateAssessmentPdfJob;
 use App\Models\Course;
 use App\Models\Resource;
+use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTuition;
@@ -21,7 +22,8 @@ use Spatie\Permission\Models\Permission;
 
 function tuitionAdjustmentUser(): User
 {
-    $user = User::factory()->create(['role' => UserRole::AccountingOfficer]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $user = User::factory()->create(['role' => UserRole::AccountingOfficer, 'school_id' => $school->id]);
     foreach (['view_tuition_fees', 'manage_tuition_fees'] as $permission) {
         Permission::findOrCreate($permission, 'web');
     }
@@ -33,11 +35,13 @@ function tuitionAdjustmentUser(): User
 /** @return array{student: Student, enrollment: StudentEnrollment, tuition: StudentTuition} */
 function tuitionAdjustmentEnrollment(float $total = 14950, float $paid = 0): array
 {
-    $course = Course::factory()->create(['code' => 'BSIT-'.Str::upper(Str::random(4))]);
-    $student = Student::factory()->create(['course_id' => $course->id, 'student_type' => 'college']);
+    $school = School::query()->first() ?? School::factory()->create();
+    $course = Course::factory()->create(['code' => 'BSIT-'.Str::upper(Str::random(4)), 'school_id' => $school->id]);
+    $student = Student::factory()->create(['course_id' => $course->id, 'school_id' => $school->id, 'student_type' => 'college']);
     $enrollment = StudentEnrollment::factory()->create([
         'student_id' => $student->id,
         'course_id' => $course->id,
+        'school_id' => $school->id,
         'school_year' => '2026 - 2027',
         'semester' => 1,
         'academic_year' => 1,
@@ -96,13 +100,14 @@ it('shows the tuition adjustment workspace only with tuition permission', functi
 
 it('loads every current-period tuition enrollment for client-side filtering', function (): void {
     $actor = tuitionAdjustmentUser();
-    $course = Course::factory()->create(['code' => 'BSIT-ALL']);
+    $course = Course::factory()->create(['code' => 'BSIT-ALL', 'school_id' => $actor->school_id]);
 
     foreach (range(1, 251) as $index) {
-        $student = Student::factory()->create(['course_id' => $course->id, 'student_type' => 'college']);
+        $student = Student::factory()->create(['course_id' => $course->id, 'student_type' => 'college', 'school_id' => $actor->school_id]);
         $enrollment = StudentEnrollment::factory()->create([
             'student_id' => $student->id,
             'course_id' => $course->id,
+            'school_id' => $actor->school_id,
             'school_year' => '2026 - 2027',
             'semester' => 1,
             'academic_year' => 1,

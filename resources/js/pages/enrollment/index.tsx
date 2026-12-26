@@ -6,16 +6,21 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
+import { resolveBranding } from "@/lib/branding";
+import { sanitizeLegalUrl } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
+import type { ResolvedLegalNotice } from "@/types/legal-notices";
 import type { StudentConfiguration } from "@/types/student-configuration";
 import { Head, router, useForm, usePage } from "@inertiajs/react";
 import axios from "axios";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+    AlertTriangle,
     ArrowRight,
     BookOpen,
     Calendar,
@@ -29,6 +34,7 @@ import {
     GraduationCap,
     Loader2,
     LogIn,
+    Mail,
     PencilLine,
     School,
     Search,
@@ -43,7 +49,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SignaturePad from "signature_pad";
 import { toast } from "sonner";
 import { z } from "zod";
+import {
+    buildContinuingSubmissionSubjects,
+    calculateContinuingTotals,
+    DEFAULT_CONTINUING_BILLING,
+    repriceSelectedSubjects,
+    resolveSubjectQuote,
+    type ContinuingBillingPolicy,
+    type ContinuingCourseInfo,
+    type ContinuingSubjectOption,
+    type SelectedContinuingSubject,
+} from "./continuing-quote";
 import { formatPhp } from "./format-php";
+import { getAvailableCourses, getAvailableDepartments, resolveSubmissionDepartment } from "./program-selection";
 
 type Department = {
     code: string;
@@ -78,11 +96,15 @@ type FlashSubject = {
     is_modular: boolean;
     lecture_fee: number;
     laboratory_fee: number;
+    modular_fee?: number;
 };
 
 type FlashTuition = {
     total_lectures: number;
     total_laboratory: number;
+    modular_count?: number;
+    modular_fee_per_subject?: number;
+    total_modular?: number;
     total_tuition: number;
     miscellaneous: number;
     overall: number;
@@ -109,7 +131,6 @@ type Flash = {
 
 type EnrollmentFormData = {
     student_type: "college" | "tesda";
-    department: string;
     course_id: string;
     academic_year: string;
 
@@ -222,6 +243,21 @@ interface EnrollmentInitialSelection {
     department?: string | null;
 }
 
+type MatchedStudentProp = {
+    id: number;
+    student_id: string;
+    first_name: string;
+    middle_name: string | null;
+    last_name: string;
+    full_name: string;
+    email: string | null;
+    student_type: string;
+    status: string;
+    academic_year: number | null;
+    year_levels?: { value: number; label: string }[];
+    course: { id: number; code: string; title: string; department: string | null } | null;
+};
+
 interface EnrollmentCreateProps {
     student_configuration: StudentConfiguration;
     departments: Department[];
@@ -234,6 +270,8 @@ interface EnrollmentCreateProps {
     default_income_mode?: string;
     currency_symbol?: string;
     school_name?: string;
+    legal_notice?: ResolvedLegalNotice;
+    authenticated_student?: MatchedStudentProp | null;
 }
 
 const steps = [
@@ -386,16 +424,51 @@ export default function EnrollmentCreate({
     default_income_mode = "annual",
     currency_symbol = "₱",
     school_name = "KoAkademy",
+    legal_notice,
+    authenticated_student = null,
 }: EnrollmentCreateProps) {
     const { props } = usePage<{ branding?: Branding }>();
-    const appName = props.branding?.appName || "School Portal";
-    const orgShortName = props.branding?.organizationShortName || "UNI";
+    const resolvedBranding = resolveBranding(props.branding);
+    const appName = resolvedBranding.appName;
+    const orgShortName = resolvedBranding.organizationShortName;
+    const displaySchoolName =
+        (legal_notice?.institution_name && legal_notice.institution_name.trim() !== "" ? legal_notice.institution_name.trim() : null) ??
+        (school_name && school_name.trim() !== "" ? school_name.trim() : null) ??
+        (resolvedBranding.organizationName && resolvedBranding.organizationName !== "Portal" ? resolvedBranding.organizationName : "this institution");
+    const safePrivacyUrl =
+        sanitizeLegalUrl(legal_notice?.privacy_url ?? "/privacy-policy", { allowRelative: true }) ?? "/privacy-policy";
+    const safeTermsUrl =
+        sanitizeLegalUrl(legal_notice?.terms_url ?? "/terms-of-service", { allowRelative: true }) ?? "/terms-of-service";
+    const privacyIsExternal = Boolean(legal_notice?.privacy_external && /^https?:\/\//i.test(safePrivacyUrl));
+    const termsIsExternal = Boolean(legal_notice?.terms_external && /^https?:\/\//i.test(safeTermsUrl));
+    const privacyMode = legal_notice?.privacy.mode ?? "unconfigured";
+    const termsMode = legal_notice?.terms.mode ?? "unconfigured";
+    const privacyVersion = legal_notice?.privacy.version && legal_notice.privacy.version !== "unconfigured" ? legal_notice.privacy.version : null;
+    const privacyEffectiveDate = legal_notice?.privacy.effective_date ?? null;
+    const privacyContactEmail =
+        privacyMode !== "unconfigured" && legal_notice?.privacy.contact_email?.trim() ? legal_notice.privacy.contact_email.trim() : null;
+    const privacyContactMailto = privacyContactEmail ? sanitizeLegalUrl(`mailto:${privacyContactEmail}`, { allowMailto: true }) : null;
+    const noticeHash = legal_notice?.notice_hash ?? "";
+    const consentHeading =
+        legal_notice?.enrollment_consent.heading && legal_notice.enrollment_consent.heading.trim() !== ""
+            ? legal_notice.enrollment_consent.heading.trim()
+            : "Privacy Notice & Enrollment Consent";
+    const consentStatement =
+        legal_notice?.enrollment_consent.statement && legal_notice.enrollment_consent.statement.trim() !== ""
+            ? legal_notice.enrollment_consent.statement.trim()
+            : null;
+    const marketingLabel =
+        legal_notice?.enrollment_consent.marketing_label && legal_notice.enrollment_consent.marketing_label.trim() !== ""
+            ? legal_notice.enrollment_consent.marketing_label.trim()
+            : null;
 
     const [currentStep, setCurrentStep] = useState(0);
     const [direction, setDirection] = useState(0);
     const [showSuccess, setShowSuccess] = useState(false);
     const [successData, setSuccessData] = useState<SuccessData | null>(null);
     const [privacyGateCompleted, setPrivacyGateCompleted] = useState(false);
+    const [staleNoticeError, setStaleNoticeError] = useState<string | null>(null);
+    const staleNoticeAlertRef = useRef<HTMLDivElement>(null);
     const [uploadedDocuments, setUploadedDocuments] = useState<DocumentFile[]>([]);
     const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -405,73 +478,38 @@ export default function EnrollmentCreate({
     const [signatureCaptured, setSignatureCaptured] = useState(false);
 
     // Identify / returning-student flow
-    type MatchedStudent = {
-        id: number;
-        student_id: string;
-        first_name: string;
-        middle_name: string | null;
-        last_name: string;
-        full_name: string;
-        email: string | null;
-        student_type: string;
-        status: string;
-        academic_year: number | null;
-        course: { id: number; code: string; title: string; department: string | null } | null;
-    };
+    type MatchedStudent = MatchedStudentProp;
 
     const [mode, setMode] = useState<"identify" | "new">("identify");
-    const [lookupEmail, setLookupEmail] = useState("");
-    const [lookupStudentId, setLookupStudentId] = useState("");
+    const [lookupEmail, setLookupEmail] = useState(authenticated_student?.email ?? "");
+    const [lookupStudentId, setLookupStudentId] = useState(authenticated_student?.student_id ?? "");
     const [lookupLoading, setLookupLoading] = useState(false);
     const [lookupAttempted, setLookupAttempted] = useState(false);
+    const [lookupOtpSent, setLookupOtpSent] = useState(false);
+    const [lookupOtpSending, setLookupOtpSending] = useState(false);
+    const lookupOtpRequestSeqRef = useRef(0);
+    const [lookupOtpCode, setLookupOtpCode] = useState("");
+    const [lookupOtpNotice, setLookupOtpNotice] = useState<string | null>(null);
+    const [lookupError, setLookupError] = useState<string | null>(null);
+    const [submitProof, setSubmitProof] = useState<string | null>(null);
     const [matchedStudent, setMatchedStudent] = useState<MatchedStudent | null>(null);
 
     // Continuing-student form state
-    type SubjectOption = {
-        id: number;
-        code: string;
-        title: string;
-        lecture: number;
-        laboratory: number;
-        academic_year: number;
-        semester: number;
-        lec_per_unit: number;
-        lab_per_unit: number;
-        has_classes: boolean;
-    };
-    type SelectedSubject = {
-        subject_id: number;
-        code: string;
-        title: string;
-        lecture_units: number;
-        laboratory_units: number;
-        lec_per_unit: number;
-        lab_per_unit: number;
-        is_modular: boolean;
-        lecture_fee: number;
-        laboratory_fee: number;
-    };
-    type CourseInfo = {
-        id: number;
-        code: string;
-        title: string;
-        lec_per_unit: number;
-        lab_per_unit: number;
-        miscellaneous: number;
-    };
-
     const [continuingStep, setContinuingStep] = useState<0 | 1 | 2>(0); // 0=confirm, 1=subjects, 2=review
     const [continuingYear, setContinuingYear] = useState("");
     const [continuingSemester, setContinuingSemester] = useState("");
     const [continuingSubmitting, setContinuingSubmitting] = useState(false);
-    const [courseInfo, setCourseInfo] = useState<CourseInfo | null>(null);
-    const [availableSubjects, setAvailableSubjects] = useState<SubjectOption[]>([]);
-    const [selectedSubjects, setSelectedSubjects] = useState<SelectedSubject[]>([]);
+    const [courseInfo, setCourseInfo] = useState<ContinuingCourseInfo | null>(null);
+    const [billingPolicy, setBillingPolicy] = useState<ContinuingBillingPolicy | null>(null);
+    const [availableSubjects, setAvailableSubjects] = useState<ContinuingSubjectOption[]>([]);
+    const [selectedSubjects, setSelectedSubjects] = useState<SelectedContinuingSubject[]>([]);
     const [subjectSearch, setSubjectSearch] = useState("");
     const [subjectsLoading, setSubjectsLoading] = useState(false);
+    const [subjectsLoadingMore, setSubjectsLoadingMore] = useState(false);
+    const [subjectsPage, setSubjectsPage] = useState(1);
+    const [subjectsTotal, setSubjectsTotal] = useState(0);
+    const [subjectsHasMore, setSubjectsHasMore] = useState(false);
     const [programSearch, setProgramSearch] = useState("");
-
-    const MODULAR_FEE_PER_SUBJECT = 2400;
 
     // Requirements are resolved server-side from the published, matched policy.
     const [policyRequirements, setPolicyRequirements] = useState<PolicyRequirement[]>([]);
@@ -492,12 +530,12 @@ export default function EnrollmentCreate({
                 ? "tesda"
                 : "college";
 
-    const defaultDepartment =
-        initial_selection?.department ?? (defaultStudentType === "tesda" ? "TESDA" : "");
+    const [departmentFilter, setDepartmentFilter] = useState<string>(() =>
+        defaultStudentType === "college" ? (initial_selection?.department ?? "").trim() : "",
+    );
 
     const { data, setData, processing, errors, reset } = useForm<EnrollmentFormData>({
         student_type: defaultStudentType,
-        department: defaultDepartment,
         course_id: initial_selection?.course_id ?? "",
         academic_year: "1",
 
@@ -537,7 +575,7 @@ export default function EnrollmentCreate({
 
         personal_info: {
             birthplace: "",
-            citizenship: "Filipino",
+            citizenship: configuration.defaults.citizenship ?? "",
             weight: "",
             height: "",
             current_address: "",
@@ -685,40 +723,19 @@ export default function EnrollmentCreate({
         }
         previousStudentTypeRef.current = data.student_type;
 
-        if (data.student_type === "tesda") {
-            setData("department", "TESDA");
-        } else if (data.department === "TESDA") {
-            setData("department", "");
-        }
+        setDepartmentFilter("");
         setData("course_id", "");
     }, [data.student_type]);
 
-    const availableDepartments = useMemo(() => {
-        if (data.student_type === "tesda") {
-            return courses.some((course) => course.curriculum_kind === "tesda_qualification")
-                ? [{ code: "TESDA", label: "TESDA Qualifications", description: "TESDA Training Regulations" }]
-                : [];
-        }
-        const deptCodesWithCourses = new Set(
-            courses.filter((course) => course.curriculum_kind === "program").map((course) => (course.department ?? "").trim().toUpperCase()),
-        );
-        return departments.filter((dept) => dept.code !== "TESDA" && deptCodesWithCourses.has(dept.code.toUpperCase()));
-    }, [data.student_type, departments, courses]);
+    const availableDepartments = useMemo(
+        () => getAvailableDepartments(data.student_type, departments, courses),
+        [data.student_type, departments, courses],
+    );
 
-    const availableCourses = useMemo(() => {
-        const normalizedDepartment = data.department.trim().toUpperCase();
-        return courses.filter((course) => {
-            const courseDepartment = (course.department ?? "").trim().toUpperCase();
-            if (data.student_type === "tesda") {
-                return course.curriculum_kind === "tesda_qualification";
-            }
-            // For college: show all non-TESDA courses if no department selected, otherwise filter by department
-            if (normalizedDepartment.length === 0) {
-                return course.curriculum_kind === "program";
-            }
-            return course.curriculum_kind === "program" && courseDepartment === normalizedDepartment;
-        });
-    }, [courses, data.department, data.student_type]);
+    const availableCourses = useMemo(
+        () => getAvailableCourses(data.student_type, departmentFilter, courses, availableDepartments.length),
+        [courses, data.student_type, departmentFilter, availableDepartments.length],
+    );
 
     const filteredCoursesForGrid = useMemo(() => {
         if (!programSearch.trim()) return availableCourses;
@@ -835,7 +852,10 @@ export default function EnrollmentCreate({
 
         // Add all form data
         formData.append("student_type", data.student_type);
-        formData.append("department", data.department);
+        const submissionDepartment = resolveSubmissionDepartment(selectedCourse);
+        if (submissionDepartment !== "") {
+            formData.append("department", submissionDepartment);
+        }
         formData.append("course_id", data.course_id);
         formData.append("academic_year", data.academic_year);
         formData.append("first_name", data.first_name);
@@ -845,7 +865,9 @@ export default function EnrollmentCreate({
         formData.append("birth_date", data.birth_date);
         formData.append("gender", data.gender);
         formData.append("civil_status", data.civil_status);
-        formData.append("nationality", data.nationality);
+        if (configuration.fields.nationality?.visible !== false) {
+            formData.append("nationality", data.nationality);
+        }
         formData.append("religion", data.religion);
         formData.append("ethnicity", data.ethnicity);
         formData.append("email", data.email);
@@ -871,6 +893,9 @@ export default function EnrollmentCreate({
         formData.append("remarks", data.remarks);
         formData.append("consent", data.consent ? "1" : "0");
         formData.append("marketing_consent", data.marketing_consent ? "1" : "0");
+        if (noticeHash) {
+            formData.append("legal_notice_hash", noticeHash);
+        }
 
         // Add nested objects
         Object.entries(data.contacts).forEach(([key, value]) => {
@@ -883,6 +908,9 @@ export default function EnrollmentCreate({
             formData.append(`education[${key}]`, value);
         });
         Object.entries(data.personal_info).forEach(([key, value]) => {
+            if (key === "citizenship" && configuration.fields.citizenship?.visible === false) {
+                return;
+            }
             formData.append(`personal_info[${key}]`, value);
         });
 
@@ -896,6 +924,12 @@ export default function EnrollmentCreate({
             preserveScroll: true,
             forceFormData: true,
             onError: (errors) => {
+                if (typeof errors.legal_notice_hash === "string") {
+                    setStaleNoticeError(errors.legal_notice_hash);
+                    setData("consent", false);
+                    setPrivacyGateCompleted(false);
+                    requestAnimationFrame(() => staleNoticeAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+                }
                 const errorMessages = Object.values(errors);
                 if (errorMessages.length > 0) {
                     toast.error(errorMessages[0] as string);
@@ -908,6 +942,7 @@ export default function EnrollmentCreate({
 
     const handleStartNewRegistration = () => {
         reset();
+        setDepartmentFilter("");
         setShowSuccess(false);
         setSuccessData(null);
         setPrivacyGateCompleted(false);
@@ -1122,22 +1157,94 @@ export default function EnrollmentCreate({
     };
 
     // --- Identify / returning-student handlers ---
-    const handleLookup = async () => {
-        if (!lookupEmail.trim() || !lookupStudentId.trim()) {
+    const isAuthenticatedMatch = Boolean(
+        authenticated_student &&
+            authenticated_student.email &&
+            lookupEmail.trim().toLowerCase() === authenticated_student.email.trim().toLowerCase() &&
+            lookupStudentId.trim() === authenticated_student.student_id.trim(),
+    );
+
+    const handleRequestLookupCode = async () => {
+        if (lookupOtpSending) return;
+        const requestedEmail = lookupEmail.trim();
+        const requestedStudentId = lookupStudentId.trim();
+        if (!requestedEmail || !requestedStudentId) {
             toast.error("Please enter both your email and Student ID.");
             return;
         }
-        setLookupLoading(true);
+        const requestSeq = ++lookupOtpRequestSeqRef.current;
+        setLookupOtpSending(true);
+        setLookupError(null);
         try {
-            const { data: payload } = await axios.post<{ matched: boolean; student?: MatchedStudent }>("/enrollment/lookup", {
-                email: lookupEmail.trim(),
-                student_id: lookupStudentId.trim(),
+            const { data: payload } = await axios.post<{ sent?: boolean; message?: string }>("/enrollment/identity-proof/request", {
+                email: requestedEmail,
+                student_id: requestedStudentId,
+                action: "continuing_lookup",
+            });
+            if (requestSeq !== lookupOtpRequestSeqRef.current) return;
+            setLookupOtpSent(true);
+            setLookupOtpCode("");
+            setLookupOtpNotice(
+                payload.message ||
+                    "If a matching student record is found, we have sent a 6-digit verification code to the email address on file.",
+            );
+            toast.success("Check your email for your 6-digit verification code.");
+        } catch (error: unknown) {
+            if (requestSeq !== lookupOtpRequestSeqRef.current) return;
+            const err = error as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } };
+            const message =
+                err.response?.data?.message ||
+                (err.response?.data?.errors && Object.values(err.response.data.errors)[0]?.[0]) ||
+                "We couldn't send a verification code right now. Please try again.";
+            setLookupError(message);
+            toast.error(message);
+        } finally {
+            if (requestSeq === lookupOtpRequestSeqRef.current) {
+                setLookupOtpSending(false);
+            }
+        }
+    };
+
+    const handleLookup = async (overrideEmail?: string, overrideStudentId?: string, skipOtp?: boolean) => {
+        const targetEmail = (overrideEmail ?? lookupEmail).trim();
+        const targetStudentId = (overrideStudentId ?? lookupStudentId).trim();
+
+        if (!targetEmail || !targetStudentId) {
+            toast.error("Please enter both your email and Student ID.");
+            return;
+        }
+
+        const useSession = Boolean(skipOtp || isAuthenticatedMatch);
+        if (!useSession && !/^\d{6}$/.test(lookupOtpCode.trim())) {
+            setLookupError("Please enter the 6-digit verification code sent to your email.");
+            toast.error("Please enter the 6-digit verification code sent to your email.");
+            return;
+        }
+
+        setLookupLoading(true);
+        setLookupError(null);
+        try {
+            const { data: payload } = await axios.post<{
+                matched: boolean;
+                student?: MatchedStudent;
+                subjects_proof?: string;
+                submit_proof?: string;
+            }>("/enrollment/lookup", {
+                email: targetEmail,
+                student_id: targetStudentId,
+                verification_code: useSession ? undefined : lookupOtpCode.trim(),
             });
 
             setLookupAttempted(true);
 
             if (payload.matched && payload.student) {
                 setMatchedStudent(payload.student);
+                setLookupEmail(targetEmail);
+                setLookupStudentId(targetStudentId);
+                setSubmitProof(payload.submit_proof ?? null);
+                setLookupOtpSent(false);
+                setLookupOtpCode("");
+                setLookupOtpNotice(null);
 
                 // Default to the student's current year level on file so 2nd-semester,
                 // Summer, 5th-year, and SHS students are not inadvertently shifted to the wrong year.
@@ -1148,70 +1255,187 @@ export default function EnrollmentCreate({
                 setSelectedSubjects([]);
                 setSubjectSearch("");
                 setAvailableSubjects([]);
+                setSubjectsPage(1);
+                setSubjectsTotal(0);
+                setSubjectsHasMore(false);
+                setSubjectsLoadingMore(false);
                 setCourseInfo(null);
-                // Fire-and-forget: pre-load the course + subject list for step 2.
-                void fetchContinuingSubjects(lookupEmail.trim(), lookupStudentId.trim());
+                setBillingPolicy(null);
+                // Pre-load the course + subject list using the scoped single-use subjects proof for guests.
+                // Authenticated session-bound matches load and refresh via the effect below with AbortController.
+                if (!useSession) {
+                    void fetchContinuingSubjects(targetEmail, targetStudentId, payload.subjects_proof ?? null, {
+                        academicYear: prevYear > 0 ? String(prevYear) : undefined,
+                        page: 1,
+                        perPage: 200,
+                        append: false,
+                    });
+                }
                 toast.success(`Welcome back, ${payload.student.first_name}!`);
             } else {
                 setMatchedStudent(null);
-                toast.info("We couldn't find a matching record. You can register as a new applicant below.");
+                setSubmitProof(null);
+                setBillingPolicy(null);
+                toast.error("We could not verify your identity. Please check your details or request a new code.");
             }
-        } catch (error) {
-            toast.error("We couldn't verify your record right now. Please try again.");
+        } catch (error: unknown) {
+            setMatchedStudent(null);
+            setSubmitProof(null);
+            const err = error as { response?: { data?: { message?: string } } };
+            const message =
+                err.response?.data?.message || "We could not verify your identity. Please check your code or request a new one.";
+            setLookupError(message);
+            toast.error(message);
         } finally {
             setLookupLoading(false);
         }
     };
 
     const handleResetLookup = () => {
+        lookupOtpRequestSeqRef.current += 1;
+        setLookupOtpSending(false);
         setMatchedStudent(null);
         setLookupAttempted(false);
+        setLookupOtpSent(false);
+        setLookupOtpCode("");
+        setLookupOtpNotice(null);
+        setLookupError(null);
+        setSubmitProof(null);
         setContinuingYear("");
         setContinuingSemester("");
         setContinuingStep(0);
         setCourseInfo(null);
+        setBillingPolicy(null);
         setAvailableSubjects([]);
         setSelectedSubjects([]);
         setSubjectSearch("");
+        setSubjectsPage(1);
+        setSubjectsTotal(0);
+        setSubjectsHasMore(false);
+        setSubjectsLoadingMore(false);
     };
 
-    const fetchContinuingSubjects = async (email: string, studentId: string) => {
-        setSubjectsLoading(true);
-        try {
-            const { data: payload } = await axios.post<{ course: CourseInfo; subjects: SubjectOption[] }>("/enrollment/subjects", {
-                email,
-                student_id: studentId,
-            });
-            setCourseInfo(payload.course);
-            setAvailableSubjects(payload.subjects ?? []);
-        } catch (error) {
-            toast.error("Could not load subjects for your course. Please try again.");
-        } finally {
-            setSubjectsLoading(false);
+    const fetchContinuingSubjects = useCallback(
+        async (
+            email: string,
+            studentId: string,
+            proofToken: string | null,
+            options: {
+                academicYear?: string;
+                semester?: string;
+                search?: string;
+                page?: number;
+                perPage?: number;
+                append?: boolean;
+                signal?: AbortSignal;
+            } = {},
+        ) => {
+            const page = options.page ?? 1;
+            const perPage = options.perPage ?? 50;
+            const append = Boolean(options.append);
+            const signal = options.signal;
+
+            if (append) {
+                setSubjectsLoadingMore(true);
+            } else {
+                setSubjectsLoading(true);
+            }
+
+            try {
+                const { data: payload } = await axios.post<{
+                    course: ContinuingCourseInfo;
+                    billing?: ContinuingBillingPolicy;
+                    subjects: ContinuingSubjectOption[];
+                    pagination?: { page: number; per_page: number; total: number; has_more: boolean };
+                }>(
+                    "/enrollment/subjects",
+                    {
+                        email,
+                        student_id: studentId,
+                        proof_token: proofToken || undefined,
+                        ...(options.academicYear ? { academic_year: Number(options.academicYear) } : {}),
+                        ...(options.semester ? { semester: Number(options.semester) } : {}),
+                        ...(options.search?.trim() ? { search: options.search.trim() } : {}),
+                        page,
+                        per_page: perPage,
+                    },
+                    { signal },
+                );
+                const incoming = payload.subjects ?? [];
+                const nextBilling = payload.billing ?? null;
+                setCourseInfo(payload.course);
+                setBillingPolicy(nextBilling);
+                setAvailableSubjects((prev) =>
+                    append ? [...prev, ...incoming.filter((subject) => !prev.some((existing) => existing.id === subject.id))] : incoming,
+                );
+                setSelectedSubjects((prev) => repriceSelectedSubjects(prev, incoming, nextBilling));
+                setSubjectsPage(payload.pagination?.page ?? page);
+                setSubjectsTotal(payload.pagination?.total ?? incoming.length);
+                setSubjectsHasMore(Boolean(payload.pagination?.has_more));
+            } catch (error: unknown) {
+                if (axios.isCancel(error)) {
+                    return;
+                }
+                const err = error as { response?: { status?: number; data?: { message?: string } } };
+                if (err.response?.status === 401 || err.response?.status === 403) {
+                    toast.error(err.response?.data?.message || "Your verification session expired. Please verify your identity again.");
+                    handleResetLookup();
+                    return;
+                }
+                toast.error("Could not load subjects for your course. Please try again.");
+            } finally {
+                if (!signal?.aborted) {
+                    if (append) {
+                        setSubjectsLoadingMore(false);
+                    } else {
+                        setSubjectsLoading(false);
+                        setSubjectsLoadingMore(false);
+                    }
+                }
+            }
+        },
+        [],
+    );
+
+    useEffect(() => {
+        // Guest lookups consume a single-use subjects_proof inside handleLookup.
+        // Only re-fetch on year/semester/search changes for authenticated session-bound students.
+        if (!matchedStudent || !isAuthenticatedMatch) {
+            return;
         }
-    };
+        const email = (matchedStudent.email ?? lookupEmail).trim();
+        const studentId = (matchedStudent.student_id || lookupStudentId).trim();
+        if (!email || !studentId) {
+            return;
+        }
 
-    // Mirrors admin calculateFees: NSTP lecture is halved, modular halves lab fees.
-    const calcSubjectFees = (subject: SubjectOption, isModular: boolean): { lecture_fee: number; laboratory_fee: number } => {
-        const isNSTP = subject.code.toUpperCase().includes("NSTP");
-        const totalUnits = subject.lecture + subject.laboratory;
-        let lectureFee = subject.lecture ? totalUnits * subject.lec_per_unit : 0;
-        if (isNSTP) lectureFee *= 0.5;
-        let laboratoryFee = subject.laboratory ? 1 * subject.lab_per_unit : 0;
-        if (isModular && subject.laboratory) laboratoryFee = laboratoryFee / 2;
-        return {
-            lecture_fee: Math.round(lectureFee * 100) / 100,
-            laboratory_fee: Math.round(laboratoryFee * 100) / 100,
+        const controller = new AbortController();
+        const delay = subjectSearch.trim() === "" ? 0 : 250;
+        const timer = setTimeout(() => {
+            void fetchContinuingSubjects(email, studentId, null, {
+                academicYear: continuingYear || (matchedStudent.academic_year ? String(matchedStudent.academic_year) : undefined),
+                semester: continuingSemester || undefined,
+                search: subjectSearch,
+                page: 1,
+                perPage: 50,
+                append: false,
+                signal: controller.signal,
+            });
+        }, delay);
+
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
         };
-    };
+    }, [matchedStudent, isAuthenticatedMatch, continuingYear, continuingSemester, subjectSearch, fetchContinuingSubjects]);
 
-    const toggleContinuingSubject = (subject: SubjectOption) => {
+    const toggleContinuingSubject = (subject: ContinuingSubjectOption) => {
         setSelectedSubjects((prev) => {
             const existingIndex = prev.findIndex((s) => s.subject_id === subject.id);
             if (existingIndex >= 0) {
                 return prev.filter((s) => s.subject_id !== subject.id);
             }
-            const fees = calcSubjectFees(subject, false);
+            const fees = resolveSubjectQuote(subject, false, billingPolicy);
             return [
                 ...prev,
                 {
@@ -1225,6 +1449,7 @@ export default function EnrollmentCreate({
                     is_modular: false,
                     lecture_fee: fees.lecture_fee,
                     laboratory_fee: fees.laboratory_fee,
+                    modular_fee: fees.modular_fee,
                 },
             ];
         });
@@ -1234,44 +1459,43 @@ export default function EnrollmentCreate({
         setSelectedSubjects((prev) =>
             prev.map((s) => {
                 if (s.subject_id !== subjectId) return s;
-                const subjectOption = availableSubjects.find((o) => o.id === subjectId);
-                if (!subjectOption) return { ...s, is_modular: isModular };
-                const fees = calcSubjectFees(subjectOption, isModular);
-                return { ...s, is_modular: isModular, lecture_fee: fees.lecture_fee, laboratory_fee: fees.laboratory_fee };
+                const subjectOption = availableSubjects.find((o) => o.id === subjectId) ?? {
+                    id: s.subject_id,
+                    code: s.code,
+                    title: s.title,
+                    lecture: s.lecture_units,
+                    laboratory: s.laboratory_units,
+                    academic_year: 0,
+                    semester: 0,
+                    lec_per_unit: s.lec_per_unit,
+                    lab_per_unit: s.lab_per_unit,
+                    has_classes: false,
+                };
+                const fees = resolveSubjectQuote(subjectOption, isModular, billingPolicy);
+                return {
+                    ...s,
+                    is_modular: isModular,
+                    lecture_fee: fees.lecture_fee,
+                    laboratory_fee: fees.laboratory_fee,
+                    modular_fee: fees.modular_fee,
+                };
             }),
         );
     };
 
     const filteredContinuingSubjects = useMemo(() => {
+        if (isAuthenticatedMatch) {
+            return availableSubjects;
+        }
         if (!subjectSearch.trim()) return availableSubjects;
         const q = subjectSearch.toLowerCase();
         return availableSubjects.filter((s) => s.code.toLowerCase().includes(q) || s.title.toLowerCase().includes(q));
-    }, [availableSubjects, subjectSearch]);
+    }, [isAuthenticatedMatch, availableSubjects, subjectSearch]);
 
-    const continuingTotals = useMemo(() => {
-        const totalLectures = selectedSubjects.reduce((sum, s) => sum + Number(s.lecture_fee || 0), 0);
-        const totalLaboratory = selectedSubjects.reduce((sum, s) => sum + Number(s.laboratory_fee || 0), 0);
-        const modularCount = selectedSubjects.filter((s) => s.is_modular).length;
-        const totalModularFee = modularCount * MODULAR_FEE_PER_SUBJECT;
-        const totalTuition = totalLectures + totalLaboratory;
-        const miscellaneous = Number(courseInfo?.miscellaneous ?? 3500) || 0;
-        const overallTotal = totalTuition + miscellaneous + totalModularFee;
-        const totalLectureUnits = selectedSubjects.reduce((sum, s) => sum + Number(s.lecture_units || 0), 0);
-        const totalLabUnits = selectedSubjects.reduce((sum, s) => sum + Number(s.laboratory_units || 0), 0);
-        return {
-            subjectsCount: selectedSubjects.length,
-            totalLectureUnits,
-            totalLabUnits,
-            totalUnits: totalLectureUnits + totalLabUnits,
-            totalLectures,
-            totalLaboratory,
-            modularCount,
-            totalModularFee,
-            totalTuition,
-            miscellaneous,
-            overallTotal,
-        };
-    }, [selectedSubjects, courseInfo]);
+    const continuingTotals = useMemo(
+        () => calculateContinuingTotals(selectedSubjects, courseInfo, billingPolicy),
+        [selectedSubjects, courseInfo, billingPolicy],
+    );
 
     const handleContinueAsNewApplicant = () => {
         if (lookupEmail && !data.email) {
@@ -1301,22 +1525,29 @@ export default function EnrollmentCreate({
             {
                 email: lookupEmail.trim(),
                 student_id: lookupStudentId.trim(),
-                academic_year: continuingYear || "1",
+                proof_token: submitProof || undefined,
+                academic_year: continuingYear || String(matchedStudent.year_levels?.[0]?.value ?? "1"),
                 semester: continuingSemester || undefined,
-                subjects: selectedSubjects.map((s) => ({
-                    subject_id: s.subject_id,
-                    is_modular: s.is_modular,
-                    lecture_fee: s.lecture_fee,
-                    laboratory_fee: s.laboratory_fee,
-                    enrolled_lecture_units: s.lecture_units,
-                    enrolled_laboratory_units: s.laboratory_units,
-                })),
+                subjects: buildContinuingSubmissionSubjects(selectedSubjects),
                 consent: data.consent,
                 marketing_consent: data.marketing_consent,
+                ...(noticeHash ? { legal_notice_hash: noticeHash } : {}),
             },
             {
                 preserveScroll: true,
                 onError: (errs) => {
+                    if (typeof errs.legal_notice_hash === "string") {
+                        setStaleNoticeError(errs.legal_notice_hash);
+                        setData("consent", false);
+                        setPrivacyGateCompleted(false);
+                        requestAnimationFrame(() => staleNoticeAlertRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+                        return;
+                    }
+                    if (typeof errs.identity_proof === "string") {
+                        toast.error(errs.identity_proof);
+                        handleResetLookup();
+                        return;
+                    }
                     const first = Object.values(errs)[0];
                     if (typeof first === "string") {
                         toast.error(first);
@@ -1331,7 +1562,7 @@ export default function EnrollmentCreate({
 
     const handlePrivacyContinue = () => {
         if (!data.consent) {
-            toast.error("Please agree to the required Data Privacy Notice before continuing.");
+            toast.error(`Please agree to the required ${consentHeading} before continuing.`);
             return;
         }
 
@@ -1378,32 +1609,100 @@ export default function EnrollmentCreate({
                                     </span>
                                 </div>
                             )}
-                            <h2 className="text-foreground text-2xl font-bold sm:text-3xl">Data Privacy Notice</h2>
+                            <h2 className="text-foreground text-2xl font-bold sm:text-3xl">{consentHeading}</h2>
                             <p className="text-muted-foreground mt-2 text-sm leading-relaxed sm:text-base">
-                                When you submit this form, it will not automatically collect your details like name and email address unless you
-                                provide them yourself.
+                                Review the institution&apos;s privacy notice before submitting your enrollment details.
                             </p>
                         </div>
                     </div>
 
+                    {staleNoticeError && (
+                        <div
+                            ref={staleNoticeAlertRef}
+                            role="alert"
+                            className="border-destructive/40 bg-destructive/10 text-destructive flex flex-col gap-3 rounded-lg border p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+                        >
+                            <div className="flex items-start gap-2.5">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                                <span>{staleNoticeError}</span>
+                            </div>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                    router.reload({
+                                        only: ["legal_notice"],
+                                        onFinish: () => setStaleNoticeError(null),
+                                    });
+                                }}
+                            >
+                                Reload latest notice
+                            </Button>
+                        </div>
+                    )}
+
                     <Card className="overflow-hidden border-2 shadow-sm">
                         <CardContent className="space-y-6 p-5 sm:p-7">
-                            <div className="space-y-3">
-                                <p className="text-foreground text-sm leading-7 sm:text-base">
-                                    {school_name} believes in the sanctity of personal information and the rights of individuals to Data Privacy per
-                                    Republic Act 10173 - Data Privacy Act of 2012. Thus,
-                                    {school_name} is committed to the protection and responsible usage of such information.
-                                    {school_name} will only collect, use, and disclose your personal information with your knowledge and consent.
-                                </p>
-                                <a
-                                    href="https://privacy.gov.ph/data-privacy-act/"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="text-primary inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
-                                >
-                                    View the complete Data Privacy Act of 2012
-                                    <ExternalLink className="h-3.5 w-3.5" />
-                                </a>
+                            <div className="space-y-4">
+                                {privacyMode !== "unconfigured" && (privacyVersion || privacyEffectiveDate || legal_notice?.privacy.template_key) && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {privacyVersion && <Badge variant="outline">Version {privacyVersion}</Badge>}
+                                        {privacyEffectiveDate && <Badge variant="secondary">Effective: {privacyEffectiveDate}</Badge>}
+                                        {legal_notice?.privacy.template_key && (
+                                            <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                                Example template — review required
+                                            </Badge>
+                                        )}
+                                    </div>
+                                )}
+
+                                {privacyMode === "unconfigured" ? (
+                                    <div className="border-border bg-muted/40 space-y-2 rounded-lg border p-4">
+                                        <p className="text-foreground text-sm font-semibold">No reviewed privacy notice has been published yet</p>
+                                        <p className="text-muted-foreground text-xs leading-relaxed sm:text-sm">
+                                            {consentStatement ??
+                                                `${displaySchoolName} has not yet published a reviewed privacy notice for this deployment. Legal sufficiency of published notices and consent wording remains the operator's responsibility.`}
+                                        </p>
+                                    </div>
+                                ) : (
+                                    <p className="text-foreground text-sm leading-7 whitespace-pre-line sm:text-base">
+                                        {consentStatement ??
+                                            `${displaySchoolName} collects and processes the personal information you submit in this form for admissions, enrollment, and academic records in accordance with its published Privacy Notice.`}
+                                    </p>
+                                )}
+
+                                {privacyContactEmail && privacyContactMailto && (
+                                    <p className="text-muted-foreground text-xs sm:text-sm">
+                                        Privacy inquiries:{" "}
+                                        <a href={privacyContactMailto} className="text-primary underline underline-offset-4">
+                                            {privacyContactEmail}
+                                        </a>
+                                    </p>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-4">
+                                    <a
+                                        href={safePrivacyUrl}
+                                        target={privacyIsExternal ? "_blank" : undefined}
+                                        rel={privacyIsExternal ? "noopener noreferrer" : undefined}
+                                        className="text-primary inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+                                    >
+                                        View Privacy Notice
+                                        {privacyIsExternal && <ExternalLink className="h-3.5 w-3.5" />}
+                                    </a>
+                                    {termsMode !== "unconfigured" && (
+                                        <a
+                                            href={safeTermsUrl}
+                                            target={termsIsExternal ? "_blank" : undefined}
+                                            rel={termsIsExternal ? "noopener noreferrer" : undefined}
+                                            className="text-primary inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+                                        >
+                                            View Terms of Service
+                                            {termsIsExternal && <ExternalLink className="h-3.5 w-3.5" />}
+                                        </a>
+                                    )}
+                                </div>
                             </div>
 
                             <Separator />
@@ -1429,8 +1728,8 @@ export default function EnrollmentCreate({
                                         </span>
                                     </span>
                                     <span className="text-muted-foreground mt-1 block text-xs leading-relaxed sm:text-sm">
-                                        I have read the Data Privacy Notice and consent to the collection and processing of the information I provide
-                                        for enrollment.
+                                        I have read the notice presented above and consent to the collection and processing of the information I
+                                        provide for enrollment.
                                     </span>
                                 </span>
                             </label>
@@ -1454,16 +1753,19 @@ export default function EnrollmentCreate({
                                         <Badge variant="outline">Optional</Badge>
                                     </span>
                                     <span className="text-muted-foreground mt-1 block text-xs leading-relaxed sm:text-sm">
-                                        I consent to receive marketing communications, updates, and newsletters from {school_name}. I understand my
-                                        data will be handled in accordance with the{" "}
-                                        <a
-                                            href="/privacy-policy"
-                                            onClick={(event) => event.stopPropagation()}
-                                            className="text-primary underline underline-offset-4"
-                                        >
-                                            Privacy Policy
-                                        </a>
-                                        .
+                                        {marketingLabel ??
+                                            `I consent to receive optional marketing communications, updates, and newsletters from ${displaySchoolName}.`}{" "}
+                                        {(!marketingLabel || !/privacy\s+(policy|notice)/i.test(marketingLabel)) && (
+                                            <a
+                                                href={safePrivacyUrl}
+                                                target={privacyIsExternal ? "_blank" : undefined}
+                                                rel={privacyIsExternal ? "noopener noreferrer" : undefined}
+                                                onClick={(event) => event.stopPropagation()}
+                                                className="text-primary underline underline-offset-4"
+                                            >
+                                                Privacy Notice
+                                            </a>
+                                        )}
                                     </span>
                                 </span>
                             </label>
@@ -1534,64 +1836,170 @@ export default function EnrollmentCreate({
                             <CardContent className="space-y-5 p-6 sm:p-8">
                                 <div className="flex items-start gap-3">
                                     <div className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg">
-                                        <Search className="h-5 w-5" />
+                                        <ShieldCheck className="h-5 w-5" />
                                     </div>
                                     <div>
                                         <h3 className="text-foreground text-lg font-semibold">Continuing / Returning student?</h3>
                                         <p className="text-muted-foreground mt-1 text-sm">
-                                            Enter the email and Student ID on file to enroll for the current term without re-entering your personal
-                                            details.
+                                            {authenticated_student
+                                                ? "You are signed in. Continue directly with your linked student record below."
+                                                : "To protect your student record, we'll email a one-time 6-digit verification code to the address on file before showing your profile."}
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="grid gap-4 sm:grid-cols-2">
-                                    <div className="space-y-2">
-                                        <Label htmlFor="lookup-email">School Email</Label>
-                                        <Input
-                                            id="lookup-email"
-                                            type="email"
-                                            placeholder="you@example.com"
-                                            value={lookupEmail}
-                                            autoComplete="email"
-                                            onChange={(e) => setLookupEmail(e.target.value)}
-                                            onKeyDown={(e) => {
-                                                if (e.key === "Enter") handleLookup();
-                                            }}
-                                        />
+                                {authenticated_student && authenticated_student.email ? (
+                                    <div className="border-primary/30 bg-primary/5 flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">
+                                        <div className="space-y-0.5">
+                                            <p className="text-foreground text-sm font-semibold">{authenticated_student.full_name}</p>
+                                            <p className="text-muted-foreground font-mono text-xs">
+                                                ID {authenticated_student.student_id} &middot; {authenticated_student.email}
+                                            </p>
+                                        </div>
+                                        <Button
+                                            onClick={() =>
+                                                void handleLookup(authenticated_student.email ?? "", authenticated_student.student_id, true)
+                                            }
+                                            disabled={lookupLoading}
+                                            size="sm"
+                                            className="shrink-0 gap-2"
+                                        >
+                                            {lookupLoading ? (
+                                                <>
+                                                    <Loader2 className="h-4 w-4 animate-spin" /> Loading&hellip;
+                                                </>
+                                            ) : (
+                                                <>
+                                                    Continue re-enrollment <ArrowRight className="h-4 w-4" />
+                                                </>
+                                            )}
+                                        </Button>
                                     </div>
-                                    <div className="space-y-2">
-                                        <Label htmlFor="lookup-student-id">Student ID</Label>
-                                        <Input
-                                            id="lookup-student-id"
-                                            placeholder="e.g. 200123 or 2026-00123"
-                                            value={lookupStudentId}
-                                            onChange={(e) => setLookupStudentId(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ""))}
-                                            onKeyDown={(e) => {
-                                                if (e.key === "Enter") handleLookup();
-                                            }}
-                                        />
-                                    </div>
-                                </div>
+                                ) : (
+                                    <>
+                                        <div className="grid gap-4 sm:grid-cols-2">
+                                            <div className="space-y-2">
+                                                <Label htmlFor="lookup-email">School Email</Label>
+                                                <Input
+                                                    id="lookup-email"
+                                                    type="email"
+                                                    disabled={lookupOtpSent || lookupOtpSending}
+                                                    placeholder="you@example.com"
+                                                    value={lookupEmail}
+                                                    autoComplete="email"
+                                                    onChange={(e) => {
+                                                        setLookupEmail(e.target.value);
+                                                        setLookupError(null);
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === "Enter" && !lookupOtpSent && !lookupOtpSending) void handleRequestLookupCode();
+                                                    }}
+                                                />
+                                            </div>
+                                            <div className="space-y-2">
+                                                <Label htmlFor="lookup-student-id">Student ID</Label>
+                                                <Input
+                                                    id="lookup-student-id"
+                                                    disabled={lookupOtpSent || lookupOtpSending}
+                                                    placeholder="e.g. 200123 or 2026-00123"
+                                                    value={lookupStudentId}
+                                                    onChange={(e) => {
+                                                        setLookupStudentId(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ""));
+                                                        setLookupError(null);
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === "Enter" && !lookupOtpSent && !lookupOtpSending) void handleRequestLookupCode();
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
 
-                                <Button onClick={handleLookup} disabled={lookupLoading} size="lg" className="w-full gap-2">
-                                    {lookupLoading ? (
-                                        <>
-                                            <Loader2 className="h-4 w-4 animate-spin" /> Verifying&hellip;
-                                        </>
-                                    ) : (
-                                        <>
-                                            <Search className="h-4 w-4" /> Find my record
-                                        </>
-                                    )}
-                                </Button>
+                                        {lookupOtpSent && (
+                                            <div className="border-primary/25 bg-primary/5 space-y-3 rounded-lg border p-4">
+                                                <div className="flex items-start gap-2.5 text-sm">
+                                                    <Mail className="text-primary mt-0.5 h-4 w-4 shrink-0" />
+                                                    <span className="text-foreground text-xs leading-relaxed">
+                                                        {lookupOtpNotice ||
+                                                            "If a matching student record is found, we have sent a 6-digit verification code to the email address on file."}
+                                                    </span>
+                                                </div>
+                                                <div className="flex flex-col items-center gap-2 sm:items-start">
+                                                    <Label htmlFor="lookup-otp" className="text-xs font-semibold">
+                                                        6-Digit Verification Code
+                                                    </Label>
+                                                    <InputOTP
+                                                        id="lookup-otp"
+                                                        maxLength={6}
+                                                        value={lookupOtpCode}
+                                                        onChange={(val) => {
+                                                            setLookupOtpCode(val.replace(/\D/g, ""));
+                                                            setLookupError(null);
+                                                        }}
+                                                    >
+                                                        <InputOTPGroup>
+                                                            <InputOTPSlot index={0} />
+                                                            <InputOTPSlot index={1} />
+                                                            <InputOTPSlot index={2} />
+                                                            <InputOTPSlot index={3} />
+                                                            <InputOTPSlot index={4} />
+                                                            <InputOTPSlot index={5} />
+                                                        </InputOTPGroup>
+                                                    </InputOTP>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-3 text-xs">
+                                                    <button
+                                                        type="button"
+                                                        disabled={lookupOtpSending}
+                                                        onClick={() => void handleRequestLookupCode()}
+                                                        className="text-primary font-medium hover:underline disabled:opacity-50"
+                                                    >
+                                                        {lookupOtpSending ? "Sending..." : "Resend code"}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleResetLookup}
+                                                        className="text-muted-foreground hover:text-foreground hover:underline"
+                                                    >
+                                                        Change email or Student ID
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
 
-                                {lookupAttempted && !matchedStudent && (
-                                    <div className="border-border/60 bg-muted/40 text-muted-foreground flex gap-2.5 rounded-lg border p-3 text-sm">
-                                        <Sparkles className="text-primary/70 mt-0.5 h-4 w-4 shrink-0" />
+                                        {!lookupOtpSent ? (
+                                            <Button onClick={() => void handleRequestLookupCode()} disabled={lookupOtpSending} size="lg" className="w-full gap-2">
+                                                {lookupOtpSending ? (
+                                                    <>
+                                                        <Loader2 className="h-4 w-4 animate-spin" /> Sending verification code&hellip;
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Mail className="h-4 w-4" /> Send verification code
+                                                    </>
+                                                )}
+                                            </Button>
+                                        ) : (
+                                            <Button onClick={() => void handleLookup()} disabled={lookupLoading} size="lg" className="w-full gap-2">
+                                                {lookupLoading ? (
+                                                    <>
+                                                        <Loader2 className="h-4 w-4 animate-spin" /> Verifying&hellip;
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <ShieldCheck className="h-4 w-4" /> Verify &amp; find my record
+                                                    </>
+                                                )}
+                                            </Button>
+                                        )}
+                                    </>
+                                )}
+
+                                {(lookupError || (lookupAttempted && !matchedStudent)) && (
+                                    <div className="border-destructive/30 bg-destructive/5 text-destructive flex gap-2.5 rounded-lg border p-3 text-sm">
+                                        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
                                         <span>
-                                            We couldn&apos;t find a student record matching that email + Student ID. If you&apos;re new, continue as a
-                                            new applicant below.
+                                            {lookupError ||
+                                                "We could not verify your identity. If you're new, continue as a new applicant below."}
                                         </span>
                                     </div>
                                 )}
@@ -1798,18 +2206,23 @@ export default function EnrollmentCreate({
                                                 onValueChange={setContinuingYear}
                                                 className="grid grid-cols-2 gap-2 sm:grid-cols-5"
                                             >
-                                                {(matchedStudent.academic_year && matchedStudent.academic_year >= 11
-                                                    ? [
-                                                          { value: "11", label: "Grade 11" },
-                                                          { value: "12", label: "Grade 12" },
-                                                      ]
-                                                    : [
-                                                          { value: "1", label: "1st Year" },
-                                                          { value: "2", label: "2nd Year" },
-                                                          { value: "3", label: "3rd Year" },
-                                                          { value: "4", label: "4th Year" },
-                                                          { value: "5", label: "5th Year" },
-                                                      ]
+                                                {(matchedStudent.year_levels && matchedStudent.year_levels.length > 0
+                                                    ? matchedStudent.year_levels.map((item) => ({
+                                                          value: String(item.value),
+                                                          label: item.label,
+                                                      }))
+                                                    : matchedStudent.academic_year && matchedStudent.academic_year >= 11
+                                                      ? [
+                                                            { value: "11", label: "Grade 11" },
+                                                            { value: "12", label: "Grade 12" },
+                                                        ]
+                                                      : [
+                                                            { value: "1", label: "1st Year" },
+                                                            { value: "2", label: "2nd Year" },
+                                                            { value: "3", label: "3rd Year" },
+                                                            { value: "4", label: "4th Year" },
+                                                            { value: "5", label: "5th Year" },
+                                                        ]
                                                 ).map((opt) => (
                                                     <Label
                                                         key={opt.value}
@@ -1884,8 +2297,8 @@ export default function EnrollmentCreate({
                                     <div>
                                         <h3 className="text-foreground text-lg font-semibold">Select your subjects</h3>
                                         <p className="text-muted-foreground mt-1 text-sm">
-                                            Tap a subject to add it. Toggle <strong>Modular</strong> for self-paced subjects (flat&nbsp;
-                                            {formatPhp(MODULAR_FEE_PER_SUBJECT)} each).
+                                            Tap a subject to add it. Toggle <strong>Modular</strong> for self-paced subjects (
+                                            {formatPhp(continuingTotals.modularFeePerSubject)} each).
                                         </p>
                                     </div>
 
@@ -1968,6 +2381,9 @@ export default function EnrollmentCreate({
                                                                     {selected.laboratory_fee > 0 && (
                                                                         <div>Lab: {formatPhp(selected.laboratory_fee)}</div>
                                                                     )}
+                                                                    {selected.is_modular && selected.modular_fee > 0 && (
+                                                                        <div>Mod: {formatPhp(selected.modular_fee)}</div>
+                                                                    )}
                                                                 </div>
                                                             </div>
                                                         )}
@@ -1977,6 +2393,49 @@ export default function EnrollmentCreate({
                                         )}
                                     </div>
 
+                                    {!subjectsLoading && subjectsTotal > 0 && (
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                                            <span>
+                                                Showing {availableSubjects.length} of {subjectsTotal} subject
+                                                {subjectsTotal === 1 ? "" : "s"}
+                                                {!isAuthenticatedMatch && subjectsHasMore ? " (sign in to load additional subjects)" : ""}
+                                            </span>
+                                            {isAuthenticatedMatch && subjectsHasMore && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    disabled={subjectsLoadingMore}
+                                                    onClick={() =>
+                                                        void fetchContinuingSubjects(
+                                                            (matchedStudent.email ?? lookupEmail).trim(),
+                                                            (matchedStudent.student_id || lookupStudentId).trim(),
+                                                            null,
+                                                            {
+                                                                academicYear:
+                                                                    continuingYear ||
+                                                                    (matchedStudent.academic_year ? String(matchedStudent.academic_year) : undefined),
+                                                                semester: continuingSemester || undefined,
+                                                                search: subjectSearch,
+                                                                page: subjectsPage + 1,
+                                                                perPage: 50,
+                                                                append: true,
+                                                            },
+                                                        )
+                                                    }
+                                                >
+                                                    {subjectsLoadingMore ? (
+                                                        <>
+                                                            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Loading&hellip;
+                                                        </>
+                                                    ) : (
+                                                        "Load more subjects"
+                                                    )}
+                                                </Button>
+                                            )}
+                                        </div>
+                                    )}
+
                                     {/* Selection summary */}
                                     <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm">
                                         <div className="text-muted-foreground">
@@ -1985,7 +2444,10 @@ export default function EnrollmentCreate({
                                             <strong className="text-foreground">{continuingTotals.totalUnits}</strong> unit
                                             {continuingTotals.totalUnits === 1 ? "" : "s"}
                                         </div>
-                                        <div className="text-foreground font-mono font-semibold">{formatPhp(continuingTotals.totalTuition)}</div>
+                                        <div className="text-right">
+                                            <div className="text-muted-foreground text-[11px]">Estimated tuition subtotal</div>
+                                            <div className="text-foreground font-mono font-semibold">{formatPhp(continuingTotals.totalTuition)}</div>
+                                        </div>
                                     </div>
 
                                     <div className="flex flex-col gap-3 sm:flex-row">
@@ -2047,17 +2509,17 @@ export default function EnrollmentCreate({
                                                         </p>
                                                     </div>
                                                     <div className="text-right font-mono text-xs whitespace-nowrap">
-                                                        {formatPhp(s.lecture_fee + s.laboratory_fee)}
+                                                        {formatPhp(s.lecture_fee + s.laboratory_fee + (s.is_modular ? s.modular_fee : 0))}
                                                     </div>
                                                 </div>
                                             ))}
                                         </div>
                                     </div>
 
-                                    {/* Tuition breakdown */}
+                                    {/* Estimated tuition breakdown */}
                                     <div className="bg-muted/30 space-y-2 rounded-lg border p-4 text-sm">
                                         <div className="text-muted-foreground mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase">
-                                            <Sparkles className="h-3.5 w-3.5" /> Tuition breakdown
+                                            <Sparkles className="h-3.5 w-3.5" /> Estimated tuition breakdown
                                         </div>
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">Lecture fees</span>
@@ -2070,27 +2532,33 @@ export default function EnrollmentCreate({
                                         {continuingTotals.modularCount > 0 && (
                                             <div className="flex justify-between">
                                                 <span className="text-muted-foreground">
-                                                    Modular ({continuingTotals.modularCount} × {formatPhp(MODULAR_FEE_PER_SUBJECT)})
+                                                    Modular ({continuingTotals.modularCount} × {formatPhp(continuingTotals.modularFeePerSubject)})
                                                 </span>
                                                 <span className="font-mono">{formatPhp(continuingTotals.totalModularFee)}</span>
                                             </div>
                                         )}
                                         <Separator className="my-1" />
                                         <div className="flex justify-between font-medium">
-                                            <span>Subtotal (tuition)</span>
+                                            <span>Estimated tuition subtotal</span>
                                             <span className="font-mono">{formatPhp(continuingTotals.totalTuition)}</span>
                                         </div>
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">Miscellaneous fees</span>
-                                            <span className="font-mono">{formatPhp(continuingTotals.miscellaneous)}</span>
+                                            <span className="font-mono">
+                                                {continuingTotals.miscellaneous !== null
+                                                    ? formatPhp(continuingTotals.miscellaneous)
+                                                    : "Not configured"}
+                                            </span>
                                         </div>
                                         <Separator className="my-1" />
                                         <div className="text-foreground flex items-center justify-between pt-1 text-base font-bold">
-                                            <span>Estimated total</span>
-                                            <span className="font-mono">{formatPhp(continuingTotals.overallTotal)}</span>
+                                            <span>{continuingTotals.overallTotal !== null ? "Estimated total" : "Estimated tuition subtotal"}</span>
+                                            <span className="font-mono">
+                                                {formatPhp(continuingTotals.overallTotal ?? continuingTotals.totalTuition)}
+                                            </span>
                                         </div>
                                         <p className="text-muted-foreground mt-2 text-xs">
-                                            Final assessment (discounts, downpayment, additional fees) is handled by the registrar.
+                                            {billingPolicy?.estimate_notice ?? DEFAULT_CONTINUING_BILLING.estimate_notice}
                                         </p>
                                     </div>
 
@@ -2100,7 +2568,8 @@ export default function EnrollmentCreate({
                                             <div>
                                                 <p className="text-foreground font-medium">Privacy consent recorded</p>
                                                 <p className="text-muted-foreground mt-0.5 text-xs">
-                                                    Marketing communications: {data.marketing_consent ? "Accepted" : "Not accepted"}
+                                                    Notice: {privacyVersion ? `v${privacyVersion}` : "Unconfigured"} &middot; Marketing communications:{" "}
+                                                    {data.marketing_consent ? "Accepted" : "Not accepted"}
                                                 </p>
                                             </div>
                                         </div>
@@ -2274,7 +2743,7 @@ export default function EnrollmentCreate({
                                                                 </p>
                                                             </div>
                                                             <div className="text-right font-mono text-xs whitespace-nowrap sm:text-sm">
-                                                                {formatPhp(s.lecture_fee + s.laboratory_fee)}
+                                                                {formatPhp(s.lecture_fee + s.laboratory_fee + (s.is_modular ? (s.modular_fee ?? 0) : 0))}
                                                             </div>
                                                         </div>
                                                     ))}
@@ -2286,7 +2755,7 @@ export default function EnrollmentCreate({
                                         {successData.continuing && successData.tuition && (
                                             <div className="bg-primary/5 space-y-2 rounded-lg border p-3 text-sm sm:p-4">
                                                 <div className="text-muted-foreground mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase">
-                                                    <Sparkles className="h-3.5 w-3.5" /> Estimated tuition
+                                                    <Sparkles className="h-3.5 w-3.5" /> Estimated tuition breakdown
                                                 </div>
                                                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 sm:gap-x-6">
                                                     <div className="flex justify-between">
@@ -2297,8 +2766,19 @@ export default function EnrollmentCreate({
                                                         <span className="text-muted-foreground">Laboratory fees</span>
                                                         <span className="font-mono">{formatPhp(successData.tuition.total_laboratory)}</span>
                                                     </div>
+                                                    {(successData.tuition.modular_count ?? 0) > 0 && (
+                                                        <div className="flex justify-between">
+                                                            <span className="text-muted-foreground">
+                                                                Modular ({successData.tuition.modular_count} ×{" "}
+                                                                {formatPhp(successData.tuition.modular_fee_per_subject ?? 0)})
+                                                            </span>
+                                                            <span className="font-mono">
+                                                                {formatPhp(successData.tuition.total_modular ?? 0)}
+                                                            </span>
+                                                        </div>
+                                                    )}
                                                     <div className="flex justify-between">
-                                                        <span className="text-muted-foreground">Tuition subtotal</span>
+                                                        <span className="text-muted-foreground">Estimated tuition subtotal</span>
                                                         <span className="font-mono">{formatPhp(successData.tuition.total_tuition)}</span>
                                                     </div>
                                                     <div className="flex justify-between">
@@ -2508,12 +2988,12 @@ export default function EnrollmentCreate({
                                                     <button
                                                         type="button"
                                                         onClick={() => {
-                                                            setData("department", "");
+                                                            setDepartmentFilter("");
                                                             setData("course_id", "");
                                                         }}
                                                         className={cn(
                                                             "inline-flex shrink-0 items-center rounded-full px-4 py-1.5 text-xs font-semibold transition-all active:scale-95",
-                                                            data.department === ""
+                                                            departmentFilter.trim() === ""
                                                                 ? "bg-primary text-primary-foreground shadow-sm"
                                                                 : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
                                                         )}
@@ -2525,12 +3005,12 @@ export default function EnrollmentCreate({
                                                             key={dept.code}
                                                             type="button"
                                                             onClick={() => {
-                                                                setData("department", dept.code);
+                                                                setDepartmentFilter(dept.code);
                                                                 setData("course_id", "");
                                                             }}
                                                             className={cn(
                                                                 "inline-flex shrink-0 items-center rounded-full px-4 py-1.5 text-xs font-semibold transition-all active:scale-95",
-                                                                data.department === dept.code
+                                                                departmentFilter.trim().toUpperCase() === dept.code.trim().toUpperCase()
                                                                     ? "bg-primary text-primary-foreground shadow-sm"
                                                                     : "bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground",
                                                             )}
@@ -2578,13 +3058,13 @@ export default function EnrollmentCreate({
                                                     </div>
                                                     <p className="text-foreground font-semibold">No programs matched your search</p>
                                                     <p className="text-muted-foreground mt-1 text-sm">Try clearing your filters or search term.</p>
-                                                    {(programSearch || data.department) && (
+                                                    {(programSearch || (availableDepartments.length > 1 && departmentFilter.trim() !== "")) && (
                                                         <Button
                                                             variant="outline"
                                                             className="mt-4"
                                                             onClick={() => {
                                                                 setProgramSearch("");
-                                                                setData("department", "");
+                                                                setDepartmentFilter("");
                                                             }}
                                                         >
                                                             Clear All Filters
@@ -2889,7 +3369,7 @@ export default function EnrollmentCreate({
                                                             onChange={(e) =>
                                                                 setData("personal_info", { ...data.personal_info, citizenship: e.target.value })
                                                             }
-                                                            placeholder="e.g. Filipino"
+                                                            placeholder="Citizenship"
                                                         />
                                                     </ConfiguredStudentField>
                                                     <ConfiguredStudentField name="religion" policy={configuration.fields.religion}>
@@ -4317,7 +4797,8 @@ export default function EnrollmentCreate({
                                                 <div className="space-y-1">
                                                     <p className="text-sm font-semibold sm:text-base">Privacy consent recorded</p>
                                                     <p className="text-muted-foreground text-xs leading-relaxed">
-                                                        Marketing communications: {data.marketing_consent ? "Accepted" : "Not accepted"}
+                                                        Notice: {privacyVersion ? `v${privacyVersion}` : "Unconfigured"} &middot; Marketing
+                                                        communications: {data.marketing_consent ? "Accepted" : "Not accepted"}
                                                     </p>
                                                 </div>
                                             </div>

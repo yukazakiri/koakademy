@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 final class StudentTuitionInstallment extends Model
 {
-    protected $fillable = ['student_tuition_id', 'term', 'sequence', 'percentage', 'amount', 'source'];
+    protected $fillable = ['student_tuition_id', 'term', 'label', 'sequence', 'percentage', 'amount', 'source'];
 
     public function tuition(): BelongsTo
     {

@@ -21,6 +21,8 @@ use App\Models\GeneralSetting;
 use App\Models\Student;
 use App\Models\User;
 use App\Notifications\SecurityActivityNotification;
+use App\Services\Auth\AccountEmailChangeService;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\BetaAccessService;
 use App\Services\DigitalIdCardService;
 use App\Services\FeatureToggleRegistry;
@@ -42,7 +44,6 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
@@ -220,6 +221,8 @@ final class ProfileController extends Controller
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => $user->email,
+                'email_verified' => $user->email_verified_at !== null,
+                'pending_email_change' => app(AccountEmailChangeService::class)->pendingPayload($user),
                 'avatar_url' => $user->avatar_url ?? null,
                 'role' => $user->role?->value ?? 'user',
                 'phone' => $user->phone,
@@ -234,6 +237,7 @@ final class ProfileController extends Controller
                 'two_factor_enabled' => ! is_null($user->app_authentication_secret),
                 'email_two_factor_enabled' => $user->hasEmailAuthentication(),
                 'has_password' => $user->hasProvisionedPassword(),
+                'passkey_reauth_methods' => app(\App\Services\Auth\PasskeyReauthenticationService::class)->availableMethods($user),
                 'recovery_codes_count' => is_array($user->app_authentication_recovery_codes)
                     ? count($user->app_authentication_recovery_codes)
                     : 0,
@@ -639,8 +643,9 @@ final class ProfileController extends Controller
     /**
      * Update user profile information
      */
-    public function updateUser(Request $request)
+    public function updateUser(Request $request, AccountEmailChangeService $emailChanges)
     {
+        /** @var User $user */
         $user = Auth::user();
         $developerModeEnabled = $this->developerModeEnabledFor($user);
 
@@ -651,7 +656,6 @@ final class ProfileController extends Controller
                 'string',
                 'email',
                 'max:255',
-                Rule::unique('users')->ignore($user->id),
             ],
             'phone' => 'nullable|string|max:20',
             'address' => 'nullable|string|max:255',
@@ -674,8 +678,27 @@ final class ProfileController extends Controller
         }
 
         $validated = $validator->validated();
+        $wantsEmailChange = $emailChanges->isEmailChange($user, (string) $validated['email']);
+        $reauthContext = [];
 
-        // Handle avatar upload
+        if ($wantsEmailChange) {
+            $linkedStudentId = $user->role?->isStudent()
+                ? Student::withoutSchoolScope()->where('user_id', $user->id)->value('id')
+                : null;
+            $linkedFacultyId = $user->isFaculty()
+                ? $emailChanges->findFacultyForUser($user, $emailChanges->normalizeEmail((string) $user->email))?->id
+                : null;
+
+            $reauthContext = $emailChanges->prepareEmailChange(
+                $user,
+                (string) $validated['email'],
+                $request,
+                $linkedStudentId !== null ? (int) $linkedStudentId : null,
+                $linkedFacultyId,
+            );
+        }
+
+        // Handle avatar upload only after validation and reauthentication succeed.
         $avatarUrl = $user->avatar_url;
         if ($request->hasFile('avatar')) {
             // Delete old avatar if exists
@@ -698,7 +721,6 @@ final class ProfileController extends Controller
 
         $attributes = [
             'name' => $validated['name'],
-            'email' => $validated['email'],
             'phone' => $validated['phone'] ?? null,
             'address' => $validated['address'] ?? null,
             'city' => $validated['city'] ?? null,
@@ -713,31 +735,27 @@ final class ProfileController extends Controller
             $attributes['website'] = $validated['website'] ?? null;
         }
 
-        $previousEmail = (string) $user->email;
-        $user->update($attributes);
+        $pendingChange = null;
+        DB::transaction(function () use ($user, $attributes, $wantsEmailChange, $validated, $request, $emailChanges, $reauthContext, &$pendingChange): void {
+            $user->update($attributes);
 
-        // If email changed, synchronize ONLY the authenticated user's own linked Faculty or Student record.
-        if ($user->wasChanged('email')) {
-            if ($user->isFaculty()) {
-                $facultyQuery = Faculty::withoutSchoolScope();
-                if (filled($user->record_id) && Str::isUuid((string) $user->record_id)) {
-                    $facultyQuery->where('id', (string) $user->record_id);
-                } else {
-                    $facultyQuery->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim($previousEmail))]);
-                    if ($user->school_id !== null) {
-                        $facultyQuery->where('school_id', $user->school_id);
-                    }
-                }
-                $facultyQuery->update(['email' => $validated['email']]);
+            if ($wantsEmailChange) {
+                $pendingChange = $emailChanges->createPendingRequest(
+                    $user,
+                    (string) $validated['email'],
+                    $request,
+                    $reauthContext,
+                );
             }
+        });
 
-            if ($user->role?->isStudent()) {
-                Student::withoutSchoolScope()
-                    ->where('user_id', $user->id)
-                    ->update(['email' => $validated['email']]);
-            }
+        if ($pendingChange !== null) {
+            $emailChanges->dispatchNotifications($user, $pendingChange, $request, guard: 'web');
+            $newEmail = $emailChanges->normalizeEmail((string) $validated['email']);
 
-            $this->notifyEmailChanged($user, $previousEmail, (string) $validated['email'], $request);
+            return back()->with('flash', [
+                'success' => "Profile updated. A verification link has been sent to {$newEmail}. Your email address will not change until you confirm it.",
+            ]);
         }
 
         return back()->with('flash', [
@@ -780,8 +798,9 @@ final class ProfileController extends Controller
     /**
      * Update student information
      */
-    public function updateStudent(UpdateStudentProfileRequest $request)
+    public function updateStudent(UpdateStudentProfileRequest $request, AccountEmailChangeService $emailChanges)
     {
+        /** @var User $user */
         $user = Auth::user();
 
         if (! Feature::for($user)->active(StudentInformationUpdates::class)) {
@@ -796,58 +815,75 @@ final class ProfileController extends Controller
         }
 
         $validated = $request->validated();
+        $wantsEmailChange = $emailChanges->isEmailChange($user, (string) $validated['email']);
+        $reauthContext = [];
 
-        $student->update([
-            'first_name' => $validated['first_name'],
-            'middle_name' => $validated['middle_name'] ?? null,
-            'last_name' => $validated['last_name'],
-            'email' => $validated['email'],
-            'phone' => $validated['phone'] ?? null,
-            'address' => $validated['address'] ?? null,
-            'civil_status' => $validated['civil_status'] ?? null,
-            'nationality' => $validated['nationality'] ?? null,
-            'religion' => $validated['religion'] ?? null,
-            'emergency_contact' => $validated['emergency_contact'] ?? null,
-            'birth_date' => $validated['birth_date'] ?? null,
-            'gender' => $validated['gender'] ?? null,
-            'ethnicity' => $validated['ethnicity'] ?? null,
-            'city_of_origin' => $validated['city_of_origin'] ?? null,
-            'province_of_origin' => $validated['province_of_origin'] ?? null,
-            'region_of_origin' => $validated['region_of_origin'] ?? null,
-            'is_indigenous_person' => $validated['is_indigenous_person'] ?? false,
-            'indigenous_group' => ($validated['is_indigenous_person'] ?? false) ? ($validated['indigenous_group'] ?? null) : null,
-            'is_pwd' => $validated['is_pwd'] ?? false,
-            'pwd_type' => ($validated['is_pwd'] ?? false) ? ($validated['pwd_type'] ?? null) : null,
-            'is_solo_parent' => $validated['is_solo_parent'] ?? false,
-            'is_senior_citizen' => $validated['is_senior_citizen'] ?? false,
-            'is_magna_carta' => $validated['is_magna_carta'] ?? false,
-            'is_underprivileged' => $validated['is_underprivileged'] ?? false,
-            'is_first_generation' => $validated['is_first_generation'] ?? false,
-            'income_bracket_mode' => $validated['income_bracket_mode'] ?? config('income_brackets.default_mode', 'annual'),
-            'use_same_parent_income' => $validated['use_same_parent_income'] ?? true,
-            'family_income_bracket' => ($validated['use_same_parent_income'] ?? true) ? ($validated['family_income_bracket'] ?? null) : null,
-            'father_income_bracket' => ($validated['use_same_parent_income'] ?? true) ? null : ($validated['father_income_bracket'] ?? null),
-            'mother_income_bracket' => ($validated['use_same_parent_income'] ?? true) ? null : ($validated['mother_income_bracket'] ?? null),
-        ]);
-
-        $emailChanged = $student->wasChanged('email');
-
-        if ($request->boolean('reporting_confirmed')) {
-            $student->forceFill(['profile_reporting_confirmed_at' => now()])->save();
+        if ($wantsEmailChange) {
+            $reauthContext = $emailChanges->prepareEmailChange(
+                $user,
+                (string) $validated['email'],
+                $request,
+                $student->id,
+            );
         }
 
-        $this->syncStudentProfileRelations($student, $validated);
-
-        // If email changed, also update user record and alert the previous address
-        if ($emailChanged) {
-            $previousEmail = (string) $user->email;
-            $user->update([
-                'email' => $validated['email'],
+        $pendingChange = null;
+        DB::transaction(function () use ($student, $validated, $request, $user, $wantsEmailChange, $emailChanges, $reauthContext, &$pendingChange): void {
+            $student->update([
+                'first_name' => $validated['first_name'],
+                'middle_name' => $validated['middle_name'] ?? null,
+                'last_name' => $validated['last_name'],
+                'phone' => $validated['phone'] ?? null,
+                'address' => $validated['address'] ?? null,
+                'civil_status' => $validated['civil_status'] ?? null,
+                'nationality' => $validated['nationality'] ?? null,
+                'religion' => $validated['religion'] ?? null,
+                'emergency_contact' => $validated['emergency_contact'] ?? null,
+                'birth_date' => $validated['birth_date'] ?? null,
+                'gender' => $validated['gender'] ?? null,
+                'ethnicity' => $validated['ethnicity'] ?? null,
+                'city_of_origin' => $validated['city_of_origin'] ?? null,
+                'province_of_origin' => $validated['province_of_origin'] ?? null,
+                'region_of_origin' => $validated['region_of_origin'] ?? null,
+                'is_indigenous_person' => $validated['is_indigenous_person'] ?? false,
+                'indigenous_group' => ($validated['is_indigenous_person'] ?? false) ? ($validated['indigenous_group'] ?? null) : null,
+                'is_pwd' => $validated['is_pwd'] ?? false,
+                'pwd_type' => ($validated['is_pwd'] ?? false) ? ($validated['pwd_type'] ?? null) : null,
+                'is_solo_parent' => $validated['is_solo_parent'] ?? false,
+                'is_senior_citizen' => $validated['is_senior_citizen'] ?? false,
+                'is_magna_carta' => $validated['is_magna_carta'] ?? false,
+                'is_underprivileged' => $validated['is_underprivileged'] ?? false,
+                'is_first_generation' => $validated['is_first_generation'] ?? false,
+                'income_bracket_mode' => $validated['income_bracket_mode'] ?? config('income_brackets.default_mode', 'annual'),
+                'use_same_parent_income' => $validated['use_same_parent_income'] ?? true,
+                'family_income_bracket' => ($validated['use_same_parent_income'] ?? true) ? ($validated['family_income_bracket'] ?? null) : null,
+                'father_income_bracket' => ($validated['use_same_parent_income'] ?? true) ? null : ($validated['father_income_bracket'] ?? null),
+                'mother_income_bracket' => ($validated['use_same_parent_income'] ?? true) ? null : ($validated['mother_income_bracket'] ?? null),
             ]);
 
-            if (mb_strtolower(mb_trim($previousEmail)) !== mb_strtolower(mb_trim((string) $validated['email']))) {
-                $this->notifyEmailChanged($user, $previousEmail, (string) $validated['email'], $request);
+            if ($request->boolean('reporting_confirmed')) {
+                $student->forceFill(['profile_reporting_confirmed_at' => now()])->save();
             }
+
+            $this->syncStudentProfileRelations($student, $validated);
+
+            if ($wantsEmailChange) {
+                $pendingChange = $emailChanges->createPendingRequest(
+                    $user,
+                    (string) $validated['email'],
+                    $request,
+                    $reauthContext,
+                );
+            }
+        });
+
+        if ($pendingChange !== null) {
+            $emailChanges->dispatchNotifications($user, $pendingChange, $request, guard: 'web');
+            $newEmail = $emailChanges->normalizeEmail((string) $validated['email']);
+
+            return back()->with('flash', [
+                'success' => "Student information updated. A verification link has been sent to {$newEmail}. Your email address will not change until you confirm it.",
+            ]);
         }
 
         return back()->with('flash', [
@@ -872,78 +908,14 @@ final class ProfileController extends Controller
     /**
      * Update faculty information
      */
-    public function updateFaculty(Request $request)
+    public function updateFaculty(Request $request, AccountEmailChangeService $emailChanges)
     {
+        /** @var User $user */
         $user = Auth::user();
 
         // Check if faculty record exists
         $faculty = Faculty::where('email', $user->email)->first();
 
-        if (! $faculty) {
-            // Create faculty record if it doesn't exist
-            $validator = Validator::make($request->all(), [
-                'first_name' => 'required|string|max:255',
-                'middle_name' => 'nullable|string|max:255',
-                'last_name' => 'required|string|max:255',
-                'email' => [
-                    'required',
-                    'string',
-                    'email',
-                    'max:255',
-                    Rule::unique('faculty')->ignore($faculty?->id),
-                ],
-                'phone_number' => 'nullable|string|max:20',
-                'department' => 'nullable|string|max:255',
-                'office_hours' => 'nullable|string|max:255',
-                'birth_date' => 'nullable|date',
-                'address_line1' => 'nullable|string|max:255',
-                'biography' => 'nullable|string',
-                'education' => 'nullable|string',
-                'courses_taught' => 'nullable|string',
-                'gender' => 'nullable|in:male,female,other,prefer_not_to_say',
-                'age' => 'nullable|integer|min:18|max:100',
-            ]);
-
-            if ($validator->fails()) {
-                return back()
-                    ->withErrors($validator->errors())
-                    ->withInput($request->all());
-            }
-
-            $validated = $validator->validated();
-
-            $createdFaculty = Faculty::create([
-                'id' => (string) Str::uuid(),
-                'school_id' => $user->school_id,
-                'faculty_id_number' => $user->faculty_id_number,
-                'first_name' => $validated['first_name'],
-                'middle_name' => $validated['middle_name'] ?? null,
-                'last_name' => $validated['last_name'],
-                'email' => $validated['email'],
-                'password' => $user->password, // Inherit password from user account
-                'phone_number' => $validated['phone_number'] ?? null,
-                'department' => $validated['department'] ?? null,
-                'office_hours' => $validated['office_hours'] ?? null,
-                'birth_date' => $validated['birth_date'] ?? null,
-                'address_line1' => $validated['address_line1'] ?? null,
-                'biography' => $validated['biography'] ?? null,
-                'education' => $validated['education'] ?? null,
-                'courses_taught' => $validated['courses_taught'] ?? null,
-                'gender' => $validated['gender'] ?? null,
-                'age' => $validated['age'] ?? null,
-                'status' => 'active',
-            ]);
-
-            $user->forceFill([
-                'record_id' => $createdFaculty->id,
-            ])->save();
-
-            return back()->with('flash', [
-                'success' => 'Faculty information created successfully!',
-            ]);
-        }
-
-        // Update existing faculty record
         $validator = Validator::make($request->all(), [
             'first_name' => 'required|string|max:255',
             'middle_name' => 'nullable|string|max:255',
@@ -953,7 +925,6 @@ final class ProfileController extends Controller
                 'string',
                 'email',
                 'max:255',
-                Rule::unique('faculty')->ignore($faculty->id),
             ],
             'phone_number' => 'nullable|string|max:20',
             'department' => 'nullable|string|max:255',
@@ -970,42 +941,94 @@ final class ProfileController extends Controller
         if ($validator->fails()) {
             return back()
                 ->withErrors($validator->errors())
-                ->withInput($request->all());
+                ->withInput($request->except(['current_password', 'reauth_code', 'totp_code', 'password']));
         }
 
         $validated = $validator->validated();
+        $wantsEmailChange = $emailChanges->isEmailChange($user, (string) $validated['email']);
+        $reauthContext = [];
 
-        $faculty->update([
-            'first_name' => $validated['first_name'],
-            'middle_name' => $validated['middle_name'] ?? null,
-            'last_name' => $validated['last_name'],
-            'email' => $validated['email'],
-            'phone_number' => $validated['phone_number'] ?? null,
-            'department' => $validated['department'] ?? null,
-            'office_hours' => $validated['office_hours'] ?? null,
-            'birth_date' => $validated['birth_date'] ?? null,
-            'address_line1' => $validated['address_line1'] ?? null,
-            'biography' => $validated['biography'] ?? null,
-            'education' => $validated['education'] ?? null,
-            'courses_taught' => $validated['courses_taught'] ?? null,
-            'gender' => $validated['gender'] ?? null,
-            'age' => $validated['age'] ?? null,
-        ]);
+        if ($wantsEmailChange) {
+            $reauthContext = $emailChanges->prepareEmailChange(
+                $user,
+                (string) $validated['email'],
+                $request,
+                ignoreFacultyId: $faculty?->id,
+            );
+        }
 
-        // If email changed, also update user record and alert the previous address
-        if ($faculty->wasChanged('email')) {
-            $previousEmail = (string) $user->email;
-            $user->update([
-                'email' => $validated['email'],
-            ]);
+        $created = ! $faculty instanceof Faculty;
+        $pendingChange = null;
 
-            if (mb_strtolower(mb_trim($previousEmail)) !== mb_strtolower(mb_trim((string) $validated['email']))) {
-                $this->notifyEmailChanged($user, $previousEmail, (string) $validated['email'], $request);
+        DB::transaction(function () use ($faculty, $created, $user, $validated, $wantsEmailChange, $emailChanges, $request, $reauthContext, &$pendingChange): void {
+            if ($created) {
+                $createdFaculty = Faculty::create([
+                    'id' => (string) Str::uuid(),
+                    'school_id' => $user->school_id,
+                    'faculty_id_number' => $user->faculty_id_number,
+                    'first_name' => $validated['first_name'],
+                    'middle_name' => $validated['middle_name'] ?? null,
+                    'last_name' => $validated['last_name'],
+                    'email' => (string) $user->email,
+                    'password' => $user->password, // Inherit password from user account
+                    'phone_number' => $validated['phone_number'] ?? null,
+                    'department' => $validated['department'] ?? null,
+                    'office_hours' => $validated['office_hours'] ?? null,
+                    'birth_date' => $validated['birth_date'] ?? null,
+                    'address_line1' => $validated['address_line1'] ?? null,
+                    'biography' => $validated['biography'] ?? null,
+                    'education' => $validated['education'] ?? null,
+                    'courses_taught' => $validated['courses_taught'] ?? null,
+                    'gender' => $validated['gender'] ?? null,
+                    'age' => $validated['age'] ?? null,
+                    'status' => 'active',
+                ]);
+
+                $user->forceFill([
+                    'record_id' => $createdFaculty->id,
+                ])->save();
+            } else {
+                $faculty->update([
+                    'first_name' => $validated['first_name'],
+                    'middle_name' => $validated['middle_name'] ?? null,
+                    'last_name' => $validated['last_name'],
+                    'phone_number' => $validated['phone_number'] ?? null,
+                    'department' => $validated['department'] ?? null,
+                    'office_hours' => $validated['office_hours'] ?? null,
+                    'birth_date' => $validated['birth_date'] ?? null,
+                    'address_line1' => $validated['address_line1'] ?? null,
+                    'biography' => $validated['biography'] ?? null,
+                    'education' => $validated['education'] ?? null,
+                    'courses_taught' => $validated['courses_taught'] ?? null,
+                    'gender' => $validated['gender'] ?? null,
+                    'age' => $validated['age'] ?? null,
+                ]);
             }
+
+            if ($wantsEmailChange) {
+                $pendingChange = $emailChanges->createPendingRequest(
+                    $user,
+                    (string) $validated['email'],
+                    $request,
+                    $reauthContext,
+                );
+            }
+        });
+
+        if ($pendingChange !== null) {
+            $emailChanges->dispatchNotifications($user, $pendingChange, $request, guard: 'web');
+            $newEmail = $emailChanges->normalizeEmail((string) $validated['email']);
+            $prefix = $created ? 'Faculty information created.' : 'Faculty information updated.';
+
+            return back()->with('flash', [
+                'success' => "{$prefix} A verification link has been sent to {$newEmail}. Your email address will not change until you confirm it.",
+            ]);
         }
 
         return back()->with('flash', [
-            'success' => 'Faculty information updated successfully!',
+            'success' => $created
+                ? 'Faculty information created successfully!'
+                : 'Faculty information updated successfully!',
         ]);
     }
 
@@ -1049,26 +1072,37 @@ final class ProfileController extends Controller
                 ->withErrors($validator->errors());
         }
 
-        // Verify current password when the account already has one provisioned.
-        if ($hasPassword && ! Hash::check((string) $request->current_password, $user->password)) {
+        // Verify current password against a locked row so concurrent updates cannot race.
+        $updated = DB::transaction(function () use ($request, $user): ?User {
+            $locked = PendingMfaChallengeService::lockUser($user->getKey());
+            abort_unless($locked instanceof User, 404);
+
+            if ($locked->hasProvisionedPassword() && ! Hash::check((string) $request->current_password, $locked->password)) {
+                return null;
+            }
+
+            $locked->markPasswordProvisioned(true);
+            $locked->forceFill([
+                'password' => Hash::make($request->password),
+                'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ])->save();
+
+            $locked->tokens()->delete();
+            $locked->revokeMcpOAuthTokens();
+
+            return $locked;
+        });
+
+        if (! $updated instanceof User) {
             return back()
                 ->withErrors(['current_password' => 'The current password is incorrect.']);
         }
 
-        $user->markPasswordProvisioned(true);
-        $user->forceFill([
-            'password' => Hash::make($request->password),
-            'session_version' => ((int) ($user->session_version ?? 0)) + 1,
-            'remember_token' => Str::random(60),
-        ])->save();
-
-        $user->tokens()->delete();
-        $user->revokeMcpOAuthTokens();
-
         $request->session()->regenerate();
-        $request->session()->put('user_session_version', (int) $user->session_version);
-        app(UserSecurityActivityService::class)->record($user, 'password_changed', 'success');
-        $user->notify(new SecurityActivityNotification(
+        $request->session()->put('user_session_version', (int) $updated->session_version);
+        app(UserSecurityActivityService::class)->record($updated, 'password_changed', 'success');
+        $updated->notify(new SecurityActivityNotification(
             actionTitle: $hasPassword ? 'Password Changed' : 'Password Created',
             actionSummary: $hasPassword
                 ? 'Your account password was changed and other active sessions/tokens were signed out.'
@@ -1451,20 +1485,6 @@ final class ProfileController extends Controller
             ->all();
     }
 
-    private function notifyEmailChanged(User $user, string $previousEmail, string $newEmail, Request $request): void
-    {
-        app(UserSecurityActivityService::class)->record($user, 'email_changed', 'success');
-
-        if (filled($previousEmail) && mb_strtolower(mb_trim($previousEmail)) !== mb_strtolower(mb_trim($newEmail))) {
-            Notification::route('mail', $previousEmail)->notify(new SecurityActivityNotification(
-                actionTitle: 'Account Email Address Changed',
-                actionSummary: "The email address on your account was changed from {$previousEmail} to {$newEmail}.",
-                ipAddress: $request->ip(),
-                userAgent: $request->userAgent(),
-            ));
-        }
-    }
-
     /**
      * Get recent user-security activity log entries for the authenticated user.
      *
@@ -1491,11 +1511,15 @@ final class ProfileController extends Controller
             'mfa_challenges_enabled' => '2FA login protection enabled',
             'mfa_challenges_paused' => '2FA login protection paused',
             'mfa_recovery_codes_regenerated' => 'Recovery codes regenerated',
+            'passkey_reauth_succeeded' => 'Passkey identity check passed',
+            'passkey_reauth_failed' => 'Passkey identity check failed',
             'passkey_added' => 'Passkey added',
             'passkey_deleted' => 'Passkey removed',
             'password_changed' => 'Password changed',
             'password_reset' => 'Password reset',
             'email_changed' => 'Account email changed',
+            'email_change_requested' => 'Email change requested',
+            'email_change_cancelled' => 'Email change cancelled',
             'social_account_connected' => 'Social account connected',
             'social_account_disconnected' => 'Social account disconnected',
             'faculty_id_verified' => 'Faculty ID verified',
@@ -1602,6 +1626,8 @@ final class ProfileController extends Controller
             'password_update' => $basePath.'/password',
             'passkeys' => $basePath.'/passkeys',
             'passkeys_options' => $basePath.'/passkeys/options',
+            'passkeys_reauth' => $basePath.'/passkeys/reauth',
+            'passkeys_reauth_code' => $basePath.'/passkeys/reauth/code',
             'two_factor_enable' => $basePath.'/two-factor-authentication/enable',
             'two_factor_confirm' => $basePath.'/two-factor-authentication/confirm',
             'two_factor_disable' => $basePath.'/two-factor-authentication',
@@ -1611,6 +1637,8 @@ final class ProfileController extends Controller
             'experimental_features' => $basePath.'/experimental-features',
             'browser_sessions_logout' => $basePath.'/other-browser-sessions',
             'api_keys' => $basePath.'/api-keys',
+            'email_change_reauth_code' => $basePath.'/email-change/reauth-code',
+            'email_change_cancel' => $basePath.'/email-change',
         ];
 
         // Only faculty and admin portals have faculty update endpoint

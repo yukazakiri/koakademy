@@ -9,11 +9,14 @@ use App\Models\ClassAttendanceSession;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Faculty;
+use App\Models\Schedule;
 use App\Models\User;
 use App\Services\GradeEvaluationService;
 use App\Services\GradingSystemService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
 final class FacultyController extends Controller
@@ -626,8 +629,13 @@ final class FacultyController extends Controller
         }
 
         $sessions = ClassAttendanceSession::query()
-            ->where('class_id', $classId)
-            ->with(['schedule.room'])
+            ->where('class_id', $class->id)
+            ->with([
+                'schedule' => function ($query) use ($class): void {
+                    $query->where('class_id', $class->id)
+                        ->with('room');
+                },
+            ])
             ->orderByDesc('session_date')
             ->orderByDesc('id')
             ->get();
@@ -706,7 +714,7 @@ final class FacultyController extends Controller
             'session_date' => ['required', 'date'],
             'starts_at' => ['nullable', 'date_format:H:i'],
             'ends_at' => ['nullable', 'date_format:H:i'],
-            'schedule_id' => ['nullable', 'integer', 'exists:schedule,id'],
+            'schedule_id' => ['nullable', 'integer'],
             'topic' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string', 'max:2000'],
             'is_no_meeting' => ['boolean'],
@@ -722,17 +730,41 @@ final class FacultyController extends Controller
             ], 422);
         }
 
+        $data = $validator->validated();
+        $sessionDate = Carbon::parse($data['session_date']);
+        $schedule = null;
+
+        if (array_key_exists('schedule_id', $data) && $data['schedule_id'] !== null) {
+            $schedule = $class->schedules()->whereKey($data['schedule_id'])->first();
+
+            if (! $schedule instanceof Schedule) {
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Validation failed.',
+                    'errors' => [
+                        'schedule_id' => ['The selected schedule is not part of this class.'],
+                    ],
+                    'code' => 'VALIDATION_ERROR',
+                ], 422);
+            }
+        }
+
+        $dateError = $this->validateAttendanceSessionDate($class, $schedule, $sessionDate);
+        if ($dateError instanceof JsonResponse) {
+            return $dateError;
+        }
+
         $session = ClassAttendanceSession::create([
             'class_id' => $class->id,
-            'schedule_id' => $request->input('schedule_id'),
-            'session_date' => $request->input('session_date'),
-            'starts_at' => $request->input('starts_at'),
-            'ends_at' => $request->input('ends_at'),
+            'schedule_id' => $schedule?->id,
+            'session_date' => $sessionDate->toDateString(),
+            'starts_at' => $data['starts_at'] ?? null,
+            'ends_at' => $data['ends_at'] ?? null,
             'taken_by' => $faculty->id,
-            'topic' => $request->input('topic'),
-            'notes' => $request->input('notes'),
-            'is_no_meeting' => $request->boolean('is_no_meeting', false),
-            'no_meeting_reason' => $request->input('no_meeting_reason'),
+            'topic' => $data['topic'] ?? null,
+            'notes' => $data['notes'] ?? null,
+            'is_no_meeting' => (bool) ($data['is_no_meeting'] ?? false),
+            'no_meeting_reason' => $data['no_meeting_reason'] ?? null,
         ]);
 
         return response()->json([
@@ -834,7 +866,23 @@ final class FacultyController extends Controller
             ], 422);
         }
 
-        $session->fill($validator->validated());
+        $data = $validator->validated();
+
+        if (array_key_exists('session_date', $data)) {
+            $sessionDate = Carbon::parse($data['session_date']);
+            $schedule = $session->schedule_id !== null
+                ? $class->schedules()->whereKey($session->schedule_id)->first()
+                : null;
+
+            $dateError = $this->validateAttendanceSessionDate($class, $schedule, $sessionDate);
+            if ($dateError instanceof JsonResponse) {
+                return $dateError;
+            }
+
+            $data['session_date'] = $sessionDate->toDateString();
+        }
+
+        $session->fill($data);
         if ($request->boolean('is_locked') && ! $session->locked_at) {
             $session->locked_at = now();
         }
@@ -924,7 +972,7 @@ final class FacultyController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'records' => ['required', 'array', 'min:1'],
+            'records' => ['required', 'array', 'min:1', 'max:500'],
             'records.*.enrollment_id' => ['required', 'integer', 'exists:class_enrollments,id'],
             'records.*.status' => ['required', 'string', 'in:present,late,absent,excused'],
             'records.*.remarks' => ['nullable', 'string', 'max:500'],
@@ -939,42 +987,90 @@ final class FacultyController extends Controller
             ], 422);
         }
 
-        $savedRecords = [];
-        foreach ($request->input('records') as $recordData) {
-            $enrollment = ClassEnrollment::find($recordData['enrollment_id']);
-            if (! $enrollment) {
-                continue;
-            }
-            if ((int) $enrollment->class_id !== (int) $classId) {
-                continue;
-            }
+        $submittedRecords = $request->input('records');
+        $enrollmentIds = collect($submittedRecords)
+            ->pluck('enrollment_id')
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->unique()
+            ->values();
 
-            $record = \App\Models\ClassAttendanceRecord::updateOrCreate(
-                [
-                    'class_attendance_session_id' => $session->id,
-                    'class_enrollment_id' => $enrollment->id,
-                ],
-                [
-                    'class_id' => $class->id,
-                    'student_id' => $enrollment->student_id,
-                    'status' => $recordData['status'],
-                    'remarks' => $recordData['remarks'] ?? null,
-                    'marked_by' => $faculty->id,
-                    'marked_at' => now(),
-                ]
-            );
+        $enrollmentsById = ClassEnrollment::query()
+            ->whereIn('id', $enrollmentIds->all())
+            ->where('class_id', $class->id)
+            ->get()
+            ->keyBy('id');
 
-            $savedRecords[] = [
-                'id' => $record->id,
-                'enrollment_id' => $enrollment->id,
-                'status' => $record->status instanceof \App\Enums\AttendanceStatus ? $record->status->value : $record->status,
-                'remarks' => $record->remarks,
-            ];
+        $invalidIds = $enrollmentIds
+            ->reject(static fn (int $id): bool => $enrollmentsById->has($id))
+            ->values()
+            ->all();
+
+        if ($invalidIds !== []) {
+            return response()->json([
+                'error' => true,
+                'message' => 'One or more enrollment IDs do not belong to this class.',
+                'errors' => ['invalid_enrollment_ids' => $invalidIds],
+                'code' => 'INVALID_CLASS_ENROLLMENT',
+            ], 422);
         }
+
+        [$savedRecords, $summary] = DB::transaction(function () use ($submittedRecords, $enrollmentsById, $session, $class, $faculty): array {
+            $saved = [];
+
+            foreach ($submittedRecords as $recordData) {
+                $enrollment = $enrollmentsById->get((int) $recordData['enrollment_id']);
+                if (! $enrollment instanceof ClassEnrollment) {
+                    continue;
+                }
+
+                $record = \App\Models\ClassAttendanceRecord::updateOrCreate(
+                    [
+                        'class_attendance_session_id' => $session->id,
+                        'class_enrollment_id' => $enrollment->id,
+                    ],
+                    [
+                        'class_id' => $class->id,
+                        'student_id' => $enrollment->student_id,
+                        'status' => $recordData['status'],
+                        'remarks' => $recordData['remarks'] ?? null,
+                        'marked_by' => $faculty->id,
+                        'marked_at' => now(),
+                    ]
+                );
+
+                $saved[] = [
+                    'id' => $record->id,
+                    'enrollment_id' => $enrollment->id,
+                    'status' => $record->status instanceof \App\Enums\AttendanceStatus ? $record->status->value : $record->status,
+                    'remarks' => $record->remarks,
+                ];
+            }
+
+            $statusCounts = \App\Models\ClassAttendanceRecord::query()
+                ->where('class_attendance_session_id', $session->id)
+                ->selectRaw('status, COUNT(*) as aggregate_count')
+                ->groupBy('status')
+                ->pluck('aggregate_count', 'status');
+
+            $computedSummary = [
+                'present' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Present->value] ?? 0),
+                'late' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Late->value] ?? 0),
+                'absent' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Absent->value] ?? 0),
+                'excused' => (int) ($statusCounts[\App\Enums\AttendanceStatus::Excused->value] ?? 0),
+            ];
+            $computedSummary['total'] = array_sum($computedSummary);
+
+            $session->forceFill([
+                'summary' => $computedSummary,
+            ])->save();
+
+            return [$saved, $computedSummary];
+        });
 
         return response()->json([
             'message' => 'Attendance records saved successfully.',
             'data' => $savedRecords,
+            'summary' => $summary,
             'meta' => ['saved_count' => count($savedRecords)],
         ]);
     }
@@ -1036,11 +1132,10 @@ final class FacultyController extends Controller
             ], 403);
         }
 
-        if ($enrollment->is_grades_finalized) {
+        if (($lockError = $enrollment->gradeLockError()) !== null) {
             return response()->json([
                 'error' => true,
-                'message' => 'Grades for this enrollment are already finalized and cannot be modified.',
-                'code' => 'GRADES_FINALIZED',
+                ...$lockError,
             ], 403);
         }
 
@@ -1071,35 +1166,121 @@ final class FacultyController extends Controller
 
         $data = $validator->validated();
 
-        $evaluation = $gradeEvaluation->calculate([
-            'prelim' => $data['prelim_grade'] ?? $enrollment->prelim_grade,
-            'midterm' => $data['midterm_grade'] ?? $enrollment->midterm_grade,
-            'final' => $data['finals_grade'] ?? $enrollment->finals_grade,
-        ], $policy);
-        $data['total_average'] = $evaluation['numeric_grade'];
-        $data['grading_components'] = $evaluation['components'];
-        $data['grade_symbol'] = $evaluation['symbol'];
-        $data['grade_outcome'] = $evaluation['outcome'];
-        $data['grade_quality_points'] = $evaluation['quality_points'];
-        $data['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+        $result = DB::transaction(function () use ($enrollmentId, $class, $data, $policy, $gradeEvaluation): array {
+            ClassEnrollment::acquireGradeWriteLock();
 
-        $enrollment->fill($data);
-        $enrollment->save();
+            $lockedEnrollment = ClassEnrollment::query()
+                ->whereKey($enrollmentId)
+                ->lockForUpdate()
+                ->first();
 
-        return response()->json([
-            'message' => 'Grades updated successfully.',
-            'data' => [
-                'enrollment_id' => $enrollment->id,
-                'class_id' => $enrollment->class_id,
-                'student_id' => $enrollment->student_id,
-                'prelim_grade' => $enrollment->prelim_grade,
-                'midterm_grade' => $enrollment->midterm_grade,
-                'finals_grade' => $enrollment->finals_grade,
-                'total_average' => $enrollment->total_average,
-                'is_finalized' => $enrollment->is_grades_finalized,
-                'remarks' => $enrollment->remarks,
-            ],
-        ]);
+            if (! $lockedEnrollment) {
+                return [
+                    'status' => 404,
+                    'payload' => [
+                        'error' => true,
+                        'message' => 'Enrollment not found.',
+                        'code' => 'NOT_FOUND',
+                    ],
+                ];
+            }
+
+            if ((int) $lockedEnrollment->class_id !== (int) $class->id) {
+                return [
+                    'status' => 403,
+                    'payload' => [
+                        'error' => true,
+                        'message' => 'Enrollment does not belong to this class.',
+                        'code' => 'FORBIDDEN',
+                    ],
+                ];
+            }
+
+            if (($lockError = $lockedEnrollment->gradeLockError()) !== null) {
+                return [
+                    'status' => 403,
+                    'payload' => [
+                        'error' => true,
+                        ...$lockError,
+                    ],
+                ];
+            }
+
+            $evaluation = $gradeEvaluation->calculate([
+                'prelim' => $data['prelim_grade'] ?? $lockedEnrollment->prelim_grade,
+                'midterm' => $data['midterm_grade'] ?? $lockedEnrollment->midterm_grade,
+                'final' => $data['finals_grade'] ?? $lockedEnrollment->finals_grade,
+            ], $policy);
+            $data['total_average'] = $evaluation['numeric_grade'];
+            $data['grading_components'] = $evaluation['components'];
+            $data['grade_symbol'] = $evaluation['symbol'];
+            $data['grade_outcome'] = $evaluation['outcome'];
+            $data['grade_quality_points'] = $evaluation['quality_points'];
+            $data['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+
+            $lockedEnrollment->fill($data);
+            $lockedEnrollment->save();
+
+            return [
+                'status' => 200,
+                'payload' => [
+                    'message' => 'Grades updated successfully.',
+                    'data' => [
+                        'enrollment_id' => $lockedEnrollment->id,
+                        'class_id' => $lockedEnrollment->class_id,
+                        'student_id' => $lockedEnrollment->student_id,
+                        'prelim_grade' => $lockedEnrollment->prelim_grade,
+                        'midterm_grade' => $lockedEnrollment->midterm_grade,
+                        'finals_grade' => $lockedEnrollment->finals_grade,
+                        'total_average' => $lockedEnrollment->total_average,
+                        'is_finalized' => $lockedEnrollment->is_grades_finalized,
+                        'remarks' => $lockedEnrollment->remarks,
+                    ],
+                ],
+            ];
+        });
+
+        return response()->json($result['payload'], $result['status']);
+    }
+
+    /**
+     * Validate that an attendance session date matches the class start date and linked schedule day.
+     */
+    private function validateAttendanceSessionDate(Classes $class, ?Schedule $schedule, Carbon $sessionDate): ?JsonResponse
+    {
+        if ($schedule instanceof Schedule) {
+            $expectedDay = ucfirst(mb_strtolower(mb_trim((string) $schedule->day_of_week)));
+            $selectedDay = $sessionDate->format('l');
+            $selectedShortDay = $sessionDate->format('D');
+
+            if ($expectedDay !== $selectedDay && $expectedDay !== $selectedShortDay) {
+                $message = $expectedDay !== ''
+                    ? sprintf('Selected date must fall on %s to match the schedule.', $expectedDay)
+                    : 'Selected date does not match the schedule day.';
+
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Validation failed.',
+                    'errors' => [
+                        'session_date' => [$message],
+                    ],
+                    'code' => 'VALIDATION_ERROR',
+                ], 422);
+            }
+        }
+
+        if ($class->start_date && $sessionDate->toDateString() < $class->start_date->toDateString()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Validation failed.',
+                'errors' => [
+                    'session_date' => ['Date must be on or after the class start date.'],
+                ],
+                'code' => 'VALIDATION_ERROR',
+            ], 422);
+        }
+
+        return null;
     }
 
     /**

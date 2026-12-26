@@ -1,4 +1,5 @@
 import type { AnalyticsConfig, AnalyticsProviderDefinition, AnalyticsProviderInstance } from "@/types/analytics";
+import type { LegalNoticeEditorPayload, LegalNoticeScopeOption } from "@/types/legal-notices";
 import type { StudentConfiguration, StudentIdentifierPolicy } from "@/types/student-configuration";
 import type { User } from "@/types/user";
 
@@ -21,6 +22,7 @@ export type SystemManagementSectionKey =
     | "grading"
     | "identifiers"
     | "student_configuration"
+    | "legal_notices"
     | "faculty_fields"
     | "pulse"
     | "observability"
@@ -648,13 +650,22 @@ export interface DocumentTemplateAuditEntry {
     created_at_human: string;
 }
 
+export interface TuitionPaymentScheduleInstallment {
+    key: string;
+    label: string;
+    percentage: number;
+    rounded: boolean;
+    is_remainder: boolean;
+}
+
 export interface TuitionPaymentScheduleProfile {
     enabled: boolean;
-    percentages: { prelim: number; midterm: number; finals: number };
+    installments?: TuitionPaymentScheduleInstallment[];
+    percentages: Record<string, number>;
     rounding_increment: number;
     rounding_mode: "nearest" | "down" | "up";
-    rounded_terms: Array<"prelim" | "midterm" | "finals">;
-    remainder_term: "prelim" | "midterm" | "finals";
+    rounded_terms: string[];
+    remainder_term: string;
 }
 
 export interface TuitionPaymentScheduleSettings {
@@ -1027,5 +1038,10 @@ export interface SystemManagementPageProps {
     available_semesters?: Record<number, string>;
     available_school_years?: Record<number, string>;
     registrar_reporting: RegistrarReportingSettings;
+    legal_notices_editor?: LegalNoticeEditorPayload;
+    legal_notice_scopes?: {
+        can_manage_installation: boolean;
+        schools: LegalNoticeScopeOption[];
+    };
     [key: string]: unknown;
 }

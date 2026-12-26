@@ -15,20 +15,25 @@ use Laravel\Pennant\Feature;
 
 function createStudentClassDetailContext(string $email = 'class-detail-student@example.test'): array
 {
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     $user = User::factory()->create([
         'role' => UserRole::Student,
         'email' => $email,
+        'school_id' => $school->id,
     ]);
     $student = Student::factory()->create([
         'user_id' => $user->id,
         'email' => $email,
+        'school_id' => $school->id,
     ]);
     $class = Classes::factory()->create([
         'classification' => 'college',
+        'school_id' => $school->id,
     ]);
     $enrollment = ClassEnrollment::factory()->create([
         'class_id' => $class->id,
         'student_id' => $student->id,
+        'school_id' => $school->id,
         'status' => true,
     ]);
 

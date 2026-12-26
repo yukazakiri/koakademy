@@ -21,15 +21,17 @@ it('serves faculty toolkit sidebar pages', function (string $path, string $title
     config(['inertia.testing.ensure_pages_exist' => false]);
     Feature::activateForEveryone($feature);
 
+    $school = App\Models\School::query()->first() ?? App\Models\School::factory()->create();
     $user = User::factory()->create([
         'role' => UserRole::Instructor,
         'faculty_id_number' => 'FAC-TEST-001',
+        'school_id' => $school->id,
     ]);
 
     actingAs($user);
 
     if ($feature === FacultyAtRiskAlerts::class) {
-        Faculty::factory()->create(['email' => $user->email, 'faculty_id_number' => $user->faculty_id_number]);
+        Faculty::factory()->create(['email' => $user->email, 'faculty_id_number' => $user->faculty_id_number, 'school_id' => $school->id]);
 
         get($path)->assertOk()->assertInertia(fn (Assert $page): Assert => $page
             ->component('faculty/at-risk-alerts/index')

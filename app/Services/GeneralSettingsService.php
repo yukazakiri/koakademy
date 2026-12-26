@@ -409,11 +409,20 @@ final class GeneralSettingsService
         $userSetting = $this->getUserSetting();
 
         if ($userSetting && ! is_null($userSetting->active_school_id)) {
-            return (int) $userSetting->active_school_id;
+            $activeSchoolId = (int) $userSetting->active_school_id;
+
+            if (! app()->bound(TenantContext::class) || app(TenantContext::class)->canAccessOrganization($activeSchoolId)) {
+                return $activeSchoolId;
+            }
         }
 
-        if (Auth::check() && ! is_null(Auth::user()->school_id)) {
-            return (int) Auth::user()->school_id;
+        $user = Auth::user();
+        if ($user instanceof User && ! is_null($user->school_id)) {
+            $primarySchoolId = (int) $user->school_id;
+
+            if (! app()->bound(TenantContext::class) || app(TenantContext::class)->canAccessOrganization($primarySchoolId)) {
+                return $primarySchoolId;
+            }
         }
 
         return null;
@@ -530,11 +539,24 @@ final class GeneralSettingsService
     }
 
     /**
+     * Get the system default school year display string (from global settings).
+     * e.g., "2025 - 2026"
+     */
+    public function getSystemDefaultSchoolYearString(): string
+    {
+        $startYear = $this->getSystemDefaultSchoolYearStart();
+
+        return $startYear.' - '.($startYear + 1);
+    }
+
+    /**
      * Get available semesters (can be extended if semesters become dynamic).
+     *
+     * @return array<int, string>
      */
     public function getAvailableSemesters(): array
     {
-        return [1 => '1st Semester', 2 => '2nd Semester'];
+        return \App\Support\AcademicTerm::options();
     }
 
     /**
@@ -665,11 +687,40 @@ final class GeneralSettingsService
     }
 
     /**
-     * Get the currency from global settings.
+     * Get the currency from site/global settings.
      */
     public function getCurrency(): string
     {
-        return $this->getGlobalSetting('currency', 'PHP');
+        $siteCurrency = app(\App\Settings\SiteSettings::class)->currency;
+        if (is_string($siteCurrency) && mb_trim($siteCurrency) !== '') {
+            return \App\Support\Currency::normalize($siteCurrency);
+        }
+
+        return \App\Support\Currency::normalize((string) $this->getGlobalSetting('currency', \App\Support\Currency::DEFAULT_CODE));
+    }
+
+    /**
+     * Synchronize the effective currency across both SiteSettings and GeneralSetting.
+     */
+    public function syncCurrency(string $currency, ?GeneralSetting $generalSetting = null, bool $saveSiteSettings = true): string
+    {
+        $normalized = \App\Support\Currency::normalize($currency);
+
+        if ($saveSiteSettings) {
+            $siteSettings = app(\App\Settings\SiteSettings::class);
+            $siteSettings->currency = $normalized;
+            $siteSettings->save();
+        }
+
+        $target = $generalSetting ?? GeneralSetting::query()->first();
+        if ($target instanceof GeneralSetting && $target->currency !== $normalized) {
+            $target->currency = $normalized;
+            $target->save();
+        }
+
+        $this->replaceGlobalSettings($target ?? $this->generalSetting);
+
+        return $normalized;
     }
 
     /**

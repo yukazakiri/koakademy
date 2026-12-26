@@ -1168,7 +1168,7 @@ final class Student extends Model implements RecordsActivity
                 'total_tuition' => 0,
                 'total_lectures' => 0,
                 'total_laboratory' => 0,
-                'total_miscelaneous_fees' => $course ? $course->getMiscellaneousFee() : 3500,
+                'total_miscelaneous_fees' => $course?->getMiscellaneousFee() ?? 0.0,
                 'overall_tuition' => 0,
                 'total_balance' => 0,
                 'downpayment' => 0,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Providers\Filament;
 
+use App\Filament\AvatarProviders\LocalAvatarProvider;
 use App\Http\Middleware\EnsureUserAccountAccess;
 use App\Http\Middleware\ResetFeatureAccessState;
 use App\Http\Middleware\SetApiTenantContext;
@@ -54,6 +55,7 @@ final class PortalPanelProvider extends PanelProvider
             ->colors([
                 'primary' => Color::Amber,
             ])
+            ->defaultAvatarProvider(LocalAvatarProvider::class)
             ->discoverResources(in: app_path('Filament/Portal/Resources'), for: 'App\Filament\Portal\Resources')
             ->discoverPages(in: app_path('Filament/Portal/Pages'), for: 'App\Filament\Portal\Pages')
             ->pages([
@@ -77,10 +79,10 @@ final class PortalPanelProvider extends PanelProvider
                 AuthenticateSession::class,
                 ShareErrorsFromSession::class,
                 VerifyCsrfToken::class,
+                SetTenantContext::class,
                 SubstituteBindings::class,
                 DisableBladeIconComponents::class,
                 DispatchServingFilamentEvent::class,
-                SetTenantContext::class,
                 \App\Http\Middleware\SecurityHeaders::class,
             ])
             ->authMiddleware([

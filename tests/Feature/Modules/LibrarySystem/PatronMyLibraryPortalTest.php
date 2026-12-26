@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Modules\LibrarySystem\Enums\HoldStatus;
@@ -28,12 +29,14 @@ beforeEach(function (): void {
 it('redirects guests and renders My Library self-service dashboard with loans, holds, fines, and history for patrons', function (): void {
     get(route('library.my-library.index'))->assertRedirect();
 
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $book1 = Book::factory()->create(['title' => 'Active Loan Book', 'total_copies' => 2, 'available_copies' => 1]);
-    $book2 = Book::factory()->create(['title' => 'Returned History Book', 'total_copies' => 1, 'available_copies' => 1]);
-    $book3 = Book::factory()->create(['title' => 'Reserved Pickup Book', 'total_copies' => 1, 'available_copies' => 0]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $book1 = Book::factory()->create(['school_id' => $school->id, 'title' => 'Active Loan Book', 'total_copies' => 2, 'available_copies' => 1]);
+    $book2 = Book::factory()->create(['school_id' => $school->id, 'title' => 'Returned History Book', 'total_copies' => 1, 'available_copies' => 1]);
+    $book3 = Book::factory()->create(['school_id' => $school->id, 'title' => 'Reserved Pickup Book', 'total_copies' => 1, 'available_copies' => 0]);
 
     $activeLoan = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book1->id,
         'user_id' => $student->id,
         'borrowed_at' => now()->subDays(2),
@@ -43,6 +46,7 @@ it('redirects guests and renders My Library self-service dashboard with loans, h
     ]);
 
     $returnedLoan = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book2->id,
         'user_id' => $student->id,
         'borrowed_at' => now()->subDays(20),
@@ -52,6 +56,7 @@ it('redirects guests and renders My Library self-service dashboard with loans, h
     ]);
 
     LibraryFine::query()->create([
+        'school_id' => $school->id,
         'borrow_record_id' => $returnedLoan->id,
         'user_id' => $student->id,
         'reason' => 'overdue',
@@ -62,6 +67,7 @@ it('redirects guests and renders My Library self-service dashboard with loans, h
     ]);
 
     BookHold::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book3->id,
         'user_id' => $student->id,
         'status' => HoldStatus::Ready,
@@ -85,12 +91,14 @@ it('redirects guests and renders My Library self-service dashboard with loans, h
 });
 
 it('allows self-renewal when eligible and blocks overdue, queued, or other patrons loans', function (): void {
-    $studentA = User::factory()->create(['role' => UserRole::Student]);
-    $studentB = User::factory()->create(['role' => UserRole::Student]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $studentA = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $studentB = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
-    $book = Book::factory()->create(['title' => 'Linear Algebra Done Right', 'total_copies' => 1, 'available_copies' => 0]);
+    $book = Book::factory()->create(['school_id' => $school->id, 'title' => 'Linear Algebra Done Right', 'total_copies' => 1, 'available_copies' => 0]);
 
     $loan = BorrowRecord::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book->id,
         'user_id' => $studentA->id,
         'borrowed_at' => now()->subDays(3),
@@ -117,6 +125,7 @@ it('allows self-renewal when eligible and blocks overdue, queued, or other patro
 
     // Another patron joins waitlist -> self-renewal is now blocked
     BookHold::query()->create([
+        'school_id' => $school->id,
         'book_id' => $book->id,
         'user_id' => $studentB->id,
         'status' => HoldStatus::Queued,

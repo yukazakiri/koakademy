@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\GeneralSetting;
+use App\Models\School;
 use App\Models\User;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Route;
@@ -29,8 +30,9 @@ beforeEach(function (): void {
 });
 
 it('calculates positive integer days_overdue in Carbon 3', function (): void {
-    $student = User::factory()->create(['role' => UserRole::Student]);
-    $book = Book::factory()->create();
+    $school = School::query()->first() ?? School::factory()->create();
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
+    $book = Book::factory()->create(['school_id' => $school->id]);
 
     $overdueRecord = BorrowRecord::query()->create([
         'book_id' => $book->id,
@@ -55,10 +57,12 @@ it('calculates positive integer days_overdue in Carbon 3', function (): void {
 });
 
 it('rejects borrowing ebook-only titles and enforces stock inside borrow transactions', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
-    $student = User::factory()->create(['role' => UserRole::Student]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
+    $student = User::factory()->create(['role' => UserRole::Student, 'school_id' => $school->id]);
 
     $ebookOnly = Book::factory()->create([
+        'school_id' => $school->id,
         'format' => BookFormat::Ebook,
         'total_copies' => 0,
         'available_copies' => 0,
@@ -78,6 +82,7 @@ it('rejects borrowing ebook-only titles and enforces stock inside borrow transac
     expect(BorrowRecord::query()->where('book_id', $ebookOnly->id)->count())->toBe(0);
 
     $physicalBook = Book::factory()->create([
+        'school_id' => $school->id,
         'format' => BookFormat::Physical,
         'total_copies' => 1,
         'available_copies' => 1,
@@ -169,10 +174,11 @@ it('includes hybrid books in the physical copies catalog shelf and stats', funct
 });
 
 it('searches authors by both name and nationality', function (): void {
-    $librarian = User::factory()->create(['role' => UserRole::Librarian]);
+    $school = School::query()->first() ?? School::factory()->create();
+    $librarian = User::factory()->create(['role' => UserRole::Librarian, 'school_id' => $school->id]);
 
-    Author::factory()->create(['name' => 'Jose Rizal', 'nationality' => 'Filipino']);
-    Author::factory()->create(['name' => 'Ada Lovelace', 'nationality' => 'British']);
+    Author::factory()->create(['school_id' => $school->id, 'name' => 'Jose Rizal', 'nationality' => 'Filipino']);
+    Author::factory()->create(['school_id' => $school->id, 'name' => 'Ada Lovelace', 'nationality' => 'British']);
 
     actingAs($librarian)
         ->get(route('administrators.library.authors.index', ['search' => 'Filipino']))

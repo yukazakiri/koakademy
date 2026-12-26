@@ -50,8 +50,20 @@ final class IdentifierGenerator
     /** Shared by non-HTTP entry points such as approved AI/MCP tools. */
     public function assignForNewStudent(array $attributes, ?int $schoolId = null): string
     {
+        return $this->assignForNewStudentWithExternal($attributes, $schoolId)['student_id'];
+    }
+
+    /**
+     * Resolve and assign a new student's identifier and normalized external LRN
+     * from a single locked configuration snapshot.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @return array{student_id: string, lrn: ?string}
+     */
+    public function assignForNewStudentWithExternal(array $attributes, ?int $schoolId = null): array
+    {
         if (DB::transactionLevel() === 0) {
-            return DB::transaction(fn (): string => $this->assignForNewStudent($attributes, $schoolId));
+            return DB::transaction(fn (): array => $this->assignForNewStudentWithExternal($attributes, $schoolId));
         }
         $this->sequenceFor(self::Student, lock: true, schoolId: $schoolId);
         $configuration = app(StudentConfigurationService::class);
@@ -63,6 +75,24 @@ final class IdentifierGenerator
                 throw ValidationException::withMessages([$field => 'This field is disabled by the school configuration.']);
             }
         }
+        $external = $configuration->externalFor($type->value, $schoolId);
+        $normalizedLrn = null;
+        if ($external['enabled'] ?? false) {
+            $rawLrn = $attributes['lrn'] ?? null;
+            if (is_string($rawLrn) || is_int($rawLrn)) {
+                $trimmed = mb_trim((string) $rawLrn);
+                if ($trimmed !== '') {
+                    $normalizedLrn = $trimmed;
+                    $attributes['lrn'] = $normalizedLrn;
+                } else {
+                    unset($attributes['lrn']);
+                }
+            } elseif ($rawLrn === null) {
+                unset($attributes['lrn']);
+            }
+        } else {
+            unset($attributes['lrn']);
+        }
         $rules = $configuration->rules([
             'email' => ['nullable', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:30'],
@@ -71,8 +101,14 @@ final class IdentifierGenerator
         ], $type->value, schoolId: $schoolId);
         Validator::make($attributes, $rules)->validate();
 
-        return $configuration->usesExternal($type->value, $schoolId)
-            ? (string) $attributes['lrn'] : $this->assign($type, null, 'automatic', $schoolId);
+        $studentId = ($external['enabled'] ?? false) && ($external['use_as_student_id'] ?? false)
+            ? (string) $normalizedLrn
+            : $this->assign($type, null, 'automatic', $schoolId);
+
+        return [
+            'student_id' => $studentId,
+            'lrn' => $normalizedLrn,
+        ];
     }
 
     /** Recheck an external number after acquiring the settings/sequence lock. */
@@ -346,12 +382,34 @@ final class IdentifierGenerator
         // Staff numbers are still installation-unique in faculty validation and
         // signup. Keep their shared installation counter until that contract changes.
         $scope = $key === self::Staff ? 'installation' : $this->scope($schoolId);
-        $base = IdSequence::query()->where('scope', $scope)->where('key', $key)->first();
-        $base ??= IdSequence::query()->createOrFirst(['scope' => $scope, 'key' => $key], $this->defaults($key, $schoolId));
-        if ($lock && $key === self::Student) {
-            // Lock base before category counters so settings and issuance serialize.
-            $base = IdSequence::query()->whereKey($base->id)->lockForUpdate()->firstOrFail();
+
+        if ($lock) {
+            // Lock before any non-locking SELECT so InnoDB REPEATABLE READ does not open
+            // a stale snapshot ahead of concurrent writers.
+            $base = IdSequence::query()
+                ->where('scope', $scope)
+                ->where('key', $key)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $base instanceof IdSequence) {
+                $created = IdSequence::query()->createOrFirst(['scope' => $scope, 'key' => $key], $this->defaults($key, $schoolId));
+                $base = IdSequence::query()->whereKey($created->id)->lockForUpdate()->firstOrFail();
+            }
+
+            if (DB::connection($base->getConnectionName())->getDriverName() === 'sqlite') {
+                // SQLite treats SELECT ... FOR UPDATE as a no-op; a no-op write on the
+                // sequence row upgrades the transaction to a write lock immediately.
+                DB::connection($base->getConnectionName())
+                    ->table($base->getTable())
+                    ->where('id', $base->id)
+                    ->update(['updated_at' => $base->getRawOriginal('updated_at')]);
+            }
+        } else {
+            $base = IdSequence::query()->where('scope', $scope)->where('key', $key)->first();
+            $base ??= IdSequence::query()->createOrFirst(['scope' => $scope, 'key' => $key], $this->defaults($key, $schoolId));
         }
+
         if ($key === self::Student && $type !== null && $base->counter_scope === 'by_type') {
             $key .= ':'.$type->value;
             $attributes = $base->getAttributes();
@@ -361,9 +419,11 @@ final class IdentifierGenerator
             if (! IdSequence::query()->where('scope', $scope)->where('key', $key)->exists()) {
                 IdSequence::query()->createOrFirst(['scope' => $scope, 'key' => $key], $attributes);
             }
+
+            return IdSequence::query()->where('scope', $scope)->where('key', $key)->when($lock, fn ($query) => $query->lockForUpdate())->firstOrFail();
         }
 
-        return IdSequence::query()->where('scope', $scope)->where('key', $key)->when($lock, fn ($query) => $query->lockForUpdate())->firstOrFail();
+        return $base;
     }
 
     public function assertPolicyFormat(IdSequence $sequence, StudentType $type, int $counter): void

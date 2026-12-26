@@ -76,6 +76,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::get('/settings', [App\Http\Controllers\ProfileController::class, 'index'])->name('settings.index');
         Route::get('/settings/newsletter', [App\Http\Controllers\AdministratorSystemManagementController::class, 'newsletter'])->name('settings.newsletter.index');
         Route::put('/settings', [App\Http\Controllers\ProfileController::class, 'updateUser'])->name('settings.update');
+        Route::post('/settings/email-change/reauth-code', [App\Http\Controllers\EmailChangeController::class, 'sendReauthCode'])->middleware('throttle:3,1')->name('settings.email-change.reauth-code');
+        Route::delete('/settings/email-change', [App\Http\Controllers\EmailChangeController::class, 'cancelPending'])->name('settings.email-change.cancel');
         Route::put('/settings/payment-workspace', [App\Http\Controllers\ProfileController::class, 'updatePaymentWorkspace'])->name('settings.payment-workspace.update');
         Route::put('/settings/faculty', [App\Http\Controllers\ProfileController::class, 'updateFaculty'])->name('settings.faculty.update');
         Route::put('/settings/password', [App\Http\Controllers\ProfileController::class, 'changePassword'])->name('settings.password.update');
@@ -87,8 +89,18 @@ Route::middleware(['auth', 'administrators.only'])
         Route::post('/settings/two-factor-authentication/recovery-codes', [App\Http\Controllers\ProfileController::class, 'regenerateRecoveryCodes'])->name('settings.two-factor.recovery-codes');
         Route::delete('/settings/other-browser-sessions', [App\Http\Controllers\ProfileController::class, 'logoutOtherBrowserSessions'])->name('settings.browser-sessions.logout');
 
-        Route::post('/settings/passkeys/options', [App\Http\Controllers\PasskeyController::class, 'generateRegistrationOptions'])->name('settings.passkeys.options');
-        Route::post('/settings/passkeys', [App\Http\Controllers\PasskeyController::class, 'store'])->name('settings.passkeys.store');
+        Route::post('/settings/passkeys/reauth/code', [App\Http\Controllers\PasskeyController::class, 'sendReauthCode'])
+            ->middleware('throttle:passkey-reauth-email')
+            ->name('settings.passkeys.reauth.code');
+        Route::post('/settings/passkeys/reauth', [App\Http\Controllers\PasskeyController::class, 'reauthenticate'])
+            ->middleware('throttle:passkey-reauth')
+            ->name('settings.passkeys.reauth');
+        Route::post('/settings/passkeys/options', [App\Http\Controllers\PasskeyController::class, 'generateRegistrationOptions'])
+            ->middleware('passkey.reauth')
+            ->name('settings.passkeys.options');
+        Route::post('/settings/passkeys', [App\Http\Controllers\PasskeyController::class, 'store'])
+            ->middleware('passkey.reauth')
+            ->name('settings.passkeys.store');
         Route::delete('/settings/passkeys/{id}', [App\Http\Controllers\PasskeyController::class, 'destroy'])->name('settings.passkeys.destroy');
         Route::get('/settings/passkeys', [App\Http\Controllers\PasskeyController::class, 'index'])->name('settings.passkeys.index');
 
@@ -671,6 +683,8 @@ Route::middleware(['auth', 'administrators.only'])
         Route::get('/system-management/identifiers', [App\Http\Controllers\AdministratorSystemManagementController::class, 'identifiers'])->name('system-management.identifiers.index');
         Route::get('/system-management/student-configuration', [App\Http\Controllers\AdministratorSystemManagementController::class, 'studentConfiguration'])->name('system-management.student-configuration.index');
         Route::put('/system-management/student-configuration', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateStudentConfiguration'])->name('system-management.student-configuration.update');
+        Route::get('/system-management/legal-notices', [App\Http\Controllers\Administrators\LegalNoticeSettingsController::class, 'index'])->name('system-management.legal-notices.index');
+        Route::put('/system-management/legal-notices', [App\Http\Controllers\Administrators\LegalNoticeSettingsController::class, 'update'])->name('system-management.legal-notices.update');
         Route::get('/system-management/faculty-fields', [App\Http\Controllers\AdministratorSystemManagementController::class, 'facultyFields'])->name('system-management.faculty-fields.index');
         Route::post('/system-management/school', [App\Http\Controllers\AdministratorSystemManagementController::class, 'storeSchool'])->name('system-management.school.store');
         Route::put('/system-management/school', [App\Http\Controllers\AdministratorSystemManagementController::class, 'updateSchool'])->name('system-management.school.update');

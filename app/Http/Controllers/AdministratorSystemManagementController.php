@@ -91,6 +91,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Redirect;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -1363,7 +1364,7 @@ final class AdministratorSystemManagementController extends Controller
             'tagline' => 'nullable|string|max:255',
             'copyright_text' => 'nullable|string|max:255',
             'theme_color' => 'nullable|string|max:50',
-            'currency' => 'nullable|string|in:PHP,USD',
+            'currency' => ['nullable', 'string', \App\Support\Currency::rule()],
             'auth_layout' => 'nullable|string|in:card,split,minimal',
             'default_country_code' => 'nullable|string|max:10',
             'logo' => 'nullable|file|mimes:jpeg,png,gif,webp,svg|max:5120',
@@ -1377,6 +1378,10 @@ final class AdministratorSystemManagementController extends Controller
             $siteSettings->og_image = $paths['og_image'];
         }
 
+        $normalizedCurrency = isset($validated['currency']) && $validated['currency'] !== ''
+            ? \App\Support\Currency::normalize((string) $validated['currency'])
+            : null;
+
         // Update Spatie Settings
         $siteSettings->app_name = $validated['app_name'] ?? null;
         $siteSettings->app_short_name = $validated['app_short_name'] ?? null;
@@ -1388,10 +1393,14 @@ final class AdministratorSystemManagementController extends Controller
         $siteSettings->tagline = $validated['tagline'] ?? null;
         $siteSettings->copyright_text = $validated['copyright_text'] ?? null;
         $siteSettings->theme_color = $validated['theme_color'] ?? null;
-        $siteSettings->currency = $validated['currency'] ?? null;
+        $siteSettings->currency = $normalizedCurrency;
         $siteSettings->auth_layout = $validated['auth_layout'] ?? 'split';
         $siteSettings->default_country_code = $validated['default_country_code'] ?? null;
         $siteSettings->save();
+
+        if ($normalizedCurrency !== null) {
+            app(GeneralSettingsService::class)->syncCurrency($normalizedCurrency, saveSiteSettings: false);
+        }
 
         return Redirect::back()->with('success', 'Brand settings updated successfully. Logo has been converted for all formats — favicon, PWA icons, and OG image.');
     }
@@ -1662,7 +1671,7 @@ final class AdministratorSystemManagementController extends Controller
         $this->authorize('updateSchool', GeneralSetting::class);
 
         $validated = $request->validate([
-            'semester' => ['required', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
             'school_starting_date' => ['required', 'date'],
             'school_ending_date' => ['required', 'date', 'after_or_equal:school_starting_date'],
             'maximum_registrar_year_level' => ['nullable', 'integer', 'between:2,7'],
@@ -1675,6 +1684,14 @@ final class AdministratorSystemManagementController extends Controller
         }
 
         return Redirect::back()->with('success', 'Academic calendar defaults updated successfully.');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function buildSystemManagementPayload(string $activeSection): array
+    {
+        return $this->getSystemManagementPayload($activeSection);
     }
 
     /**
@@ -2047,8 +2064,8 @@ final class AdministratorSystemManagementController extends Controller
     private function deleteSchoolScopedRecords(int $schoolId): void
     {
         $tables = collect(Schema::getTableListing())
-            ->filter(fn (string $table): bool => $table !== 'schools' && Schema::hasColumn($table, 'school_id'))
-            ->reject(fn (string $table): bool => $table === 'users')
+            ->filter(fn (string $table): bool => Str::afterLast($table, '.') !== 'schools' && Schema::hasColumn($table, 'school_id'))
+            ->reject(fn (string $table): bool => in_array(Str::afterLast($table, '.'), ['users', 'enrollment_consent_records'], true))
             ->values();
 
         $pendingTables = $tables->all();

@@ -9,17 +9,21 @@ use App\Enums\UserRole;
 use App\Models\Faculty;
 use App\Models\User;
 use App\Services\Auth\LoginAttemptService;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\Auth\PendingSocialSignupService;
 use App\Services\Auth\SignupEmailLookupService;
 use App\Services\Auth\SignupOtpService;
 use App\Services\FacultySignupService;
 use App\Services\StudentConfigurationService;
 use App\Services\StudentOrganizationAssignmentService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -39,6 +43,7 @@ final class AuthController extends Controller
         private readonly PendingSocialSignupService $pendingSocial,
         private readonly SignupEmailLookupService $emailLookup,
         private readonly StudentConfigurationService $studentConfig,
+        private readonly PendingMfaChallengeService $pendingMfa,
     ) {}
 
     public function showLoginForm(Request $request): Response
@@ -101,8 +106,7 @@ final class AuthController extends Controller
             // Check for enabled 2FA login challenges without removing configured credentials.
             if ($user->requiresTwoFactorChallenge()) {
                 Auth::logout();
-                $request->session()->put('auth.2fa.id', $user->id);
-                $request->session()->put('auth.2fa.remember', $remember);
+                $this->pendingMfa->startBrowserChallenge($request, $user, $remember);
 
                 return redirect()->route('two-factor.login');
             }
@@ -294,13 +298,24 @@ final class AuthController extends Controller
         }
 
         // Verify OTP unless the active OAuth provider cryptographically verified this exact email.
+        $otpChallengeId = null;
         if (! $canSkipOtp) {
             $otp = preg_replace('/[\s-]+/', '', (string) $request->otp) ?? '';
-            if (! $this->signupOtps->verify($email, $otp)) {
+            try {
+                $otpResult = $this->signupOtps->verifyWithStatus($email, $otp);
+            } catch (LockTimeoutException) {
                 return back()
-                    ->withErrors(['otp' => $this->signupOtpError($email)])
+                    ->withErrors(['otp' => 'Verification is temporarily busy. Please try again.'])
                     ->withInput($request->except(['password', 'password_confirmation']));
             }
+
+            if (! $otpResult['verified']) {
+                return back()
+                    ->withErrors(['otp' => $this->signupOtpError($otpResult['exhausted'])])
+                    ->withInput($request->except(['password', 'password_confirmation']));
+            }
+
+            $otpChallengeId = $otpResult['challenge_id'];
         }
 
         try {
@@ -364,10 +379,14 @@ final class AuthController extends Controller
             return back()
                 ->withErrors($exception->errors())
                 ->withInput($request->except(['password', 'password_confirmation']));
+        } catch (UniqueConstraintViolationException) {
+            return back()
+                ->withErrors(['email' => 'An account with this email already exists.'])
+                ->withInput($request->except(['password', 'password_confirmation']));
         }
 
-        if (! $canSkipOtp) {
-            $this->signupOtps->forget($email);
+        if (! $canSkipOtp && $otpChallengeId !== null) {
+            $this->forgetConsumedOtp($email, $otpChallengeId);
         }
 
         $linkedProvider = $this->pendingSocial->linkToUser($request, $user, allowDifferentEmail: true);
@@ -417,13 +436,24 @@ final class AuthController extends Controller
         }
 
         // Verify OTP unless the active OAuth provider cryptographically verified this exact email.
+        $otpChallengeId = null;
         if (! $canSkipOtp) {
             $otp = preg_replace('/[\s-]+/', '', (string) $request->otp) ?? '';
-            if (! $this->signupOtps->verify($email, $otp)) {
+            try {
+                $otpResult = $this->signupOtps->verifyWithStatus($email, $otp);
+            } catch (LockTimeoutException) {
                 return back()
-                    ->withErrors(['otp' => $this->signupOtpError($email)])
+                    ->withErrors(['otp' => 'Verification is temporarily busy. Please try again.'])
                     ->withInput($request->except(['password', 'password_confirmation']));
             }
+
+            if (! $otpResult['verified']) {
+                return back()
+                    ->withErrors(['otp' => $this->signupOtpError($otpResult['exhausted'])])
+                    ->withInput($request->except(['password', 'password_confirmation']));
+            }
+
+            $otpChallengeId = $otpResult['challenge_id'];
         }
 
         try {
@@ -485,11 +515,15 @@ final class AuthController extends Controller
             return back()
                 ->withErrors($exception->errors())
                 ->withInput($request->except(['password', 'password_confirmation']));
+        } catch (UniqueConstraintViolationException) {
+            return back()
+                ->withErrors(['email' => 'An account with this email already exists.'])
+                ->withInput($request->except(['password', 'password_confirmation']));
         }
 
-        // Clear OTP after successful verification
-        if (! $canSkipOtp) {
-            $this->signupOtps->forget($email);
+        // Clear only the exact OTP challenge that authorized this signup.
+        if (! $canSkipOtp && $otpChallengeId !== null) {
+            $this->forgetConsumedOtp($email, $otpChallengeId);
         }
 
         $linkedProvider = $this->pendingSocial->linkToUser($request, $user, allowDifferentEmail: true);
@@ -509,13 +543,27 @@ final class AuthController extends Controller
     /**
      * The message shown when a signup verification code is not accepted.
      */
-    private function signupOtpError(string $email): string
+    private function signupOtpError(bool $exhausted): string
     {
-        if ($this->signupOtps->exhausted($email)) {
+        if ($exhausted) {
             return 'Too many incorrect verification codes. Please request a new code.';
         }
 
         return 'Invalid or expired verification code.';
+    }
+
+    /**
+     * Clear the consumed OTP challenge after the account transaction commits.
+     */
+    private function forgetConsumedOtp(string $email, string $challengeId): void
+    {
+        try {
+            $this->signupOtps->forget($email, $challengeId);
+        } catch (LockTimeoutException) {
+            Log::warning('Timed out clearing consumed signup OTP challenge.', [
+                'challenge_id' => $challengeId,
+            ]);
+        }
     }
 
     /**

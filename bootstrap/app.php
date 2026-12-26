@@ -91,6 +91,13 @@ $app = Application::configure(basePath: dirname(__DIR__))
             App\Http\Middleware\EnsureUserAccountAccess::class,
         );
 
+        // Revalidate web tenant context before route model binding so cross-school
+        // or tenantless authenticated requests fail closed instead of binding records.
+        $middleware->prependToPriorityList(
+            Illuminate\Routing\Middleware\SubstituteBindings::class,
+            SetTenantContext::class,
+        );
+
         // Tenant resolution must run after authentication so bearer-token
         // requests are scoped instead of falling back to every school.
         $middleware->appendToPriorityList(
@@ -120,6 +127,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'api.etag' => App\Http\Middleware\SupportApiEtag::class,
             'mcp.enabled' => EnsureMcpEnabled::class,
             'auth.mcp' => App\Http\Middleware\AuthenticateMcp::class,
+            'passkey.reauth' => App\Http\Middleware\EnsurePasskeyReauthenticated::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

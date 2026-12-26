@@ -190,6 +190,10 @@ final class ComprehensiveScheduleService
                 'capacity' => $s->class?->maximum_slots ?? $room->capacity ?? 40,
             ])->all();
 
+            $schedulingPolicy = \App\Support\ScheduleDelivery::policy();
+            $operatingWindow = $this->resolveOperatingWindow($schedules, $dayOfWeek, $schedulingPolicy);
+            $timezone = (string) config('app.timezone', 'UTC');
+
             $roomData = [
                 'room_id' => $room->id,
                 'name' => $room->name,
@@ -199,7 +203,34 @@ final class ComprehensiveScheduleService
             ];
 
             if ($checkAvailability) {
-                $roomData['available_windows'] = $this->calculateFreeWindows($schedules, $dayOfWeek);
+                $computed = $this->calculateFreeWindows($schedules, $operatingWindow, (bool) $room->is_active);
+                $notes = [];
+
+                if (! $room->is_active) {
+                    $notes[] = 'Room is inactive and not available for booking.';
+                }
+                if (! $operatingWindow['configured']) {
+                    $notes[] = 'School operating hours are not explicitly configured; showing an assumed default window expanded to fit any recorded bookings.';
+                }
+                if (! $schedulingPolicy['check_room_conflicts']) {
+                    $notes[] = 'Room conflict checking is currently disabled in scheduling settings.';
+                }
+                $notes[] = 'Only face-to-face class schedules are checked; non-class room reservations are not tracked in this installation, so availability is partial.';
+
+                $roomData['availability_status'] = ! $room->is_active ? 'inactive' : 'partial';
+                $roomData['available_windows'] = $computed['formatted'];
+                $roomData['available_intervals'] = $computed['intervals'];
+                $roomData['operating_hours'] = [
+                    'start' => $operatingWindow['start'],
+                    'end' => $operatingWindow['end'],
+                    'configured' => $operatingWindow['configured'],
+                    'source' => $operatingWindow['source'],
+                ];
+                $roomData['days_checked'] = $operatingWindow['days'];
+                $roomData['excluded_days'] = $operatingWindow['excluded_days'];
+                $roomData['booking_sources_checked'] = ['class_schedules (delivery_mode=face_to_face)'];
+                $roomData['booking_sources_not_tracked'] = ['non_class_reservations'];
+                $roomData['availability_notes'] = $notes;
             }
 
             $results[] = $roomData;
@@ -208,7 +239,8 @@ final class ComprehensiveScheduleService
         return [
             'type' => 'room',
             'academic_period' => "SY {$schoolYear} - Semester {$semester}",
-            'day_filter' => $dayOfWeek ?? 'All Days',
+            'timezone' => (string) config('app.timezone', 'UTC'),
+            'day_filter' => $dayOfWeek ?? 'All Applicable Days',
             'count' => count($results),
             'rooms' => $results,
         ];
@@ -532,28 +564,186 @@ final class ComprehensiveScheduleService
     }
 
     /**
-     * Compute open windows for classroom schedules.
+     * Resolve applicable days and operating hours for room availability checks.
      *
      * @param  \Illuminate\Support\Collection<int, Schedule>  $schedules
-     * @return array<string, list<string>>
+     * @param  array<string, mixed>  $schedulingPolicy
+     * @return array{start: string, end: string, start_minutes: int, end_minutes: int, configured: bool, source: string, days: list<string>, excluded_days: list<string>}
      */
-    private function calculateFreeWindows($schedules, ?string $dayOfWeek): array
+    private function resolveOperatingWindow($schedules, ?string $dayOfWeek, array $schedulingPolicy): array
     {
-        $days = $dayOfWeek ? [$dayOfWeek] : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-        $freeWindows = [];
+        $savedConfig = data_get($this->settings->getGlobalSettingsModel()?->more_configs, 'scheduling', []);
+        $savedStart = is_array($savedConfig) ? $this->parseTimeMinutes($savedConfig['operating_hours_start'] ?? null) : null;
+        $savedEnd = is_array($savedConfig) ? $this->parseTimeMinutes($savedConfig['operating_hours_end'] ?? null) : null;
 
-        foreach ($days as $day) {
-            $dayBookings = $schedules->filter(fn ($s) => mb_strtolower((string) $s->day_of_week) === mb_strtolower($day));
+        if ($savedStart !== null && $savedEnd !== null && $savedStart < $savedEnd) {
+            $configured = true;
+            $source = 'school_scheduling_settings';
+            $startMinutes = $savedStart;
+            $endMinutes = $savedEnd;
+        } else {
+            $configured = false;
+            $source = 'assumed_default_window_not_configured';
+            $startMinutes = 7 * 60;
+            $endMinutes = 20 * 60;
 
-            if ($dayBookings->isEmpty()) {
-                $freeWindows[$day] = ['07:00 AM - 08:00 PM (Entire day open)'];
+            foreach ($schedules as $schedule) {
+                $bookingStart = $this->parseTimeMinutes($schedule->start_time?->format('H:i'));
+                $bookingEnd = $this->parseTimeMinutes($schedule->end_time?->format('H:i'));
+                if ($bookingStart !== null && $bookingStart < $startMinutes) {
+                    $startMinutes = $bookingStart;
+                }
+                if ($bookingEnd !== null && $bookingEnd > $endMinutes) {
+                    $endMinutes = $bookingEnd;
+                }
+            }
+        }
+
+        if ($dayOfWeek !== null) {
+            $days = [$dayOfWeek];
+            $excludedDays = [];
+        } else {
+            $allowedDays = \App\Support\ScheduleDelivery::allowedDays($schedulingPolicy);
+            $bookedDays = $schedules
+                ->pluck('day_of_week')
+                ->filter(fn (mixed $day): bool => is_string($day) && mb_trim($day) !== '')
+                ->map(fn (string $day): string => mb_convert_case(mb_trim($day), MB_CASE_TITLE))
+                ->unique()
+                ->values()
+                ->all();
+
+            $days = array_values(array_filter(
+                \App\Support\ScheduleDelivery::ALL_DAYS,
+                fn (string $day): bool => in_array($day, $allowedDays, true) || in_array($day, $bookedDays, true),
+            ));
+            $excludedDays = array_values(array_diff(\App\Support\ScheduleDelivery::ALL_DAYS, $days));
+        }
+
+        return [
+            'start' => $this->formatMinutes24($startMinutes),
+            'end' => $this->formatMinutes24($endMinutes),
+            'start_minutes' => $startMinutes,
+            'end_minutes' => $endMinutes,
+            'configured' => $configured,
+            'source' => $source,
+            'days' => $days,
+            'excluded_days' => $excludedDays,
+        ];
+    }
+
+    /**
+     * Compute real open windows for classroom schedules by subtracting merged booked intervals.
+     *
+     * @param  \Illuminate\Support\Collection<int, Schedule>  $schedules
+     * @param  array{start: string, end: string, start_minutes: int, end_minutes: int, configured: bool, source: string, days: list<string>, excluded_days: list<string>}  $operatingWindow
+     * @return array{formatted: array<string, list<string>>, intervals: array<string, list<array{start: string, end: string}>>}
+     */
+    private function calculateFreeWindows($schedules, array $operatingWindow, bool $isActive): array
+    {
+        $formatted = [];
+        $intervals = [];
+
+        foreach ($operatingWindow['days'] as $day) {
+            if (! $isActive) {
+                $formatted[$day] = [];
+                $intervals[$day] = [];
 
                 continue;
             }
 
-            $freeWindows[$day] = ['Open outside booked class intervals (07:00 AM - 08:00 PM)'];
+            $bookedRanges = $schedules
+                ->filter(fn (Schedule $s): bool => mb_strtolower((string) $s->day_of_week) === mb_strtolower($day))
+                ->map(function (Schedule $s): ?array {
+                    $start = $this->parseTimeMinutes($s->start_time?->format('H:i'));
+                    $end = $this->parseTimeMinutes($s->end_time?->format('H:i'));
+
+                    return ($start !== null && $end !== null && $start < $end) ? [$start, $end] : null;
+                })
+                ->filter()
+                ->sortBy(fn (array $range): int => $range[0])
+                ->values()
+                ->all();
+
+            // Merge overlapping and adjacent intervals.
+            $merged = [];
+            foreach ($bookedRanges as [$start, $end]) {
+                if ($merged === [] || $start > $merged[count($merged) - 1][1]) {
+                    $merged[] = [$start, $end];
+                } else {
+                    $merged[count($merged) - 1][1] = max($merged[count($merged) - 1][1], $end);
+                }
+            }
+
+            $cursor = $operatingWindow['start_minutes'];
+            $limit = $operatingWindow['end_minutes'];
+            $dayFormatted = [];
+            $dayIntervals = [];
+
+            foreach ($merged as [$start, $end]) {
+                if ($end <= $cursor) {
+                    continue;
+                }
+                if ($start >= $limit) {
+                    break;
+                }
+                if ($start > $cursor) {
+                    $dayFormatted[] = $this->formatMinutes12($cursor).' - '.$this->formatMinutes12($start);
+                    $dayIntervals[] = [
+                        'start' => $this->formatMinutes24($cursor),
+                        'end' => $this->formatMinutes24($start),
+                    ];
+                }
+                $cursor = max($cursor, $end);
+            }
+
+            if ($cursor < $limit) {
+                $dayFormatted[] = $this->formatMinutes12($cursor).' - '.$this->formatMinutes12($limit);
+                $dayIntervals[] = [
+                    'start' => $this->formatMinutes24($cursor),
+                    'end' => $this->formatMinutes24($limit),
+                ];
+            }
+
+            $formatted[$day] = $dayFormatted;
+            $intervals[$day] = $dayIntervals;
         }
 
-        return $freeWindows;
+        return [
+            'formatted' => $formatted,
+            'intervals' => $intervals,
+        ];
+    }
+
+    private function parseTimeMinutes(mixed $value): ?int
+    {
+        if (! is_string($value) || ! preg_match('/^(\d{1,2}):(\d{2})(?::\d{2})?$/', mb_trim($value), $matches)) {
+            return null;
+        }
+
+        $hours = (int) $matches[1];
+        $minutes = (int) $matches[2];
+        if ($hours < 0 || $hours > 24 || $minutes < 0 || $minutes > 59 || ($hours === 24 && $minutes > 0)) {
+            return null;
+        }
+
+        return ($hours * 60) + $minutes;
+    }
+
+    private function formatMinutes24(int $minutes): string
+    {
+        return sprintf('%02d:%02d', intdiv($minutes, 60), $minutes % 60);
+    }
+
+    private function formatMinutes12(int $minutes): string
+    {
+        $hours24 = intdiv($minutes, 60);
+        $mins = $minutes % 60;
+        $period = $hours24 >= 12 && $hours24 < 24 ? 'PM' : 'AM';
+        $hours12 = $hours24 % 12;
+        if ($hours12 === 0) {
+            $hours12 = 12;
+        }
+
+        return sprintf('%02d:%02d %s', $hours12, $mins, $period);
     }
 }

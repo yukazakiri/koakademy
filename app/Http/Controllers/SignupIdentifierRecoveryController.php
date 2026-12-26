@@ -67,8 +67,18 @@ final class SignupIdentifierRecoveryController extends Controller
                     ->values();
 
                 if ($eligibleFaculties->isNotEmpty()) {
+                    $candidateIds = $eligibleFaculties->pluck('id')->map(fn (mixed $id): string => (string) $id)->all();
                     $claimedRecordIds = User::query()
-                        ->whereIn('record_id', $eligibleFaculties->pluck('id')->map(fn (mixed $id): string => (string) $id)->all())
+                        ->whereIn('record_id', $candidateIds)
+                        ->where(static function ($query): void {
+                            $query->whereNotNull('faculty_id_number')
+                                ->orWhereNotIn('role', [
+                                    \App\Enums\UserRole::Student->value,
+                                    \App\Enums\UserRole::GraduateStudent->value,
+                                    \App\Enums\UserRole::ShsStudent->value,
+                                    \App\Enums\UserRole::User->value,
+                                ]);
+                        })
                         ->pluck('record_id')
                         ->map(fn (mixed $id): string => (string) $id)
                         ->all();

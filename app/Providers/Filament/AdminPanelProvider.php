@@ -9,6 +9,7 @@ use AlizHarb\ActivityLog\ActivityLogPlugin;
 use App\Enums\UserRole;
 use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
 use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
+use App\Filament\AvatarProviders\LocalAvatarProvider;
 use App\Filament\GlobalSearch\ModuleAwareGlobalSearchProvider;
 use App\Filament\Pages\Backups;
 use App\Filament\Pages\Dashboard;
@@ -23,8 +24,8 @@ use App\Http\Middleware\SetTenantContext;
 use App\Modules\ModuleAccessService;
 use App\Services\AnalyticsSettingsService;
 use App\Settings\SiteSettings;
+use App\Support\LocalAvatar;
 use Awcodes\Gravatar\GravatarPlugin;
-use Awcodes\Gravatar\GravatarProvider;
 use Backstage\Mails\MailsPlugin;
 use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
 use Exception;
@@ -98,7 +99,7 @@ final class AdminPanelProvider extends PanelProvider
                 ->shouldShowThemeColorForm(true)
                 ->shouldShowMultiFactorAuthentication()
                 ->shouldShowSanctumTokens()
-                ->shouldShowEmailForm(true)
+                ->shouldShowEmailForm(false)
                 ->customProfileComponents([
                     \App\Livewire\PasskeyForm::class,
                 ]),
@@ -134,9 +135,6 @@ final class AdminPanelProvider extends PanelProvider
                 ->visible(fn (): bool => Auth::user()?->hasRole(UserRole::Developer) ?? false)
                 ->showDebugModeWarning()
                 ->showGitBranch(),
-            GravatarPlugin::make()
-                ->default('initials')
-                ->size(200),
             PennantManagerPlugin::make(),
             FilamentSpatieLaravelBackupPlugin::make()
                 ->usingPage(Backups::class),
@@ -153,6 +151,12 @@ final class AdminPanelProvider extends PanelProvider
         ];
 
         $isTestingEnvironment = ($_ENV['APP_ENV'] ?? $_SERVER['APP_ENV'] ?? null) === 'testing';
+
+        if (LocalAvatar::gravatarEnabled()) {
+            $plugins[] = GravatarPlugin::make()
+                ->default('initials')
+                ->size(200);
+        }
 
         if (! $isTestingEnvironment || config('filament-modules.enabled_in_testing', false)) {
             $plugins[] = DiscoveredModulesPlugin::make();
@@ -319,10 +323,10 @@ final class AdminPanelProvider extends PanelProvider
                 AuthenticateSession::class,
                 ShareErrorsFromSession::class,
                 VerifyCsrfToken::class,
+                SetTenantContext::class,
                 SubstituteBindings::class,
                 DisableBladeIconComponents::class,
                 DispatchServingFilamentEvent::class,
-                SetTenantContext::class,
                 \App\Http\Middleware\SecurityHeaders::class,
             ])
             ->authMiddleware([
@@ -345,7 +349,7 @@ final class AdminPanelProvider extends PanelProvider
                     ->url(fn (): string => '/administrators/system-management/ai')
                     ->icon(Heroicon::OutlinedSparkles),
             ])
-            ->defaultAvatarProvider(GravatarProvider::class)
+            ->defaultAvatarProvider(LocalAvatarProvider::class)
             ->maxContentWidth(Width::Full)
             ->globalSearch(ModuleAwareGlobalSearchProvider::class)
             ->globalSearchKeyBindings(['command+l', 'ctrl+l'])
@@ -356,7 +360,7 @@ final class AdminPanelProvider extends PanelProvider
             })
             ->sidebarCollapsibleOnDesktop()
             ->databaseTransactions()
-            ->profile()
+            ->profile(\App\Filament\Auth\EditProfile::class)
             ->multiFactorAuthentication([
                 SecurityAwareAppAuthentication::make()
                     ->recoverable(),

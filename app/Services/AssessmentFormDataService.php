@@ -160,12 +160,8 @@ final readonly class AssessmentFormDataService
         $semesterLabel = $this->resolveSemesterLabel($semester);
         $isOfficial = $this->isOfficialEnrollment($enrollment);
         $branding = $this->brandingService->resolve();
-        $currencyCode = $this->siteSettings->getCurrency();
-        $currencySymbol = match ($currencyCode) {
-            'USD' => '$',
-            'EUR' => '€',
-            default => '₱',
-        };
+        $currencyCode = \App\Support\Currency::normalize($this->siteSettings->getCurrency());
+        $currencySymbol = \App\Support\Currency::symbol($currencyCode);
 
         $student = $enrollment->student;
         $scholarshipRaw = $student?->scholarship_type;

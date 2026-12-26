@@ -268,7 +268,11 @@ final class AdminEnrollmentOperationsApiController extends Controller
             'transfer_type' => ['required', 'string', Rule::in(['section_transfer', 'program_shift'])],
             'target_section' => ['required_if:transfer_type,section_transfer', 'nullable', 'string', 'max:80'],
             'target_course_id' => ['required_if:transfer_type,program_shift', 'nullable', 'integer', 'exists:courses,id'],
-            'target_year_level' => ['nullable', 'integer', 'min:1', 'max:5'],
+            'target_year_level' => ['nullable', 'integer', 'min:1', 'max:12'],
+            'reconcile_curriculum' => ['sometimes', 'boolean'],
+            'fee_schedule_version_id' => ['nullable', 'integer', 'exists:fee_schedule_versions,id'],
+            'approved_miscellaneous_fee' => ['nullable', 'numeric', 'min:0', 'max:999999.99'],
+            'approved_overall_total' => ['nullable', 'numeric', 'min:0', 'max:9999999.99'],
             'force_overload' => ['sometimes', 'boolean'],
         ]);
 
@@ -280,9 +284,17 @@ final class AdminEnrollmentOperationsApiController extends Controller
                     (bool) ($validated['force_overload'] ?? false),
                 )
                 : $this->transferService->previewProgramShift(
-                    $enrollment,
-                    (int) $validated['target_course_id'],
-                    isset($validated['target_year_level']) ? (int) $validated['target_year_level'] : null,
+                    enrollment: $enrollment,
+                    targetCourseId: (int) $validated['target_course_id'],
+                    targetYearLevel: isset($validated['target_year_level']) ? (int) $validated['target_year_level'] : null,
+                    reconcileCurriculum: (bool) ($validated['reconcile_curriculum'] ?? true),
+                    feeScheduleVersionId: isset($validated['fee_schedule_version_id']) ? (int) $validated['fee_schedule_version_id'] : null,
+                    approvedMiscellaneousFee: array_key_exists('approved_miscellaneous_fee', $validated) && $validated['approved_miscellaneous_fee'] !== null
+                        ? (float) $validated['approved_miscellaneous_fee']
+                        : null,
+                    approvedOverallTotal: array_key_exists('approved_overall_total', $validated) && $validated['approved_overall_total'] !== null
+                        ? (float) $validated['approved_overall_total']
+                        : null,
                 );
 
             return response()->json(['data' => $preview]);
@@ -337,11 +349,16 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
         $validated = $request->validate([
             'target_course_id' => ['required', 'integer', 'exists:courses,id'],
-            'target_year_level' => ['nullable', 'integer', 'min:1', 'max:5'],
+            'target_year_level' => ['nullable', 'integer', 'min:1', 'max:12'],
             'target_section' => ['nullable', 'string', 'max:80'],
             'reconcile_curriculum' => ['sometimes', 'boolean'],
             'force_overload' => ['sometimes', 'boolean'],
             'confirm_grade_loss' => ['sometimes', 'boolean'],
+            'fee_schedule_version_id' => ['nullable', 'integer', 'exists:fee_schedule_versions,id'],
+            'approved_miscellaneous_fee' => ['nullable', 'numeric', 'min:0', 'max:999999.99'],
+            'approved_overall_total' => ['nullable', 'numeric', 'min:0', 'max:9999999.99'],
+            'expected_new_tuition_total' => ['nullable', 'numeric', 'min:0', 'max:9999999.99'],
+            'confirm_fee_change' => ['sometimes', 'boolean'],
             'reason' => ['required', 'string', 'min:3', 'max:1000'],
         ]);
 
@@ -356,6 +373,17 @@ final class AdminEnrollmentOperationsApiController extends Controller
                 reconcileCurriculum: (bool) ($validated['reconcile_curriculum'] ?? true),
                 forceOverload: (bool) ($validated['force_overload'] ?? false),
                 confirmGradeLoss: (bool) ($validated['confirm_grade_loss'] ?? false),
+                feeScheduleVersionId: isset($validated['fee_schedule_version_id']) ? (int) $validated['fee_schedule_version_id'] : null,
+                approvedMiscellaneousFee: array_key_exists('approved_miscellaneous_fee', $validated) && $validated['approved_miscellaneous_fee'] !== null
+                    ? (float) $validated['approved_miscellaneous_fee']
+                    : null,
+                approvedOverallTotal: array_key_exists('approved_overall_total', $validated) && $validated['approved_overall_total'] !== null
+                    ? (float) $validated['approved_overall_total']
+                    : null,
+                expectedNewTuitionTotal: array_key_exists('expected_new_tuition_total', $validated) && $validated['expected_new_tuition_total'] !== null
+                    ? (float) $validated['expected_new_tuition_total']
+                    : null,
+                confirmFeeChange: (bool) ($validated['confirm_fee_change'] ?? false),
             );
             $log->load(['fromCourse:id,code,title', 'toCourse:id,code,title', 'performedBy:id,name']);
 
@@ -414,7 +442,7 @@ final class AdminEnrollmentOperationsApiController extends Controller
 
         $validated = $request->validate([
             'subject_enrollment_id' => ['required', 'integer', 'exists:subject_enrollments,id'],
-            'preferred_class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'preferred_class_id' => ['nullable', 'integer'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
@@ -537,12 +565,17 @@ final class AdminEnrollmentOperationsApiController extends Controller
         }
 
         $validated = $request->validate([
-            'class_id' => ['required', 'integer', 'exists:classes,id'],
+            'class_id' => ['required', 'integer'],
             'force_overload' => ['sometimes', 'boolean'],
         ]);
 
-        /** @var Classes $class */
-        $class = Classes::query()->findOrFail((int) $validated['class_id']);
+        $class = Classes::query()->find((int) $validated['class_id']);
+        if (! $class instanceof Classes) {
+            return response()->json([
+                'error' => true,
+                'message' => EnrollmentWaitlistService::INCOMPATIBLE_CLASS_MESSAGE,
+            ], 422);
+        }
 
         try {
             $this->waitlistService->assignClass(
@@ -568,7 +601,7 @@ final class AdminEnrollmentOperationsApiController extends Controller
         }
 
         $validated = $request->validate([
-            'target_class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'target_class_id' => ['nullable', 'integer'],
             'force_overload' => ['sometimes', 'boolean'],
             'fifo_override_reason' => ['nullable', 'string', 'min:5', 'max:500'],
         ]);

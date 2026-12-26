@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\User;
 use App\Services\Auth\LoginAttemptService;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\Auth\SignupOtpService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Hash;
@@ -109,7 +110,7 @@ it('never reveals whether an account exists when the password is wrong', functio
 it('throttles the two-factor challenge endpoint', function (): void {
     $user = User::factory()->create(['email' => 'mfa@example.com']);
 
-    $this->withSession(['auth.2fa.id' => $user->id]);
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user));
 
     // An empty code is not a guess, so it does not spend an attempt and only
     // the rate limiter can stop the request.
@@ -123,7 +124,7 @@ it('throttles the two-factor challenge endpoint', function (): void {
 it('ends a two-factor challenge after too many wrong codes', function (): void {
     $user = User::factory()->create(['email' => 'mfa.lockout@example.com']);
 
-    $this->withSession(['auth.2fa.id' => $user->id]);
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user));
 
     for ($attempt = 0; $attempt < 4; $attempt++) {
         $this->post('/two-factor-challenge', ['code' => '000000'])->assertRedirect();
@@ -134,7 +135,7 @@ it('ends a two-factor challenge after too many wrong codes', function (): void {
         ->assertRedirect(route('login'));
 
     // A new challenge cannot be used to reset the counter.
-    $this->withSession(['auth.2fa.id' => $user->id]);
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user));
 
     $this->post('/two-factor-challenge', ['code' => '123456'])
         ->assertRedirect(route('login'));
@@ -145,7 +146,7 @@ it('ends a two-factor challenge after too many wrong codes', function (): void {
 it('throttles the two-factor email code endpoint', function (): void {
     $user = User::factory()->create(['email' => 'mfa.email@example.com']);
 
-    $this->withSession(['auth.2fa.id' => $user->id]);
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user));
 
     for ($attempt = 0; $attempt < 3; $attempt++) {
         $this->post('/two-factor-challenge/send-email')->assertRedirect();

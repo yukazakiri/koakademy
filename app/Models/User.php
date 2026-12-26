@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\UserRole;
+use App\Support\LocalAvatar;
 use Database\Factories\UserFactory;
 use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthentication;
 use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthenticationRecovery;
@@ -293,10 +294,7 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
             return Storage::url($this->avatar_url);
         }
 
-        // Fall back to Gravatar
-        $hash = md5(mb_strtolower(mb_trim($this->email)));
-
-        return 'https://www.gravatar.com/avatar/'.$hash.'?d=mp&r=g&s=250';
+        return LocalAvatar::gravatarUrl($this->email, 250, 'mp');
     }
 
     /** @returns array<int, UserRole> */
@@ -523,11 +521,14 @@ final class User extends Authenticatable implements FilamentUser, HasAppAuthenti
      */
     public function hasAccessToOrganization(School|int $school): bool
     {
-        $schoolId = $school instanceof School ? $school->id : $school;
+        $schoolId = (int) ($school instanceof School ? $school->id : $school);
 
-        // Check primary school
-        if ($this->school_id === $schoolId) {
-            return true;
+        // Check primary school unless explicitly revoked on the pivot table.
+        if ($this->school_id !== null && (int) $this->school_id === $schoolId) {
+            return ! $this->organizations()
+                ->where('schools.id', $schoolId)
+                ->wherePivot('is_active', false)
+                ->exists();
         }
 
         // Check organization memberships

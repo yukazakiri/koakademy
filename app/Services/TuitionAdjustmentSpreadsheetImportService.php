@@ -115,7 +115,6 @@ final readonly class TuitionAdjustmentSpreadsheetImportService
         $miscellaneous = $this->decimal($input['miscellaneous'] ?? null, 'Miscellaneous', false, $errors);
         $discount = $this->decimal($input['discount'] ?? null, 'Discount %', false, $errors, 100);
         $downpayment = $this->decimal($input['required_downpayment'] ?? null, 'Required Downpayment', false, $errors);
-        $installments = collect(['prelim', 'midterm', 'finals'])->mapWithKeys(fn (string $term): array => [$term => $this->decimal($input[$term] ?? null, ucfirst($term), false, $errors)])->all();
 
         if ($studentNumber === '') {
             $errors[] = 'Student Number is required.';
@@ -126,9 +125,6 @@ final readonly class TuitionAdjustmentSpreadsheetImportService
         }
         if ($reason === '') {
             $errors[] = 'Reason is required.';
-        }
-        if (collect($installments)->contains(fn (?float $amount): bool => $amount !== null) && collect($installments)->contains(fn (?float $amount): bool => $amount === null)) {
-            $errors[] = 'Enter all three installment amounts or leave all three blank.';
         }
 
         $base = [
@@ -161,12 +157,27 @@ final readonly class TuitionAdjustmentSpreadsheetImportService
 
         $enrollment = $enrollments->sole();
         $canonical = $this->adjustments->serialize($enrollment);
+        $definitions = $this->scheduleSettings->installmentDefinitions((string) $canonical['student_type']);
+        $installmentErrors = [];
+        $installments = [];
+        foreach ($definitions as $def) {
+            $installments[$def['key']] = $this->decimal($input[$def['key']] ?? null, $def['label'], false, $installmentErrors);
+        }
+        if (collect($installments)->contains(fn (?float $amount): bool => $amount !== null) && collect($installments)->contains(fn (?float $amount): bool => $amount === null)) {
+            $installmentErrors[] = sprintf('Enter all %d installment amounts or leave them all blank.', count($definitions));
+        }
+        if ($installmentErrors !== []) {
+            return [...$base, 'student_id' => $student->id, 'student_enrollment_id' => $enrollment->id, 'student_tuition_id' => $canonical['tuition_id'], 'canonical_snapshot' => $canonical, 'errors' => $installmentErrors, 'status' => 'invalid'];
+        }
+
         $paid = $openingPaid ?? (float) $canonical['paid'];
         $balance = round($totalFees - $paid, 2);
         $overrides = collect($installments)->every(fn (?float $amount): bool => $amount !== null) ? $installments : null;
         $schedule = $this->scheduleSettings->installments(max(0, $balance), (string) $canonical['student_type'], $overrides);
         if (abs(collect($schedule)->sum('amount') - max(0, $balance)) > 0.009) {
-            return [...$base, 'student_id' => $student->id, 'student_enrollment_id' => $enrollment->id, 'student_tuition_id' => $canonical['tuition_id'], 'canonical_snapshot' => $canonical, 'errors' => ['Prelim, Midterm, and Finals must equal the remaining balance.'], 'status' => 'invalid'];
+            $labelList = implode(', ', array_column($definitions, 'label'));
+
+            return [...$base, 'student_id' => $student->id, 'student_enrollment_id' => $enrollment->id, 'student_tuition_id' => $canonical['tuition_id'], 'canonical_snapshot' => $canonical, 'errors' => ["Installment amounts ({$labelList}) must equal the remaining balance."], 'status' => 'invalid'];
         }
 
         return [

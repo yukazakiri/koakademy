@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { SUPPORTED_CURRENCIES } from "@/lib/currency";
 import { Head, useForm, usePage } from "@inertiajs/react";
 import {
     ArrowLeft,
@@ -175,29 +176,31 @@ const THEME_ACCENTS = [
     { name: "Zinc", value: "#27272a" },
 ];
 
-const QUICK_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "SGD", "JPY", "INR"];
+const QUICK_CURRENCIES = SUPPORTED_CURRENCIES.map((currency) => currency.code);
+
+const CURRENT_CALENDAR_YEAR = new Date().getFullYear();
 
 const GLOBAL_CALENDAR_PRESETS = [
     {
-        label: "Fall – Spring Academic Cycle",
-        note: "August to May (Standard Northern Hemisphere)",
-        starts: "2026-08-15",
-        ends: "2027-05-30",
-        year: "2026-2027",
+        label: `Fall – Spring Academic Cycle (${CURRENT_CALENDAR_YEAR}–${CURRENT_CALENDAR_YEAR + 1})`,
+        note: "August to May (Northern Hemisphere)",
+        starts: `${CURRENT_CALENDAR_YEAR}-08-15`,
+        ends: `${CURRENT_CALENDAR_YEAR + 1}-05-30`,
+        year: `${CURRENT_CALENDAR_YEAR}-${CURRENT_CALENDAR_YEAR + 1}`,
     },
     {
-        label: "Calendar Year Cycle",
+        label: `Calendar Year Cycle (${CURRENT_CALENDAR_YEAR + 1})`,
         note: "January to November (Annual Session)",
-        starts: "2027-01-15",
-        ends: "2027-11-20",
-        year: "2027",
+        starts: `${CURRENT_CALENDAR_YEAR + 1}-01-15`,
+        ends: `${CURRENT_CALENDAR_YEAR + 1}-11-20`,
+        year: `${CURRENT_CALENDAR_YEAR + 1}`,
     },
     {
-        label: "Southern Hemisphere Cycle",
+        label: `Southern Hemisphere Cycle (${CURRENT_CALENDAR_YEAR + 1})`,
         note: "February to December",
-        starts: "2027-02-15",
-        ends: "2027-12-15",
-        year: "2027",
+        starts: `${CURRENT_CALENDAR_YEAR + 1}-02-15`,
+        ends: `${CURRENT_CALENDAR_YEAR + 1}-12-15`,
+        year: `${CURRENT_CALENDAR_YEAR + 1}`,
     },
 ];
 
@@ -244,11 +247,11 @@ export default function Setup() {
         curriculum_framework: "",
         programs: [] as string[],
         seed_strand_subjects: false,
-        // Milestone 4: Calendar & Currency
-        school_starting_date: "2026-08-15",
-        school_ending_date: "2027-05-30",
+        // Milestone 4: Calendar & Currency (suggested from current date)
+        school_starting_date: `${CURRENT_CALENDAR_YEAR}-08-15`,
+        school_ending_date: `${CURRENT_CALENDAR_YEAR + 1}-05-30`,
         semester: "1",
-        curriculum_year: "2026-2027",
+        curriculum_year: `${CURRENT_CALENDAR_YEAR}-${CURRENT_CALENDAR_YEAR + 1}`,
         currency: "USD",
         // Milestone 5: Customization & Modules
         site_name: "",
@@ -331,7 +334,7 @@ export default function Setup() {
         const hasDates =
             Boolean(data.school_starting_date) && Boolean(data.school_ending_date) && data.school_ending_date > data.school_starting_date;
         const hasSemester = Boolean(data.semester);
-        const hasCurrency = data.country_code === "PH" ? Boolean(data.currency) : /^[A-Z]{3}$/.test(data.currency.trim());
+        const hasCurrency = data.country_code === "PH" ? Boolean(data.currency) : QUICK_CURRENCIES.includes(data.currency.trim().toUpperCase() as (typeof QUICK_CURRENCIES)[number]);
         return hasDates && hasSemester && hasCurrency;
     }, [data.school_starting_date, data.school_ending_date, data.semester, data.country_code, data.currency]);
 
@@ -454,7 +457,7 @@ export default function Setup() {
 
         if (currentStep === 4) {
             if (!isStep4Valid) {
-                toast.error("Please provide valid school dates and a 3-letter currency code.");
+                toast.error("Please provide valid school dates and a supported currency code.");
                 return;
             }
             setCurrentStep(5);
@@ -483,7 +486,7 @@ export default function Setup() {
             return;
         }
         if (!isStep4Valid) {
-            toast.error("Academic dates and a 3-letter currency code are required.");
+            toast.error("Academic dates and a supported currency code are required.");
             setCurrentStep(4);
             return;
         }

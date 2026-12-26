@@ -1085,11 +1085,7 @@ final class AdministratorStudentManagementController extends Controller
         $siteSettings = app(SiteSettings::class);
         $generatedAt = now()->format('F d, Y h:i A');
         $currencyCode = $siteSettings->getCurrency();
-        $currencySymbol = match ($currencyCode) {
-            'USD' => '$',
-            'EUR' => '€',
-            default => '₱',
-        };
+        $currencySymbol = \App\Support\Currency::symbol($currencyCode);
 
         $viewData = [
             'student' => [
@@ -1331,7 +1327,7 @@ final class AdministratorStudentManagementController extends Controller
             'is_magna_carta' => ['nullable', 'boolean'],
             'is_underprivileged' => ['nullable', 'boolean'],
             'is_first_generation' => ['nullable', 'boolean'],
-            'income_bracket_mode' => ['nullable', 'string', 'max:50'],
+            'income_bracket_mode' => ['nullable', 'string', Rule::in(array_keys(config('income_brackets.modes', [])))],
             'use_same_parent_income' => ['nullable', 'boolean'],
             'family_income_bracket' => ['nullable', 'string', 'max:50'],
             'father_income_bracket' => ['nullable', 'string', 'max:50'],
@@ -1428,10 +1424,10 @@ final class AdministratorStudentManagementController extends Controller
                 'is_underprivileged' => $validated['is_underprivileged'] ?? false,
                 'is_first_generation' => $validated['is_first_generation'] ?? false,
                 'income_bracket_mode' => $validated['income_bracket_mode'] ?? (string) config('income_brackets.default_mode', 'annual'),
-                'use_same_parent_income' => $validated['use_same_parent_income'] ?? true,
-                'family_income_bracket' => $validated['family_income_bracket'] ?? null,
-                'father_income_bracket' => $validated['father_income_bracket'] ?? null,
-                'mother_income_bracket' => $validated['mother_income_bracket'] ?? null,
+                'use_same_parent_income' => ($usesSameParentIncome = (bool) ($validated['use_same_parent_income'] ?? true)),
+                'family_income_bracket' => $usesSameParentIncome ? ($validated['family_income_bracket'] ?? null) : null,
+                'father_income_bracket' => $usesSameParentIncome ? null : ($validated['father_income_bracket'] ?? null),
+                'mother_income_bracket' => $usesSameParentIncome ? null : ($validated['mother_income_bracket'] ?? null),
                 'withdrawal_date' => $validated['withdrawal_date'] ?? null,
                 'withdrawal_reason' => $validated['withdrawal_reason'] ?? null,
                 'attrition_category' => $validated['attrition_category'] ?? null,
@@ -1921,7 +1917,7 @@ final class AdministratorStudentManagementController extends Controller
             'is_magna_carta' => ['nullable', 'boolean'],
             'is_underprivileged' => ['nullable', 'boolean'],
             'is_first_generation' => ['nullable', 'boolean'],
-            'income_bracket_mode' => ['nullable', 'string', 'max:50'],
+            'income_bracket_mode' => ['nullable', 'string', Rule::in(array_keys(config('income_brackets.modes', [])))],
             'use_same_parent_income' => ['nullable', 'boolean'],
             'family_income_bracket' => ['nullable', 'string', 'max:50'],
             'father_income_bracket' => ['nullable', 'string', 'max:50'],
@@ -2015,8 +2011,8 @@ final class AdministratorStudentManagementController extends Controller
             $student->is_magna_carta = $validated['is_magna_carta'] ?? false;
             $student->is_underprivileged = $validated['is_underprivileged'] ?? false;
             $student->is_first_generation = $validated['is_first_generation'] ?? false;
-            $usesSameParentIncome = $validated['use_same_parent_income'] ?? true;
-            $student->income_bracket_mode = $usesSameParentIncome ? 'annual' : ($validated['income_bracket_mode'] ?? $student->income_bracket_mode ?? (string) config('income_brackets.default_mode', 'annual'));
+            $usesSameParentIncome = (bool) ($validated['use_same_parent_income'] ?? $student->use_same_parent_income ?? true);
+            $student->income_bracket_mode = $validated['income_bracket_mode'] ?? $student->income_bracket_mode ?? (string) config('income_brackets.default_mode', 'annual');
             $student->use_same_parent_income = $usesSameParentIncome;
             $student->family_income_bracket = $usesSameParentIncome ? ($validated['family_income_bracket'] ?? null) : null;
             $student->father_income_bracket = $usesSameParentIncome ? null : ($validated['father_income_bracket'] ?? null);
@@ -4377,8 +4373,19 @@ final class AdministratorStudentManagementController extends Controller
 
                     $isTransfereeScale = $isTransfereeClassification
                         && (bool) ($gradingConfig['transferee_scale_enabled'] ?? true)
-                        && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
-                        && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0);
+                        && (
+                            (
+                                (float) $gradingConfig['numeric_max'] >= 50.0
+                                && $numericVal >= (float) ($gradingConfig['transferee_point_scale_min'] ?? 1.0)
+                                && $numericVal <= (float) ($gradingConfig['transferee_point_scale_max'] ?? 5.0)
+                            )
+                            || (
+                                (float) $gradingConfig['numeric_max'] <= 10.0
+                                && $numericVal > (float) $gradingConfig['numeric_max']
+                                && $numericVal >= (float) ($gradingConfig['transferee_source_percentage_min'] ?? 0.0)
+                                && $numericVal <= (float) ($gradingConfig['transferee_source_percentage_max'] ?? 100.0)
+                            )
+                        );
 
                     $isWithinPolicyBounds = $numericVal >= (float) $gradingConfig['numeric_min']
                         && $numericVal <= (float) $gradingConfig['numeric_max'];

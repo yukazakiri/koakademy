@@ -12,7 +12,6 @@ use App\Http\Controllers\SocialAuthController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
-use Inertia\Inertia;
 
 /*
 |--------------------------------------------------------------------------
@@ -94,6 +93,12 @@ Route::middleware('guest')->group(function (): void {
 Route::get('/magic-link/verify/{user}', [App\Http\Controllers\MagicLinkAuthController::class, 'verify'])->middleware('throttle:10,1')->name('magic-link.verify');
 Route::post('/magic-link/verify/{user}', [App\Http\Controllers\MagicLinkAuthController::class, 'consume'])->middleware('throttle:10,1')->name('magic-link.consume');
 
+// Account email change verification & cancellation (scanner-safe GET preview + POST action)
+Route::get('/email-change/verify/{token}', [App\Http\Controllers\EmailChangeController::class, 'showConfirm'])->middleware('throttle:10,1')->name('email-change.verify');
+Route::post('/email-change/verify/{token}', [App\Http\Controllers\EmailChangeController::class, 'confirm'])->middleware('throttle:10,1')->name('email-change.confirm');
+Route::get('/email-change/cancel/{token}', [App\Http\Controllers\EmailChangeController::class, 'showCancel'])->middleware('throttle:10,1')->name('email-change.cancel');
+Route::post('/email-change/cancel/{token}', [App\Http\Controllers\EmailChangeController::class, 'cancel'])->middleware('throttle:10,1')->name('email-change.cancel.submit');
+
 Route::get('/auth/{provider}/redirect', [SocialAuthController::class, 'redirect'])->middleware('throttle:30,1')->name('social.auth.redirect');
 Route::get('/auth/{provider}/callback', [SocialAuthController::class, 'callback'])->middleware('throttle:30,1')->name('social.auth.callback');
 Route::post('/demo-login/{role}', [AuthController::class, 'demoLogin'])->name('demo.login');
@@ -113,8 +118,8 @@ Route::middleware('auth')->group(function (): void {
 Broadcast::routes(['middleware' => ['web', 'auth']]);
 
 // Legal pages (public)
-Route::get('/terms-of-service', fn () => Inertia::render('terms-of-service'))->name('terms-of-service');
-Route::get('/privacy-policy', fn () => Inertia::render('privacy-policy'))->name('privacy-policy');
+Route::get('/terms-of-service', [App\Http\Controllers\LegalNoticeController::class, 'terms'])->name('terms-of-service');
+Route::get('/privacy-policy', [App\Http\Controllers\LegalNoticeController::class, 'privacy'])->name('privacy-policy');
 
 // Faculty verification (authenticated faculty not yet verified)
 Route::middleware(['auth', 'faculty.only'])->group(function (): void {

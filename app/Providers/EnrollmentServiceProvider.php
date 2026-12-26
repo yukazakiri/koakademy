@@ -50,7 +50,7 @@ final class EnrollmentServiceProvider extends ServiceProvider
         $totalLaboratory = 0;
         $totalModularSubjects = 0;
         $configuration = app(EnrollmentFormPricing::class)->configuration(['student_id' => $get('student_id'), 'semester' => $get('semester'), 'school_year' => $get('school_year')], $record);
-        $miscellaneousFee = $configuration['course_miscellaneous_fee'] ?? $configuration['miscellaneous_fee_fallback'];
+        $configuredMisc = $configuration['course_miscellaneous_fee'] ?? $configuration['miscellaneous_fee_fallback'] ?? null;
 
         if ($subjectsEnrolled !== null) {
             foreach ($subjectsEnrolled as $subjectEnrolled) {
@@ -91,15 +91,28 @@ final class EnrollmentServiceProvider extends ServiceProvider
         $additionalFees = $get('additionalFees') !== null ? $formAdditionalFees : $dbAdditionalFees;
 
         // Overall Total = Discounted Tuition + Miscellaneous + Additional Fees + Modular Fees
-        $miscellaneousFee = (float) ($get('miscellaneous') ?? $miscellaneousFee);
-        $overallTotal = $discountedTuition + $miscellaneousFee + $additionalFees;
+        $formMisc = $get('miscellaneous');
+        $miscellaneousFee = ($formMisc !== null && $formMisc !== '')
+            ? (float) $formMisc
+            : ($configuredMisc !== null ? (float) $configuredMisc : null);
         $downPayment = (float) ($get('downpayment') ?? 0); // Ensure downpayment is float
-        $balance = $overallTotal;
 
         // Set the calculated values in the form
         $set('total_lectures', number_format($discountedLecture, 2, '.', ''));
         $set('total_laboratory', number_format($totalLaboratory, 2, '.', ''));
         $set('Total_Tuition', number_format($discountedTuition, 2, '.', ''));
+
+        if ($miscellaneousFee === null) {
+            $set('miscellaneous', null);
+            $set('overall_total', null);
+            $set('total_balance', null);
+            $set('is_overall_manually_modified', false);
+
+            return;
+        }
+
+        $overallTotal = $discountedTuition + $miscellaneousFee + $additionalFees;
+        $balance = $overallTotal;
         $set('miscellaneous', number_format($miscellaneousFee, 2, '.', ''));
 
         // Always update overall_total with calculated value (including additional fees)
@@ -149,7 +162,7 @@ final class EnrollmentServiceProvider extends ServiceProvider
         $totalLaboratory = (float) $get('total_laboratory'); // Use the current lab total from the form
         $discount = (int) ($get('discount') ?? 0);
         $configuration = app(EnrollmentFormPricing::class)->configuration(['student_id' => $get('student_id'), 'semester' => $get('semester'), 'school_year' => $get('school_year')], $record);
-        $miscellaneousFee = $configuration['course_miscellaneous_fee'] ?? $configuration['miscellaneous_fee_fallback'];
+        $configuredMisc = $configuration['course_miscellaneous_fee'] ?? $configuration['miscellaneous_fee_fallback'] ?? null;
 
         // Count modular subjects from form state
         $subjectsEnrolled = $get('subjectsEnrolled');
@@ -188,15 +201,28 @@ final class EnrollmentServiceProvider extends ServiceProvider
         $additionalFees = $get('additionalFees') !== null ? $formAdditionalFees : $dbAdditionalFees;
 
         // Overall Total = Discounted Tuition + Miscellaneous + Additional Fees + Modular Fees
-        $miscellaneousFee = (float) ($get('miscellaneous') ?? $miscellaneousFee);
-        $overallTotal = $discountedTuition + $miscellaneousFee + $additionalFees;
+        $formMisc = $get('miscellaneous');
+        $miscellaneousFee = ($formMisc !== null && $formMisc !== '')
+            ? (float) $formMisc
+            : ($configuredMisc !== null ? (float) $configuredMisc : null);
         $downPayment = (float) ($get('downpayment') ?? 0); // Ensure float
-        $balance = $overallTotal;
 
         // Update the form fields
         $set('total_lectures', number_format($discountedLectures, 2, '.', ''));
         $set('total_laboratory', number_format($totalLaboratory, 2, '.', ''));
         $set('Total_Tuition', number_format($discountedTuition, 2, '.', ''));
+
+        if ($miscellaneousFee === null) {
+            $set('miscellaneous', null);
+            $set('overall_total', null);
+            $set('total_balance', null);
+            $set('is_overall_manually_modified', false);
+
+            return;
+        }
+
+        $overallTotal = $discountedTuition + $miscellaneousFee + $additionalFees;
+        $balance = $overallTotal;
         $set('miscellaneous', number_format($miscellaneousFee, 2, '.', '')); // Set misc fee
 
         // Always update overall_total with calculated value (including additional fees)

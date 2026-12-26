@@ -17,7 +17,7 @@ final class ListTuitionAdjustmentRowsRequest extends FormRequest
     {
         return [
             'school_year' => ['nullable', 'string', 'max:30'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'enrollment' => ['nullable', 'integer'],
             'student' => ['nullable', 'integer'],
             'course_id' => ['nullable', 'integer'],

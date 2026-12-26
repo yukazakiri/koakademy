@@ -633,13 +633,18 @@
             : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
         $dayColWidth = number_format(80 / count($daysOfWeek), 3);
 
-        $currencySymbol = (string) (data_get($assessment, 'currency_symbol') ?: ($currency_symbol ?? '₱'));
-        $money = static fn ($amount): string => $currencySymbol.number_format((float) ($amount ?? 0), 2);
-        $signedMoney = static function ($amount) use ($currencySymbol): string {
+        $currencyCode = \App\Support\Currency::normalize(
+            data_get($assessment, 'currency_code')
+                ?: ($currency_code ?? app(\App\Settings\SiteSettings::class)->getCurrency())
+        );
+        $currencySymbol = (string) (data_get($assessment, 'currency_symbol') ?: ($currency_symbol ?? \App\Support\Currency::symbol($currencyCode)));
+        $currencyDecimals = \App\Support\Currency::decimals($currencyCode);
+        $money = static fn ($amount): string => $currencySymbol.number_format((float) ($amount ?? 0), $currencyDecimals);
+        $signedMoney = static function ($amount) use ($currencySymbol, $currencyDecimals): string {
             $val = (float) ($amount ?? 0);
             $prefix = $val < 0 ? '-'.$currencySymbol : ($val > 0 ? '+'.$currencySymbol : $currencySymbol);
 
-            return $prefix.number_format(abs($val), 2);
+            return $prefix.number_format(abs($val), $currencyDecimals);
         };
 
         $studentName = (string) data_get($assessment, 'student.full_name', 'N/A');
@@ -659,6 +664,7 @@
         $modularSubjects = (int) data_get($totals, 'modular_subjects', 0);
         $modularFee = (float) data_get($totals, 'modular_fee', 0);
         $modularRate = (float) data_get($totals, 'modular_fee_per_subject', 0);
+        $hasUniformModularRate = $modularSubjects > 0 && abs(round($modularSubjects * $modularRate, 2) - round($modularFee, 2)) < 0.01;
 
         $grossLecture = (float) data_get($totals, 'lecture', 0);
         $netLecture = (float) data_get($tuitionData, 'total_lectures', $grossLecture);
@@ -797,7 +803,11 @@
                     @if($modularSubjects > 0)
                         <tr class="modular-note">
                             <td colspan="6">
-                                * {{ $modularSubjects }} Modular Subject(s) @ {{ $money($modularRate) }} each = {{ $money($modularFee) }}
+                                @if($hasUniformModularRate)
+                                    * {{ $modularSubjects }} Modular Subject(s) @ {{ $money($modularRate) }} each = {{ $money($modularFee) }}
+                                @else
+                                    * {{ $modularSubjects }} Modular Subject(s) = {{ $money($modularFee) }}
+                                @endif
                             </td>
                         </tr>
                     @endif
@@ -890,7 +900,13 @@
                         </tr>
                         @if($modularSubjects > 0)
                             <tr class="modular-text">
-                                <td>Modular Fee ({{ $modularSubjects }} × {{ $money($modularRate) }})</td>
+                                <td>
+                                    @if($hasUniformModularRate)
+                                        Modular Fee ({{ $modularSubjects }} × {{ $money($modularRate) }})
+                                    @else
+                                        Modular Fee ({{ $modularSubjects }} {{ $modularSubjects === 1 ? 'subject' : 'subjects' }})
+                                    @endif
+                                </td>
                                 <td class="val">{{ $money($modularFee) }}</td>
                             </tr>
                         @endif

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Models\Course;
 use Illuminate\Foundation\Http\FormRequest;
 
 final class StoreEnrollmentRegistrationRequest extends FormRequest
@@ -19,14 +20,23 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
     public function rules(): array
     {
         app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool($this->integer('course_id') ?: null);
-        $incomeModes = array_keys(config('income_brackets.modes', []));
-        $selectedMode = (string) $this->input('income_bracket_mode', config('income_brackets.default_mode', 'annual'));
-        $incomeBracketKeys = $this->incomeBracketKeysForMode($selectedMode);
+        $schoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+        $incomePolicy = app(\App\Services\IncomeBracketPolicyService::class);
+        $incomeEnabled = $incomePolicy->isEnabled($schoolId);
+        $incomeModes = $incomePolicy->allowedModes($schoolId);
+        $selectedMode = (string) $this->input('income_bracket_mode', $incomePolicy->defaultMode($schoolId));
+        $incomeBracketKeys = $incomePolicy->allowedKeysForMode($selectedMode, $schoolId);
 
         $rules = [
             'student_type' => ['required', 'in:college,tesda'],
-            'department' => ['required_if:student_type,college', 'exists:departments,code'],
-            'course_id' => ['required', 'integer', 'exists:courses,id'],
+            'department' => ['nullable', 'string', 'max:255'],
+            'course_id' => [
+                'required',
+                'integer',
+                \Illuminate\Validation\Rule::exists('courses', 'id')->where(
+                    static fn ($query) => $query->where('is_active', true)
+                ),
+            ],
             'academic_year' => ['required_if:student_type,college', 'integer', 'in:1,2,3,4'],
 
             'first_name' => ['required', 'string', 'max:255'],
@@ -90,11 +100,11 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
             'is_magna_carta' => ['nullable', 'boolean'],
             'is_underprivileged' => ['nullable', 'boolean'],
             'is_first_generation' => ['nullable', 'boolean'],
-            'income_bracket_mode' => ['required', 'string', 'in:'.implode(',', $incomeModes)],
+            'income_bracket_mode' => $incomeEnabled ? ['required', 'string', 'in:'.implode(',', $incomeModes)] : ['nullable', 'string', 'max:50'],
             'use_same_parent_income' => ['nullable', 'boolean'],
-            'family_income_bracket' => ['required_if:use_same_parent_income,true,1', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)],
-            'father_income_bracket' => ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)],
-            'mother_income_bracket' => ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)],
+            'family_income_bracket' => $incomeEnabled ? ['required_if:use_same_parent_income,true,1', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)] : ['nullable', 'string', 'max:100'],
+            'father_income_bracket' => $incomeEnabled ? ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)] : ['nullable', 'string', 'max:100'],
+            'mother_income_bracket' => $incomeEnabled ? ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)] : ['nullable', 'string', 'max:100'],
             'remarks' => ['nullable', 'string', 'max:2000'],
 
             // Social media
@@ -122,6 +132,7 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
 
             'consent' => ['accepted'],
             'marketing_consent' => ['sometimes', 'boolean'],
+            'legal_notice_hash' => ['nullable', 'string', 'size:64'],
         ];
         $configuration = app(\App\Services\StudentConfigurationService::class);
         $policies = $configuration->get();
@@ -166,8 +177,6 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
         return [
             'student_type.required' => 'Please choose whether the applicant is a College or TESDA student.',
             'student_type.in' => 'Please choose a valid student type.',
-            'department.required_if' => 'Please select a department for College applicants.',
-            'department.exists' => 'Please select a valid department.',
             'academic_year.required_if' => 'Please select the applicant\'s year level (1st to 4th year).',
             'academic_year.in' => 'Please select a valid year level (1 to 4).',
             'course_id.required' => 'Please select a course/program.',
@@ -189,8 +198,22 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
-        if (! $this->filled('income_bracket_mode')) {
-            $this->merge(['income_bracket_mode' => (string) config('income_brackets.default_mode', 'annual')]);
+        $courseId = $this->integer('course_id');
+        $course = $courseId > 0
+            ? Course::withoutSchoolScope()
+                ->with(['department' => fn ($query) => $query->withoutSchoolScope()])
+                ->find($courseId)
+            : null;
+
+        $this->merge([
+            'department' => $course?->department?->code,
+        ]);
+
+        app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool($courseId > 0 ? $courseId : null);
+        $schoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+        $incomePolicy = app(\App\Services\IncomeBracketPolicyService::class);
+        if (! $this->filled('income_bracket_mode') && $incomePolicy->isEnabled($schoolId)) {
+            $this->merge(['income_bracket_mode' => $incomePolicy->defaultMode($schoolId)]);
         }
 
         // Sanitize name fields to prevent stored XSS attacks

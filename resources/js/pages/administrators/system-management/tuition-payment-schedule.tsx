@@ -11,11 +11,16 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { useForm } from "@inertiajs/react";
-import { Calculator, CheckCircle2, Info, Loader2, Percent, Save, ShieldAlert } from "lucide-react";
+import { ArrowDown, ArrowUp, Calculator, Info, Loader2, Plus, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import SystemManagementLayout from "./layout";
-import type { SystemManagementPageProps, TuitionPaymentScheduleProfile, TuitionPaymentScheduleSettings } from "./types";
+import type {
+    SystemManagementPageProps,
+    TuitionPaymentScheduleInstallment,
+    TuitionPaymentScheduleProfile,
+    TuitionPaymentScheduleSettings,
+} from "./types";
 
 const studentTypes = [
     { value: "college", label: "College Level" },
@@ -24,13 +29,78 @@ const studentTypes = [
     { value: "dhrt", label: "DHRT Vocational" },
 ] as const;
 
-const paymentTerms = ["prelim", "midterm", "finals"] as const;
+function slugifyInstallmentKey(input: string, fallback: string): string {
+    const slug = input
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 32);
+    return slug || fallback;
+}
+
+function getProfileInstallments(profile: TuitionPaymentScheduleProfile): TuitionPaymentScheduleInstallment[] {
+    if (profile.installments && profile.installments.length > 0) {
+        return profile.installments;
+    }
+
+    const keys = Object.keys(profile.percentages ?? {});
+    const fallbackKeys = keys.length > 0 ? keys : ["prelim", "midterm", "finals"];
+
+    return fallbackKeys.map((key) => ({
+        key,
+        label: key
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (ch) => ch.toUpperCase()),
+        percentage: Number(profile.percentages?.[key] ?? 0),
+        rounded: (profile.rounded_terms ?? []).includes(key),
+        is_remainder: profile.remainder_term === key,
+    }));
+}
+
+function syncProfileFromInstallments(
+    profile: TuitionPaymentScheduleProfile,
+    installments: TuitionPaymentScheduleInstallment[],
+): TuitionPaymentScheduleProfile {
+    const hasRemainder = installments.some((item) => item.is_remainder);
+    const normalized = installments.map((item, idx) => {
+        const isRemainder = hasRemainder ? item.is_remainder : idx === installments.length - 1;
+        return {
+            ...item,
+            is_remainder: isRemainder,
+            rounded: isRemainder ? false : item.rounded,
+        };
+    });
+
+    const percentages: Record<string, number> = {};
+    const roundedTerms: string[] = [];
+    let remainderTerm = normalized[normalized.length - 1]?.key ?? "finals";
+
+    for (const item of normalized) {
+        percentages[item.key] = item.percentage;
+        if (item.rounded) {
+            roundedTerms.push(item.key);
+        }
+        if (item.is_remainder) {
+            remainderTerm = item.key;
+        }
+    }
+
+    return {
+        ...profile,
+        installments: normalized,
+        percentages,
+        rounded_terms: roundedTerms,
+        remainder_term: remainderTerm,
+    };
+}
 
 export default function TuitionPaymentSchedulePage({
     user,
     access,
     tuition_payment_schedule_settings: settings,
 }: SystemManagementPageProps) {
+    const canUpdate = Boolean(access.sections.tuition_payment_schedule?.can_update);
     const form = useForm<TuitionPaymentScheduleSettings>(settings);
 
     const setProfile = (studentType: keyof TuitionPaymentScheduleSettings["profiles"], profile: TuitionPaymentScheduleProfile) => {
@@ -51,7 +121,7 @@ export default function TuitionPaymentSchedulePage({
             access={access}
             activeSection="tuition_payment_schedule"
             heading="Tuition Payment Schedule"
-            description="Configure installment apportionment rules, percentage distribution, and rounding remainders by academic level."
+            description="Configure ordered institution-defined installment schedules, percentage allocation, and rounding remainders by academic level."
         >
             <div className="space-y-6">
                 <Alert className="border-border/60 bg-muted/30">
@@ -72,11 +142,7 @@ export default function TuitionPaymentSchedulePage({
                             ))}
                         </TabsList>
 
-                        <Button
-                            onClick={submit}
-                            disabled={form.processing || !access.sections.tuition_payment_schedule?.can_update}
-                            className="h-8 gap-1.5 text-xs self-start sm:self-auto"
-                        >
+                        <Button onClick={submit} disabled={form.processing || !canUpdate} className="h-8 gap-1.5 text-xs self-start sm:self-auto">
                             {form.processing ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
                             <span>Save Schedules</span>
                         </Button>
@@ -84,9 +150,50 @@ export default function TuitionPaymentSchedulePage({
 
                     {studentTypes.map((type) => {
                         const profile = form.data.profiles[type.value];
-                        const percentageTotal =
-                            profile.percentages.prelim + profile.percentages.midterm + profile.percentages.finals;
+                        const installments = getProfileInstallments(profile);
+                        const percentageTotal = Math.round(installments.reduce((sum, item) => sum + Number(item.percentage || 0), 0) * 100) / 100;
                         const isBalanced = Math.abs(percentageTotal - 100) < 0.001;
+                        const remainderItem = installments.find((item) => item.is_remainder) ?? installments[installments.length - 1];
+
+                        const updateInstallments = (next: TuitionPaymentScheduleInstallment[]) => {
+                            setProfile(type.value, syncProfileFromInstallments(profile, next));
+                        };
+
+                        const addInstallment = () => {
+                            if (installments.length >= 12) return;
+                            const nextNumber = installments.length + 1;
+                            const baseKey = `installment_${nextNumber}`;
+                            let key = baseKey;
+                            let suffix = 2;
+                            const existing = new Set(installments.map((item) => item.key));
+                            while (existing.has(key)) {
+                                key = `${baseKey}_${suffix++}`;
+                            }
+                            updateInstallments([
+                                ...installments,
+                                {
+                                    key,
+                                    label: `Installment ${nextNumber}`,
+                                    percentage: 0,
+                                    rounded: false,
+                                    is_remainder: false,
+                                },
+                            ]);
+                        };
+
+                        const moveInstallment = (index: number, delta: -1 | 1) => {
+                            const target = index + delta;
+                            if (target < 0 || target >= installments.length) return;
+                            const next = [...installments];
+                            const [moved] = next.splice(index, 1);
+                            next.splice(target, 0, moved);
+                            updateInstallments(next);
+                        };
+
+                        const removeInstallment = (index: number) => {
+                            if (installments.length <= 1) return;
+                            updateInstallments(installments.filter((_, idx) => idx !== index));
+                        };
 
                         return (
                             <TabsContent key={type.value} value={type.value} className="mt-0">
@@ -113,7 +220,7 @@ export default function TuitionPaymentSchedulePage({
                                                     </Badge>
                                                 </div>
                                                 <CardDescription className="text-xs mt-0.5">
-                                                    Partition net tuition balance across Prelim, Midterm, and Final examination periods.
+                                                    Partition net tuition balance across one or more ordered, institution-defined installments.
                                                 </CardDescription>
                                             </div>
                                         </div>
@@ -126,59 +233,147 @@ export default function TuitionPaymentSchedulePage({
                                                 id={`${type.value}-enabled`}
                                                 checked={profile.enabled}
                                                 onCheckedChange={(enabled) => setProfile(type.value, { ...profile, enabled })}
-                                                disabled={!access.sections.tuition_payment_schedule?.can_update}
+                                                disabled={!canUpdate}
                                             />
                                         </div>
                                     </CardHeader>
 
                                     <CardContent className="pt-5 space-y-6">
-                                        {/* Percentage Apportionment */}
+                                        {/* Ordered Installment List */}
                                         <div className="space-y-3">
-                                            <div className="flex items-center justify-between">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <Label className="text-xs font-semibold text-foreground uppercase tracking-wider">
-                                                    Term Distribution Percentages
+                                                    Installment Schedule ({installments.length})
                                                 </Label>
-                                                <span
-                                                    className={cn(
-                                                        "text-xs font-mono font-medium",
-                                                        isBalanced ? "text-emerald-600 dark:text-emerald-400" : "text-destructive",
-                                                    )}
-                                                >
-                                                    {isBalanced ? "Formula balanced (100%)" : "Must total exactly 100%"}
-                                                </span>
+                                                <div className="flex items-center gap-3">
+                                                    <span
+                                                        className={cn(
+                                                            "text-xs font-mono font-medium",
+                                                            isBalanced ? "text-emerald-600 dark:text-emerald-400" : "text-destructive",
+                                                        )}
+                                                    >
+                                                        {isBalanced ? "Formula balanced (100%)" : "Must total exactly 100%"}
+                                                    </span>
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        className="h-7 gap-1 text-xs"
+                                                        disabled={!canUpdate || installments.length >= 12}
+                                                        onClick={addInstallment}
+                                                    >
+                                                        <Plus className="size-3.5" /> Add Installment
+                                                    </Button>
+                                                </div>
                                             </div>
 
-                                            <div className="grid gap-4 sm:grid-cols-3">
-                                                {paymentTerms.map((term) => (
-                                                    <div key={term} className="space-y-1.5 rounded-xl border border-border/50 bg-background/50 p-3">
-                                                        <Label
-                                                            htmlFor={`${type.value}-${term}`}
-                                                            className="text-xs font-semibold capitalize text-foreground"
-                                                        >
-                                                            {term} Portion
-                                                        </Label>
-                                                        <div className="relative">
+                                            <div className="space-y-2.5">
+                                                {installments.map((item, index) => (
+                                                    <div
+                                                        key={`${type.value}-${index}-${item.key}`}
+                                                        className="grid gap-3 rounded-xl border border-border/50 bg-background/50 p-3 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_120px_auto_auto]"
+                                                    >
+                                                        <div className="space-y-1">
+                                                            <Label className="text-[11px] text-muted-foreground">Display Label</Label>
                                                             <Input
-                                                                id={`${type.value}-${term}`}
+                                                                value={item.label}
+                                                                disabled={!canUpdate}
+                                                                onChange={(event) => {
+                                                                    const label = event.target.value;
+                                                                    const next = [...installments];
+                                                                    next[index] = { ...item, label };
+                                                                    updateInstallments(next);
+                                                                }}
+                                                                placeholder="e.g. Monthly 1"
+                                                                className="h-8.5 text-xs"
+                                                            />
+                                                        </div>
+
+                                                        <div className="space-y-1">
+                                                            <Label className="text-[11px] text-muted-foreground">Key (Stable ID)</Label>
+                                                            <Input
+                                                                value={item.key}
+                                                                disabled={!canUpdate}
+                                                                onChange={(event) => {
+                                                                    const key = slugifyInstallmentKey(
+                                                                        event.target.value,
+                                                                        `installment_${index + 1}`,
+                                                                    );
+                                                                    const next = [...installments];
+                                                                    next[index] = { ...item, key };
+                                                                    updateInstallments(next);
+                                                                }}
+                                                                className="h-8.5 font-mono text-xs"
+                                                            />
+                                                        </div>
+
+                                                        <div className="space-y-1">
+                                                            <Label className="text-[11px] text-muted-foreground">Portion (%)</Label>
+                                                            <Input
                                                                 type="number"
                                                                 min="0"
                                                                 max="100"
                                                                 step="0.01"
-                                                                value={profile.percentages[term]}
-                                                                onChange={(event) =>
-                                                                    setProfile(type.value, {
-                                                                        ...profile,
-                                                                        percentages: {
-                                                                            ...profile.percentages,
-                                                                            [term]: Number(event.target.value),
-                                                                        },
-                                                                    })
-                                                                }
-                                                                className="pr-8 font-mono text-sm"
+                                                                disabled={!canUpdate}
+                                                                value={item.percentage}
+                                                                onChange={(event) => {
+                                                                    const next = [...installments];
+                                                                    next[index] = { ...item, percentage: Number(event.target.value) };
+                                                                    updateInstallments(next);
+                                                                }}
+                                                                className="h-8.5 font-mono text-xs"
                                                             />
-                                                            <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-mono text-muted-foreground">
-                                                                %
-                                                            </span>
+                                                        </div>
+
+                                                        <div className="flex items-end pb-1.5 gap-3">
+                                                            <label className="flex items-center gap-1.5 text-xs cursor-pointer whitespace-nowrap">
+                                                                <Checkbox
+                                                                    checked={item.rounded}
+                                                                    disabled={item.is_remainder || !canUpdate}
+                                                                    onCheckedChange={(checked) => {
+                                                                        const next = [...installments];
+                                                                        next[index] = { ...item, rounded: checked === true };
+                                                                        updateInstallments(next);
+                                                                    }}
+                                                                />
+                                                                <span>Round</span>
+                                                            </label>
+                                                        </div>
+
+                                                        <div className="flex items-end justify-end gap-1">
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                className="size-8"
+                                                                disabled={!canUpdate || index === 0}
+                                                                onClick={() => moveInstallment(index, -1)}
+                                                                aria-label="Move up"
+                                                            >
+                                                                <ArrowUp className="size-3.5" />
+                                                            </Button>
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                className="size-8"
+                                                                disabled={!canUpdate || index === installments.length - 1}
+                                                                onClick={() => moveInstallment(index, 1)}
+                                                                aria-label="Move down"
+                                                            >
+                                                                <ArrowDown className="size-3.5" />
+                                                            </Button>
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="icon"
+                                                                className="size-8 text-destructive hover:text-destructive"
+                                                                disabled={!canUpdate || installments.length <= 1}
+                                                                onClick={() => removeInstallment(index)}
+                                                                aria-label="Remove installment"
+                                                            >
+                                                                <Trash2 className="size-3.5" />
+                                                            </Button>
                                                         </div>
                                                     </div>
                                                 ))}
@@ -186,89 +381,38 @@ export default function TuitionPaymentSchedulePage({
                                         </div>
 
                                         {/* Rounding & Remainder Controls */}
-                                        <div className="grid gap-4 md:grid-cols-2">
-                                            <div className="space-y-3 rounded-xl border border-border/50 bg-background/40 p-4">
-                                                <div>
-                                                    <Label className="text-xs font-semibold text-foreground">
-                                                        Rounded Terms
-                                                    </Label>
-                                                    <p className="text-[11px] text-muted-foreground mt-0.5">
-                                                        Apply clean currency rounding increments to selected terms.
-                                                    </p>
-                                                </div>
-
-                                                <div className="flex flex-wrap gap-4 pt-1">
-                                                    {paymentTerms.map((term) => {
-                                                        const checked = profile.rounded_terms.includes(term);
-                                                        const isRemainder = profile.remainder_term === term;
-
-                                                        return (
-                                                            <label
-                                                                key={term}
-                                                                className="flex items-center gap-2 text-xs font-medium capitalize cursor-pointer"
-                                                            >
-                                                                <Checkbox
-                                                                    checked={checked}
-                                                                    disabled={
-                                                                        isRemainder ||
-                                                                        !access.sections.tuition_payment_schedule?.can_update
-                                                                    }
-                                                                    onCheckedChange={(value) =>
-                                                                        setProfile(type.value, {
-                                                                            ...profile,
-                                                                            rounded_terms: value
-                                                                                ? [...profile.rounded_terms, term]
-                                                                                : profile.rounded_terms.filter((item) => item !== term),
-                                                                        })
-                                                                    }
-                                                                />
-                                                                <span>{term}</span>
-                                                                {isRemainder && (
-                                                                    <span className="text-[10px] text-muted-foreground">(remainder)</span>
-                                                                )}
-                                                            </label>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-
-                                            <div className="space-y-2 rounded-xl border border-border/50 bg-background/40 p-4">
-                                                <div>
-                                                    <Label className="text-xs font-semibold text-foreground">
-                                                        Exact Remainder Period
-                                                    </Label>
-                                                    <p className="text-[11px] text-muted-foreground mt-0.5">
-                                                        Absorbs remaining pesos and centavos to guarantee total matches assessment ledger.
-                                                    </p>
-                                                </div>
-
+                                        <div className="grid gap-4 md:grid-cols-3">
+                                            <div className="space-y-1.5">
+                                                <Label className="text-xs font-semibold">Exact Remainder Installment</Label>
                                                 <Select
-                                                    value={profile.remainder_term}
+                                                    value={remainderItem?.key ?? ""}
+                                                    disabled={!canUpdate}
                                                     onValueChange={(value) => {
-                                                        const remainder = value as TuitionPaymentScheduleProfile["remainder_term"];
-                                                        setProfile(type.value, {
-                                                            ...profile,
-                                                            remainder_term: remainder,
-                                                            rounded_terms: profile.rounded_terms.filter((term) => term !== remainder),
-                                                        });
+                                                        updateInstallments(
+                                                            installments.map((item) => ({
+                                                                ...item,
+                                                                is_remainder: item.key === value,
+                                                                rounded: item.key === value ? false : item.rounded,
+                                                            })),
+                                                        );
                                                     }}
                                                 >
-                                                    <SelectTrigger className="h-8.5 text-xs capitalize bg-background">
+                                                    <SelectTrigger className="h-9 text-xs bg-background">
                                                         <SelectValue />
                                                     </SelectTrigger>
                                                     <SelectContent>
-                                                        {paymentTerms.map((term) => (
-                                                            <SelectItem key={term} value={term} className="capitalize text-xs">
-                                                                {term}
+                                                        {installments.map((item) => (
+                                                            <SelectItem key={item.key} value={item.key} className="text-xs">
+                                                                {item.label}
                                                             </SelectItem>
                                                         ))}
                                                     </SelectContent>
                                                 </Select>
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    Absorbs rounding differences so totals match the assessment ledger.
+                                                </p>
                                             </div>
-                                        </div>
 
-                                        {/* Rounding Mode & Currency Increment */}
-                                        <div className="grid gap-4 md:grid-cols-3">
                                             <div className="space-y-1.5">
                                                 <Label htmlFor={`${type.value}-increment`} className="text-xs font-semibold">
                                                     Rounding Step Increment
@@ -278,6 +422,7 @@ export default function TuitionPaymentSchedulePage({
                                                     type="number"
                                                     min="0.01"
                                                     step="0.01"
+                                                    disabled={!canUpdate}
                                                     value={profile.rounding_increment}
                                                     onChange={(event) =>
                                                         setProfile(type.value, {
@@ -288,7 +433,7 @@ export default function TuitionPaymentSchedulePage({
                                                     className="font-mono text-sm"
                                                 />
                                                 <p className="text-[11px] text-muted-foreground">
-                                                    E.g. 100 rounds amounts to even hundreds (₱1,500.00).
+                                                    E.g. 100 rounds amounts to increments of 100.
                                                 </p>
                                             </div>
 
@@ -296,6 +441,7 @@ export default function TuitionPaymentSchedulePage({
                                                 <Label className="text-xs font-semibold">Rounding Method</Label>
                                                 <Select
                                                     value={profile.rounding_mode}
+                                                    disabled={!canUpdate}
                                                     onValueChange={(value) =>
                                                         setProfile(type.value, {
                                                             ...profile,
@@ -319,27 +465,7 @@ export default function TuitionPaymentSchedulePage({
                                                     </SelectContent>
                                                 </Select>
                                                 <p className="text-[11px] text-muted-foreground">
-                                                    Direction applied to non-remainder terms.
-                                                </p>
-                                            </div>
-
-                                            <div className="flex flex-col justify-between rounded-xl border border-border/50 bg-muted/30 p-3.5">
-                                                <span className="text-[10px] uppercase font-mono tracking-wider text-muted-foreground">
-                                                    Ledger Verification
-                                                </span>
-                                                <div className="my-1">
-                                                    <span
-                                                        className={cn(
-                                                            "text-xl font-bold font-mono",
-                                                            isBalanced ? "text-emerald-600 dark:text-emerald-400" : "text-destructive",
-                                                        )}
-                                                    >
-                                                        {percentageTotal}%
-                                                    </span>
-                                                    <span className="text-xs text-muted-foreground ml-1.5">total partition</span>
-                                                </div>
-                                                <p className="text-[11px] text-muted-foreground capitalize truncate">
-                                                    {profile.remainder_term} guarantees ledger zero-remainder.
+                                                    {remainderItem?.label ?? "Remainder"} guarantees zero-remainder balance.
                                                 </p>
                                             </div>
                                         </div>

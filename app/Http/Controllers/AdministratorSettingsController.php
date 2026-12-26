@@ -57,7 +57,7 @@ final class AdministratorSettingsController extends Controller
 
             'school_starting_date' => ['nullable', 'date'],
             'school_ending_date' => ['nullable', 'date', 'after:school_starting_date'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'curriculum_year' => ['nullable', 'string', 'max:20'],
 
             'school_portal_url' => ['nullable', 'url', 'max:255'],
@@ -85,6 +85,8 @@ final class AdministratorSettingsController extends Controller
             'scheduling.check_synchronous_online_conflicts' => ['sometimes', 'boolean'],
             'scheduling.check_asynchronous_online_conflicts' => ['sometimes', 'boolean'],
             'scheduling.allow_sunday_scheduling' => ['sometimes', 'boolean'],
+            'scheduling.operating_hours_start' => ['sometimes', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'scheduling.operating_hours_end' => ['sometimes', 'regex:/^(([01]\d|2[0-3]):[0-5]\d|24:00)$/'],
         ]);
 
         $schedulingAttributes = is_array($validated['scheduling'] ?? null) ? $validated['scheduling'] : null;

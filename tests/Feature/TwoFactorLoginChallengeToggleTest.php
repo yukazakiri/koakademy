@@ -7,6 +7,7 @@ use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
 use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
 use App\Models\User;
 use App\Notifications\FilamentEmailAuthenticationCode;
+use App\Services\Auth\PendingMfaChallengeService;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Notification;
 use Inertia\Testing\AssertableInertia;
@@ -167,7 +168,7 @@ it('accepts the emailed code for the pending login and prevents reuse', function
     $this->assertAuthenticatedAs($user);
 
     Auth::logout();
-    $this->withSession(['auth.2fa.id' => $user->id]);
+    $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($user));
     $this->post('/two-factor-challenge', ['code' => $code])->assertSessionHasErrors('code');
     $this->assertGuest();
 });
@@ -216,7 +217,7 @@ it('does not accept an email code for a different account or browser session', f
     $code = Notification::sent($user, FilamentEmailAuthenticationCode::class)->first()->code;
 
     if ($differentUser) {
-        $this->withSession(['auth.2fa.id' => $otherUser->id]);
+        $this->withSession(app(PendingMfaChallengeService::class)->browserPayloadForUser($otherUser));
         session()->save();
     } else {
         session()->regenerate();

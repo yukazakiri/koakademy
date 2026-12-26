@@ -258,7 +258,7 @@ final readonly class RecordFinancePayment
             $txPeriodSource = Transaction::PERIOD_SOURCE_ALLOCATION;
         } elseif ($tuitionPeriods->count() > 1) {
             $txPeriodSource = Transaction::PERIOD_SOURCE_ALLOCATION;
-        } elseif (filled($payload['school_year'] ?? null) && isset($payload['semester']) && in_array((int) $payload['semester'], [1, 2, 3], true)) {
+        } elseif (filled($payload['school_year'] ?? null) && isset($payload['semester']) && \App\Support\AcademicTerm::isSupported((int) $payload['semester'])) {
             $txSchoolYear = \App\Services\GeneralSettingsService::normalizeSchoolYear((string) $payload['school_year']);
             $txSemester = (int) $payload['semester'];
             $txPeriodSource = Transaction::PERIOD_SOURCE_EXPLICIT;

@@ -350,7 +350,7 @@ final class Transaction extends Model
                     ] : null)
                     : $this->studentTransactions()
                         ->whereNotNull('student_enrollment_id')
-                        ->with(['enrollment' => static fn ($q) => $q->withoutSchoolScope()->select(['id', 'school_year', 'semester'])])
+                        ->with(['enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester'])])
                         ->get()
                         ->map(fn (StudentTransaction $st): ?array => $st->enrollment ? [
                             'school_year' => $st->enrollment->school_year,
@@ -365,8 +365,8 @@ final class Transaction extends Model
                 ? $this->paymentAllocations
                 : $this->paymentAllocations()
                     ->with([
-                        'enrollment' => static fn ($q) => $q->withoutSchoolScope()->select(['id', 'school_year', 'semester']),
-                        'tuition:id,school_year,semester',
+                        'enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester']),
+                        'tuition' => static fn ($q) => $q->withTrashed()->select(['id', 'school_year', 'semester']),
                     ])
                     ->get();
             $allocationPeriods = $this->collectUniquePeriods(
@@ -407,7 +407,7 @@ final class Transaction extends Model
             if ($this->school_year !== null && $this->semester !== null) {
                 $parsed = $this->parseSchoolYearRange((string) $this->school_year);
                 $sem = (int) $this->semester;
-                if ($parsed !== null && in_array($sem, [1, 2, 3], true)) {
+                if ($parsed !== null && \App\Support\AcademicTerm::isSupported($sem)) {
                     return [
                         'school_year' => GeneralSettingsService::normalizeSchoolYear($parsed[0].' - '.$parsed[1]),
                         'semester' => $sem,
@@ -433,6 +433,7 @@ final class Transaction extends Model
     /**
      * Scope transactions strictly by explicit academic period attribution (enrollment,
      * payment allocation, tuition update request, or explicit school_year/semester columns).
+     * Mirrors academicPeriod precedence and includes archived enrollments/tuitions.
      * Never infers overlapping calendar-month windows from created_at.
      */
     protected function scopeForAcademicPeriod(Builder $query, string $schoolYear, int $semester): Builder
@@ -447,18 +448,37 @@ final class Transaction extends Model
         $variants = HasAcademicPeriodScope::schoolYearVariants($canonicalSchoolYear);
 
         return $query->where(static function (Builder $period) use ($canonicalSchoolYear, $semester, $variants): void {
+            $hasEnrollmentAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'studentTransactions.enrollment',
+                static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]),
+            );
+            $hasAllocationAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'paymentAllocations',
+                static fn (Builder $pa): Builder => $pa->where(static function (Builder $target): void {
+                    $target->whereHas('enrollment', static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]))
+                        ->orWhereHas('tuition', static fn (Builder $t): Builder => $t->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]));
+                }),
+            );
+
             $period->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester): void {
-                $enrollment->withoutSchoolScope()->forAcademicPeriod($canonicalSchoolYear, $semester);
-            })->orWhereHas('paymentAllocations', static function (Builder $alloc) use ($canonicalSchoolYear, $semester, $variants): void {
-                $alloc->where(static function (Builder $target) use ($canonicalSchoolYear, $semester, $variants): void {
-                    $target->whereHas('enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester): void {
-                        $enrollment->withoutSchoolScope()->forAcademicPeriod($canonicalSchoolYear, $semester);
-                    })->orWhereHas('tuition', static function (Builder $tuition) use ($variants, $semester): void {
-                        $tuition->whereIn('school_year', $variants)->where('semester', $semester);
+                $enrollment->withoutSchoolScope()->withTrashed()->forAcademicPeriod($canonicalSchoolYear, $semester);
+            })->orWhere(static function (Builder $allocBranch) use ($canonicalSchoolYear, $semester, $variants, $hasEnrollmentAttribution): void {
+                $allocBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereHas('paymentAllocations', static function (Builder $alloc) use ($canonicalSchoolYear, $semester, $variants): void {
+                        $alloc->where(static function (Builder $target) use ($canonicalSchoolYear, $semester, $variants): void {
+                            $target->whereHas('enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester): void {
+                                $enrollment->withoutSchoolScope()->withTrashed()->forAcademicPeriod($canonicalSchoolYear, $semester);
+                            })->orWhereHas('tuition', static function (Builder $tuition) use ($variants, $semester): void {
+                                $tuition->withTrashed()->whereIn('school_year', $variants)->where('semester', $semester);
+                            });
+                        });
                     });
-                });
-            })->orWhereHas('tuitionUpdateRequests', static function (Builder $request) use ($variants, $semester): void {
-                $request->whereIn('school_year', $variants)->where('semester', $semester);
+            })->orWhere(static function (Builder $requestBranch) use ($variants, $semester, $hasEnrollmentAttribution, $hasAllocationAttribution): void {
+                $requestBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereNot($hasAllocationAttribution)
+                    ->whereHas('tuitionUpdateRequests', static function (Builder $request) use ($variants, $semester): void {
+                        $request->whereIn('school_year', $variants)->where('semester', $semester);
+                    });
             })->orWhere(static function (Builder $explicit) use ($variants, $semester): void {
                 $explicit->whereIn('transactions.school_year', $variants)
                     ->where('transactions.semester', $semester)
@@ -479,7 +499,7 @@ final class Transaction extends Model
 
         $parsedSchoolYear = $this->parseSchoolYearRange($schoolYear);
 
-        if ($parsedSchoolYear === null || ! in_array($semester, [1, 2, 3], true)) {
+        if ($parsedSchoolYear === null || ! \App\Support\AcademicTerm::isSupported($semester)) {
             return $query->whereNull('transactions.id');
         }
 
@@ -487,26 +507,45 @@ final class Transaction extends Model
         $variants = HasAcademicPeriodScope::schoolYearVariants($canonicalSchoolYear);
 
         return $query->where(static function (Builder $period) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
+            $hasEnrollmentAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'studentTransactions.enrollment',
+                static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]),
+            );
+            $hasAllocationAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'paymentAllocations',
+                static fn (Builder $pa): Builder => $pa->where(static function (Builder $target): void {
+                    $target->whereHas('enrollment', static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]))
+                        ->orWhereHas('tuition', static fn (Builder $t): Builder => $t->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]));
+                }),
+            );
+
             $period->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester, $schoolId): void {
-                $enrollment->withoutSchoolScope()
+                $enrollment->withoutSchoolScope()->withTrashed()
                     ->forAcademicPeriod($canonicalSchoolYear, $semester)
                     ->where('school_id', $schoolId);
-            })->orWhereHas('paymentAllocations', static function (Builder $alloc) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
-                $alloc->where(static function (Builder $target) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
-                    $target->whereHas('enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester, $schoolId): void {
-                        $enrollment->withoutSchoolScope()
-                            ->forAcademicPeriod($canonicalSchoolYear, $semester)
-                            ->where('school_id', $schoolId);
-                    })->orWhereHas('tuition', static function (Builder $tuition) use ($variants, $semester, $schoolId): void {
-                        $tuition->whereIn('school_year', $variants)
+            })->orWhere(static function (Builder $allocBranch) use ($canonicalSchoolYear, $semester, $variants, $schoolId, $hasEnrollmentAttribution): void {
+                $allocBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereHas('paymentAllocations', static function (Builder $alloc) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
+                        $alloc->where(static function (Builder $target) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
+                            $target->whereHas('enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester, $schoolId): void {
+                                $enrollment->withoutSchoolScope()->withTrashed()
+                                    ->forAcademicPeriod($canonicalSchoolYear, $semester)
+                                    ->where('school_id', $schoolId);
+                            })->orWhereHas('tuition', static function (Builder $tuition) use ($variants, $semester, $schoolId): void {
+                                $tuition->withTrashed()->whereIn('school_year', $variants)
+                                    ->where('semester', $semester)
+                                    ->whereHas('student', static fn (Builder $s): Builder => $s->withoutSchoolScope()->where('school_id', $schoolId));
+                            });
+                        });
+                    });
+            })->orWhere(static function (Builder $requestBranch) use ($variants, $semester, $schoolId, $hasEnrollmentAttribution, $hasAllocationAttribution): void {
+                $requestBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereNot($hasAllocationAttribution)
+                    ->whereHas('tuitionUpdateRequests', static function (Builder $request) use ($variants, $semester, $schoolId): void {
+                        $request->whereIn('school_year', $variants)
                             ->where('semester', $semester)
                             ->whereHas('student', static fn (Builder $s): Builder => $s->withoutSchoolScope()->where('school_id', $schoolId));
                     });
-                });
-            })->orWhereHas('tuitionUpdateRequests', static function (Builder $request) use ($variants, $semester, $schoolId): void {
-                $request->whereIn('school_year', $variants)
-                    ->where('semester', $semester)
-                    ->whereHas('student', static fn (Builder $s): Builder => $s->withoutSchoolScope()->where('school_id', $schoolId));
             })->orWhere(static function (Builder $explicit) use ($variants, $semester, $schoolId): void {
                 $explicit->whereIn('transactions.school_year', $variants)
                     ->where('transactions.semester', $semester)

@@ -43,8 +43,8 @@ final readonly class TransactionAcademicPeriodReconciliationService
                     'student' => static fn ($s) => $s->withoutSchoolScope()->select(['id', 'school_id']),
                 ]),
                 'paymentAllocations' => static fn ($q) => $q->with([
-                    'enrollment' => static fn ($e) => $e->withoutSchoolScope()->select(['id', 'school_year', 'semester']),
-                    'tuition:id,school_year,semester',
+                    'enrollment' => static fn ($e) => $e->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester']),
+                    'tuition' => static fn ($t) => $t->withTrashed()->select(['id', 'school_year', 'semester']),
                 ]),
                 'tuitionUpdateRequests:id,resolved_transaction_id,school_year,semester',
             ])
@@ -62,34 +62,52 @@ final readonly class TransactionAcademicPeriodReconciliationService
                             'source' => $resolution['source'],
                             'note' => $resolution['note'],
                         ];
-                        $reconciled[] = $entry;
 
                         if ($apply) {
-                            $transaction->forceFill([
-                                'school_year' => $resolution['school_year'],
-                                'semester' => $resolution['semester'],
-                                'academic_period_source' => $resolution['source'],
-                                'period_reconciled_at' => now(),
-                                'period_reconciled_by' => $actor?->id,
-                                'period_reconciliation_note' => $resolution['note'],
-                            ])->save();
+                            $updated = Transaction::query()
+                                ->whereKey($transaction->id)
+                                ->unattributedPeriod()
+                                ->where(static fn ($q) => $q->whereNull('academic_period_source')->orWhere('academic_period_source', '!=', Transaction::PERIOD_SOURCE_MANUAL))
+                                ->update([
+                                    'school_year' => $resolution['school_year'],
+                                    'semester' => $resolution['semester'],
+                                    'academic_period_source' => $resolution['source'],
+                                    'period_reconciled_at' => now(),
+                                    'period_reconciled_by' => $actor?->id,
+                                    'period_reconciliation_note' => $resolution['note'],
+                                ]);
+
+                            if ($updated === 0) {
+                                continue;
+                            }
                         }
+
+                        $reconciled[] = $entry;
                     } else {
                         $entry = [
                             'transaction_id' => $transaction->id,
                             'reason' => $resolution['note'],
                             'candidates' => $resolution['candidates'],
                         ];
-                        $ambiguous[] = $entry;
 
                         if ($apply) {
-                            $transaction->forceFill([
-                                'academic_period_source' => Transaction::PERIOD_SOURCE_AMBIGUOUS,
-                                'period_reconciled_at' => now(),
-                                'period_reconciled_by' => $actor?->id,
-                                'period_reconciliation_note' => $resolution['note'],
-                            ])->save();
+                            $updated = Transaction::query()
+                                ->whereKey($transaction->id)
+                                ->unattributedPeriod()
+                                ->where(static fn ($q) => $q->whereNull('academic_period_source')->orWhere('academic_period_source', '!=', Transaction::PERIOD_SOURCE_MANUAL))
+                                ->update([
+                                    'academic_period_source' => Transaction::PERIOD_SOURCE_AMBIGUOUS,
+                                    'period_reconciled_at' => now(),
+                                    'period_reconciled_by' => $actor?->id,
+                                    'period_reconciliation_note' => $resolution['note'],
+                                ]);
+
+                            if ($updated === 0) {
+                                continue;
+                            }
                         }
+
+                        $ambiguous[] = $entry;
                     }
                 }
             });
@@ -120,7 +138,7 @@ final readonly class TransactionAcademicPeriodReconciliationService
             throw new InvalidArgumentException("Invalid school year [{$schoolYear}]. Expected consecutive YYYY - YYYY format.");
         }
 
-        if (! in_array($semester, [1, 2, 3], true)) {
+        if (! \App\Support\AcademicTerm::isSupported($semester)) {
             throw new InvalidArgumentException("Invalid semester [{$semester}]. Supported values are 1, 2, or 3.");
         }
 
@@ -136,6 +154,36 @@ final readonly class TransactionAcademicPeriodReconciliationService
                 $transaction->school_year,
                 $transaction->semester,
             ));
+        }
+
+        if ($enrollment instanceof StudentEnrollment) {
+            $enrollmentYear = $enrollment->school_year !== null ? GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year) : null;
+            $enrollmentSem = $enrollment->semester !== null ? (int) $enrollment->semester : null;
+            if ($enrollmentYear !== $normalized || $enrollmentSem !== $semester) {
+                throw new InvalidArgumentException(sprintf(
+                    'Supplied enrollment #%d belongs to (%s, Semester %s), which conflicts with requested period (%s, Semester %d).',
+                    $enrollment->id,
+                    $enrollmentYear ?? 'null',
+                    $enrollmentSem ?? 'null',
+                    $normalized,
+                    $semester,
+                ));
+            }
+        }
+
+        $linkedPeriods = $this->collectLinkedPeriods($transaction);
+        foreach ($linkedPeriods as $linkedPeriod) {
+            if ($linkedPeriod['school_year'] !== $normalized || $linkedPeriod['semester'] !== $semester) {
+                throw new InvalidArgumentException(sprintf(
+                    'Transaction #%d is already linked to period (%s, Semester %d) via %s, which conflicts with requested period (%s, Semester %d).',
+                    $transaction->id,
+                    $linkedPeriod['school_year'],
+                    $linkedPeriod['semester'],
+                    $linkedPeriod['source'],
+                    $normalized,
+                    $semester,
+                ));
+            }
         }
 
         return DB::transaction(static function () use ($transaction, $normalized, $semester, $actor, $cleanNote, $enrollment): Transaction {
@@ -157,6 +205,59 @@ final readonly class TransactionAcademicPeriodReconciliationService
 
             return $transaction->refresh();
         });
+    }
+
+    /**
+     * Collect all valid academic periods already linked to a transaction via enrollment,
+     * payment allocations, or tuition update requests (including soft-deleted historical rows).
+     *
+     * @return list<array{school_year: string, semester: int, source: string}>
+     */
+    private function collectLinkedPeriods(Transaction $transaction): array
+    {
+        $periods = [];
+
+        $enrollmentLinks = $transaction->studentTransactions()
+            ->whereNotNull('student_enrollment_id')
+            ->with(['enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester'])])
+            ->get();
+        foreach ($enrollmentLinks as $st) {
+            $enrollment = $st->enrollment;
+            if ($enrollment?->school_year !== null && $enrollment->semester !== null && \App\Support\AcademicTerm::isSupported((int) $enrollment->semester)) {
+                $sy = GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year);
+                $sem = (int) $enrollment->semester;
+                $periods["{$sy}|{$sem}|enrollment"] = ['school_year' => $sy, 'semester' => $sem, 'source' => 'enrollment'];
+            }
+        }
+
+        $allocations = $transaction->paymentAllocations()
+            ->with([
+                'enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester']),
+                'tuition' => static fn ($q) => $q->withTrashed()->select(['id', 'school_year', 'semester']),
+            ])
+            ->get();
+        foreach ($allocations as $alloc) {
+            $target = $alloc->enrollment ?? $alloc->tuition;
+            if ($target?->school_year !== null && $target->semester !== null && \App\Support\AcademicTerm::isSupported((int) $target->semester)) {
+                $sy = GeneralSettingsService::normalizeSchoolYear((string) $target->school_year);
+                $sem = (int) $target->semester;
+                $periods["{$sy}|{$sem}|allocation"] = ['school_year' => $sy, 'semester' => $sem, 'source' => 'allocation'];
+            }
+        }
+
+        $requests = $transaction->tuitionUpdateRequests()
+            ->whereNotNull('school_year')
+            ->whereNotNull('semester')
+            ->get(['id', 'resolved_transaction_id', 'school_year', 'semester']);
+        foreach ($requests as $req) {
+            if (\App\Support\AcademicTerm::isSupported((int) $req->semester)) {
+                $sy = GeneralSettingsService::normalizeSchoolYear((string) $req->school_year);
+                $sem = (int) $req->semester;
+                $periods["{$sy}|{$sem}|tuition_request"] = ['school_year' => $sy, 'semester' => $sem, 'source' => 'tuition_request'];
+            }
+        }
+
+        return array_values($periods);
     }
 
     /**
@@ -202,6 +303,7 @@ final readonly class TransactionAcademicPeriodReconciliationService
 
         $studentId = $studentIds->first();
         $enrollments = StudentEnrollment::withoutSchoolScope()
+            ->withTrashed()
             ->where('student_id', $studentId)
             ->whereNotNull('school_year')
             ->whereNotNull('semester')
@@ -212,7 +314,7 @@ final readonly class TransactionAcademicPeriodReconciliationService
         foreach ($enrollments as $enrollment) {
             $sy = GeneralSettingsService::normalizeSchoolYear((string) $enrollment->school_year);
             $sem = (int) $enrollment->semester;
-            if (! in_array($sem, [1, 2, 3], true)) {
+            if (! \App\Support\AcademicTerm::isSupported($sem)) {
                 continue;
             }
             $uniquePeriods["{$sy}|{$sem}"] = [
@@ -223,26 +325,24 @@ final readonly class TransactionAcademicPeriodReconciliationService
             ];
         }
 
-        if ($uniquePeriods === []) {
-            $tuitions = StudentTuition::query()
-                ->where('student_id', $studentId)
-                ->whereNotNull('school_year')
-                ->whereNotNull('semester')
-                ->orderBy('id')
-                ->get(['id', 'school_year', 'semester']);
+        $tuitions = StudentTuition::withTrashed()
+            ->where('student_id', $studentId)
+            ->whereNotNull('school_year')
+            ->whereNotNull('semester')
+            ->orderBy('id')
+            ->get(['id', 'school_year', 'semester']);
 
-            foreach ($tuitions as $tuition) {
-                $sy = GeneralSettingsService::normalizeSchoolYear((string) $tuition->school_year);
-                $sem = (int) $tuition->semester;
-                if (! in_array($sem, [1, 2, 3], true)) {
-                    continue;
-                }
-                $uniquePeriods["{$sy}|{$sem}"] = [
-                    'tuition_id' => $tuition->id,
-                    'school_year' => $sy,
-                    'semester' => $sem,
-                ];
+        foreach ($tuitions as $tuition) {
+            $sy = GeneralSettingsService::normalizeSchoolYear((string) $tuition->school_year);
+            $sem = (int) $tuition->semester;
+            if (! \App\Support\AcademicTerm::isSupported($sem)) {
+                continue;
             }
+            $uniquePeriods["{$sy}|{$sem}"] ??= [
+                'tuition_id' => $tuition->id,
+                'school_year' => $sy,
+                'semester' => $sem,
+            ];
         }
 
         $candidates = array_values($uniquePeriods);

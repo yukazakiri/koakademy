@@ -171,33 +171,94 @@ final class AccountingDesk implements Dashboard
      */
     private function topPayers(DashboardContext $context): array
     {
-        return StudentTransaction::query()
-            ->where(static function ($period) use ($context): void {
-                $period->whereHas('enrollment', static function ($enrollment) use ($context): void {
-                    $enrollment->forAcademicPeriod($context->schoolYear, $context->semester)
-                        ->when($context->school?->id !== null, static fn ($q) => $q->where('school_id', $context->school->id));
-                })->orWhere(static function ($unlinked) use ($context): void {
-                    $unlinked->whereNull('student_enrollment_id')
-                        ->whereHas('transaction', static fn ($query) => $query->forCampusAcademicPeriod(
-                            $context->schoolYear,
-                            $context->semester,
-                            $context->school?->id,
-                        ));
+        $schoolYear = $context->schoolYear;
+        $semester = $context->semester;
+        $schoolId = $context->school?->id;
+        $variants = \App\Models\Concerns\HasAcademicPeriodScope::schoolYearVariants($schoolYear);
+
+        /** @var array<int, array{total: float, tx_ids: array<int|string, true>}> $buckets */
+        $buckets = [];
+        $record = static function (int $studentId, int|string $txKey, float $amount) use (&$buckets): void {
+            if (! isset($buckets[$studentId])) {
+                $buckets[$studentId] = ['total' => 0.0, 'tx_ids' => []];
+            }
+            $buckets[$studentId]['total'] += $amount;
+            $buckets[$studentId]['tx_ids'][$txKey] = true;
+        };
+
+        $linkedRows = StudentTransaction::query()
+            ->whereHas('enrollment', static function ($enrollment) use ($schoolYear, $semester, $schoolId): void {
+                $enrollment->withoutSchoolScope()->withTrashed()
+                    ->forAcademicPeriod($schoolYear, $semester)
+                    ->when($schoolId !== null, static fn ($q) => $q->where('school_id', $schoolId));
+            })
+            ->get(['id', 'student_id', 'transaction_id', 'amount']);
+
+        foreach ($linkedRows as $row) {
+            if ($row->student_id !== null) {
+                $record((int) $row->student_id, $row->transaction_id ?? "st:{$row->id}", (float) $row->amount);
+            }
+        }
+
+        $allocatedRows = \App\Models\PaymentAllocation::query()
+            ->whereHas('studentTransaction', static fn ($q) => $q->whereNull('student_enrollment_id'))
+            ->where(static function ($target) use ($schoolYear, $semester, $variants, $schoolId): void {
+                $target->whereHas('enrollment', static function ($enrollment) use ($schoolYear, $semester, $schoolId): void {
+                    $enrollment->withoutSchoolScope()->withTrashed()
+                        ->forAcademicPeriod($schoolYear, $semester)
+                        ->when($schoolId !== null, static fn ($q) => $q->where('school_id', $schoolId));
+                })->orWhere(static function ($tuitionBranch) use ($variants, $semester, $schoolId): void {
+                    $tuitionBranch->whereNull('student_enrollment_id')
+                        ->whereHas('tuition', static function ($tuition) use ($variants, $semester, $schoolId): void {
+                            $tuition->withTrashed()
+                                ->whereIn('school_year', $variants)
+                                ->where('semester', $semester)
+                                ->when($schoolId !== null, static fn ($q) => $q->whereHas('student', static fn ($s) => $s->withoutSchoolScope()->where('school_id', $schoolId)));
+                        });
                 });
             })
-            ->selectRaw('student_id, sum(amount) as total, count(*) as transactions')
-            ->groupBy('student_id')
-            ->orderByDesc('total')
-            ->limit(8)
+            ->get(['id', 'student_id', 'transaction_id', 'amount']);
+
+        foreach ($allocatedRows as $alloc) {
+            if ($alloc->student_id !== null) {
+                $record((int) $alloc->student_id, $alloc->transaction_id ?? "pa:{$alloc->id}", (float) $alloc->amount);
+            }
+        }
+
+        $fallbackRows = StudentTransaction::query()
+            ->whereNull('student_enrollment_id')
+            ->whereHas('transaction', static function ($query) use ($schoolYear, $semester, $schoolId): void {
+                $query->forCampusAcademicPeriod($schoolYear, $semester, $schoolId)
+                    ->whereDoesntHave('paymentAllocations', static fn ($pa) => $pa->where(static function ($linked): void {
+                        $linked->whereNotNull('student_enrollment_id')->orWhereNotNull('student_tuition_id');
+                    }));
+            })
+            ->get(['id', 'student_id', 'transaction_id', 'amount']);
+
+        foreach ($fallbackRows as $row) {
+            if ($row->student_id !== null) {
+                $record((int) $row->student_id, $row->transaction_id ?? "st:{$row->id}", (float) $row->amount);
+            }
+        }
+
+        $topStudentIds = collect($buckets)
+            ->sortByDesc('total')
+            ->take(8);
+
+        $students = \App\Models\Student::withoutSchoolScope()
+            ->whereIn('id', $topStudentIds->keys()->all())
             ->get()
-            ->map(function (StudentTransaction $row): array {
-                $student = $row->student()->first();
+            ->keyBy('id');
+
+        return $topStudentIds
+            ->map(static function (array $entry, int $studentId) use ($students): array {
+                $student = $students->get($studentId);
 
                 return [
                     'name' => $student?->fullname ?? 'Unknown student',
                     'student_id' => $student?->student_id ?? '—',
-                    'transactions' => (int) $row->getAttribute('transactions'),
-                    'total' => (float) $row->getAttribute('total'),
+                    'transactions' => count($entry['tx_ids']),
+                    'total' => round($entry['total'], 2),
                 ];
             })
             ->values()

@@ -130,21 +130,27 @@ final class StudentTuitionController extends Controller
                 ->get();
         }
 
-        // Map transactions - handle both StudentTransaction (with nested transaction) and Transaction models
-        $mappedTransactions = $transactions->map(function ($t): array {
-            // If this is a StudentTransaction, get data from the related Transaction
-            $transaction = $t->relationLoaded('transaction') && $t->transaction ? $t->transaction : $t;
+        // Normalize both StudentTransaction and Transaction rows to parent Transaction identity and sort descending.
+        $mappedTransactions = $transactions
+            ->map(function ($t): array {
+                $transaction = $t->relationLoaded('transaction') && $t->transaction ? $t->transaction : $t;
+                $displayDate = $transaction->transaction_date ?? $transaction->created_at ?? $t->created_at;
 
-            return [
-                'id' => $t->id,
-                'date' => ($transaction->created_at ?? $t->created_at)?->format('M d, Y'),
-                'description' => $transaction->description ?? 'Tuition Payment',
-                'amount' => $transaction->total_amount,
-                'status' => $t->status ?? $transaction->status,
-                'invoice' => $transaction->invoicenumber,
-                'method' => $transaction->payment_method,
-            ];
-        });
+                return [
+                    'id' => $transaction->id,
+                    'sort_timestamp' => $displayDate?->getTimestamp() ?? 0,
+                    'date' => $displayDate?->format('M d, Y'),
+                    'description' => $transaction->description ?? 'Tuition Payment',
+                    'amount' => $transaction->total_amount,
+                    'status' => $t->status ?? $transaction->status,
+                    'invoice' => $transaction->invoicenumber,
+                    'method' => $transaction->payment_method,
+                ];
+            })
+            ->sortByDesc(static fn (array $row): array => [$row['sort_timestamp'], $row['id']])
+            ->unique('id')
+            ->map(static fn (array $row): array => \Illuminate\Support\Arr::except($row, ['sort_timestamp']))
+            ->values();
 
         // Get History for Dropdown
         // Use both Tuition and Enrollment history to be comprehensive

@@ -260,21 +260,46 @@ final class StatAggregates
                 }
             });
 
-        $totalRevenue = (float) StudentTransaction::query()
-            ->where(static function ($period) use ($schoolYear, $semester, $schoolId): void {
-                $period->whereHas('enrollment', static function ($enrollment) use ($schoolYear, $semester, $schoolId): void {
-                    $enrollment->forAcademicPeriod($schoolYear, $semester)
+        $variants = \App\Models\Concerns\HasAcademicPeriodScope::schoolYearVariants($schoolYear);
+
+        $linkedRevenue = (float) StudentTransaction::query()
+            ->whereHas('enrollment', static function ($enrollment) use ($schoolYear, $semester, $schoolId): void {
+                $enrollment->withoutSchoolScope()->withTrashed()
+                    ->forAcademicPeriod($schoolYear, $semester)
+                    ->when($schoolId !== null, static fn ($q) => $q->where('school_id', $schoolId));
+            })
+            ->sum('amount');
+
+        $allocatedRevenue = (float) \App\Models\PaymentAllocation::query()
+            ->whereHas('studentTransaction', static fn ($q) => $q->whereNull('student_enrollment_id'))
+            ->where(static function ($target) use ($schoolYear, $semester, $variants, $schoolId): void {
+                $target->whereHas('enrollment', static function ($enrollment) use ($schoolYear, $semester, $schoolId): void {
+                    $enrollment->withoutSchoolScope()->withTrashed()
+                        ->forAcademicPeriod($schoolYear, $semester)
                         ->when($schoolId !== null, static fn ($q) => $q->where('school_id', $schoolId));
-                })->orWhere(static function ($unlinked) use ($schoolYear, $semester, $schoolId): void {
-                    $unlinked->whereNull('student_enrollment_id')
-                        ->whereHas('transaction', static fn ($query) => $query->forCampusAcademicPeriod(
-                            $schoolYear,
-                            $semester,
-                            $schoolId,
-                        ));
+                })->orWhere(static function ($tuitionBranch) use ($variants, $semester, $schoolId): void {
+                    $tuitionBranch->whereNull('student_enrollment_id')
+                        ->whereHas('tuition', static function ($tuition) use ($variants, $semester, $schoolId): void {
+                            $tuition->withTrashed()
+                                ->whereIn('school_year', $variants)
+                                ->where('semester', $semester)
+                                ->when($schoolId !== null, static fn ($q) => $q->whereHas('student', static fn ($s) => $s->withoutSchoolScope()->where('school_id', $schoolId)));
+                        });
                 });
             })
             ->sum('amount');
+
+        $fallbackRevenue = (float) StudentTransaction::query()
+            ->whereNull('student_enrollment_id')
+            ->whereHas('transaction', static function ($query) use ($schoolYear, $semester, $schoolId): void {
+                $query->forCampusAcademicPeriod($schoolYear, $semester, $schoolId)
+                    ->whereDoesntHave('paymentAllocations', static fn ($pa) => $pa->where(static function ($linked): void {
+                        $linked->whereNotNull('student_enrollment_id')->orWhereNotNull('student_tuition_id');
+                    }));
+            })
+            ->sum('amount');
+
+        $totalRevenue = $linkedRevenue + $allocatedRevenue + $fallbackRevenue;
 
         $totalAssessed = (float) (clone $periodTuition)->sum('overall_tuition');
 

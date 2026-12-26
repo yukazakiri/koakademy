@@ -12,6 +12,7 @@ use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
+use App\Exceptions\LegacyTuitionCreationException;
 use App\Http\Requests\StoreEnrollmentRegistrationRequest;
 use App\Mail\EnrollmentIdentityVerificationMail;
 use App\Models\ClassEnrollment;
@@ -23,6 +24,7 @@ use App\Models\EnrollmentConsentRecord;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
@@ -33,12 +35,15 @@ use App\Services\EnrollmentNotificationRecipientService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\EnrollmentService;
 use App\Services\GeneralSettingsService;
+use App\Services\IdentifierGenerator;
 use App\Services\LegalNoticeSettingsService;
 use App\Services\StudentConfigurationService;
 use App\Settings\SiteSettings;
 use BackedEnum;
+use Closure;
 use Exception;
 use Filament\Notifications\Notification as FilamentNotification;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -102,7 +107,7 @@ final class EnrollmentRegistrationController extends Controller
             $collegeEnabled = Feature::active(\App\Features\Toggles\OnlineCollegeEnrollment::class);
             $tesdaEnabled = Feature::active(\App\Features\Toggles\OnlineTesdaEnrollment::class);
             $studentConfiguration = app(StudentConfigurationService::class)->get();
-            $identifiers = app(\App\Services\IdentifierGenerator::class)->studentPolicy();
+            $identifiers = app(IdentifierGenerator::class)->studentPolicy();
             $configuration = app(StudentConfigurationService::class);
             $requiresInstitutionFields = collect($studentConfiguration['custom_fields'])->contains(fn (array $field): bool => $field['active'] && $field['required']);
             if ($requiresInstitutionFields) {
@@ -334,7 +339,9 @@ final class EnrollmentRegistrationController extends Controller
         };
 
         $courseId = (int) $payload['course_id'];
-        $course = Course::withoutSchoolScope()->with('department')->findOrFail($courseId);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => fn ($query) => $query->withoutSchoolScope()])
+            ->findOrFail($courseId);
         $courseKind = $capabilityResolver->kindForCourse($course);
 
         if ($studentTypeValue === 'tesda' && $courseKind !== 'tesda_qualification') {
@@ -389,38 +396,6 @@ final class EnrollmentRegistrationController extends Controller
         $birthDate = Carbon::parse($payload['birth_date']);
         $academicYear = isset($payload['academic_year']) && $payload['academic_year'] !== '' ? (int) $payload['academic_year'] : null;
 
-        // Guard against duplicate student records. An applicant is considered a
-        // duplicate if an existing Student matches by email OR by the tuple
-        // (first_name, last_name, birth_date). This catches cases where someone
-        // bypasses the returning-student flow and re-registers as "new".
-        $normalizedEmail = isset($payload['email']) ? Str::lower(mb_trim((string) $payload['email'])) : null;
-        $normalizedFirst = mb_strtolower(mb_trim((string) $payload['first_name']));
-        $normalizedLast = mb_strtolower(mb_trim((string) $payload['last_name']));
-
-        $duplicates = Student::query()
-            ->with('Course')
-            ->where(function ($query) use ($normalizedEmail, $normalizedFirst, $normalizedLast, $birthDate): void {
-                if ($normalizedEmail !== null && $normalizedEmail !== '') {
-                    $query->orWhereRaw('LOWER(TRIM(email)) = ?', [$normalizedEmail]);
-                }
-                $query->orWhere(function ($q) use ($normalizedFirst, $normalizedLast, $birthDate): void {
-                    $q->whereRaw('LOWER(TRIM(first_name)) = ?', [$normalizedFirst])
-                        ->whereRaw('LOWER(TRIM(last_name)) = ?', [$normalizedLast])
-                        ->whereDate('birth_date', $birthDate->toDateString());
-                });
-            })
-            ->orderBy('id')
-            ->limit(self::DUPLICATE_MATCH_LIMIT)
-            ->get();
-
-        if ($duplicates->isNotEmpty()) {
-            $this->dispatchDuplicateRecoveryNotifications($duplicates);
-
-            return redirect()->back()->with('flash', [
-                'error' => self::DUPLICATE_APPLICATION_MESSAGE,
-            ]);
-        }
-
         $legalNotices = app(LegalNoticeSettingsService::class);
         $resolvedSchoolId = $course->school_id !== null
             ? (int) $course->school_id
@@ -447,6 +422,36 @@ final class EnrollmentRegistrationController extends Controller
             isset($payload['legal_notice_hash']) ? (string) $payload['legal_notice_hash'] : null,
         );
 
+        // Guard against duplicate student records within the target school. An
+        // applicant is considered a duplicate if an active Student matches by
+        // non-empty email OR by the tuple (first_name, last_name, birth_date).
+        // Run a fast-path check first, then recheck authoritatively under the
+        // school-scoped sequence lock inside the transaction before allocating
+        // an ID or storing uploads.
+        $normalizedEmail = isset($payload['email']) ? Str::lower(mb_trim((string) $payload['email'])) : null;
+        $normalizedFirst = mb_strtolower(mb_trim((string) $payload['first_name']));
+        $normalizedLast = mb_strtolower(mb_trim((string) $payload['last_name']));
+
+        $duplicates = $this->findDuplicateApplicants(
+            schoolId: $resolvedSchoolId,
+            normalizedEmail: $normalizedEmail,
+            normalizedFirst: $normalizedFirst,
+            normalizedLast: $normalizedLast,
+            birthDate: $birthDate,
+            lockForUpdate: false,
+        );
+
+        if ($duplicates->isNotEmpty()) {
+            $this->dispatchDuplicateRecoveryNotifications($duplicates);
+
+            return redirect()->back()->with('flash', [
+                'error' => self::DUPLICATE_APPLICATION_MESSAGE,
+            ]);
+        }
+
+        // Ensure the school's sequence row exists before entering the locked transaction.
+        app(IdentifierGenerator::class)->sequenceFor(IdentifierGenerator::Student, lock: false, schoolId: $resolvedSchoolId);
+
         $tenantContext = app(\App\Services\TenantContext::class);
         $previousSchool = $tenantContext->getCurrentSchool();
         $switchedTenant = false;
@@ -459,13 +464,43 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         try {
-            /** @var Student $student */
-            $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice, $automaticAdditionalFees): Student {
-                app(\App\Services\IdentifierGenerator::class)->sequenceFor('student', lock: true);
+            /** @var array{student: ?Student, duplicates: Collection<int, Student>} $registrationResult */
+            $registrationResult = $this->runRegistrationTransaction(function () use (
+                $request,
+                $payload,
+                $studentType,
+                $birthDate,
+                $courseId,
+                $academicYear,
+                $settings,
+                $workflowCoordinator,
+                $legalNotices,
+                $resolvedSchoolId,
+                $resolvedNotice,
+                $automaticAdditionalFees,
+                $normalizedEmail,
+                $normalizedFirst,
+                $normalizedLast,
+            ): array {
+                app(IdentifierGenerator::class)->sequenceFor(IdentifierGenerator::Student, lock: true, schoolId: $resolvedSchoolId);
+
+                $lockedDuplicates = $this->findDuplicateApplicants(
+                    schoolId: $resolvedSchoolId,
+                    normalizedEmail: $normalizedEmail,
+                    normalizedFirst: $normalizedFirst,
+                    normalizedLast: $normalizedLast,
+                    birthDate: $birthDate,
+                    lockForUpdate: true,
+                );
+
+                if ($lockedDuplicates->isNotEmpty()) {
+                    return ['student' => null, 'duplicates' => $lockedDuplicates];
+                }
+
                 $configuration = app(StudentConfigurationService::class);
-                $configuration->forget();
-                $configuration->assertRequiredFieldsSupported(['email', 'phone', 'civil_status', 'nationality', 'citizenship', 'religion', 'height', 'weight', 'birthplace', 'current_address', 'permanent_address']);
-                $studentId = app(\App\Services\IdentifierGenerator::class)->assign($studentType, null, 'automatic');
+                $configuration->forget($resolvedSchoolId);
+                $configuration->assertRequiredFieldsSupported(['email', 'phone', 'civil_status', 'nationality', 'citizenship', 'religion', 'height', 'weight', 'birthplace', 'current_address', 'permanent_address'], $resolvedSchoolId);
+                $studentId = app(IdentifierGenerator::class)->assign($studentType, null, 'automatic', $resolvedSchoolId);
 
                 $studentContactId = null;
                 $studentContactAttributes = $this->onlyExistingColumns('student_contacts', [
@@ -651,8 +686,18 @@ final class EnrollmentRegistrationController extends Controller
                     consentedAt: $consentTimestamp,
                 );
 
-                return $student;
+                return ['student' => $student, 'duplicates' => collect()];
             });
+        } catch (LegacyTuitionCreationException $exception) {
+            Log::error('Public applicant enrollment rolled back because legacy tuition creation failed.', [
+                'course_id' => $courseId,
+                'school_id' => $resolvedSchoolId,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return redirect()->back()->with('flash', [
+                'error' => 'We could not complete your tuition assessment right now. Your registration was not saved. Please try again or contact the registrar.',
+            ]);
         } finally {
             if ($switchedTenant) {
                 if ($previousSchool !== null) {
@@ -662,6 +707,16 @@ final class EnrollmentRegistrationController extends Controller
                 }
             }
         }
+
+        if ($registrationResult['duplicates']->isNotEmpty() || ! $registrationResult['student'] instanceof Student) {
+            $this->dispatchDuplicateRecoveryNotifications($registrationResult['duplicates']);
+
+            return redirect()->back()->with('flash', [
+                'error' => self::DUPLICATE_APPLICATION_MESSAGE,
+            ]);
+        }
+
+        $student = $registrationResult['student'];
 
         $systemSchoolYearStart = $settings->getSystemDefaultSchoolYearStart();
         $schoolYear = $systemSchoolYearStart.' - '.($systemSchoolYearStart + 1);
@@ -1653,12 +1708,15 @@ final class EnrollmentRegistrationController extends Controller
                                 'amount' => round((float) $fee['amount'], 2),
                             ]);
                         }
-                        $enrollmentService->createStudentTuition($legacyEnrollment, [
+                        $tuition = $enrollmentService->createStudentTuition($legacyEnrollment, [
                             'subjectsEnrolled' => $legacySubjects,
                             'discount' => 0,
                             'downpayment' => 0,
                             'additionalFees' => $automaticAdditionalFees,
                         ]);
+                        if (! $tuition instanceof StudentTuition) {
+                            throw new LegacyTuitionCreationException('Failed to create the tuition assessment for continuing enrollment.');
+                        }
                     },
                 );
                 $enrollment->load(['subjectsEnrolled.subject', 'studentTuition', 'policySnapshot', 'course']);
@@ -1878,6 +1936,85 @@ final class EnrollmentRegistrationController extends Controller
     }
 
     /**
+     * Find active student records in the same school that match the submitted
+     * non-empty email OR (first_name, last_name, birth_date) tuple.
+     *
+     * @return Collection<int, Student>
+     */
+    private function findDuplicateApplicants(
+        ?int $schoolId,
+        ?string $normalizedEmail,
+        string $normalizedFirst,
+        string $normalizedLast,
+        Carbon $birthDate,
+        bool $lockForUpdate = false,
+    ): Collection {
+        $query = Student::withoutSchoolScope()
+            ->when(
+                $schoolId !== null,
+                static fn ($q) => $q->where('school_id', $schoolId),
+                static fn ($q) => $q->whereNull('school_id'),
+            )
+            ->where(static function ($query) use ($normalizedEmail, $normalizedFirst, $normalizedLast, $birthDate): void {
+                if ($normalizedEmail !== null && $normalizedEmail !== '') {
+                    $query->orWhereRaw('LOWER(TRIM(email)) = ?', [$normalizedEmail]);
+                }
+                $query->orWhere(static function ($q) use ($normalizedFirst, $normalizedLast, $birthDate): void {
+                    $q->whereRaw('LOWER(TRIM(first_name)) = ?', [$normalizedFirst])
+                        ->whereRaw('LOWER(TRIM(last_name)) = ?', [$normalizedLast])
+                        ->whereDate('birth_date', $birthDate->toDateString());
+                });
+            })
+            ->orderBy('id')
+            ->limit(self::DUPLICATE_MATCH_LIMIT);
+
+        if ($lockForUpdate) {
+            $query->lockForUpdate();
+        }
+
+        return $query->get();
+    }
+
+    /**
+     * Execute a public registration transaction with bounded retries on transient
+     * database lock / deadlock / serialization conflicts.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    private function runRegistrationTransaction(Closure $callback, int $maxAttempts = 8): mixed
+    {
+        if (DB::transactionLevel() > 0) {
+            return DB::transaction($callback);
+        }
+
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+
+            try {
+                return DB::transaction($callback);
+            } catch (QueryException $exception) {
+                $message = mb_strtolower($exception->getMessage());
+                $isTransientLock = str_contains($message, 'database is locked')
+                    || str_contains($message, 'database table is locked')
+                    || str_contains($message, 'deadlock')
+                    || str_contains($message, 'could not serialize access')
+                    || str_contains($message, 'lock wait timeout');
+
+                if (! $isTransientLock || $attempt >= $maxAttempts) {
+                    throw $exception;
+                }
+
+                usleep(random_int(10_000, 40_000) * $attempt);
+            }
+        }
+    }
+
+    /**
      * Send rate-limited recovery instructions strictly to each matched student's
      * stored email address on file (never to the email supplied in the public form).
      *
@@ -1885,6 +2022,8 @@ final class EnrollmentRegistrationController extends Controller
      */
     private function dispatchDuplicateRecoveryNotifications(Collection $duplicates): void
     {
+        $duplicates->loadMissing(['Course' => static fn ($query) => $query->withoutSchoolScope()]);
+
         $studentConfig = app(StudentConfigurationService::class);
         $cooldownUntil = now()->addMinutes(self::DUPLICATE_RECOVERY_COOLDOWN_MINUTES);
         $notifiedEmails = [];
@@ -2243,12 +2382,15 @@ final class EnrollmentRegistrationController extends Controller
                     );
                 }
             }
-            app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
+            $tuition = app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
                 'subjectsEnrolled' => $subjectPayloads,
                 'discount' => 0,
                 'downpayment' => 0,
                 'additionalFees' => $additionalFees,
             ]);
+            if (! $tuition instanceof StudentTuition) {
+                throw new LegacyTuitionCreationException('Failed to create the tuition assessment for applicant enrollment.');
+            }
         });
     }
 

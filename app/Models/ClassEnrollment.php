@@ -36,6 +36,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @method static Builder<static>|ClassEnrollment onlyTrashed()
  * @method static Builder<static>|ClassEnrollment query()
  * @method static Builder<static>|ClassEnrollment withTrashed(bool $withTrashed = true)
+ * @method static Builder<static>|ClassEnrollment activeSeat()
  * @method static Builder<static>|ClassEnrollment currentAcademicPeriod()
  * @method static Builder<static>|ClassEnrollment forAcademicPeriod(string $schoolYear, int $semester)
  *
@@ -347,6 +348,12 @@ final class ClassEnrollment extends Model implements RecordsActivity
         };
     }
 
+    /** Match resolvedEnrollmentStatus() for records that consume a class seat. */
+    public static function applyActiveSeatFilter(Builder|QueryBuilder $query): Builder|QueryBuilder
+    {
+        return self::applyActiveForNotices($query);
+    }
+
     /**
      * Upgrade SQLite transactions to a write lock before reading grade lock flags.
      *
@@ -391,6 +398,17 @@ final class ClassEnrollment extends Model implements RecordsActivity
     public function scopeActiveForNotices(Builder $query): Builder
     {
         self::applyActiveForNotices($query);
+
+        return $query;
+    }
+
+    /**
+     * @param  Builder<static>  $query
+     * @return Builder<static>
+     */
+    public function scopeActiveSeat(Builder $query): Builder
+    {
+        self::applyActiveSeatFilter($query);
 
         return $query;
     }

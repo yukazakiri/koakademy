@@ -544,6 +544,23 @@ final class Classes extends Model
         return false;
     }
 
+    public function hasSeatLimit(): bool
+    {
+        return (int) ($this->maximum_slots ?? 0) > 0;
+    }
+
+    public function activeSeatCount(?int $excludeStudentId = null): int
+    {
+        return ClassEnrollment::withoutSchoolScope()
+            ->where('class_id', $this->id)
+            ->when(
+                $excludeStudentId !== null,
+                static fn (Builder $query): Builder => $query->where('student_id', '!=', $excludeStudentId),
+            )
+            ->activeSeat()
+            ->count();
+    }
+
     protected static function boot(): void
     {
         parent::boot();

@@ -11,6 +11,7 @@ use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
+use App\Exceptions\LegacyTuitionCreationException;
 use App\Http\Requests\StoreEnrollmentRegistrationRequest;
 use App\Mail\EnrollmentIdentityVerificationMail;
 use App\Models\ClassEnrollment;
@@ -22,6 +23,7 @@ use App\Models\EnrollmentConsentRecord;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\User;
 use App\Notifications\ApplicantSubmissionReceiptNotification;
@@ -334,7 +336,9 @@ final class EnrollmentRegistrationController extends Controller
         };
 
         $courseId = (int) $payload['course_id'];
-        $course = Course::withoutSchoolScope()->with('department')->findOrFail($courseId);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => fn ($query) => $query->withoutSchoolScope()])
+            ->findOrFail($courseId);
         $courseKind = $capabilityResolver->kindForCourse($course);
 
         if ($studentTypeValue === 'tesda' && $courseKind !== 'tesda_qualification') {
@@ -653,6 +657,16 @@ final class EnrollmentRegistrationController extends Controller
 
                 return $student;
             });
+        } catch (LegacyTuitionCreationException $exception) {
+            Log::error('Public applicant enrollment rolled back because legacy tuition creation failed.', [
+                'course_id' => $courseId,
+                'school_id' => $resolvedSchoolId,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return redirect()->back()->with('flash', [
+                'error' => 'We could not complete your tuition assessment right now. Your registration was not saved. Please try again or contact the registrar.',
+            ]);
         } finally {
             if ($switchedTenant) {
                 if ($previousSchool !== null) {
@@ -1624,12 +1638,15 @@ final class EnrollmentRegistrationController extends Controller
                                 'amount' => round((float) $fee['amount'], 2),
                             ]);
                         }
-                        $enrollmentService->createStudentTuition($legacyEnrollment, [
+                        $tuition = $enrollmentService->createStudentTuition($legacyEnrollment, [
                             'subjectsEnrolled' => $computedSubjects,
                             'discount' => 0,
                             'downpayment' => 0,
                             'additionalFees' => $automaticAdditionalFees,
                         ]);
+                        if (! $tuition instanceof StudentTuition) {
+                            throw new LegacyTuitionCreationException('Failed to create the tuition assessment for continuing enrollment.');
+                        }
                     },
                 );
                 $tuition = $enrollment->studentTuition;
@@ -2146,12 +2163,15 @@ final class EnrollmentRegistrationController extends Controller
                     );
                 }
             }
-            app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
+            $tuition = app(EnrollmentService::class)->createStudentTuition($legacyEnrollment, [
                 'subjectsEnrolled' => $subjectPayloads,
                 'discount' => 0,
                 'downpayment' => 0,
                 'additionalFees' => $additionalFees,
             ]);
+            if (! $tuition instanceof StudentTuition) {
+                throw new LegacyTuitionCreationException('Failed to create the tuition assessment for applicant enrollment.');
+            }
         });
     }
 

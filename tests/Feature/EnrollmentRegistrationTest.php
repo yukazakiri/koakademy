@@ -470,7 +470,7 @@ it('auto assigns first year subjects and open classes when enabled', function ()
         [
             'semester' => 1,
             'school_starting_date' => now()->startOfYear()->toDateString(),
-            'school_ending_date' => now()->addYear()->endOfYear()->toDateString(),
+            'school_ending_date' => now()->endOfYear()->toDateString(),
             'more_configs' => [
                 'enrollment_pipeline' => [
                     'submitted_label' => 'Submitted',
@@ -690,6 +690,265 @@ it('saves continuing enrollment using first school when no active school exists'
         'type' => 'Filament\Notifications\DatabaseNotification',
     ]);
 });
+
+/**
+ * @param  array<string, mixed>  $overrides
+ * @return array<string, mixed>
+ */
+function enrollmentRegistrationPayload(Course $course, array $overrides = []): array
+{
+    return array_merge([
+        'first_name' => 'Maria',
+        'last_name' => 'Santos',
+        'student_type' => 'college',
+        'course_id' => $course->id,
+        'academic_year' => 1,
+        'birth_date' => '2004-05-15',
+        'gender' => 'female',
+        'nationality' => 'Filipino',
+        'address' => '123 Campus Ave',
+        'email' => 'maria.santos@example.com',
+        'phone' => '09171234567',
+        'civil_status' => 'Single',
+        'income_bracket_mode' => 'annual',
+        'use_same_parent_income' => true,
+        'family_income_bracket' => 'below_250k',
+        'contacts' => [
+            'personal_contact' => '09171234567',
+            'emergency_contact_name' => 'Elena Santos',
+            'emergency_contact_phone' => '09179876543',
+            'emergency_contact_relationship' => 'Mother',
+        ],
+        'parents' => [
+            'guardian_name' => 'Elena Santos',
+            'guardian_relationship' => 'Mother',
+            'guardian_contact' => '09179876543',
+        ],
+        'consent' => true,
+    ], $overrides);
+}
+
+it('allows single-department college enrollment end to end when department is omitted or blank', function (array $departmentPayload, string $email): void {
+    Feature::activateForEveryone(OnlineCollegeEnrollment::class);
+
+    $schoolId = app(App\Services\TenantContext::class)->getCurrentSchoolId();
+    $department = Department::factory()->forSchool($schoolId)->create([
+        'code' => 'CCS',
+        'name' => 'College of Computer Studies',
+        'is_active' => true,
+    ]);
+    $course = Course::factory()->create([
+        'school_id' => $schoolId,
+        'code' => 'BSIT',
+        'title' => 'Bachelor of Science in Information Technology',
+        'department_id' => $department->id,
+        'curriculum_kind' => 'program',
+        'is_active' => true,
+    ]);
+
+    $this->get(route('enrollment.create'))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page): Assert => $page
+            ->where('college_enrollment_enabled', true)
+            ->where('departments', fn ($departments): bool => collect($departments)->pluck('code')->all() === ['CCS'])
+            ->where('courses', fn ($courses): bool => collect($courses)->contains(fn (array $item): bool => $item['id'] === $course->id
+                && $item['department'] === 'CCS'
+                && $item['curriculum_kind'] === 'program'))
+        );
+
+    $response = $this->post(
+        route('enrollment.store'),
+        enrollmentRegistrationPayload($course, array_merge($departmentPayload, ['email' => $email])),
+    );
+
+    $response->assertRedirect(route('enrollment.create'))
+        ->assertSessionHas('flash.success')
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('students', [
+        'email' => $email,
+        'student_type' => StudentType::College,
+        'status' => StudentStatus::Applicant,
+        'course_id' => $course->id,
+    ]);
+})->with([
+    'omitted department' => [[], 'single.omitted@example.com'],
+    'blank department' => [['department' => ''], 'single.blank@example.com'],
+]);
+
+it('allows multi-department college enrollment with All Departments selected and ignores unrelated department filters', function (): void {
+    Feature::activateForEveryone(OnlineCollegeEnrollment::class);
+
+    $schoolId = app(App\Services\TenantContext::class)->getCurrentSchoolId();
+    $ccs = Department::factory()->forSchool($schoolId)->create([
+        'code' => 'CCS',
+        'name' => 'College of Computer Studies',
+        'is_active' => true,
+    ]);
+    $cba = Department::factory()->forSchool($schoolId)->create([
+        'code' => 'CBA',
+        'name' => 'College of Business Administration',
+        'is_active' => true,
+    ]);
+    $ccsCourse = Course::factory()->create([
+        'school_id' => $schoolId,
+        'code' => 'BSIT',
+        'title' => 'Bachelor of Science in Information Technology',
+        'department_id' => $ccs->id,
+        'curriculum_kind' => 'program',
+        'is_active' => true,
+    ]);
+    $cbaCourse = Course::factory()->create([
+        'school_id' => $schoolId,
+        'code' => 'BSBA',
+        'title' => 'Bachelor of Science in Business Administration',
+        'department_id' => $cba->id,
+        'curriculum_kind' => 'program',
+        'is_active' => true,
+    ]);
+
+    $this->get(route('enrollment.create'))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page): Assert => $page
+            ->where('departments', fn ($departments): bool => collect($departments)->pluck('code')->sort()->values()->all() === ['CBA', 'CCS'])
+            ->where('courses', fn ($courses): bool => collect($courses)->pluck('id')->contains($ccsCourse->id)
+                && collect($courses)->pluck('id')->contains($cbaCourse->id))
+        );
+
+    $allDepartmentsResponse = $this->post(
+        route('enrollment.store'),
+        enrollmentRegistrationPayload($ccsCourse, [
+            'first_name' => 'AllDept',
+            'last_name' => 'Applicant',
+            'email' => 'all.departments@example.com',
+            'department' => '',
+        ]),
+    );
+
+    $allDepartmentsResponse->assertRedirect(route('enrollment.create'))
+        ->assertSessionHas('flash.success')
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('students', [
+        'email' => 'all.departments@example.com',
+        'student_type' => StudentType::College,
+        'status' => StudentStatus::Applicant,
+        'course_id' => $ccsCourse->id,
+    ]);
+
+    $unrelatedFilterResponse = $this->post(
+        route('enrollment.store'),
+        enrollmentRegistrationPayload($ccsCourse, [
+            'first_name' => 'UnrelatedFilter',
+            'last_name' => 'Applicant',
+            'email' => 'unrelated.filter@example.com',
+            'department' => 'CBA',
+        ]),
+    );
+
+    $unrelatedFilterResponse->assertRedirect(route('enrollment.create'))
+        ->assertSessionHas('flash.success')
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('students', [
+        'email' => 'unrelated.filter@example.com',
+        'student_type' => StudentType::College,
+        'status' => StudentStatus::Applicant,
+        'course_id' => $ccsCourse->id,
+    ]);
+});
+
+it('allows departmentless college program enrollment end to end', function (string $curriculumKind, string $email): void {
+    Feature::activateForEveryone(OnlineCollegeEnrollment::class);
+
+    $schoolId = app(App\Services\TenantContext::class)->getCurrentSchoolId();
+    $course = Course::factory()->create([
+        'school_id' => $schoolId,
+        'code' => $curriculumKind === 'legacy' ? 'GEN-LEGACY' : 'GEN-PROG',
+        'title' => 'Bachelor of General Studies',
+        'department_id' => null,
+        'curriculum_kind' => $curriculumKind,
+        'is_active' => true,
+    ]);
+
+    $this->get(route('enrollment.create'))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page): Assert => $page
+            ->where('college_enrollment_enabled', true)
+            ->where('courses', fn ($courses): bool => collect($courses)->contains(fn (array $item): bool => $item['id'] === $course->id
+                && $item['department'] === null
+                && $item['curriculum_kind'] === 'program'))
+        );
+
+    $response = $this->post(
+        route('enrollment.store'),
+        enrollmentRegistrationPayload($course, [
+            'first_name' => 'Departmentless',
+            'last_name' => 'College',
+            'email' => $email,
+        ]),
+    );
+
+    $response->assertRedirect(route('enrollment.create'))
+        ->assertSessionHas('flash.success')
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('students', [
+        'email' => $email,
+        'student_type' => StudentType::College,
+        'status' => StudentStatus::Applicant,
+        'course_id' => $course->id,
+    ]);
+})->with([
+    'explicit program kind' => ['program', 'departmentless.program@example.com'],
+    'legacy kind' => ['legacy', 'departmentless.legacy@example.com'],
+]);
+
+it('allows metadata-based TESDA qualification enrollment without a TESDA department row', function (array $departmentPayload, string $email): void {
+    $course = Course::factory()->create([
+        'code' => 'EIM-NC2',
+        'title' => 'Electrical Installation and Maintenance NC II',
+        'department_id' => null,
+        'curriculum_kind' => 'tesda_qualification',
+        'qualification_level' => 'NC II',
+        'duration_hours' => 196,
+        'is_active' => true,
+    ]);
+
+    expect(Department::query()->whereRaw('UPPER(TRIM(code)) = ?', ['TESDA'])->exists())->toBeFalse();
+
+    $this->get(route('enrollment.create'))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page): Assert => $page
+            ->where('courses', fn ($courses): bool => collect($courses)->contains(fn (array $item): bool => $item['id'] === $course->id
+                && $item['department'] === null
+                && $item['curriculum_kind'] === 'tesda_qualification'))
+        );
+
+    $payload = enrollmentRegistrationPayload($course, array_merge([
+        'first_name' => 'Tesda',
+        'last_name' => 'Metadata',
+        'student_type' => 'tesda',
+        'email' => $email,
+    ], $departmentPayload));
+    unset($payload['academic_year']);
+
+    $response = $this->post(route('enrollment.store'), $payload);
+
+    $response->assertRedirect(route('enrollment.create'))
+        ->assertSessionHas('flash.success')
+        ->assertSessionHasNoErrors();
+
+    $this->assertDatabaseHas('students', [
+        'email' => $email,
+        'student_type' => StudentType::TESDA,
+        'status' => StudentStatus::Applicant,
+        'course_id' => $course->id,
+    ]);
+})->with([
+    'omitted department' => [[], 'tesda.metadata.omitted@example.com'],
+    'TESDA department value' => [['department' => 'TESDA'], 'tesda.metadata.code@example.com'],
+]);
 
 it('leaves legacy auto-assigned subjects unassigned when only old-year or wrong-semester classes exist', function () {
     $school = School::factory()->create();

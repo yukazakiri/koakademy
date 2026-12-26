@@ -14,6 +14,7 @@ use App\Models\StudentTransaction;
 use App\Models\Transaction;
 use App\Services\EnrollmentBillingService;
 use App\Services\FinancialDocumentService;
+use App\Services\PaymentMethodSettingsService;
 
 final readonly class EnrollmentPaymentService
 {
@@ -81,8 +82,8 @@ final readonly class EnrollmentPaymentService
             return ActionResult::failure('Invoice number is required.');
         }
 
-        $paymentMethod = (string) ($payload['payment_method'] ?? PaymentMethod::Cash->value);
-        $validMethods = app(\App\Services\PaymentMethodSettingsService::class)->enabledValues();
+        $validMethods = app(PaymentMethodSettingsService::class)->enabledValues();
+        $paymentMethod = (string) ($payload['payment_method'] ?? ($validMethods[0] ?? PaymentMethod::Cash->value));
         if (! in_array($paymentMethod, $validMethods, true)) {
             return ActionResult::failure('The selected payment method is not supported.');
         }

@@ -1,3 +1,5 @@
+import { formatCurrencyAmount } from "@/lib/currency";
+
 export type InventoryItem = {
     id: number;
     name: string;
@@ -96,11 +98,7 @@ export const defaultPaymentWorkspace: PaymentWorkspacePreference = {
 };
 
 export function formatCurrency(amount: number, currency = "PHP"): string {
-    return new Intl.NumberFormat(currency === "USD" ? "en-US" : "en-PH", {
-        style: "currency",
-        currency,
-        minimumFractionDigits: 2,
-    }).format(amount || 0);
+    return formatCurrencyAmount(amount || 0, currency);
 }
 
 export function makeClientRowId(): string {

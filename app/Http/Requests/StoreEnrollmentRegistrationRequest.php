@@ -228,30 +228,4 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
             $this->merge($sanitizedNames);
         }
     }
-
-    /**
-     * @return list<string>
-     */
-    private function incomeBracketKeysForMode(string $mode): array
-    {
-        $configuredModes = config('income_brackets.modes', []);
-
-        if (! is_array($configuredModes)) {
-            return [];
-        }
-
-        $modeConfig = $configuredModes[$mode] ?? $configuredModes[config('income_brackets.default_mode', 'annual')] ?? null;
-
-        if (! is_array($modeConfig)) {
-            return [];
-        }
-
-        $brackets = $modeConfig['brackets'] ?? [];
-
-        if (! is_array($brackets)) {
-            return [];
-        }
-
-        return array_keys($brackets);
-    }
 }

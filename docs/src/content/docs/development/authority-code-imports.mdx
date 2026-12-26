@@ -3,13 +3,12 @@ title: Authority Code Imports
 description: Let registrars import per-school regulatory course-code lists (such as CHED PSCED) without bundling country data.
 ---
 
-# Authority Code Imports
+<span id="authority-code-imports"></span>
 
 KoAkademy ships **no regulator course list**. Schools that follow a national
 authority (for example a CHED-accredited Philippine school importing the
 2008 PSCED spreadsheet) register that authority at runtime and import the
-spreadsheet themselves. The file never leaves their school: every authority,
-code, and import row is tenant-scoped by `school_id`.
+spreadsheet themselves. Every authority, code, and import row is scoped by `school_id`. Use this guide to implement or maintain the import flow; for registrar instructions, see the workflow below.
 
 ## Concepts
 

@@ -3,11 +3,11 @@ title: Enrollment Policy Extensions
 description: Add custom rules, actions, assignment strategies, and billing strategies without storing executable classes in policy data.
 ---
 
-# Enrollment Policy Extensions
+<span id="enrollment-policy-extensions"></span>
 
-KoAkademy’s enrollment engine executes declarative, version-controlled blueprints. Policies store stable handler keys and JSON configuration data—**they never store executable PHP class names, closures, formulas, or raw scripts**.
+Use this guide when a school requirement cannot be expressed with the existing enrollment blueprint handlers. KoAkademy’s enrollment engine executes declarative, version-controlled blueprints. Policies store stable handler keys and JSON configuration data—**they never store executable PHP class names, closures, formulas, or raw scripts**.
 
-This architecture allows institutional rules to be simulated, versioned, exported, and rolled back safely.
+Read the [enrollment engine](/koakademy/system/enrollment-engine/) before implementing a handler. Activate a new policy version only after simulating it and reviewing the affected channels and in-flight enrollments.
 
 ## Extension Contracts
 
@@ -23,7 +23,7 @@ Custom extension points live under `app/Contracts/Enrollment/`:
 
 ## Writing an Enrollment Rule Extension
 
-Here is a complete, production-grade example of a custom rule that checks whether a student has an approved scholarship:
+This example illustrates a custom rule for scholarship eligibility. It assumes your extension supplies a trusted, school-scoped `scholarship_percentage` fact in the enrollment context. Core does not promise to populate that custom fact; implement and test the fact provider before enabling this rule:
 
 ```php
 <?php
@@ -83,9 +83,16 @@ final readonly class ScholarshipEligibilityRule implements EnrollmentRuleHandler
     public function evaluate(EnrollmentContext $context, array $configuration): RuleResult
     {
         $minPercentage = (int) ($configuration['minimum_percentage'] ?? 0);
+        if ($minPercentage < 1 || $minPercentage > 100) {
+            return RuleResult::fail('Invalid scholarship threshold.');
+        }
 
-        // Access student facts from the immutable context
-        $scholarshipPercentage = (int) ($context->facts['scholarship_percentage'] ?? 0);
+        // The custom extension must populate this trusted fact.
+        $fact = $context->facts['scholarship_percentage'] ?? null;
+        if (! is_numeric($fact) || $fact < 0 || $fact > 100) {
+            return RuleResult::fail('Scholarship percentage is unavailable or invalid.');
+        }
+        $scholarshipPercentage = (float) $fact;
 
         if ($scholarshipPercentage < $minPercentage) {
             return RuleResult::fail(
@@ -101,7 +108,7 @@ final readonly class ScholarshipEligibilityRule implements EnrollmentRuleHandler
 
 ## Registering Extensions
 
-Register custom rules, actions, and strategies with `EnrollmentPolicyRegistry` inside a service provider:
+Register custom rules, actions, and strategies with `EnrollmentPolicyRegistry` inside a service provider. Ensure the provider is loaded by your deployment, and verify the handler is available before publishing a policy that references its key:
 
 ```php
 <?php

@@ -40,6 +40,20 @@ Sanctum API-key issuance and revocation are deployment responsibilities. First-p
 
 MCP clients may instead use browser-based OAuth authorization, including optional write consent for eligible users. See the [MCP authentication guide](/koakademy/api/mcp/#authentication--token-abilities).
 
+## Make a first request
+
+Use a test or staging instance and a token issued to an account with the required permission. The following example reads settings; it does not change records. Set `KOAKADEMY_API_TOKEN` in your environment securely before running it.
+
+```bash
+curl --fail-with-body https://school.example/api/settings \
+  -H "Authorization: Bearer $KOAKADEMY_API_TOKEN" \
+  -H "Accept: application/json"
+```
+
+Replace the sample origin with your instance. The request requires `View:SystemManagementSchool`; the [settings reference](/koakademy/api/developer-api/) describes the response and permissions. For a specific authorized school, add `-H "X-KoAkademy-School: 1"` using its actual ID. Without this header the API resolves the caller's primary organization, with explicit global access available to eligible platform administrators without a primary school.
+
+To connect an AI client rather than a REST integration, start with [Connect an MCP client](/koakademy/api/mcp-client-setup/).
+
 ## Stability and errors
 
 Most REST requests and responses use JSON and normal HTTP status codes. Document endpoints can return PDF or ZIP streams; MCP uses JSON-RPC and its own error semantics. Callers must handle at least `401` for missing/invalid authentication, `403` for denied actions, `404` for missing or disabled resources, and `422` for validation errors.

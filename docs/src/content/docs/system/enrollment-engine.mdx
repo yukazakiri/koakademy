@@ -3,13 +3,13 @@ title: The Enrollment Engine
 description: The operational enrollment pipeline and the blueprint policy engine — compiler, inheritance, snapshots, rollout, and transitions.
 ---
 
-# The Enrollment Engine
+<span id="the-enrollment-engine"></span>
 
-Enrollment is KoAkademy's deepest subsystem. It has two cooperating layers: an **operational pipeline** that moves individual enrollments through verification, and a **policy engine** ("Enrollment Blueprints") that decides the rules — who may enroll, what they must provide, what they pay, and who approves.
+Enrollment has two cooperating layers: an **operational pipeline** that moves individual enrollments through verification, and a **policy engine** ("Enrollment Blueprints") that decides the rules — who may enroll, what they must provide, what they pay, and who approves.
 
 ## The operational pipeline
 
-`EnrollmentService` is the application façade. Every workflow mutation passes through `EnrollmentWorkflowCoordinator`, while `EnrollmentTransitionEngine` owns row locking, transactions, status and outcome projection, idempotency, and workflow events. A separate legacy adapter preserves enrollments created before policy activation.
+`EnrollmentService` exposes the enrollment operations to callers. Every workflow mutation passes through `EnrollmentWorkflowCoordinator`, while `EnrollmentTransitionEngine` owns row locking, transactions, status and outcome projection, idempotency, and workflow events. A separate legacy adapter preserves enrollments created before policy activation.
 
 1. **Application** — created by staff or through public online enrollment (when enabled).
 2. **Academic verification** — registrar or department head verifies subjects, documents, and the computed assessment.

@@ -3,9 +3,9 @@ title: Frontend Architecture
 description: Inertia 3 + React 19 portals, Wayfinder route helpers, shadcn/Tailwind design system, and the build pipeline.
 ---
 
-# Frontend Architecture
+<span id="frontend-architecture"></span>
 
-KoAkademy delivers an interactive, single-page-application feel using **Inertia 3** paired with **React 19** and server-side rendering (SSR enabled in `resources/js/ssr.tsx`). Server-side Laravel controllers manage state, routing, and authorization, while React renders responsive components on the client without modern SPA routing complexity.
+KoAkademy uses **Inertia 3** and **React 19** to render its portals. Laravel controllers manage state, routing and authorization; React renders the interface. Server-side rendering uses `resources/js/ssr.tsx` when configured.
 
 ## Directory Structure
 
@@ -74,7 +74,7 @@ Always prefer importing from `@/actions` or `@/routes`. Avoid manual URL string 
 
 KoAkademy uses **shadcn/ui** built on top of **Radix UI** primitives and styled with **Tailwind CSS 4** (`@tailwindcss/vite`):
 
-- **Primitives:** Radix UI components (Dialog, DropdownMenu, Popover, Tooltip, Select, Tabs, Accordion) guarantee full keyboard navigation, screen reader accessibility, and correct ARIA states.
+- **Primitives:** Radix UI components (Dialog, DropdownMenu, Popover, Tooltip, Select, Tabs, Accordion) provide keyboard navigation and accessibility primitives; verify labels, focus behavior, contrast, and screen-reader behavior in the composed UI.
 - **Icons:** Standardized on `lucide-react` across all portals.
 - **Animations:** Subtle interactions using `framer-motion` and Tailwind CSS transitions. Always respect `prefers-reduced-motion`.
 - **Forms & Validation:** Inertia's `useForm` hook handles form state, submission lifecycle, and server-side validation error mapping.

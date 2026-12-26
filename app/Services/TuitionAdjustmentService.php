@@ -461,8 +461,10 @@ final readonly class TuitionAdjustmentService
                 $studentType = $this->studentTypeValue($enrollment->student->student_type);
                 $installments = $this->scheduleSettings->installments($scheduleBalance, $studentType, $overrides);
                 if (abs(collect($installments)->sum('amount') - $scheduleBalance) > 0.009) {
-                    throw new RuntimeException('Prelim, Midterm, and Finals must equal the remaining balance.');
+                    throw new RuntimeException('Installment amounts must equal the remaining balance.');
                 }
+                $appliedTerms = array_column($installments, 'term');
+                $tuition->installments()->whereNotIn('term', $appliedTerms)->delete();
                 foreach ($installments as $installment) {
                     $tuition->installments()->updateOrCreate(['term' => $installment['term']], $installment);
                 }

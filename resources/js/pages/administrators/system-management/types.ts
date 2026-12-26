@@ -650,13 +650,22 @@ export interface DocumentTemplateAuditEntry {
     created_at_human: string;
 }
 
+export interface TuitionPaymentScheduleInstallment {
+    key: string;
+    label: string;
+    percentage: number;
+    rounded: boolean;
+    is_remainder: boolean;
+}
+
 export interface TuitionPaymentScheduleProfile {
     enabled: boolean;
-    percentages: { prelim: number; midterm: number; finals: number };
+    installments?: TuitionPaymentScheduleInstallment[];
+    percentages: Record<string, number>;
     rounding_increment: number;
     rounding_mode: "nearest" | "down" | "up";
-    rounded_terms: Array<"prelim" | "midterm" | "finals">;
-    remainder_term: "prelim" | "midterm" | "finals";
+    rounded_terms: string[];
+    remainder_term: string;
 }
 
 export interface TuitionPaymentScheduleSettings {

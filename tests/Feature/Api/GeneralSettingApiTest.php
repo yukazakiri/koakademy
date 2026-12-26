@@ -128,7 +128,7 @@ final class GeneralSettingApiTest extends TestCase
             'support_email' => 'invalid-email',
             'school_ending_date' => '2023-01-01',
             'school_starting_date' => '2023-12-31',
-            'semester' => 3,
+            'semester' => 4,
             'enrollment_courses' => [999999],
         ]);
 

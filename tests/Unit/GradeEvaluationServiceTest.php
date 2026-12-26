@@ -116,6 +116,30 @@ it('preserves all component scores in calculate even if an earlier required comp
         ]);
 });
 
+it('returns incomplete and null numeric grade when every optional component is null', function (): void {
+    $policy = [
+        ...GradingSystemService::defaults(),
+        'components' => [
+            ['id' => 'prelim', 'key' => 'prelim', 'label' => 'Prelim', 'weight' => 50, 'required' => false, 'sort_order' => 0],
+            ['id' => 'final', 'key' => 'final', 'label' => 'Final', 'weight' => 50, 'required' => false, 'sort_order' => 1],
+        ],
+    ];
+
+    $result = app(GradeEvaluationService::class)->calculate([
+        'prelim' => null,
+        'final' => null,
+    ], $policy);
+
+    expect($result['numeric_grade'])->toBeNull()
+        ->and($result['symbol'])->toBeNull()
+        ->and($result['outcome'])->toBe('incomplete')
+        ->and($result['quality_points'])->toBeNull()
+        ->and($result['components'])->toBe([
+            'prelim' => null,
+            'final' => null,
+        ]);
+});
+
 it('recognizes transferee decimal point grades in an institutional percentage policy only when transferee context is present', function (): void {
     $policy = [
         ...GradingSystemService::defaults(),

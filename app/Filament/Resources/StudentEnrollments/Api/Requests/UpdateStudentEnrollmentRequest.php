@@ -26,7 +26,7 @@ final class UpdateStudentEnrollmentRequest extends FormRequest
         return [
             'course_id' => ['sometimes', 'integer', 'exists:courses,id'],
             'status' => ['sometimes', 'string'],
-            'semester' => ['sometimes', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true, sometimes: true),
             'academic_year' => ['sometimes', 'integer', 'min:1', 'max:4'],
             'school_year' => ['sometimes', 'string'],
             'downpayment' => ['sometimes', 'numeric', 'min:0'],

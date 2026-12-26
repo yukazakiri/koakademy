@@ -62,14 +62,14 @@ and **Uninstall** verified extensions directly from **Administrators → Marketp
    traversals, absolute paths, symlinks, special files, entry-count overflows,
    and zip bombs before verifying `module.json` identity/version, `CompatibilityChecker`,
    declared providers, and `composer.json` PHP/extension/library dependencies.
-3. **Persistent runtime storage & zero-loss rollback:** Active extensions are
+3. **Persistent runtime storage & code rollback:** Active extensions are
    promoted atomically into `storage/app/extensions/active/<slug>/` (which lives
    on KoAkademy's persistent `/app/storage` volume across Docker upgrades) while
    keeping the previous version under `storage/app/extensions/backups/<slug>/<version>/`.
    `RuntimeExtensionBootstrapper` prepends a PSR-4 autoloader right after
    `LoadConfiguration` so runtime updates cleanly supersede older bundled `vendor/`
    copies. Module migrations and permissions run automatically, Octane/FrankenPHP
-   reloads gracefully (`octane:reload`), and uninstalling never drops database tables.
+   attempts `octane:reload` when configured, and uninstalling leaves database tables intact. Code rollback does not reverse migrations. Back up database and extension storage first; ensure all replicas and background workers see the same active version.
 4. **Static / ESM assets:** Runtime extensions that ship pre-built frontend assets
    under `dist/` are served at `/extensions/{slug}/{version}/{asset}` with strict
    path containment, availability checks, and immutable cache headers.
@@ -84,9 +84,7 @@ composer require koakademy/forms:^1.10
 ```
 
 A Marketplace entry and Packagist publication are separate: confirm both when
-appropriate. The six migrated packages temporarily use direct Git fallbacks until their
-`v1.1.0` releases are registered. Packagist has priority when a package is available; see the
-[handoff](/koakademy/maintainers/module-ownership/) before removing the fallbacks.
+appropriate. Check the host's current Composer manifest and lockfile before changing repositories or version constraints. See [package ownership](/koakademy/maintainers/module-ownership/).
 
 Commit `composer.json` and `composer.lock`, then build the normal KoAkademy
 image. Run migrations and `php artisan modules:sync-permissions` in the release container,
@@ -114,16 +112,10 @@ with blank-only concurrency protection. Sparse fields use the host
 `students.profile_details` JSON column while existing normalized columns remain
 the first storage target.
 
-When a newer catalog release is available, Marketplace shows an **Update**
-button. For Composer-installed modules it displays and can copy the exact
-`composer require` command for the release. For legacy source-tree modules it
-explains that the source must be updated or migrated in the KoAkademy
-repository. In both cases, updating still requires a new image build and a
-rollout; the button never changes PHP code inside a running container.
-See the [Forms module repository](https://github.com/yukazakiri/koakademy-module-forms)
+When a newer catalog release is available, runtime-enabled deployments can install compatible signed updates. If runtime installation is disabled, use the Composer command or source-tree update and build a new image. A runtime archive cannot install missing dependencies. See the [Forms module repository](https://github.com/yukazakiri/koakademy-module-forms)
 for its package-specific behavior and configuration.
 
-### Forms v1.8 operational checklist
+### Forms operational checklist (Composer/image path)
 
 After installing or updating Forms:
 
@@ -180,7 +172,7 @@ migration of every `MODULE_REGISTRY_PUBLIC_KEY` secret.
 The complete contributor checklist is in the registry repository’s
 [`CONTRIBUTING.md`](https://github.com/yukazakiri/koakademy-modules/blob/master/CONTRIBUTING.md).
 
-## Update a deployed module
+## Update a deployed module through Composer
 
 For a future Announcement release:
 
@@ -219,9 +211,7 @@ redeploy webhook can configure `MODULE_DEPLOY_WEBHOOK_URL` (plus optional
 endpoint is restricted to super administrators, rate-limited, and validated through
 `AiEndpointGuard` to block SSRF against private/loopback networks.
 
-Existing deployments stay on the old module version until the application
-lockfile and image are updated. Marketplace refreshes do not perform these
-steps. The database state survives image replacement; the JSON status file is
+With the immutable image path, the deployment stays on the old image version until the application lockfile and image are updated. A runtime overlay can supply a newer effective version when runtime installation is enabled. Refreshing the catalog alone does neither. The database state survives image replacement; the JSON status file is
 retained for first-boot defaults and compatibility with older releases.
 
 ## Legacy source-tree modules
@@ -255,16 +245,11 @@ MODULE_DEPLOY_WEBHOOK_METHOD=POST
 
 The registry public key must match the catalog trust root. If Marketplace
 shows a module but cannot enable it, confirm that the matching package is
-installed in the image, its provider is discoverable, its compatibility check
+installed in the image or active runtime storage, its provider is discoverable, its compatibility check
 passes, and its dependencies are enabled. If the signed catalog cannot be
 reached, installed modules remain visible but remote catalog information may
 be unavailable.
 
 ## Core-only installations
 
-A core-only image should omit optional Composer packages. It can still display
-the signed Marketplace catalog, but catalog entries are shown as **Not
-installed** and cannot be enabled until the package is added to the application
-dependency manifest and a new image is built. An official full distribution can
-ship the same packages in its image while initializing optional modules as
-disabled for new installations.
+A custom core-only image can omit the optional Composer packages. Catalog entries are not installed until an operator uses a compatible signed runtime release (if enabled) or builds an image with the package. Verify module dependencies and availability before activation.

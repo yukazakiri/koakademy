@@ -88,12 +88,8 @@ final readonly class StatementOfAccountService
             'tuition_id' => $tuition?->id,
             'filters' => ['semester' => $semester, 'school_year' => $schoolYear],
             'school' => $this->branding->resolve(),
-            'currency_code' => $this->siteSettings->getCurrency(),
-            'currency_symbol' => match ($this->siteSettings->getCurrency()) {
-                'USD' => '$',
-                'EUR' => '€',
-                default => '₱',
-            },
+            'currency_code' => \App\Support\Currency::normalize($this->siteSettings->getCurrency()),
+            'currency_symbol' => \App\Support\Currency::symbol($this->siteSettings->getCurrency()),
             'tuition' => $tuition ? [
                 'total_lectures' => (float) $tuition->total_lectures,
                 'total_laboratory' => (float) $tuition->total_laboratory,

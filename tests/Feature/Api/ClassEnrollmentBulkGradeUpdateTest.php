@@ -81,12 +81,21 @@ it('updates the grades of every student in one request', function (): void {
     }
 });
 
-it('computes the total average with the configured weights', function (): void {
+it('computes the total average with the active school grading policy weights', function (): void {
     config()->set('class_grading.weights', [
-        'prelim' => 0.5,
-        'midterm' => 0.25,
-        'finals' => 0.25,
+        'prelim' => 0.1,
+        'midterm' => 0.1,
+        'finals' => 0.8,
     ]);
+
+    $published = app(App\Services\GradingSystemService::class)->publishForSchool($this->school, [
+        ...App\Services\GradingSystemService::defaults(),
+        'components' => [
+            ['id' => 'prelim', 'key' => 'prelim', 'label' => 'Prelim', 'weight' => 50, 'required' => true, 'sort_order' => 0],
+            ['id' => 'midterm', 'key' => 'midterm', 'label' => 'Midterm', 'weight' => 25, 'required' => true, 'sort_order' => 1],
+            ['id' => 'final', 'key' => 'final', 'label' => 'Final', 'weight' => 25, 'required' => true, 'sort_order' => 2],
+        ],
+    ], author: $this->user);
 
     $enrollment = ClassEnrollment::factory()->create([
         'class_id' => $this->class->id,
@@ -106,10 +115,19 @@ it('computes the total average with the configured weights', function (): void {
         ])
         ->assertOk();
 
-    expect((float) $enrollment->fresh()->total_average)->toBe(50.0);
+    $fresh = $enrollment->fresh();
+
+    expect((float) $fresh->total_average)->toBe(50.0)
+        ->and($fresh->grading_policy_version_id)->toBe($published['policy_version_id'])
+        ->and($fresh->grade_outcome)->toBe('fail')
+        ->and($fresh->grading_components)->toEqual([
+            'prelim' => 100.0,
+            'midterm' => 0.0,
+            'final' => 0.0,
+        ]);
 });
 
-it('keeps the stored total average when a grade is cleared', function (): void {
+it('clears the stored total average and derived fields when a required grade is cleared', function (): void {
     $enrollment = ClassEnrollment::factory()->create([
         'class_id' => $this->class->id,
         'student_id' => Student::factory()->create(['school_id' => $this->school->id])->id,
@@ -119,6 +137,9 @@ it('keeps the stored total average when a grade is cleared', function (): void {
             'midterm_grade' => 90,
             'finals_grade' => 100,
             'total_average' => 91,
+            'grade_symbol' => 'A',
+            'grade_outcome' => 'pass',
+            'grade_quality_points' => 4.0,
         ]),
     ]);
 
@@ -134,7 +155,16 @@ it('keeps the stored total average when a grade is cleared', function (): void {
     $fresh = $enrollment->fresh();
 
     expect($fresh->prelim_grade)->toBeNull()
-        ->and((float) $fresh->total_average)->toBe(91.0);
+        ->and($fresh->total_average)->toBeNull()
+        ->and($fresh->grade_symbol)->toBeNull()
+        ->and($fresh->grade_outcome)->toBe('incomplete')
+        ->and($fresh->grade_quality_points)->toBeNull()
+        ->and($fresh->grading_policy_version_id)->not->toBeNull()
+        ->and($fresh->grading_components)->toEqual([
+            'prelim' => null,
+            'midterm' => 90.0,
+            'final' => 100.0,
+        ]);
 });
 
 it('reports enrollments that belong to another class as errors', function (): void {

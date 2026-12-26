@@ -67,7 +67,7 @@ final class RegistrarStudentProfileWorkbook
             'separated' => 'Separated',
             'annulled' => 'Annulled',
         ]],
-        ['key' => 'nationality', 'label' => 'Nationality / Citizenship', 'group' => 'Personal', 'type' => 'choice', 'max' => 50, 'read' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'write' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'options' => [
+        ['key' => 'nationality', 'label' => 'Nationality / Citizenship', 'group' => 'Personal', 'type' => 'choice', 'allow_custom' => true, 'max' => 100, 'read' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'write' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'options' => [
             'Filipino' => 'Filipino',
             'American' => 'American',
             'Australian' => 'Australian',
@@ -84,7 +84,7 @@ final class RegistrarStudentProfileWorkbook
             'Vietnamese' => 'Vietnamese',
             'Other' => 'Other',
         ]],
-        ['key' => 'religion', 'label' => 'Religion', 'group' => 'Personal', 'type' => 'choice', 'max' => 50, 'read' => ['student.religion', 'personal.religion'], 'write' => ['student.religion', 'personal.religion'], 'options' => [
+        ['key' => 'religion', 'label' => 'Religion', 'group' => 'Personal', 'type' => 'choice', 'allow_custom' => true, 'max' => 100, 'read' => ['student.religion', 'personal.religion'], 'write' => ['student.religion', 'personal.religion'], 'options' => [
             'Roman Catholic' => 'Roman Catholic',
             'Islam' => 'Islam',
             'Iglesia ni Cristo' => 'Iglesia ni Cristo',
@@ -455,6 +455,14 @@ final class RegistrarStudentProfileWorkbook
             $alias = $this->choiceAlias($key, $text);
             if ($alias !== null) {
                 return [$alias, null];
+            }
+
+            if (($field['allow_custom'] ?? false) === true) {
+                if (isset($field['max']) && mb_strlen($text) > $field['max']) {
+                    return [null, $field['label'].' may not exceed '.$field['max'].' characters.'];
+                }
+
+                return [$text, null];
             }
 
             return [null, $field['label'].' contains an unsupported value.'];

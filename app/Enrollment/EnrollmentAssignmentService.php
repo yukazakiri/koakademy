@@ -7,7 +7,6 @@ namespace App\Enrollment;
 use App\Data\Enrollment\ActionResult;
 use App\Data\Enrollment\EnrollmentContext;
 use App\Models\AdditionalFee;
-use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Student;
@@ -17,6 +16,7 @@ use App\Models\SubjectEnrollment;
 use App\Services\ClassEnrollmentService;
 use App\Support\ScheduleDelivery;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 
@@ -73,17 +73,14 @@ final readonly class EnrollmentAssignmentService
         if (! $course instanceof Course) {
             return ActionResult::failure('Subject assignment requires a valid enrollment program.');
         }
-        $lectureRate = (float) data_get(
-            $context->pinnedPolicyConfiguration,
-            'billing.configuration.course_lecture_rate_per_unit',
-            $course->lec_per_unit ?? 0,
-        );
-        $laboratoryRate = (float) data_get(
-            $context->pinnedPolicyConfiguration,
-            'billing.configuration.course_laboratory_rate_per_unit',
-            $course->lab_per_unit ?? 0,
-        );
+        $rawBillingConfiguration = data_get($context->pinnedPolicyConfiguration, 'billing.configuration', []);
+        $billingConfiguration = is_array($rawBillingConfiguration)
+            ? array_filter($rawBillingConfiguration, static fn (mixed $value): bool => $value !== null)
+            : [];
+        $lectureRate = (float) ($billingConfiguration['course_lecture_rate_per_unit'] ?? $course->lec_per_unit ?? 0);
+        $laboratoryRate = (float) ($billingConfiguration['course_laboratory_rate_per_unit'] ?? $course->lab_per_unit ?? 0);
         $allowCrossProgram = (bool) ($configuration['allow_cross_program_subjects'] ?? false);
+        $stripAssessedFeeOverrides = in_array($context->channel, ['public', 'continuing'], true);
         $created = [];
         foreach ($subjects as $item) {
             $subject = $item['subject'];
@@ -91,11 +88,15 @@ final readonly class EnrollmentAssignmentService
                 return ActionResult::failure("Subject [{$subject->code}] does not belong to the enrollment program.");
             }
 
+            $assessedOverrides = $stripAssessedFeeOverrides
+                ? Arr::except($item, ['lecture_fee', 'laboratory_fee'])
+                : $item;
+
             $fees = $this->fees->subject($subject->toArray(), [
-                ...data_get($context->pinnedPolicyConfiguration, 'billing.configuration', []),
+                ...$billingConfiguration,
                 'course_lecture_rate_per_unit' => $lectureRate,
                 'course_laboratory_rate_per_unit' => $laboratoryRate,
-            ], (bool) ($item['is_modular'] ?? false), $item);
+            ], (bool) ($item['is_modular'] ?? false), $assessedOverrides);
 
             $record = $enrollment->subjectsEnrolled()->firstOrCreate(
                 ['subject_id' => $subject->id],
@@ -147,74 +148,139 @@ final readonly class EnrollmentAssignmentService
             return ActionResult::failure('The enrollment submission does not contain class assignments.');
         }
 
-        $subjectEnrollments = $enrollment->subjectsEnrolled()->with('subject')->orderBy('id')->get();
-        if ($subjectEnrollments->isEmpty()) {
-            return ActionResult::failure('Subjects must be assigned before classes can be assigned.');
+        $forceOverload = (bool) ($payload['force_overload'] ?? $configuration['force_overload'] ?? ($context->facts['force_overload'] ?? false));
+        if ($forceOverload && ! $this->classes->canOverrideCapacity($context->actor)) {
+            return ActionResult::failure('You are not authorized to override class seat capacity.');
         }
 
-        $forceOverload = (bool) ($payload['force_overload'] ?? $configuration['force_overload'] ?? ($context->facts['force_overload'] ?? false));
-        Student::query()->whereKey($enrollment->student_id)->lockForUpdate()->firstOrFail();
-        $assigned = [];
-        foreach ($subjectEnrollments as $subjectEnrollment) {
-            if ($subjectEnrollment->class_id !== null
-                && ClassEnrollment::query()->where('student_id', $enrollment->student_id)->where('class_id', $subjectEnrollment->class_id)->exists()) {
-                $assigned[] = ['subject_enrollment_id' => $subjectEnrollment->id, 'class_id' => $subjectEnrollment->class_id];
-
-                continue;
+        return $this->classes->runRetryableTransaction(function () use ($context, $enrollment, $configuration, $mode, $assignments, $forceOverload): ActionResult {
+            $subjectEnrollments = $enrollment->subjectsEnrolled()->with('subject')->orderBy('id')->get();
+            if ($subjectEnrollments->isEmpty()) {
+                return ActionResult::failure('Subjects must be assigned before classes can be assigned.');
             }
 
-            $requestedClassId = data_get($assignments->get((int) $subjectEnrollment->subject_id), 'class_id');
-            if ($mode === 'runtime_payload' && $requestedClassId === null) {
-                continue;
-            }
-            $class = $requestedClassId === null
-                ? $this->lockFirstAvailableClass($enrollment, $subjectEnrollment, (bool) ($configuration['prefer_least_filled'] ?? false))
-                : Classes::query()->lockForUpdate()->find((int) $requestedClassId);
-            if (! $class instanceof Classes || ! $this->classMatches($class, $enrollment, $subjectEnrollment)) {
-                if (($configuration['optional'] ?? false) === true && $requestedClassId === null) {
+            $preferLeastFilled = (bool) ($configuration['prefer_least_filled'] ?? false);
+
+            // Pre-lock all candidate classes across every subject in globally ascending ID order
+            // before locking the student row, preventing AB-BA deadlocks across concurrent writers.
+            $allCandidateClassIds = [];
+            foreach ($subjectEnrollments as $subjectEnrollment) {
+                if ($subjectEnrollment->class_id !== null) {
+                    $allCandidateClassIds[] = (int) $subjectEnrollment->class_id;
+                }
+
+                $requestedClassId = data_get($assignments->get((int) $subjectEnrollment->subject_id), 'class_id');
+                if ($requestedClassId !== null) {
+                    $allCandidateClassIds[] = (int) $requestedClassId;
+
                     continue;
                 }
 
-                return ActionResult::failure("No eligible class is available for subject [{$subjectEnrollment->subject?->code}].");
-            }
-            $isFull = $this->classIsFull($class, (int) $enrollment->student_id);
-            if ($isFull && ! $forceOverload) {
-                return ActionResult::failure("Class [{$class->section}] has no available seats.");
-            }
-            if ($isFull && $forceOverload) {
-                activity('enrollment')
-                    ->performedOn($enrollment)
-                    ->causedBy($context->actor)
-                    ->withProperties([
-                        'class_id' => $class->id,
-                        'section' => $class->section,
-                        'subject_code' => $subjectEnrollment->subject?->code,
-                        'maximum_slots' => $class->maximum_slots,
-                    ])
-                    ->event('class_overload_approved')
-                    ->log("Approved class seat overload into Section {$class->section}.");
+                if ($mode === 'runtime_payload') {
+                    continue;
+                }
+
+                $candidateIds = $this->candidateClassesForFirstAvailable($enrollment, $subjectEnrollment, $preferLeastFilled)
+                    ->pluck('id')
+                    ->map(intval(...))
+                    ->values()
+                    ->all();
+                array_push($allCandidateClassIds, ...$candidateIds);
             }
 
-            $this->classes->enrollOnceWhileLocked((int) $enrollment->student_id, (int) $class->id, [
-                'school_id' => $enrollment->school_id,
-                'status' => true,
-            ]);
-            $subjectEnrollment->update([
-                'class_id' => $class->id,
-                'section' => $class->section,
-            ]);
-            $assigned[] = ['subject_enrollment_id' => $subjectEnrollment->id, 'class_id' => $class->id];
-        }
-
-        if ($assigned === []) {
-            if (($configuration['optional'] ?? false) === true) {
-                return ActionResult::success(['assignments' => [], 'mode' => $mode, 'skipped' => true]);
+            if ($allCandidateClassIds !== []) {
+                $this->classes->lockClassesInOrder($allCandidateClassIds);
             }
 
-            return ActionResult::failure('No classes were assigned.');
-        }
+            $assigned = [];
+            foreach ($subjectEnrollments as $subjectEnrollment) {
+                if ($subjectEnrollment->class_id !== null
+                    && $this->classes->hasActiveSeat((int) $subjectEnrollment->class_id, (int) $enrollment->student_id, lockForUpdate: true)) {
+                    $assigned[] = ['subject_enrollment_id' => $subjectEnrollment->id, 'class_id' => $subjectEnrollment->class_id];
 
-        return ActionResult::success(['assignments' => $assigned, 'mode' => $mode]);
+                    continue;
+                }
+
+                $requestedClassId = data_get($assignments->get((int) $subjectEnrollment->subject_id), 'class_id');
+                if ($mode === 'runtime_payload' && $requestedClassId === null) {
+                    continue;
+                }
+
+                if ($requestedClassId !== null) {
+                    $candidateClass = Classes::query()->whereKey((int) $requestedClassId)->lockForUpdate()->first();
+                    if (! $candidateClass instanceof Classes || ! $this->classMatches($candidateClass, $enrollment, $subjectEnrollment)) {
+                        return ActionResult::failure("No eligible class is available for subject [{$subjectEnrollment->subject?->code}].");
+                    }
+
+                    $reservation = $this->classes->tryReserveSeat(
+                        studentId: (int) $enrollment->student_id,
+                        classId: (int) $candidateClass->id,
+                        attributes: ['school_id' => $enrollment->school_id],
+                        forceOverload: $forceOverload,
+                        actor: $context->actor,
+                    );
+
+                    if ($reservation === null) {
+                        return ActionResult::failure("Class [{$candidateClass->section}] has no available seats.");
+                    }
+                } else {
+                    $orderedCandidateIds = $this->orderFirstAvailableCandidateIds(
+                        $enrollment,
+                        $subjectEnrollment,
+                        $preferLeastFilled,
+                    );
+
+                    $reservation = $orderedCandidateIds !== []
+                        ? $this->classes->reserveFirstAvailableSeat(
+                            studentId: (int) $enrollment->student_id,
+                            candidateClassIds: $orderedCandidateIds,
+                            attributes: ['school_id' => $enrollment->school_id],
+                            forceOverload: $forceOverload,
+                            actor: $context->actor,
+                        )
+                        : null;
+
+                    if ($reservation === null) {
+                        if (($configuration['optional'] ?? false) === true) {
+                            continue;
+                        }
+
+                        return ActionResult::failure("No eligible class is available for subject [{$subjectEnrollment->subject?->code}].");
+                    }
+                }
+
+                $class = $reservation['class'];
+                if ($reservation['overloaded']) {
+                    activity('enrollment')
+                        ->performedOn($enrollment)
+                        ->causedBy($context->actor)
+                        ->withProperties([
+                            'class_id' => $class->id,
+                            'section' => $class->section,
+                            'subject_code' => $subjectEnrollment->subject?->code,
+                            'maximum_slots' => $class->maximum_slots,
+                        ])
+                        ->event('class_overload_approved')
+                        ->log("Approved class seat overload into Section {$class->section}.");
+                }
+
+                $subjectEnrollment->forceFill([
+                    'class_id' => $class->id,
+                    'section' => $class->section,
+                ])->saveQuietly();
+                $assigned[] = ['subject_enrollment_id' => $subjectEnrollment->id, 'class_id' => $class->id];
+            }
+
+            if ($assigned === []) {
+                if (($configuration['optional'] ?? false) === true) {
+                    return ActionResult::success(['assignments' => [], 'mode' => $mode, 'skipped' => true]);
+                }
+
+                return ActionResult::failure('No classes were assigned.');
+            }
+
+            return ActionResult::success(['assignments' => $assigned, 'mode' => $mode]);
+        });
     }
 
     /** @param array<string, mixed> $configuration */
@@ -298,7 +364,8 @@ final readonly class EnrollmentAssignmentService
         })->filter()->values();
     }
 
-    private function lockFirstAvailableClass(StudentEnrollment $enrollment, SubjectEnrollment $subjectEnrollment, bool $preferLeastFilled): ?Classes
+    /** @return Collection<int, Classes> */
+    private function candidateClassesForFirstAvailable(StudentEnrollment $enrollment, SubjectEnrollment $subjectEnrollment, bool $preferLeastFilled): Collection
     {
         $candidates = Classes::query()
             ->forAcademicPeriod((string) $enrollment->school_year, (int) $enrollment->semester)
@@ -313,7 +380,7 @@ final readonly class EnrollmentAssignmentService
                 }
             })
             ->with(['schedules'])
-            ->withCount(['class_enrollments as active_enrollment_count' => fn (Builder $query): Builder => $query->where('status', true)])
+            ->withCount(['class_enrollments as active_enrollment_count' => fn (Builder $query): Builder => $query->activeSeat()])
             ->orderBy('id')
             ->get();
 
@@ -335,20 +402,27 @@ final readonly class EnrollmentAssignmentService
                 : (float) $class->maximum_slots - (float) $class->getAttribute('active_enrollment_count'));
         }
 
+        return $candidates->values();
+    }
+
+    /** @return list<int> */
+    private function orderFirstAvailableCandidateIds(StudentEnrollment $enrollment, SubjectEnrollment $subjectEnrollment, bool $preferLeastFilled): array
+    {
+        $candidates = $this->candidateClassesForFirstAvailable($enrollment, $subjectEnrollment, $preferLeastFilled);
+        if ($candidates->isEmpty()) {
+            return [];
+        }
+
         $occupiedIntervals = $this->studentOccupiedScheduleIntervals($enrollment);
         [$conflictFree, $conflicting] = $candidates->partition(
             fn (Classes $candidate): bool => ! $this->classConflictsWithIntervals($candidate, $occupiedIntervals)
         );
 
-        foreach ($conflictFree->concat($conflicting) as $candidate) {
-            $candidateId = $candidate->id;
-            $class = Classes::query()->lockForUpdate()->find($candidateId);
-            if ($class instanceof Classes && ! $this->classIsFull($class, (int) $enrollment->student_id)) {
-                return $class;
-            }
-        }
-
-        return null;
+        return $conflictFree->concat($conflicting)
+            ->pluck('id')
+            ->map(intval(...))
+            ->values()
+            ->all();
     }
 
     /** @return array<string, list<array{start: int, end: int}>> */
@@ -360,7 +434,7 @@ final readonly class EnrollmentAssignmentService
             ->when($enrollment->school_id !== null, fn (Builder $query): Builder => $query->where('school_id', $enrollment->school_id))
             ->whereHas('class_enrollments', fn (Builder $query): Builder => $query
                 ->where('student_id', $enrollment->student_id)
-                ->where('status', true))
+                ->activeSeat())
             ->with('schedules')
             ->get();
 
@@ -442,16 +516,6 @@ final readonly class EnrollmentAssignmentService
             || in_array((int) $subjectEnrollment->subject_id, array_map(intval(...), $class->subject_ids ?? []), true);
 
         return $period && $school && $subject;
-    }
-
-    private function classIsFull(Classes $class, int $studentId): bool
-    {
-        if (ClassEnrollment::query()->where('class_id', $class->id)->where('student_id', $studentId)->exists()) {
-            return false;
-        }
-
-        return (int) $class->maximum_slots > 0
-            && $class->class_enrollments()->where('status', true)->count() >= (int) $class->maximum_slots;
     }
 
     /** @param array<string, mixed> $configuration @return array<string, mixed> */

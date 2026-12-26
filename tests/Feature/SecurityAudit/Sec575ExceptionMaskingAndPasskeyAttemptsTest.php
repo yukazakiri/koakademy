@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use Laravel\Passkeys\Actions\VerifyPasskey;
 
 it('masks raw passkey exception messages and locks out repeated failures in TwoFactorChallengeController::passkeyVerify', function (): void {
@@ -43,7 +44,7 @@ it('masks raw passkey exception messages and locks out repeated failures in TwoF
     ], JSON_THROW_ON_ERROR);
 
     $first = $this->withSession([
-        'auth.2fa.id' => $user->id,
+        ...app(PendingMfaChallengeService::class)->browserPayloadForUser($user),
         'passkey.two_factor_verification_options' => $dummyOptions,
     ])->postJson(route('two-factor.passkey-verify'), [
         'passkey' => $dummyPasskey,
@@ -55,7 +56,7 @@ it('masks raw passkey exception messages and locks out repeated failures in TwoF
 
     // Second failure exhausts the 2FA attempt limit and locks out with 429
     $second = $this->withSession([
-        'auth.2fa.id' => $user->id,
+        ...app(PendingMfaChallengeService::class)->browserPayloadForUser($user),
         'passkey.two_factor_verification_options' => $dummyOptions,
     ])->postJson(route('two-factor.passkey-verify'), [
         'passkey' => $dummyPasskey,

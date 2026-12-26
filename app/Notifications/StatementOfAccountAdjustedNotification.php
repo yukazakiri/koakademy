@@ -95,9 +95,9 @@ final class StatementOfAccountAdjustedNotification extends Notification implemen
         return [
             'title' => 'Statement of Account adjusted',
             'message' => sprintf(
-                'Your Statement of Account for %s • %s Semester was updated. New balance due: %s.',
+                'Your Statement of Account for %s • %s was updated. New balance due: %s.',
                 $this->schoolYear,
-                $this->semester === 1 ? '1st' : '2nd',
+                \App\Support\AcademicTerm::label($this->semester),
                 $this->formatAmount((float) ($this->after['total_balance'] ?? 0))
             ),
             'type' => 'statement_of_account_adjusted',
@@ -161,8 +161,7 @@ final class StatementOfAccountAdjustedNotification extends Notification implemen
     private function formatAmount(float $value): string
     {
         $currency = app(SiteSettings::class)->getCurrency();
-        $symbol = $currency === 'USD' ? '$' : '₱';
 
-        return $symbol.' '.number_format($value, 2);
+        return \App\Support\Currency::format($value, $currency);
     }
 }

@@ -458,6 +458,109 @@ final class Classes extends Model
             : ($modes->first() ?? ScheduleDelivery::canonicalize($this->delivery_mode));
     }
 
+    /**
+     * Return normalized positive integer course IDs assigned to this class.
+     *
+     * @return list<int>
+     */
+    public function normalizedCourseIds(): array
+    {
+        return self::normalizePositiveIntList($this->course_codes);
+    }
+
+    /**
+     * Return normalized positive integer subject IDs assigned to this class.
+     *
+     * @return list<int>
+     */
+    public function normalizedSubjectIds(): array
+    {
+        return self::normalizePositiveIntList($this->subject_ids);
+    }
+
+    /**
+     * Parse the comma-separated subject_code string into trimmed, unique tokens.
+     *
+     * @return list<string>
+     */
+    public function parsedSubjectCodes(): array
+    {
+        $rawCode = mb_trim((string) ($this->subject_code ?? ''));
+        if ($rawCode === '') {
+            return [];
+        }
+
+        $tokens = [];
+        foreach (explode(',', $rawCode) as $part) {
+            $trimmed = mb_trim($part);
+            if ($trimmed !== '') {
+                $tokens[] = $trimmed;
+            }
+        }
+
+        return array_values(array_unique($tokens));
+    }
+
+    /**
+     * Determine whether this class belongs to the given course/program ID.
+     */
+    public function matchesCourse(int $courseId): bool
+    {
+        if ($courseId <= 0) {
+            return false;
+        }
+
+        return in_array($courseId, $this->normalizedCourseIds(), true);
+    }
+
+    /**
+     * Determine whether this class teaches the given subject via authoritative
+     * subject_ids, direct subject_id match, or exact comma-separated subject_code token membership.
+     */
+    public function matchesSubject(Subject $subject): bool
+    {
+        $subjectId = (int) $subject->id;
+        $subjectIds = $this->normalizedSubjectIds();
+
+        if ($subjectIds !== []) {
+            return in_array($subjectId, $subjectIds, true);
+        }
+
+        if ($this->subject_id !== null && (int) $this->subject_id === $subjectId) {
+            return true;
+        }
+
+        $normalizedCode = mb_strtolower(mb_trim((string) ($subject->code ?? '')));
+        if ($normalizedCode === '') {
+            return false;
+        }
+
+        foreach ($this->parsedSubjectCodes() as $candidateCode) {
+            if (mb_strtolower($candidateCode) === $normalizedCode) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function hasSeatLimit(): bool
+    {
+        return (int) ($this->maximum_slots ?? 0) > 0;
+    }
+
+    public function activeSeatCount(?int $excludeStudentId = null): int
+    {
+        return ClassEnrollment::withoutSchoolScope()
+            ->where('class_id', $this->id)
+            ->when(
+                $excludeStudentId !== null,
+                static fn (Builder $query): Builder => $query->where('student_id', '!=', $excludeStudentId),
+            )
+            ->activeSeat()
+            ->count();
+    }
+
     protected static function boot(): void
     {
         parent::boot();
@@ -752,6 +855,35 @@ final class Classes extends Model
             'settings' => 'array',
             'start_date' => 'date',
         ];
+    }
+
+    /**
+     * Normalize an array of integer or numeric-string IDs into a unique list of positive ints.
+     *
+     * @return list<int>
+     */
+    private static function normalizePositiveIntList(mixed $values): array
+    {
+        if (! is_array($values)) {
+            return [];
+        }
+
+        $ids = [];
+        foreach ($values as $value) {
+            if (is_int($value)) {
+                $id = $value;
+            } elseif (is_string($value) && ctype_digit(mb_trim($value))) {
+                $id = (int) mb_trim($value);
+            } else {
+                continue;
+            }
+
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /**

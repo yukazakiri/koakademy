@@ -140,7 +140,7 @@ it('validates desktop context update parameters', function (array $payload, stri
         ->assertUnprocessable()
         ->assertJsonValidationErrors([$errorField]);
 })->with([
-    'invalid semester' => [['semester' => 3], 'semester'],
+    'invalid semester' => [['semester' => 4], 'semester'],
     'school year too low' => [['school_year_start' => 1990], 'school_year_start'],
     'nonexistent school' => [['school_id' => 999999], 'school_id'],
 ]);

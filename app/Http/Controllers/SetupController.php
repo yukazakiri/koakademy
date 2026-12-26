@@ -121,7 +121,7 @@ final class SetupController extends Controller
             'site_name' => ['nullable', 'string', 'max:255'],
             'site_description' => ['nullable', 'string', 'max:500'],
             'theme_color' => ['nullable', 'string', 'max:20'],
-            'currency' => ['required_unless:country_code,PH', 'nullable', 'string', 'regex:/\A[A-Z]{3}\z/'],
+            'currency' => ['required_unless:country_code,PH', 'nullable', 'string', \App\Support\Currency::rule()],
             'support_email' => ['nullable', 'string', 'email', 'max:255'],
             'support_phone' => ['nullable', 'string', 'max:50'],
             'logo' => ['nullable', 'image', 'max:5120'],

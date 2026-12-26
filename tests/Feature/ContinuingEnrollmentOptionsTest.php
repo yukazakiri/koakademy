@@ -4,17 +4,60 @@ declare(strict_types=1);
 
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
+use App\Enums\UserRole;
 use App\Features\Toggles\OnlineCollegeEnrollment;
 use App\Features\Toggles\OnlineTesdaEnrollment;
+use App\Mail\EnrollmentIdentityVerificationMail;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\GeneralSetting;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\Subject;
+use App\Models\User;
 use App\Services\GeneralSettingsService;
 use App\Services\StudentConfigurationService;
+use Illuminate\Support\Facades\Mail;
 use Laravel\Pennant\Feature;
+
+function issueContinuingOptionsProofs($test, Student $student): array
+{
+    Mail::fake();
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $test->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $test->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Mail::assertQueued(EnrollmentIdentityVerificationMail::class, function (EnrollmentIdentityVerificationMail $mail) use (&$otp, $student): bool {
+        if ($mail->hasTo($student->email)) {
+            $otp = $mail->otp;
+
+            return true;
+        }
+
+        return false;
+    });
+
+    $lookup = $test->postJson('/enrollment/lookup', [
+        'email' => $student->email,
+        'student_id' => $student->student_id,
+        'verification_code' => $otp,
+    ])->assertOk();
+
+    return [
+        'lookup' => $lookup,
+        'subjects_proof' => (string) $lookup->json('subjects_proof'),
+        'submit_proof' => (string) $lookup->json('submit_proof'),
+    ];
+}
 
 it('returns and validates configured fifth-year and custom vocational levels in continuing enrollment', function (): void {
     Feature::activateForEveryone(OnlineCollegeEnrollment::class);
@@ -61,17 +104,13 @@ it('returns and validates configured fifth-year and custom vocational levels in 
         'units' => 3,
     ]);
 
-    $this->postJson('/enrollment/lookup', [
-        'email' => $collegeStudent->email,
-        'student_id' => $collegeStudent->student_id,
-    ])->assertOk()
+    $collegeProofs = issueContinuingOptionsProofs($this, $collegeStudent);
+    $collegeProofs['lookup']
         ->assertJsonPath('student.year_levels.4.value', 5)
         ->assertJsonPath('student.year_levels.4.label', '5th Year');
 
-    $this->postJson('/enrollment/lookup', [
-        'email' => $tesdaStudent->email,
-        'student_id' => $tesdaStudent->student_id,
-    ])->assertOk()
+    $tesdaProofs = issueContinuingOptionsProofs($this, $tesdaStudent);
+    $tesdaProofs['lookup']
         ->assertJsonCount(3, 'student.year_levels')
         ->assertJsonPath('student.year_levels.2.label', 'NC III');
 
@@ -79,6 +118,7 @@ it('returns and validates configured fifth-year and custom vocational levels in 
     $this->post('/enrollment/continuing', [
         'email' => $tesdaStudent->email,
         'student_id' => $tesdaStudent->student_id,
+        'proof_token' => $tesdaProofs['submit_proof'],
         'academic_year' => 4,
         'subjects' => [['subject_id' => $subject->id]],
         'consent' => true,
@@ -94,8 +134,14 @@ it('reflects the requested semester availability and paginates/searches catalogs
     ]);
 
     $course = Course::factory()->create(['school_id' => $school->id, 'is_active' => true]);
+    $user = User::factory()->create([
+        'school_id' => $school->id,
+        'email' => 'catalog@example.edu',
+        'role' => UserRole::Student,
+    ]);
     $student = Student::factory()->create([
         'school_id' => $school->id,
+        'user_id' => $user->id,
         'course_id' => $course->id,
         'student_id' => '2025-CAT1',
         'email' => 'catalog@example.edu',
@@ -122,7 +168,7 @@ it('reflects the requested semester availability and paginates/searches catalogs
     }
     Subject::query()->insert($rows);
 
-    $schoolYear = app(GeneralSettingsService::class)->getCurrentSchoolYearString();
+    $schoolYear = app(GeneralSettingsService::class)->getSystemDefaultSchoolYearString();
     // Open SUB001 only in semester 1, SUB002 only in semester 2
     Classes::query()->create([
         'school_id' => $school->id,
@@ -144,7 +190,7 @@ it('reflects the requested semester availability and paginates/searches catalogs
     ]);
 
     // Semester 2 request should show SUB002 open and SUB001 closed
-    $sem2 = $this->postJson('/enrollment/subjects', [
+    $sem2 = $this->actingAs($user)->postJson('/enrollment/subjects', [
         'email' => $student->email,
         'student_id' => $student->student_id,
         'semester' => 2,
@@ -161,7 +207,7 @@ it('reflects the requested semester availability and paginates/searches catalogs
         ->and($byCode['SUB002']['has_classes'])->toBeTrue();
 
     // Server-side search finds subjects beyond the 200th row
-    $this->postJson('/enrollment/subjects', [
+    $this->actingAs($user)->postJson('/enrollment/subjects', [
         'email' => $student->email,
         'student_id' => $student->student_id,
         'semester' => 1,

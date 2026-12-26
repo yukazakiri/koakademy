@@ -60,12 +60,23 @@ final readonly class StudentSectionTransferService
         try {
             DB::beginTransaction();
 
-            $lockedTargetClass = Classes::query()->whereKey($newClassId)->lockForUpdate()->firstOrFail();
-            if (! $forceOverload && $lockedTargetClass->maximum_slots > 0) {
+            $lockClassIds = array_values(array_unique([$oldClassId, $newClassId]));
+            sort($lockClassIds, SORT_NUMERIC);
+            $lockedClasses = Classes::query()
+                ->whereIn('id', $lockClassIds)
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+            $lockedTargetClass = $lockedClasses->get($newClassId);
+            if (! $lockedTargetClass instanceof Classes) {
+                throw new Exception('Target class not found.');
+            }
+            if (! $forceOverload && $lockedTargetClass->hasSeatLimit()) {
                 $activeSeats = ClassEnrollment::query()
                     ->where('class_id', $newClassId)
                     ->where('student_id', '!=', $studentId)
-                    ->where('status', true)
+                    ->activeSeat()
                     ->count();
                 if ($activeSeats >= $lockedTargetClass->maximum_slots) {
                     throw new Exception("Section {$lockedTargetClass->section} has reached maximum capacity ({$lockedTargetClass->maximum_slots}).");
@@ -178,7 +189,7 @@ final readonly class StudentSectionTransferService
             ->where('semester', $currentSemester)
             ->where('id', '!=', $currentClassId)
             ->with(['class_enrollments' => function ($query): void {
-                $query->where('status', true)
+                $query->activeSeat()
                     ->select('class_id', DB::raw('count(*) as enrollment_count'))
                     ->groupBy('class_id');
             }])
@@ -225,7 +236,7 @@ final readonly class StudentSectionTransferService
         if (! $forceOverload && $newClass->maximum_slots) {
             $currentEnrollmentCount = ClassEnrollment::query()
                 ->where('class_id', $newClassId)
-                ->where('status', true)
+                ->activeSeat()
                 ->count();
             if ($currentEnrollmentCount >= $newClass->maximum_slots) {
                 return [

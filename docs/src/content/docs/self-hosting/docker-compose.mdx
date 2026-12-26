@@ -34,7 +34,7 @@ graph TD
 - Linux server (Ubuntu 22.04/24.04 LTS, Debian 12, Rocky Linux 9, or AlmaLinux 9).
 - Docker Engine 24+ and Docker Compose v2.20+.
 - Domain name pointing (A/AAAA records) to your server's public IP address.
-- At least 4 GB RAM and 2 vCPUs recommended for production workloads.
+- At least 4 GB RAM and 2 vCPUs for a small evaluation; size production deployments using workload tests.
 
 ---
 
@@ -55,7 +55,11 @@ cd /opt/koakademy
 Create `.env` based on the production template:
 
 ```sh
+umask 077
 cat << 'EOF' > .env
+# Set the same verified stable release tag or digest for every app role.
+KOAKADEMY_IMAGE=ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
+
 # Application Settings
 APP_NAME=KoAkademy
 APP_ENV=production
@@ -106,10 +110,11 @@ MAIL_FROM_NAME="KoAkademy Notification"
 EOF
 ```
 
-Generate a secure application key:
+Replace the image, example passwords, and hostname in `.env` before proceeding. Generate a secure application key for new installations only:
 
 ```sh
-docker run --rm ghcr.io/yukazakiri/koakademy:latest-franken php artisan key:generate --show
+# Set KOAKADEMY_IMAGE in this shell to the same verified release image.
+docker run --rm "$KOAKADEMY_IMAGE" php artisan key:generate --show
 ```
 
 Copy the generated `base64:...` key and set it as `APP_KEY` in your `.env` file.
@@ -125,7 +130,7 @@ name: koakademy
 
 services:
   app:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     restart: unless-stopped
     env_file:
       - .env
@@ -151,7 +156,7 @@ services:
     stop_grace_period: 30s
 
   horizon:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     restart: unless-stopped
     env_file:
       - .env
@@ -179,7 +184,7 @@ services:
     stop_grace_period: 30m
 
   scheduler:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     restart: unless-stopped
     env_file:
       - .env
@@ -346,7 +351,9 @@ If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_int
 ### Run Database Migrations Manually
 
 ```sh
-docker compose exec app php artisan migrate --force
+# After reviewing the release and verifying backup, use its image.
+docker compose pull app
+docker compose run --rm app php artisan migrate --force --no-interaction
 ```
 
 ### Clear Application Cache
@@ -358,16 +365,19 @@ docker compose exec app php artisan optimize
 
 ### Upgrading to a New Version
 
+For a compatible release, review release notes and verify [backup recovery](/koakademy/self-hosting/backup-recovery/) first. Compose can interrupt traffic while replacing containers. For the guarded FIFO migration, use the maintenance window linked above.
+
 ```sh
-# Pull latest images
-docker compose pull
+# Set KOAKADEMY_IMAGE to the reviewed target release in .env.
+# Pull only application roles; upgrade data services separately.
+docker compose pull app horizon scheduler
 
 # Run the release migrations once, before the new application serves traffic.
 # The image is pulled, so the migration runs on the image the rollout starts.
 docker compose run --rm --pull always app php artisan migrate --force --no-interaction
 
 # Recreate updated containers
-docker compose up -d --remove-orphans
+docker compose up -d --no-deps app horizon scheduler
 
 # Verify health status
 docker compose ps
@@ -376,5 +386,10 @@ docker compose ps
 ### Database Backup
 
 ```sh
-docker compose exec postgres pg_dump -U koakademy -d koakademy -F c > /opt/koakademy/backup_$(date +%Y%m%d_%H%M%S).dump
+umask 077
+BACKUP="backup_$(date +%Y%m%d_%H%M%S).dump"
+docker compose exec -T postgres pg_dump -U koakademy -d koakademy -F c > "$BACKUP"
+docker compose exec -T postgres pg_restore --list < "$BACKUP"
 ```
+
+The archive listing checks readability, not restorability. Adjust database names for your installation and restore into an isolated database before relying on the backup. See [backup and recovery](/koakademy/self-hosting/backup-recovery/).

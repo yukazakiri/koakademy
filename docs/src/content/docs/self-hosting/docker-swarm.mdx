@@ -35,14 +35,16 @@ graph TD
 
 ## Prerequisites
 
-- Linux host running Docker Engine 24+.
-- Initialized Docker Swarm cluster (single-node manager or multi-node cluster):
+- Linux host running a Docker Engine version that supports Swarm replicated jobs.
+- An active Swarm manager. Initialize Swarm only if the host is not already part of a cluster:
   ```sh
   docker swarm init
   ```
 - Public domain pointing to the manager node IP.
 
 ---
+
+These example manifests are operator-maintained. Select a verified stable release image and export its exact tag or digest as `KOAKADEMY_IMAGE` in your shell before running the examples. This example is for a single-node Swarm. Local named volumes are host-bound. Do not apply it unchanged to a multi-node cluster. On multiple nodes, use shared storage for all file-dependent roles and explicitly pin stateful services to their persistent data or provide replicated storage.
 
 ## Step 1: Create Overlay Network and Secrets
 
@@ -56,7 +58,7 @@ Create secure Docker Secrets for sensitive credentials:
 
 ```sh
 # Generate App Key
-APP_KEY=$(docker run --rm ghcr.io/yukazakiri/koakademy:latest-franken php artisan key:generate --show)
+APP_KEY=$(docker run --rm "$KOAKADEMY_IMAGE" php artisan key:generate --show)
 echo "$APP_KEY" | docker secret create koakademy_app_key -
 
 # Database and Redis Passwords
@@ -138,7 +140,7 @@ services:
         condition: on-failure
 
   app:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     env_file:
       - /opt/koakademy/app.env
     environment:
@@ -165,7 +167,7 @@ services:
         condition: on-failure
 
   horizon:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     env_file:
       - /opt/koakademy/app.env
     environment:
@@ -187,7 +189,7 @@ services:
         condition: on-failure
 
   scheduler:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     env_file:
       - /opt/koakademy/app.env
     environment:
@@ -204,7 +206,7 @@ services:
     networks:
       - koakademy_overlay
     deploy:
-      replicas: ${WORKER_REPLICAS:-1}
+      replicas: ${SCHEDULER_REPLICAS:-1}
       placement:
         constraints:
           - node.role == manager
@@ -300,18 +302,18 @@ only after the schema is prepared, so the application service is deployed
 without replicas first.
 
 ```sh
-APP_REPLICAS=0 WORKER_REPLICAS=0 docker stack deploy -c /opt/koakademy/stack.yaml koakademy
+APP_REPLICAS=0 WORKER_REPLICAS=0 SCHEDULER_REPLICAS=0 docker stack deploy -c /opt/koakademy/stack.yaml koakademy
 ```
 
 Run the migration as a one-shot job with the same environment, secrets and
 network as the application:
 
 ```sh
-docker service rm koakademy_migrate >/dev/null 2>&1 || true
+# If reusing a job name, inspect its task and logs first; remove only a finished job.
 
 # The job runs on the image the rollout starts, so the image is pulled
 # first. A cached image would run the migrations of an older release.
-docker pull ghcr.io/yukazakiri/koakademy:latest-franken
+docker pull "$KOAKADEMY_IMAGE"
 
 docker service create \
   --name koakademy_migrate \
@@ -324,7 +326,7 @@ docker service create \
   --secret koakademy_db_password \
   --secret koakademy_redis_password \
   --mount type=volume,source=koakademy_app_storage,target=/app/storage \
-  ghcr.io/yukazakiri/koakademy:latest-franken \
+  "$KOAKADEMY_IMAGE" \
   php artisan migrate --force --no-interaction
 ```
 
@@ -342,7 +344,7 @@ docker service logs koakademy_migrate
 Deploy the stack to the Swarm with the application and worker replicas:
 
 ```sh
-APP_REPLICAS=2 WORKER_REPLICAS=1 docker stack deploy -c /opt/koakademy/stack.yaml koakademy
+APP_REPLICAS=2 WORKER_REPLICAS=1 SCHEDULER_REPLICAS=1 docker stack deploy -c /opt/koakademy/stack.yaml koakademy
 ```
 
 Check the status of running tasks:
@@ -354,18 +356,20 @@ docker service logs -f koakademy_app
 
 ---
 
-## Zero-Downtime Rolling Upgrades
+<span id="zero-downtime-rolling-upgrades"></span>
+
+## Rolling upgrades for compatible releases
 
 :::caution[Waitlist FIFO upgrade]
 If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
 :::
 
-To update KoAkademy to a new release without dropping traffic:
+To reduce interruption for a backward-compatible release, review its notes, verify a [restorable backup](/koakademy/self-hosting/backup-recovery/), and export the reviewed target `KOAKADEMY_IMAGE`. Confirm that the migration job completed successfully before running any service updates below. Persist the target image in your deployment configuration too.
 
 ```sh
 # 1. Pull the target release image and run the release migration job first.
-docker service rm koakademy_migrate >/dev/null 2>&1 || true
-docker pull ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+# If reusing a job name, inspect its task and logs first; remove only a finished job.
+docker pull "$KOAKADEMY_IMAGE"
 
 docker service create \
   --name koakademy_migrate \
@@ -378,25 +382,29 @@ docker service create \
   --secret koakademy_db_password \
   --secret koakademy_redis_password \
   --mount type=volume,source=koakademy_app_storage,target=/app/storage \
-  ghcr.io/yukazakiri/koakademy:v1.30.0-franken \
+  "$KOAKADEMY_IMAGE" \
   php artisan migrate --force --no-interaction
 
 docker service ps koakademy_migrate
 docker service logs koakademy_migrate
+```
 
+Stop here and wait for the migration task to finish successfully before running the rollout commands.
+
+```sh
 # 2. Roll out the new image with start-first ordering once the migration job completes.
 docker service update \
-  --image ghcr.io/yukazakiri/koakademy:v1.30.0-franken \
+  --image "$KOAKADEMY_IMAGE" \
   --update-order start-first \
   koakademy_app
 
 docker service update \
-  --image ghcr.io/yukazakiri/koakademy:v1.30.0-franken \
+  --image "$KOAKADEMY_IMAGE" \
   koakademy_horizon
 
 docker service update \
-  --image ghcr.io/yukazakiri/koakademy:v1.30.0-franken \
+  --image "$KOAKADEMY_IMAGE" \
   koakademy_scheduler
 ```
 
-Swarm will launch new tasks, wait for health check verification at `/up`, and cleanly drain connections from older containers before stopping them.
+Start-first ordering can reduce interruption but does not guarantee healthy ingress routing or lossless requests. Verify every service's rollout and logs, then check critical workflows. Disable application-only auto-rollback for schema-incompatible releases and plan maintenance instead.

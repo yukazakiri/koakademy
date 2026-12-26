@@ -5,15 +5,17 @@ description: Deploy KoAkademy in enterprise Red Hat OpenShift (OKD, ARO, ROSA, O
 
 This guide covers running KoAkademy on [Red Hat OpenShift Container Platform (OCP)](https://www.redhat.com/en/technologies/cloud-computing/openshift), Azure Red Hat OpenShift (ARO), or Red Hat OpenShift on AWS (ROSA).
 
+These are operator-maintained examples. Verify them against your cluster security policy and staging environment. Replace every application-image placeholder with the same reviewed stable release image tag or digest.
+
 ## OpenShift Architectural Considerations
 
 1. **Security Context Constraints (SCC)**:
    - KoAkademy's production image runs `supervisord` to manage FrankenPHP, Inertia SSR, and worker processes, and switches child processes to the `laravel` user (`1000:1000`).
-   - Grant the `anyuid` SCC to the deployment's ServiceAccount (`oc adm policy add-scc-to-user anyuid -z default -n koakademy`), or run FrankenPHP directly as an unprivileged entrypoint when enforcing `restricted-v2`.
+   - The image's process and UID requirements may require a security policy adjustment. Ask the cluster administrator to review the minimum SCC for a dedicated service account; do not grant broad SCC privileges to the namespace's default account. An unprivileged image adaptation requires validation separately.
 2. **OpenShift Routes**:
    - OpenShift uses `Route` objects backed by HAProxy routers for ingress traffic and automatic TLS edge termination.
 3. **Storage**:
-   - For multi-replica setups without S3/R2 object storage, ensure your StorageClass supports `ReadWriteMany` (RWX) for `/app/storage`.
+   - Provision shared `ReadWriteMany` (RWX) storage for `/app/storage`. Public S3/R2 uploads do not share private exports or retained build assets.
 
 ---
 
@@ -23,7 +25,9 @@ Create a dedicated OpenShift project:
 
 ```sh
 oc new-project koakademy --display-name="KoAkademy School System"
-oc adm policy add-scc-to-user anyuid -z default -n koakademy
+oc create serviceaccount koakademy-app -n koakademy
+# If approved and necessary for the reviewed image:
+# oc adm policy add-scc-to-user anyuid -z koakademy-app -n koakademy
 ```
 
 Create OpenShift secrets:
@@ -74,6 +78,7 @@ data:
   # PDF Service
   GOTENBERG_URL: "http://gotenberg:3000"
   FILESYSTEM_DISK: "public"
+  FILESYSTEM_PRIVATE_DISK: "private"
 ```
 
 Apply the ConfigMap:
@@ -139,14 +144,15 @@ oc apply -f dependencies.yaml
 
 ---
 
+Provision a `ReadWriteMany` PVC named `koakademy-storage` in the `koakademy` namespace using your cluster's storage class. Size it for retained assets, uploads, private exports, and extension storage. Confirm the pods' configured UID can read and write the mount. The job and application roles below share this claim.
+
 ## Step 4: Release Migration Job
 
 :::caution[Waitlist FIFO upgrade]
 If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
 :::
 
-Migrations are a release step, not a container boot. The application is only
-started after the schema is prepared.
+Migrations are a release step, not a container boot. Verify the backup and ensure the release is compatible with any existing running application before starting this one-off job; otherwise plan maintenance. Do not start the new roles until migration succeeds.
 
 Create `koakademy-migrate-job.yaml`. The job reads the same configuration and
 the same secrets as the application, so it migrates the application database:
@@ -162,12 +168,20 @@ spec:
   backoffLimit: 3
   template:
     spec:
+      serviceAccountName: koakademy-app
       restartPolicy: Never
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: migrate
           # The same release-specific FrankenPHP tag the application deployment uses.
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           command: ["php", "artisan", "migrate", "--force", "--no-interaction"]
           envFrom:
             - configMapRef:
@@ -202,11 +216,19 @@ spec:
       labels:
         app: koakademy
     spec:
+      serviceAccountName: koakademy-app
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: app
           # The same release-specific FrankenPHP tag the migration job uses.
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           ports:
             - containerPort: 8000
               name: http
@@ -252,10 +274,18 @@ spec:
       labels:
         app: koakademy-horizon
     spec:
+      serviceAccountName: koakademy-app
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: horizon
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           env:
             - name: CONTAINER_MODE
               value: "horizon"
@@ -286,10 +316,18 @@ spec:
       labels:
         app: koakademy-scheduler
     spec:
+      serviceAccountName: koakademy-app
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: scheduler
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           env:
             - name: CONTAINER_MODE
               value: "scheduler"
@@ -384,8 +422,7 @@ oc logs -f deployment/koakademy -n koakademy
 
 Open the OpenShift Route URL (`https://koakademy.apps.cluster.example.com/setup`) in your browser to complete installation.
 
-A later release repeats the same step. Remove the finished job first, because
-a job name can only be used once:
+For a later reviewed compatible release, update the image pin in both the migration and application manifests and verify backup recovery. Inspect the existing job and its logs. Remove it only if it has finished; never delete an active migration. Then create the next job:
 
 ```sh
 oc -n koakademy delete job koakademy-migrate --ignore-not-found

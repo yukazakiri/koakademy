@@ -33,7 +33,7 @@ it('keeps setup and extension documentation in a separate developer area', funct
             ->component('docs/index', false)
             ->where('slug', 'developer-introduction')
             ->where('type', 'developer')
-            ->where('page.title', 'Choose a guide')
+            ->where('page.title', 'Get started with KoAkademy')
             ->where('page.content', fn (string $content): bool => str_contains($content, 'Start with a task'))
             ->where('navigation', fn (Collection $navigation): bool => $navigation->pluck('id')->all() === [
                 'start-here',

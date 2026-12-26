@@ -3,7 +3,7 @@ title: Auth, Roles & Permissions
 description: Authentication guards, multi-factor authentication, passkeys, role hierarchy, and multi-layer authorization enforcement.
 ---
 
-# Auth, Roles & Permissions
+<span id="auth-roles--permissions"></span>
 
 KoAkademy manages sensitive student academic, financial, and medical records. Authentication and authorization are strictly enforced at multiple boundaries across the stack.
 
@@ -12,7 +12,8 @@ KoAkademy manages sensitive student academic, financial, and medical records. Au
 | Guard | Used For | Implementation Details |
 | ----- | -------- | ---------------------- |
 | `web` | Admin panel, Staff workspace, Faculty & Student portals | Session-based state with encrypted cookies; guarded by portal-specific audience middleware |
-| `sanctum` | Public & authenticated REST API (`/api/*`) | Bearer tokens with fine-grained abilities |
+| `sanctum` | Protected REST API (`/api/*`) and MCP | Bearer tokens; routes and tools enforce their own ability and permission requirements |
+| Passport OAuth | MCP | OAuth access tokens with explicit MCP scopes |
 
 ### Supported Sign-in Methods
 
@@ -27,13 +28,13 @@ KoAkademy manages sensitive student academic, financial, and medical records. Au
 
 Role definitions and permissions use **spatie/laravel-permission** with **Filament Shield**:
 
-- **Role Enum (`UserRole`):** Defines roughly 30 distinct institutional roles (e.g. `SuperAdmin`, `Admin`, `President`, `Registrar`, `Cashier`, `Dean`, `Professor`, `Student`, `Alumni`).
+- **Role Enum (`UserRole`):** Defines institutional roles (e.g. `SuperAdmin`, `Admin`, `President`, `Registrar`, `Cashier`, `Dean`, `Professor`, `Student`, `Alumni`).
 - **Role Hierarchy:** Methods like `$role->canAccessAdminPortal()`, `$role->isFaculty()`, and `$role->getManageableRoles()` determine portal access and assignment privileges without hardcoding role strings.
-- **Super Administrator Bypass:** The `super_admin` role has system-wide administrative access across all tenant schools.
+- **Platform access:** The `super_admin` role can administer multiple schools; selected school context still applies, and explicit action, feature, and license checks remain relevant.
 
 ## Multi-Layer Authorization Enforcement
 
-Authorization in KoAkademy is never purely client-side; every protected action is verified at three distinct layers:
+Enforce permissions on the server. A typical protected action passes through these layers; specific endpoints and tools may use additional checks:
 
 ```
 Incoming Request
@@ -56,90 +57,35 @@ Incoming Request
 
 ### Contributor Code Sample: Protecting a Custom Action
 
-When creating a new controller or API endpoint, implement a dedicated Policy and authorize the incoming request:
+Use the existing model policy for an action, and keep record lookup inside the authorized tenant context. This illustrative read-only action returns a minimal response rather than exposing the entire enrollment record.
 
 ```php
-<?php
-
-declare(strict_types=1);
-
-namespace App\Http\Controllers;
-
 use App\Models\StudentEnrollment;
-use App\Models\User;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 
-final class EnrollmentStatusController extends Controller
+public function show(StudentEnrollment $enrollment): JsonResponse
 {
-    public function updateStatus(Request $request, StudentEnrollment $enrollment): JsonResponse
-    {
-        // 1. Authorize against the model's policy
-        Gate::authorize('update', $enrollment);
+    Gate::authorize('view', $enrollment);
 
-        // 2. Validate input parameters
-        $validated = $request->validate([
-            'status' => ['required', 'string', 'in:pending,verified,approved,rejected'],
-            'reason' => ['nullable', 'string', 'max:255'],
-        ]);
-
-        // 3. Perform the state change
-        $enrollment->update([
-            'status' => $validated['status'],
-            'rejection_reason' => $validated['reason'] ?? null,
-        ]);
-
-        return response()->json([
-            'message' => 'Enrollment status updated successfully.',
-            'enrollment' => $enrollment,
-        ]);
-    }
+    return response()->json([
+        'id' => $enrollment->getKey(),
+    ]);
 }
 ```
+
+Mount new actions under the appropriate authenticated, tenant-resolving route group and test model binding against an inaccessible school.
 
 ### Matching Eloquent Policy (`StudentEnrollmentPolicy`)
 
-```php
-<?php
+The existing policy in `app/Policies/StudentEnrollmentPolicy.php` checks `View:StudentEnrollment` for viewing records, with a student-ownership path for student accounts. Updates require `Update:StudentEnrollment`. The policy works alongside the tenant scope; do not replace these checks with hardcoded role lists.
 
-declare(strict_types=1);
+Enrollment state is a workflow, not an editable status field. For mutations, authorize the requested transition, validate its input, and use the [enrollment workflow services](/koakademy/system/enrollment-engine/) instead of directly updating `status` on the model.
 
-namespace App\Policies;
-
-use App\Enums\UserRole;
-use App\Models\StudentEnrollment;
-use App\Models\User;
-use Illuminate\Auth\Access\HandlesAuthorization;
-
-final class StudentEnrollmentPolicy
-{
-    use HandlesAuthorization;
-
-    public function viewAny(User $user): bool
-    {
-        return $user->hasAnyRole([
-            UserRole::SuperAdmin->value,
-            UserRole::Admin->value,
-            UserRole::Registrar->value,
-        ]);
-    }
-
-    public function update(User $user, StudentEnrollment $enrollment): bool
-    {
-        if ($user->hasRole(UserRole::SuperAdmin->value)) {
-            return true;
-        }
-
-        // Must belong to the same school and have administrative role
-        return $user->school_id === $enrollment->school_id
-            && $user->hasAnyRole([UserRole::Admin->value, UserRole::Registrar->value]);
-    }
-}
-```
+Test authorized access, missing permissions, and cross-school record IDs. Confirm that the UI hiding an action does not become its only access check.
 
 ## Security & Audit Logging
 
 - **Audit Trails:** `spatie/laravel-activitylog` tracks changes to administrative records, visible in **Admin Workspace → Audit Logs**.
 - **Impersonation:** Privileged administrators can impersonate staff or students for support inquiries (`stechstudio/filament-impersonate`). All impersonated actions are tagged in audit logs.
-- **Privacy Protections:** Student medical records, personal identity numbers, and credentials are encrypted or obfuscated in application logs.
+- **Sensitive data:** Avoid putting student medical records, personal identifiers, credentials, or unrestricted request payloads in logs. Redaction is not a substitute for restricting log access and reviewing what is recorded.

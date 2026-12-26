@@ -14,7 +14,7 @@ Only the CHED E-Form B/C provider is built into this release. Compatible
 providers for other jurisdictions can be added by an application or Composer
 module through the documented adapter contract, but they are not bundled or
 supported until their implementation, scope rules, tests, and documentation
-are contributed explicitly. See the [Regulatory Report Provider guide](https://github.com/yukazakiri/koakademy/blob/master/docs/src/content/docs/development/regulatory-report-providers.mdx).
+are contributed explicitly. See the [Regulatory Report Provider guide](/koakademy/development/regulatory-report-providers/).
 
 ## Which release is supported?
 
@@ -75,7 +75,7 @@ If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_int
 No. `AUTO_MIGRATE=false` is the default, because migrations belong to a
 release step rather than to a container boot. The installer and
 `koakademy update` run `php artisan migrate --force` in a dedicated job
-before rollout, after taking a backup and reviewing release notes. Operators
+before rollout. Operators must review release notes and verify a restorable backup before starting an upgrade. Operators
 who start the application themselves run the same command once, before the
 first replica starts.
 
@@ -85,7 +85,7 @@ KoAkademy uses `spatie/laravel-pdf` with Gotenberg. Gotenberg runs as a private 
 
 ## Is local storage supported for production uploads?
 
-Fresh installs use a persistent application volume so setup works without a provider account. It is a single-node starter default, not resilient object storage. Use `koakademy configure storage s3` or `koakademy configure storage r2` before upload data must survive a host failure.
+Fresh installs use a persistent application volume so setup works without a provider account. It can serve a single-node installation with off-host backups and tested recovery; it is not inherently resilient to host failure. Multi-node deployments need shared storage for uploads, private exports, and retained assets. Use `koakademy configure storage s3` or `koakademy configure storage r2` to configure external uploads, but plan and verify the migration of existing objects separately.
 
 ## Are all routes under `/api` public API contracts?
 

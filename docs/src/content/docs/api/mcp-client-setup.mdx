@@ -1,0 +1,200 @@
+---
+title: Connect an MCP client
+description: Connect an AI client to KoAkademy, verify read access, and preview administrative actions safely.
+---
+
+Connect an external AI client to your school instance using Model Context Protocol (MCP). Start with read-only access. A successful setup lets you discover the tools and context your account is allowed to use.
+
+## Before you start
+
+- Use a reachable HTTPS KoAkademy instance and a test account with the intended role.
+- Ask the operator to confirm API and MCP access are enabled. If using OAuth, the operator must configure Passport keys; see [OAuth and environment configuration](/koakademy/api/mcp/#oauth--environment-configuration).
+- Use browser OAuth when supported. For a personal access token, request only the necessary MCP abilities and store it outside source control. Never use a wildcard token.
+- Use the intended school's ID when explicitly selecting school context. The sample origin `school.example` and school ID `1` are placeholders throughout this guide.
+
+## Connect and verify access
+
+1. Configure your client using one of the examples below. Paste the instance's full MCP URL, ending in `/mcp/koakademy`.
+2. Sign in with your own account and approve read access (`mcp:use` for OAuth). For a Sanctum token, choose `mcp:read`.
+3. Discover available tools with `tools/list`. Ask the client to call `get-my-context-tool` first and review the signed-in persona and school context.
+4. Try a read-only request such as asking for your accessible academic context. Check that an administrator, faculty member, and student see only their expected records and tools.
+5. If you later need write access, review the [scope requirements](/koakademy/api/mcp/#dedicated-mcp-scopes--abilities) and authorize only the needed permissions. Reauthorize OAuth to add scopes. Before executing mutations, inspect the exact tool arguments and use preview where supported.
+
+## Troubleshoot the connection
+
+| Symptom | What to check |
+| --- | --- |
+| Cannot reach the endpoint | Check the instance URL, HTTPS, reverse proxy, and whether the server is accessible to your client. |
+| Authentication fails | Check token expiry, approved OAuth scopes and whether credentials were revoked. |
+| School context is denied | Check that the selected school exists and belongs to the account. |
+| A tool or resource is missing | Discover the live catalog with the same credentials. Verify the role, permissions, module availability, licensing, feature gates, and read/write scopes. |
+| A tool returns an error | Inspect the JSON-RPC response and the tool's result, not just HTTP status. Correct the input or access issue before retrying. |
+| Rate limit | Back off and retry read requests. Before retrying a write, check the previous result and use the tool's idempotency contract. |
+
+To revoke access, disconnect the client and revoke its authorization/token in the application. Consult the [MCP reference](/koakademy/api/mcp/) for the transport, full tool catalog, and security requirements.
+
+## Client Configuration Guides
+
+### 1. OpenCode
+
+For OpenCode 2, add the server to `opencode.json`. OpenCode uses OAuth by default; after saving, use the client's MCP authentication flow. For your installed version, see the [OpenCode MCP configuration guide](https://opencode.ai/docs/mcp-servers/).
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "koakademy": {
+        "type": "remote",
+        "url": "https://school.example/mcp/koakademy"
+      }
+    }
+  }
+}
+```
+
+To use a Sanctum personal access token instead:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "koakademy": {
+        "type": "remote",
+        "url": "https://school.example/mcp/koakademy",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:KOAKADEMY_MCP_TOKEN}",
+          "X-KoAkademy-School": "1"
+        }
+      }
+    }
+  }
+}
+```
+
+### 2. Claude Desktop
+
+In Claude Desktop, add the instance's MCP URL (`https://school.example/mcp/koakademy`) as a custom remote connector and complete the browser OAuth sign-in. The server must be reachable from the connector service. Follow [Claude's remote connector instructions](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), since plan and organization settings may restrict custom connectors.
+
+### 3. Cursor
+
+In `.cursor/mcp.json`, use a remote server configuration. This example uses a scoped personal access token; use your client's supported secret management rather than committing the token:
+
+```json
+{
+  "mcpServers": {
+    "koakademy": {
+      "url": "https://school.example/mcp/koakademy",
+      "headers": {
+        "Authorization": "Bearer YOUR_SANCTUM_TOKEN",
+        "X-KoAkademy-School": "1"
+      }
+    }
+  }
+}
+```
+
+### 4. Direct HTTP / cURL Examples
+
+#### Discover persona-scoped tools
+
+```bash
+curl -X POST https://school.example/mcp/koakademy \
+  -H "Authorization: Bearer $KOAKADEMY_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -H "X-KoAkademy-School: 1" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "tools/list",
+    "params": {}
+  }'
+```
+
+#### Preview a bulk student insert / partial update
+
+The following dry run requires an eligible administrator with write access plus the tool permissions. The examples use fictional records. Review the row results before considering a real write.
+
+```bash
+curl -X POST https://school.example/mcp/koakademy \
+  -H "Authorization: Bearer $KOAKADEMY_MCP_WRITE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -H "X-KoAkademy-School: 1" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {
+      "name": "manage-student-tool",
+      "arguments": {
+        "action": "batch_upsert",
+        "preview": true,
+        "students": [
+          {
+            "first_name": "Katherine",
+            "last_name": "Johnson",
+            "email": "katherine.johnson@example.edu",
+            "course_code": "BSCS",
+            "academic_year": 1,
+            "gender": "female",
+            "status": "enrolled"
+          },
+          {
+            "email": "grace.hopper@example.edu",
+            "academic_year": 2,
+            "status": "enrolled"
+          }
+        ]
+      }
+    }
+  }'
+```
+
+#### Batch-upsert curriculum subjects with prerequisites
+
+This example intentionally sets `preview=true` to inspect the planned changes without writing. Only after explicit review should an authorized operator omit preview or set it to false to apply changes. Keep the same idempotency key when retrying the same applied batch within its supported retry window.
+
+```bash
+curl -X POST https://school.example/mcp/koakademy \
+  -H "Authorization: Bearer $KOAKADEMY_MCP_WRITE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json" \
+  -H "X-KoAkademy-School: 1" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "tools/call",
+    "params": {
+      "name": "manage-curriculum-subject-tool",
+      "arguments": {
+        "action": "batch_upsert",
+        "course_code": "BSCS",
+        "preview": true,
+        "idempotency_key": "bscs-curriculum-2026-v1",
+        "subjects": [
+          {
+            "code": "CS101",
+            "title": "Introduction to Computing",
+            "units": 3,
+            "lecture": 2,
+            "laboratory": 3,
+            "academic_year": 1,
+            "semester": 1
+          },
+          {
+            "code": "CS102",
+            "title": "Computer Programming 1",
+            "units": 3,
+            "lecture": 2,
+            "laboratory": 3,
+            "academic_year": 1,
+            "semester": 2,
+            "prerequisites": ["CS101"]
+          }
+        ]
+      }
+    }
+  }'
+```

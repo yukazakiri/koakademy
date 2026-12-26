@@ -3,11 +3,15 @@ title: Model Context Protocol (MCP) Server
 description: Complete reference for KoAkademy's persona-scoped Model Context Protocol (MCP) server — tools, resources, guided workflows, OAuth/Sanctum scopes, and security controls.
 ---
 
-# Model Context Protocol (MCP) Server
+<span id="model-context-protocol-mcp-server"></span>
 
-KoAkademy exposes a beta **Model Context Protocol (MCP)** HTTP server (`KoAkademy` v2.0.0) that enables AI clients — such as OpenCode, Claude Desktop, Cursor, ChatGPT, VS Code, or custom enterprise agents — to inspect, analyze, and safely execute school operations across three isolated personas: **Administrators**, **Faculty**, and **Students**.
+This reference describes the beta Model Context Protocol (MCP) server (`KoAkademy` v2.0.0): its endpoint, authentication, authorization and available tools. MCP lets AI clients query institutional records and perform permitted actions as an authenticated administrator, faculty member, or student.
 
-Every request executes under the authenticated caller's account, enforces strict school multi-tenancy, filters visible tools/resources/prompts dynamically by role and permission, logs calls to a redacted audit trail, and requires explicit preview-before-commit confirmation on high-impact mutations.
+- New connection? Follow [Connect an MCP client](/koakademy/api/mcp-client-setup/) to authenticate and test read access.
+- Looking for a tool? Start with the [tool catalog](#tool-catalog) and confirm the schema with `tools/list`.
+- Extending the server? See [Modular Extension SDK](#modular-extension-sdk-modulemcpregistry).
+
+Authorization is evaluated server-side. Tool exposure depends on the caller's permissions, feature settings and scopes; review each mutation's confirmation and retry requirements before allowing it to execute.
 
 ## Endpoint & Transport
 
@@ -88,12 +92,12 @@ Keep `storage/oauth-private.key` and `storage/oauth-public.key` persistent acros
 
 ## Security, Safety & Governance Controls
 
-1. **Multi-Tenant School Isolation:** Every query and mutation is scoped to the active school (`X-KoAkademy-School` or user's `school_id`). Cross-school student, course, department, class, or prerequisite references are rejected rather than falling back to defaults.
+1. **Multi-Tenant School Isolation:** School-scoped operations resolve an authorized school via `X-KoAkademy-School` or the user's primary organization. Cross-school record references are rejected rather than falling back to defaults. Eligible multi-school administrators may have global API context for explicitly authorized operations, such as licensed consolidated reporting; use a specific school for school-bound mutations.
 2. **Department Scoping:** `DepartmentHead` and `ProgramChair` callers are pinned to their assigned `department_id` across analytics, curriculum programs/subjects, and queues.
-3. **Preview-Before-Commit & Idempotency:** Destructive and high-impact mutations (tuition adjustment batches, grade publication, duplicate student merges, hold overrides, load-change approvals, schedule publication, subject/student deletions, bulk upserts, and continuing enrollment submission) support read-only `preview` / `inspect` / `suggest` steps and require explicit `confirm=true` and an `idempotency_key` (with optimistic `state_hash` concurrency locking on tuition batches).
+3. **Preview, Confirmation & Idempotency:** High-impact tools have action-specific contracts; use their preview or inspection step when provided. Some operations require explicit `confirm=true`; others (including student and subject batch upserts) offer `preview=true` and an optional `idempotency_key` but can write when preview is omitted. Tuition batches also use `state_hash` concurrency locking. Never assume an unconfirmed request is harmless: inspect the live tool schema and review the planned changes before issuing the write.
 4. **Published Grade-Release Lock:** Once grades for a term are published, neither faculty (`encode-and-submit-class-grades-tool`) nor standard registrars (`update-subject-enrollment-grade-tool`, `manage-subject-enrollment-tool`) can alter grades unless the caller holds `Manage:GradeRelease` or unpublishes the term first.
 5. **Medical Records Exclusion:** Student medical records are intentionally excluded from MCP (both in core and via `config('api.mcp.excluded_modules')` containing `StudentMedicalRecords`) and cannot be queried or modified by any MCP persona.
-6. **Redacted MCP Audit Trail (`mcp_audit_logs`):** The `AuditMcpRequests` middleware records every MCP call (`school_id`, `user_id`, `user_role`, `auth_guard`, `token_or_client_id`, `rpc_method`, `tool_name`, `module_name`, `status`, `http_status`, `duration_ms`, `ip_address`) while recursively redacting secrets and PII keys (`password`, `token`, `secret`, `api_key`, `authorization`, `lrn`, `phone`, `email`, `address`, `birth_date`, `medical`, `ssn`, `tin`, `login_username`, `wifi_ssid`, `diagnosis`, `prescription`, `treatment`, plus any `mcp.redact_keys` declared by installed modules). Authorized administrators can inspect logs via `query-audit-logs-tool` (including filtering by `module`).
+6. **Redacted MCP Audit Trail (`mcp_audit_logs`):** The `AuditMcpRequests` middleware attempts to record requests that reach it and return a response (`school_id`, `user_id`, `user_role`, `auth_guard`, `token_or_client_id`, `rpc_method`, `tool_name`, `module_name`, `status`, `http_status`, `duration_ms`, `ip_address`) while recursively redacting secrets and PII keys (`password`, `token`, `secret`, `api_key`, `authorization`, `lrn`, `phone`, `email`, `address`, `birth_date`, `medical`, `ssn`, `tin`, `login_username`, `wifi_ssid`, `diagnosis`, `prescription`, `treatment`, plus any `mcp.redact_keys` declared by installed modules). Authorized administrators can inspect logs via `query-audit-logs-tool` (including filtering by `module`). Requests rejected before the middleware and failed audit writes may not appear; audit-write errors are logged but do not cancel the RPC response. Key-based redaction is not a guarantee that arbitrary text contains no personal information.
 
 ---
 
@@ -352,175 +356,32 @@ For building, scaffolding (`php artisan make:module-mcp`), inspecting (`php arti
 
 ## Client Configuration Guides
 
+Follow [Connect an MCP client](/koakademy/api/mcp-client-setup/) for setup, troubleshooting, and complete request examples. The legacy section links below remain available.
+
 ### 1. OpenCode
 
-Add the server to `opencode.json`. OpenCode uses OAuth by default; after saving, open `/mcps` and sign in:
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "koakademy": {
-        "type": "remote",
-        "url": "https://your-school.edu/mcp/koakademy"
-      }
-    }
-  }
-}
-```
-
-To use a Sanctum personal access token instead:
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "koakademy": {
-        "type": "remote",
-        "url": "https://your-school.edu/mcp/koakademy",
-        "oauth": false,
-        "headers": {
-          "Authorization": "Bearer {env:KOAKADEMY_MCP_TOKEN}",
-          "X-KoAkademy-School": "1"
-        }
-      }
-    }
-  }
-}
-```
+[Configure OpenCode](/koakademy/api/mcp-client-setup/#1-opencode).
 
 ### 2. Claude Desktop
 
-Use Claude Desktop's remote MCP connector and complete browser OAuth sign-in when prompted, or configure a custom-header API key in `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "koakademy": {
-      "url": "https://your-school.edu/mcp/koakademy",
-      "headers": {
-        "Authorization": "Bearer YOUR_SANCTUM_TOKEN",
-        "X-KoAkademy-School": "1"
-      }
-    }
-  }
-}
-```
+[Configure Claude Desktop](/koakademy/api/mcp-client-setup/#2-claude-desktop).
 
 ### 3. Cursor
 
-In `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "koakademy": {
-      "url": "https://your-school.edu/mcp/koakademy",
-      "headers": {
-        "Authorization": "Bearer YOUR_SANCTUM_TOKEN",
-        "X-KoAkademy-School": "1"
-      }
-    }
-  }
-}
-```
+[Configure Cursor](/koakademy/api/mcp-client-setup/#3-cursor).
 
 ### 4. Direct HTTP / cURL Examples
 
+[Use the HTTP request examples](/koakademy/api/mcp-client-setup/#4-direct-http--curl-examples).
+
 #### Discover persona-scoped tools
 
-```bash
-curl -X POST https://your-school.edu/mcp/koakademy \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json" \
-  -H "X-KoAkademy-School: 1" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "tools/list",
-    "params": {}
-  }'
-```
+[List permitted tools](/koakademy/api/mcp-client-setup/#discover-persona-scoped-tools).
 
 #### Preview a bulk student insert / partial update
 
-```bash
-curl -X POST https://your-school.edu/mcp/koakademy \
-  -H "Authorization: Bearer YOUR_WRITE_TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json" \
-  -H "X-KoAkademy-School: 1" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 2,
-    "method": "tools/call",
-    "params": {
-      "name": "manage-student-tool",
-      "arguments": {
-        "action": "batch_upsert",
-        "preview": true,
-        "students": [
-          {
-            "first_name": "Katherine",
-            "last_name": "Johnson",
-            "email": "katherine.johnson@school.edu",
-            "course_code": "BSCS",
-            "academic_year": 1,
-            "gender": "female",
-            "status": "enrolled"
-          },
-          {
-            "email": "grace.hopper@school.edu",
-            "academic_year": 2,
-            "status": "enrolled"
-          }
-        ]
-      }
-    }
-  }'
-```
+[Preview a student batch](/koakademy/api/mcp-client-setup/#preview-a-bulk-student-insert--partial-update).
 
 #### Batch-upsert curriculum subjects with prerequisites
 
-```bash
-curl -X POST https://your-school.edu/mcp/koakademy \
-  -H "Authorization: Bearer YOUR_WRITE_TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json" \
-  -H "X-KoAkademy-School: 1" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 3,
-    "method": "tools/call",
-    "params": {
-      "name": "manage-curriculum-subject-tool",
-      "arguments": {
-        "action": "batch_upsert",
-        "course_code": "BSCS",
-        "idempotency_key": "bscs-curriculum-2026-v1",
-        "subjects": [
-          {
-            "code": "CS101",
-            "title": "Introduction to Computing",
-            "units": 3,
-            "lecture": 2,
-            "laboratory": 3,
-            "academic_year": 1,
-            "semester": 1
-          },
-          {
-            "code": "CS102",
-            "title": "Computer Programming 1",
-            "units": 3,
-            "lecture": 2,
-            "laboratory": 3,
-            "academic_year": 1,
-            "semester": 2,
-            "prerequisites": ["CS101"]
-          }
-        ]
-      }
-    }
-  }'
-```
+[Preview a curriculum batch](/koakademy/api/mcp-client-setup/#batch-upsert-curriculum-subjects-with-prerequisites).

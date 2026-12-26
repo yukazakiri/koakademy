@@ -11,42 +11,31 @@ description: Deploy and operate KoAkademy using Dokploy's open-source PaaS on yo
 If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
 :::
 
-Dokploy operators typically deploy KoAkademy in one of two ways—both support zero-interruption updates when configured properly:
+Dokploy operators can use a reviewed registry image or build a reviewed source revision. Keep automatic deployment of unreleased master commits in staging, separate from school production data.
 
-| Deployment Source | Best Dokploy Service Type | How Updates Trigger | Recommended Migration Strategy |
-| :--- | :--- | :--- | :--- |
-| **Pre-built Registry Image** (Docker Hub or GHCR) | **Method 1: Compose → Stack (Swarm)** | Registry update notifications / tag bump + **Redeploy** (or registry webhook) | One-off release migration (`AUTO_MIGRATE="false"`), or `AUTO_MIGRATE="true"` with `AUTO_MIGRATE_LOCK="true"` for webhook redeploys |
-| **GitHub Repository** (`Auto Deploy` on push to `master`) | **Method 2: Application Services** (`docker/Dockerfile.franken` + Swarm `start-first`) | Automatic build & rollout on every push to `master` | `AUTO_MIGRATE="true"` + `AUTO_MIGRATE_LOCK="true"` on the web `app` service (`AUTO_MIGRATE="false"` on `horizon` and `scheduler`) |
-
-:::note[Why GitHub Auto Deploy Uses Application Services]
-Standard Dokploy **Docker Compose** ignores `deploy.update_config.order: start-first` (causing brief `502`s), while Dokploy **Stack** mode expects a pre-built registry `image:` rather than a local GitHub `build:`. If you deploy directly from GitHub with **Auto Deploy** enabled, use Dokploy **Application** services (Method 2) with **Swarm Settings → `order: start-first`** so builds finish before traffic shifts and zero `502`s occur on pushes to `master`.
-:::
+| Deployment source | Example service type | Migration strategy |
+| --- | --- | --- |
+| Verified stable registry release (recommended) | Compose Stack (Swarm) | One-off release job; boot migrations disabled |
+| Reviewed Git commit via Dockerfile | Application services | Build once, use the same image for all roles, and run a reviewed migration before rollout |
 
 ## Deployment Strategies
 
-You can deploy KoAkademy in Dokploy using either:
-1. **Zero-Downtime Docker Stack (Recommended for Docker Hub / GHCR Images)**: Deploys decoupled services (`app` for HTTP, `horizon` for background queues, `scheduler` for cron) with health-gated `start-first` updates, automated rollbacks, and tuned resource caps.
-2. **Standalone Application Services (Recommended for GitHub Auto Deploy & Managed Databases)**: Deploys Dokploy managed databases (PostgreSQL & Redis) alongside standalone Application services built from GitHub or pulled from Docker Hub/GHCR with Swarm `start-first` enabled.
+A Compose stack can manage the dependencies and application roles together on one host. Standalone services can connect to databases you already manage. Both examples require validation on your installed Dokploy version; neither guarantees uninterrupted updates.
 
----
+<span id="method-1-zero-downtime-compose-stack-deployment-recommended"></span>
 
-## Method 1: Zero-Downtime Compose Stack Deployment (Recommended)
+## Method 1: Compose stack deployment
 
-### How Zero-Downtime Deployments Work in Dokploy
+<span id="how-zero-downtime-deployments-work-in-dokploy"></span>
 
-By default, Docker Swarm and Compose stop the existing container before starting the new one (`order: stop-first`), resulting in a brief `502 Bad Gateway` error while the new container boots.
+### How rolling updates work
 
-To reduce interruption during compatible releases (not a zero-downtime guarantee):
-- **`order: start-first`**: Docker starts the new container replica alongside the current running container.
-- **Container Healthcheck**: The internal `healthcheck` script probes `/health` (and supervisor processes).
-- **VIP Routing Gate**: Dokploy and Traefik keep routing user traffic to the old container until the new container reports `healthy` over the configured monitoring period.
-- **Automated Rollback**: If the new container fails its health checks during the monitor period, the orchestrator can roll back the application image; database changes are not rolled back automatically.
-- **Decoupled Workers**: The web container runs with `HORIZON_IN_HTTP_CONTAINER="false"`, while Horizon and the scheduler run as dedicated services so queuing is not duplicated or interrupted during start-first web container rollovers.
-- **Retained Vite Assets & Soft Browser Updates**: On startup (`RETAIN_PREVIOUS_BUILD_ASSETS="true"`), each new `app` container copies its hashed `/app/public/build/assets/*` files additively into the shared `app-storage` volume (`/app/storage/app/build-assets`) while keeping `manifest.json` container-local. Combined with `INERTIA_SOFT_VERSION_UPDATES="true"`, active portal tabs can continue loading retained chunks during overlapping rollouts and receive a non-blocking *"Update ready"* prompt instead of an abrupt `409` hard reload mid-form.
+Swarm's `start-first` order starts a replacement task alongside the old task. A compatible release, sufficient capacity, proven ingress health handling, and shared storage can reduce interruption. Ordinary Compose service replacement does not offer equivalent Swarm rolling orchestration.
 
-:::caution[Use Docker Stack (Swarm) Mode in Dokploy]
-Standard Docker Compose (`docker compose up -d`) ignores `deploy.update_config.order: start-first` and replaces containers `stop-first`, causing brief `502` errors during redeploys. When creating the Compose service in Dokploy, set **Compose Type** to **Stack** (Docker Swarm) so `start-first`, health-gated VIP routing, and automatic rollbacks are enforced.
-:::
+- Probe the HTTP health endpoint `/up` and verify ingress behavior under load.
+- Keep Horizon and scheduler roles separate from the web service. Roll out all roles using the same image.
+- Preserve old Vite build assets on shared storage to help active tabs load retained chunks. Soft Inertia updates reduce forced reloads but cannot guarantee that unsaved forms survive.
+- Application rollback does not revert database changes. Disable automatic image rollback for schema-incompatible migrations and use a planned maintenance window.
 
 ### Step 1: Create a Project in Dokploy
 
@@ -63,7 +52,7 @@ version: "3.8"
 
 services:
   app:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     env_file:
       - .env
     environment:
@@ -105,7 +94,7 @@ services:
     stop_grace_period: 30s
 
   horizon:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     env_file:
       - .env
     environment:
@@ -138,7 +127,7 @@ services:
     stop_grace_period: 30m
 
   scheduler:
-    image: ghcr.io/yukazakiri/koakademy:latest-franken
+    image: ${KOAKADEMY_IMAGE:?Set a verified release image}
     env_file:
       - .env
     environment:
@@ -242,6 +231,8 @@ networks:
 ```
 
 ### Step 3: Configure Environment Variables
+
+Set `KOAKADEMY_IMAGE` to the verified stable image tag or digest in the platform's deployment environment before applying the manifest.
 
 Under the **Environment** tab in Dokploy, add your application configuration:
 
@@ -356,52 +347,29 @@ single-use tokens because separate stores do not share consumption markers.
 
 ---
 
-## Zero-Downtime Redeployment & Upgrade Runbook
+<span id="zero-downtime-redeployment--upgrade-runbook"></span>
+
+## Redeploy and upgrade
 
 ### Pre-Built Image Updates (Docker Hub / GHCR)
 
-When you receive an update notification or pull a new release image (such as `ghcr.io/yukazakiri/koakademy:v1.30.0-franken`, `ghcr.io/yukazakiri/koakademy:latest-franken`, or the matching Docker Hub tag):
-
-1. **Run the migrations as a release step** (when `AUTO_MIGRATE="false"`): run the migration once, in a
-   one-off container against the same database, before the rollout starts.
-   Migrations are not part of the container boot, so the application never
-   serves traffic against a schema it does not expect.
-
-   Dokploy runs Compose with `-p {appName}`, so the project name is given
-   explicitly. Without it, Compose derives the name from the working
-   directory and the one-off container joins a different network, where it
-   cannot reach the `pgsql` service.
-
-   The image is pulled first with `--pull always`, so the migration runs on
-   the exact image the rollout starts rather than a cached older release:
+1. Review release notes and verify a [restorable backup](/koakademy/self-hosting/backup-recovery/). Use the dedicated FIFO maintenance procedure for the guarded migration.
+2. Set the reviewed target image in the deployment environment. Keep automatic migration disabled in every persistent role.
+3. In the correct Compose project, use a one-off migration against the same database with the target image and matching secrets and network. For a Compose-managed project, set `DOKPLOY_PROJECT` to the actual project name and use the corresponding environment file and manifest:
 
    ```sh
-   docker compose -p <dokploy-app-name> --env-file .env -f docker-compose.yml run --rm --pull always app php artisan migrate --force --no-interaction
+   docker compose -p "$DOKPLOY_PROJECT" --env-file .env -f docker-compose.yml run --rm --pull always app php artisan migrate --force --no-interaction
    ```
 
-   *(If you trigger hands-off redeploys from a registry webhook without running the one-off command, set `AUTO_MIGRATE="true"` and `AUTO_MIGRATE_LOCK="true"` on the `app` service only; `horizon` and `scheduler` stay `AUTO_MIGRATE="false"`.)*
-2. **Trigger Redeploy in Dokploy**: Click **Redeploy** in the Dokploy Stack service.
-3. **Start-First Rollout**:
-   - Docker Swarm starts the new `app` replica first.
-   - The new replica syncs its hashed Vite assets additively into `/app/storage/app/build-assets`, warms caches, and boots FrankenPHP + Inertia SSR.
-   - Swarm waits up to 60 seconds (`start_period`) for the health check endpoint `/up` to return HTTP `200`.
-4. **Route Traffic Without Interrupting Open Tabs**:
-   - Once healthy, Traefik routes incoming connections to the new container and drains the previous container (`stop_grace_period: 30s`).
-   - Open portal tabs keep resolving their previous JS/CSS chunks from `/app/storage/app/build-assets`, show a non-blocking *"Update ready"* toast instead of forcing a `409` reload mid-form, and upgrade cleanly on the next cross-page navigation once no forms are dirty.
-5. **Independent Worker Updates**:
-   - The `horizon` and `scheduler` services update in parallel without causing web request downtime.
-   - Horizon workers finish active jobs before terminating (`stop_grace_period: 30m`).
+   For a Swarm-managed stack, instead run a one-off job with the stack's network and configuration. Confirm that the migration completed successfully.
+4. Redeploy every application role from that same image. Leave data-service images and persistent volumes unchanged. Monitor service health and confirm queue and scheduler status.
+5. Verify portal workflows and admin login with test data. Start-first can reduce interruption, not guarantee zero downtime.
 
-### GitHub Source Updates (`Auto Deploy` on Push to `master`)
+<span id="github-source-updates-auto-deploy-on-push-to-master"></span>
 
-When Dokploy builds directly from GitHub on every push to `master`:
+### GitHub source builds
 
-1. **Zero-downtime build phase**: Dokploy builds `docker/Dockerfile.franken` first without stopping the running `app` container.
-2. **Locked automatic migrations before `/up` turns healthy**: Because no operator runs a manual release command on a Git push, set `AUTO_MIGRATE="true"` and `AUTO_MIGRATE_LOCK="true"` on the web `app` service (and `AUTO_MIGRATE="false"` on `horizon` and `scheduler`). On container boot, `docker/start-container` runs `php artisan app:migrate-locked`, which acquires a blocking database advisory lock (PostgreSQL `pg_advisory_lock` / MySQL `GET_LOCK` / Redis lock) before running migrations—so concurrent replicas wait safely instead of racing, and FrankenPHP only binds port `8000` once the schema is current.
-3. **Expand-and-contract discipline**: Because the previous container keeps serving active traffic until the new container passes `/up`, commits pushed to `master` must keep schema changes backward-compatible with the currently running release (add nullable columns/tables first; drop or rename legacy columns in a subsequent push).
-4. **Multiple pushes during working hours**: Because `RETAIN_PREVIOUS_BUILD_ASSETS="true"` retains hashed chunks for 7 days and `INERTIA_SOFT_VERSION_UPDATES="true"` avoids abrupt `409` reloads, even repeated pushes to `master` during the day will not wipe unsaved portal forms.
-
----
+Use automatic builds from unreleased `master` only in a separate staging environment. In production, review a specific revision, build a single image, and use it for the migration and all application roles. Approve migration and rollout separately; `app:migrate-locked` serializes migration attempts but does not establish compatibility, drain enrollment writers, or verify backups.
 
 ### Composer download failures during a source build
 
@@ -409,7 +377,7 @@ The Docker build installs the pinned package archives from `composer.lock`. The 
 
 ## Method 2: Standalone Application (GitHub Auto Deploy or Managed Databases)
 
-Use standalone Dokploy **Application** services if you deploy directly from a **GitHub repository** (with **Auto Deploy** on push to `master`) or prefer Dokploy's UI-managed databases:
+Use standalone Dokploy **Application** services if you build a reviewed Git revision or prefer Dokploy's UI-managed databases:
 
 1. **Create PostgreSQL**:
    - Go to **Databases** → **Create PostgreSQL**.
@@ -420,8 +388,8 @@ Use standalone Dokploy **Application** services if you deploy directly from a **
    - Create an **Application** service with image `gotenberg/gotenberg:8`. Expose port `3000` to internal network.
 4. **Deploy the Web Application (`app`)**:
    - Create an **Application** service using either:
-     - **Provider → GitHub** (branch `master`, Build Type **Dockerfile**, Dockerfile path `docker/Dockerfile.franken`, **Auto Deploy** enabled), **or**
-     - **Provider → Docker** with image `ghcr.io/yukazakiri/koakademy:latest-franken` (or Docker Hub equivalent).
+     - **Provider → GitHub** (reviewed revision, Build Type **Dockerfile**, Dockerfile path `docker/Dockerfile.franken`; automatic deployment only in staging), **or**
+     - **Provider → Docker** with the verified release image tag or digest.
    - Set internal container port to `8000`.
    - Mount persistent volume: Host `/var/lib/dokploy/volumes/koakademy-storage` -> Container `/app/storage`.
    - Set healthcheck path to `/up`.
@@ -430,17 +398,17 @@ Use standalone Dokploy **Application** services if you deploy directly from a **
      - `HORIZON_IN_HTTP_CONTAINER="false"`
      - `APP_MAINTENANCE_DRIVER="cache"` and `APP_MAINTENANCE_STORE="redis"`
      - `RETAIN_PREVIOUS_BUILD_ASSETS="true"` and `INERTIA_SOFT_VERSION_UPDATES="true"`
-     - For **GitHub Auto Deploy**: `AUTO_MIGRATE="true"` and `AUTO_MIGRATE_LOCK="true"`
+     - `AUTO_MIGRATE="false"`; run the migration separately as described above
 5. **Deploy Dedicated `horizon` and `scheduler` Applications**:
    - Create two additional **Application** services pointing at the same GitHub repo / image, sharing the same `/var/lib/dokploy/volumes/koakademy-storage` -> `/app/storage` volume and database/Redis env vars:
      - **`horizon`**: `CONTAINER_MODE="horizon"`, `AUTO_MIGRATE="false"`, `RUN_OPTIMIZE="false"`, `RUN_SCOUT_SETTINGS="false"`, `stop_grace_period: 30m`.
      - **`scheduler`**: `CONTAINER_MODE="scheduler"`, `AUTO_MIGRATE="false"`, `RUN_OPTIMIZE="false"`, `RUN_SCOUT_SETTINGS="false"`, `stop_grace_period: 30s`.
-   - Because all services share `/app/storage`, retained Vite build assets and soft browser updates work automatically on single-node Dokploy. (If scaling across multiple Swarm nodes, configure external S3/R2 storage and `ASSET_URL`.)
+   - Because all services share `/app/storage`, retained Vite build assets and soft browser updates work automatically on single-node Dokploy. (Across multiple nodes, configure shared storage for retained assets, modules, and private exports in addition to public uploads.)
 
 ---
 
 ## Post-Installation Verification
 
-1. Once the build completes and Traefik routes traffic, navigate to `https://school.example.com/setup`.
+1. Once the migration completes and Traefik routes healthy traffic, open `/setup` only for a fresh installation.
 2. Complete the initial registration wizard to set up your school and admin credentials.
 3. Check the application status at `https://school.example.com/up`.

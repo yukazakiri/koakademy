@@ -1,9 +1,11 @@
 ---
 title: Self-Hosting on Kubernetes
-description: Production Kubernetes (K8s / K3s) deployment guide with Helm or declarative manifests, Ingress, and persistent storage.
+description: Kubernetes (K8s / K3s) declarative deployment reference, Ingress, and persistent storage.
 ---
 
 This guide provides declarative Kubernetes manifests for running KoAkademy on standard Kubernetes distributions (EKS, GKE, AKS, K3s, RKE2, or kubeadm).
+
+These are operator-maintained declarative examples, not certified support across Kubernetes distributions. Replace every placeholder application image below with the same verified stable release image tag or digest. Use a shared volume for retained assets, installed modules and private exports; configuring public S3/R2 uploads alone does not share those files.
 
 ## Architectural Components
 
@@ -99,10 +101,8 @@ data:
   AWS_DEFAULT_REGION: "auto"
   AWS_ENDPOINT: "https://<account-id>.r2.cloudflarestorage.com"
 
-  # Multi-replica deployments must store generated exports on a shared object
-  # storage disk (or mount a ReadWriteMany PVC on /app/storage) so every pod
-  # can read exports created by background workers.
-  FILESYSTEM_PRIVATE_DISK: "r2"
+  # Generated exports use the private disk on the shared /app/storage PVC.
+  FILESYSTEM_PRIVATE_DISK: "private"
 ```
 
 Apply config:
@@ -175,14 +175,15 @@ spec:
 
 ---
 
+Provision a `ReadWriteMany` PVC named `koakademy-storage` in the `koakademy` namespace using your cluster's storage class. Size it for retained assets, uploads, private exports, and extension storage. Confirm the pods' configured UID can read and write the mount. The job and application roles below share this claim.
+
 ## Step 4: Release Migration Job
 
 :::caution[Waitlist FIFO upgrade]
 If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window) instead.
 :::
 
-Migrations are a release step, not a container boot. The application is only
-started after the schema is prepared.
+Migrations are a release step, not a container boot. Verify the backup and ensure the release is compatible with any existing running application before starting this one-off job; otherwise plan maintenance. Do not start the new roles until migration succeeds.
 
 Create `koakademy-migrate-job.yaml`. The job reads the same configuration and
 the same secrets as the application, so it migrates the application database:
@@ -198,11 +199,18 @@ spec:
   template:
     spec:
       restartPolicy: Never
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: migrate
           # The same release-specific FrankenPHP tag the application deployment uses.
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           command: ["php", "artisan", "migrate", "--force", "--no-interaction"]
           envFrom:
             - configMapRef:
@@ -238,11 +246,18 @@ spec:
       labels:
         app: koakademy
     spec:
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: koakademy
           # The same release-specific FrankenPHP tag the migration job uses.
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           ports:
             - containerPort: 8000
               name: http
@@ -292,10 +307,17 @@ spec:
       labels:
         app: koakademy-horizon
     spec:
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: horizon
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           env:
             - name: CONTAINER_MODE
               value: "horizon"
@@ -333,10 +355,17 @@ spec:
       labels:
         app: koakademy-scheduler
     spec:
+      volumes:
+        - name: app-storage
+          persistentVolumeClaim:
+            claimName: koakademy-storage
       containers:
         - name: scheduler
-          image: ghcr.io/yukazakiri/koakademy:v1.30.0-franken
+          image: ghcr.io/yukazakiri/koakademy:REPLACE_WITH_RELEASE_IMAGE_TAG
           imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - name: app-storage
+              mountPath: /app/storage
           env:
             - name: CONTAINER_MODE
               value: "scheduler"
@@ -440,8 +469,7 @@ kubectl -n koakademy get pods -w
 
 When pods are in `Running` status, visit `https://school.example.com/setup` to finish installation.
 
-A later release repeats the same step. Remove the finished job first, because
-a job name can only be used once:
+For a later reviewed compatible release, update the image pin in both the migration and application manifests and verify backup recovery. Inspect the existing job and its logs. Remove it only if it has finished; never delete an active migration. Then create the next job:
 
 ```sh
 kubectl -n koakademy delete job koakademy-migrate --ignore-not-found

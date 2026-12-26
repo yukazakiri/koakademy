@@ -1,0 +1,39 @@
+---
+title: Set up your first institution
+description: Complete the first-run setup wizard and validate the school before entering real records.
+---
+
+Use this tutorial to initialize a **new test instance** of KoAkademy and check that its basic school setup works. You will create the first administrator and institution, choose an academic calendar, and review the generated configuration.
+
+## Before you begin
+
+- Complete the [installation guide](/koakademy/self-hosting/installation/) and confirm that the application is reachable.
+- Use a separate staging instance with synthetic data. The initial setup wizard creates records and becomes unavailable after successful setup; it is not a tool for reconfiguring an existing school.
+- Have an administrator email address, a unique institution code, the intended country and currency, and the academic period dates. Use a unique password and store it securely.
+
+## Complete the setup wizard
+
+1. Open `/setup` at the instance's own address. Create the initial administrator account. Do not use demonstration credentials in production.
+2. In **Institution Profile**, enter the school name, short code, education tier, country and appropriate contact details.
+3. In the curriculum step, review any suggested academic programs or qualifications against your institution's approved curriculum. Do not select a template simply because it is available.
+4. Set the academic calendar and currency. Verify the school-year start and end dates and the intended academic year instead of relying on any suggested date range.
+5. In **Review & Deploy**, check all entered data before initializing the institution. Wait for setup to finish and sign in with the administrator account.
+
+If setup is already completed, manage school details through the authorized administration panel. Do not reset the database to reopen the wizard.
+
+## Verify the result
+
+Open the administration panel at `/admin` and confirm:
+
+- The institution name, active school and academic period are correct.
+- The initial administrator can access the required settings.
+- Any generated programs or qualifications match your selected educational tier.
+- Account and portal access settings are appropriate for your test institution.
+
+Before opening enrollment, create a sample program, subject and class in the selected term, then follow [the school staff guide](/koakademy/user-guide/admin-portal/) to review a sample student's enrollment. If using enrollment blueprints, [create and simulate a first blueprint](/koakademy/enrollment-policies/quick-start/) before activating it.
+
+## Prepare for real records
+
+Test access with separate staff, faculty and student accounts. Verify that each user can access only the intended school and records. Check the grading and payment policies, mail delivery, background processing and a restorable backup before admitting real student information.
+
+See [feature access](/koakademy/user-guide/features-overview/), [deployment and recovery](/koakademy/self-hosting/deployment/) and [release readiness](/koakademy/maintainers/oss-hardening/) for the next steps.

@@ -3,9 +3,9 @@ title: Architecture & Domain Model
 description: How KoAkademy's runtime, entry points, core entities, and multi-school tenancy fit together.
 ---
 
-# Architecture & Domain Model
+<span id="architecture--domain-model"></span>
 
-This page is the map. It explains which moving parts exist, where requests enter, and how the core school entities relate — read it before the other System Internals pages.
+Read this page to understand the application's runtime, request boundaries, school records, and tenancy before changing core code.
 
 ## Runtime shape
 
@@ -15,7 +15,7 @@ The production container images are multi-stage builds (`docker/Dockerfile` and
 `docker/Dockerfile.franken`) that install Composer dependencies, generate
 Wayfinder routes, build Vite assets, and package the runtime processes.
 
-Supporting services are external: **PostgreSQL** (primary data), **Redis** (cache, sessions, queues), **Gotenberg** (PDF rendering), and **S3-compatible object storage** (uploads via media library).
+The application connects to **PostgreSQL** for persistent relational data, **Redis** for cache, sessions and queues, and **Gotenberg** for PDF rendering. File storage can use local persistent disks or compatible object storage; configure both public media and private exports for your topology.
 
 ## Entry points
 
@@ -26,7 +26,8 @@ Supporting services are external: **PostgreSQL** (primary data), **Redis** (cach
 | Faculty portal | faculty routes | Inertia + React pages | Teaching staff |
 | Student portal | student routes | Inertia + React pages | Students |
 | Public pages | `/`, `/enrollment*`, `/setup`, `/docs`, `/changelog`, `/id-card/verify/{token}` | Inertia + React pages | Everyone |
-| API | `/api/*` (`auth:sanctum`) | Laravel API routes | Integrations |
+| REST API | `/api/*` (Sanctum for protected routes) | Laravel API routes | Integrations |
+| MCP | `/mcp/koakademy` (Passport OAuth or Sanctum) | MCP JSON-RPC server | Authorized AI clients |
 
 Two things to know about this table:
 
@@ -43,7 +44,7 @@ The domain is school administration. The principal entities and their relationsh
 - **Course / Department / Program** — the curriculum structure students enroll into. Senior High is modeled as its own cluster (SHS strands and SHS students).
 - **Class** — a taught section of a subject: schedule, room, capacity, assigned faculty, roster. Timetable conflict detection guards scheduling.
 - **StudentEnrollment** — a student's enrollment for an academic period; moves through the verification pipeline (see [Enrollment engine](/koakademy/system/enrollment-engine/)).
-- **ClassEnrollment / SubjectEnrollment** — the join between an enrollment and the classes/subjects it includes; **grades** live at this level and follow a submit → finalize → verify workflow.
+- **ClassEnrollment / SubjectEnrollment** — the join between an enrollment and the classes/subjects it includes; class and subject grades belong to these records. Faculty submission, registrar verification, and student-facing publication are distinct operations; release settings govern when students can see grades.
 - **Transactions / Invoices** — assessments, payments, and statements of account issued to students.
 - **Events, Announcements, NotificationTemplates** — calendar, broadcast messaging, and templated notifications.
 
@@ -54,10 +55,11 @@ Around these sit cross-cutting records: `User` accounts with roles, activity-log
 Tenancy is **lightweight and school-scoped** — there is no stancl/tenancy package and no database-per-tenant:
 
 - A `SchoolScope` global scope applies `school_id` filtering to tenant-owned models.
-- `TenantContext` resolves the active school from the session (`current_school_id`), falling back to the user's default school; super administrators bypass the scope.
-- `SetTenantContext` middleware establishes the context per request; the `/organizations` API (list, current, switch, store, clear-context) powers the organization switcher in the UI.
+- For web requests, `TenantContext` resolves the active school from an authorized session selection (`current_school_id`), falling back to the user's primary organization. `SetTenantContext` establishes the request context.
+- For authenticated API requests, `SetApiTenantContext` validates the optional `X-KoAkademy-School` header or falls back to the primary organization. An inaccessible school returns HTTP 403. Platform administrators without a primary organization can receive explicit global API access.
+- `SchoolScope` filters by the resolved school even for privileged accounts. If a tenant is required but none is resolved and global API access has not been granted, the query returns no rows.
 
-When you add a tenant-owned model, give it a `school_id` and the global scope — never filter by school manually in controllers.
+When adding a tenant-owned model, use a `school_id` and the appropriate scope. Authorize record actions separately, explicitly scope queries that bypass Eloquent or run outside the request, and test two schools with both ordinary and privileged users. A tenant scope is not a substitute for an action policy.
 
 ## Data planes
 
@@ -65,7 +67,7 @@ When you add a tenant-owned model, give it a `school_id` and the global scope �
 | ----- | ----- | ----- |
 | Relational data | PostgreSQL | Single source of truth; SQLite supported for dev/tests |
 | Cache / sessions / queues | Redis | Separate `redis` and `redis-pdf` queue connections (see [Queues & PDF](/koakademy/system/queues-pdf/)) |
-| Files | S3-compatible storage | spatie/laravel-medialibrary; **required** in production |
+| Files | Local persistent disks or S3-compatible object storage | Media uses the configured disk; private exports use `FILESYSTEM_PRIVATE_DISK` (default `private`). With multiple replicas, provide shared persistent storage or object storage accessible to every replica. Keep private files outside the web root. |
 | Search | Scout, `database` driver by default | Meilisearch optional |
 | Settings | Database via spatie/laravel-settings | `GeneralSetting` holds institution-wide configuration |
 | Feature flags | Database via Laravel Pennant | See [Modules & feature flags](/koakademy/system/modules-flags/) |
@@ -75,9 +77,10 @@ When you add a tenant-owned model, give it a `school_id` and the global scope �
 | Path | Contents |
 | ---- | -------- |
 | `app/` | Services, models, middleware, jobs, policies, Filament panel, enrollment engine (`app/Enrollment/`) |
-| `Modules/` | Six optional domain modules (Laravel Modules) |
+| `Modules/` | In-tree modules, including EnterpriseReporting |
+| Composer dependencies / runtime extensions | Community and optional modules; see [module ownership](/koakademy/maintainers/module-ownership/) for the current inventory |
 | `routes/` | Web route files split per audience, `api.php`, `channels.php` |
-| `resources/js/` | Inertia React pages and components (~184 pages) |
+| `resources/js/` | Inertia React pages and components |
 | `database/` | Migrations, factories, seeders |
 | `docker/` | Production image, supervisord variants, runtime scripts |
 | `docs/` | This documentation site |

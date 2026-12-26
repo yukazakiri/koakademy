@@ -3,7 +3,7 @@ title: Subjects, classes, tuition, and payment
 description: Configure assignment, capacity, fees, discounts, payment methods, and minimum-payment gates.
 ---
 
-# Subjects, classes, tuition, and payment
+<span id="subjects-classes-tuition-and-payment"></span>
 
 These settings control what the student is enrolled in and what must be paid before the journey can complete.
 
@@ -30,15 +30,19 @@ Before enabling automatic class assignment, confirm:
 - Conflict checks are enabled when required.
 - Staff know how to retry a failed transition.
 
+First-in, first-out (FIFO) priority applies when eligible students are waitlisted for a subject in the same academic term. Manual, automatic, bulk, and API assignments cannot skip an earlier eligible entry simply because a seat becomes available. An authorized out-of-order promotion requires an audit reason. See [manage unassigned subjects and waitlists](/koakademy/features/enrollment-management/#manage-unassigned-subjects-and-waitlists).
+
 ## Tuition calculation
 
 The core course-rate strategy materializes its behavior into the enrollment snapshot. Its compatibility defaults include NSTP lecture pricing, modular laboratory and per-subject pricing, course miscellaneous fees, additional fees, and lecture-only discounts. Later PHP default changes therefore cannot reinterpret an enrollment already in progress.
 
 An authorized enrollment submission may carry a one-off miscellaneous override and a billing override. The assessment stores both the reusable `discount_id` and the applied percentage snapshot so later edits to a discount preset do not rewrite historical tuition.
 
+For installment formulas, see [Configure a tuition payment schedule](/koakademy/features/finance-cashiering/#configure-a-tuition-payment-schedule). Tuition calculation determines the assessment amount; the schedule determines how that amount is split.
+
 ## Payment methods
 
-Choose the methods accepted by this policy, such as cash, bank transfer, or supported online channels. A method must also be operational in the school’s finance configuration.
+Choose the methods accepted by this policy, such as cash, bank transfer, or supported online channels. The available methods must also be enabled in the institution’s finance configuration. A blueprint allowlist cannot re-enable a disabled method. A method that requires a reference still requires one at payment recording. Configuring a recorded method is not the same as connecting a payment gateway.
 
 Receipt behavior is also explicit:
 
@@ -85,3 +89,5 @@ Test at least:
 3. A student below the payment gate
 4. A student at the unit limit
 5. A student competing for the last available class seat
+
+Separately, verify in a test environment that an earlier eligible waitlist entry receives priority over a later entry and that new payments reject a disabled or disallowed method.

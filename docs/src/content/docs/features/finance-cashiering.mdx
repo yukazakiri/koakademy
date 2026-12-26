@@ -1,24 +1,46 @@
 ---
 title: Tuition and payments
-description: Check a tuition assessment, record a payment, and review the receipt.
+description: Review assessments, record payments, and configure installment schedules.
 ---
 
-A **tuition assessment** is the amount the school charges for a student's term. A **payment** is money received against that assessment. A **statement of account** shows what was assessed, what was paid, and what remains due. A receipt documents a payment; it is not a replacement for the statement.
+A **tuition assessment** is the amount charged for a student's term. A **payment** records money received against it. A **statement of account** shows charges, payments, and the remaining balance. A receipt documents a payment; it is not a substitute for the statement.
 
 ## Review an assessment
 
 1. Open **Finance** or the **Cashier** workspace, depending on your role.
 2. Find the student by student number.
-3. Confirm the school year and semester. If more than one assessment is shown, pick the one the student is paying.
-4. Review the balance and the fee or discount lines if your role can see them. If something is incorrect, resolve the assessment before taking payment against it.
+3. Confirm the school year and semester. If more than one assessment is shown, select the assessment the student is paying.
+4. Review the balance, fee lines, discounts, and scheduled installments where your role permits. Resolve incorrect assessment details before accepting a payment.
 
 ## Record a payment
 
 1. Open the payment action for the correct student and assessment.
-2. Enter the amount, payment method, and any reference the form requires. Review how the amount is allocated before submitting.
-3. Once the payment is saved, verify the receipt and updated balance for the same term.
-4. If the student is waiting for enrollment payment verification, check that enrollment separately. Follow the action required by your school's approval process.
+2. Enter the amount and an available payment method. Enter any required reference and review the allocation before submitting.
+3. Verify the saved receipt and updated balance for the same term.
+4. If the student requires enrollment payment verification, check the enrollment independently. Follow the next action in your school's approval flow.
 
-If a payment was posted to the wrong record, don't enter a second payment to make the totals look right. Follow your school's approved correction process.
+If a payment was posted to the wrong record, do not enter a second transaction to make the balance look correct. Follow the school's approved correction process.
 
-For fee policy rather than day-to-day collection, see [subjects, classes, and tuition](/koakademy/enrollment-policies/subjects-classes-tuition/).
+### Payment method configuration
+
+Each institution can configure recorded payment methods with stable values, display labels, enabled or disabled status, cash classification, and reference requirements. Previously recorded transactions retain their historical labels when a method is renamed or retired.
+
+A recorded method represents how money was received; adding a method does not create a payment gateway. If the intended method is missing, ask the administrator to check the institution's configuration and the enrollment blueprint's allowed methods. Disabled methods cannot be used for new payments.
+
+## Configure a tuition payment schedule
+
+Authorized staff can edit the institution's installment formulas in **System Management → Tuition Payment Schedule**.
+
+1. Select the applicable academic level.
+2. Use **Add Installment** to define the ordered installments (up to 12). Enter a **Display Label**, review its **Key (Stable ID)**, and enter its **Portion (%)**. The total must be 100%.
+3. Choose which installment is the **Exact Remainder Installment**. This installment absorbs differences caused by rounding so the total still equals the assessment.
+4. If needed, enable rounding on the other installments and choose the **Rounding Method** and increment. Leave the remainder installment unrounded.
+5. Select **Save Schedules** and review a newly generated assessment to confirm the amounts and labels.
+
+For example, an assessment of 5,432.10 split into two 50% installments, with the first rounded down to the nearest 50 and the second designated as the exact remainder, produces installments of 2,700.00 and 2,732.10. These sum to the original assessment.
+
+:::caution[Existing assessments]
+Saving a new formula does not change active enrollments. Updated formulas apply to newly created assessment plans or when finance explicitly recalculates schedules. Review the original assessment and follow the institution's approved procedure before recalculating.
+:::
+
+For fee and enrollment completion policy, see [subjects, classes, tuition, and payment](/koakademy/enrollment-policies/subjects-classes-tuition/).

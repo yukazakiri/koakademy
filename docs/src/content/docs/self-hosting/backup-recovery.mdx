@@ -1,0 +1,53 @@
+---
+title: Back up and recover KoAkademy
+description: Protect application data, verify backups, and plan recovery without losing newer writes.
+---
+
+A recoverable installation needs more than a copy of PostgreSQL. Decide how much data loss and downtime your school can tolerate, then set a backup schedule and rehearse restoration to an isolated environment.
+
+## What to protect
+
+| Component | Recovery requirement |
+| --- | --- |
+| PostgreSQL | Custom-format database dump or a managed database recovery point |
+| Application key and secrets | Original `APP_KEY`, service credentials, and protected secret recovery information |
+| Application storage | Persistent `/app/storage`, including uploads, private exports, and installed extensions if enabled |
+| Object storage | Public upload objects and private library objects, including access controls and retention settings |
+| Deployment configuration | Environment settings, release image identities, proxy configuration, and persistent volume mappings |
+| Redis | Operational state such as queued jobs; decide how to reconcile outstanding or already processed work |
+
+The installer stores database dumps under `/opt/koakademy/backups`. Copy backups outside the host, protect them with encryption and restricted access, and retain more than one recovery point. Preserve Swarm manager state through an appropriate secure backup procedure. Losing the original application key may make encrypted application data unreadable.
+
+## Create and verify a database backup
+
+For managed PostgreSQL, use the provider's backup mechanism and verify that you can restore to a separate database. For the repository's manual Compose deployment, an example using its default service and database names is:
+
+```sh
+umask 077
+BACKUP="koakademy-$(date +%Y%m%d_%H%M%S).dump"
+docker compose --env-file .env -f compose.production.yaml exec -T postgres \
+  pg_dump -U koakademy -d koakademy -F c > "$BACKUP"
+docker compose --env-file .env -f compose.production.yaml exec -T postgres \
+  pg_restore --list < "$BACKUP"
+```
+
+Check both command exit statuses. Replace the database and user names if you configured different ones. The archive listing is only a readability check; it is not proof that restoration works.
+
+## Rehearse a restore
+
+1. Provision an isolated database and separate instance using the recorded application release. Keep network access restricted, outbound mail and integrations disabled, and production queue consumers disconnected.
+2. Restore the database into the empty isolated target using your PostgreSQL backup tools. Restore the matching storage backup to isolated volumes or buckets and provide the original application key securely.
+3. Verify that expected tables, record counts, critical relationships, and authorized file access are intact. Use an approved test account to verify sign-in, enrollment and PDF workflows without sending production notifications.
+4. Record the release identity, backup timestamp, storage snapshot, restore results, and elapsed time. Remove the isolated student data according to your retention and privacy requirements.
+
+A restore rehearsal should never write to the production database, Redis instance, or object storage.
+
+## Recover after an unsuccessful upgrade
+
+First block writes and preserve logs, the new database state, and job information. Determine whether the old application supports the current schema and whether any requests or jobs committed new data after the backup.
+
+- If compatible, an application-image rollback may be sufficient. `koakademy rollback` changes the application image; it does not restore data.
+- If incompatible, assess the impact of reverting the database before deciding between repair, forward migration, or restoring a matching recovery point with the old release. Newer records and uploaded files may need reconciliation.
+- If the upgrade includes the [FIFO waitlist migration](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window), follow that runbook's specific compatibility and recovery requirements.
+
+Verify all application roles, storage, queues, and critical workflows before reopening access. Never delete persistent volumes as a troubleshooting shortcut.

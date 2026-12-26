@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Support;
 
 use App\Models\Student;
-use App\Settings\SiteSettings;
 use BackedEnum;
 use Carbon\CarbonInterface;
 use DateTimeImmutable;
@@ -67,7 +66,7 @@ final class RegistrarStudentProfileWorkbook
             'separated' => 'Separated',
             'annulled' => 'Annulled',
         ]],
-        ['key' => 'nationality', 'label' => 'Nationality / Citizenship', 'group' => 'Personal', 'type' => 'choice', 'max' => 50, 'read' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'write' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'options' => [
+        ['key' => 'nationality', 'label' => 'Nationality / Citizenship', 'group' => 'Personal', 'type' => 'choice', 'allow_custom' => true, 'max' => 100, 'read' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'write' => ['student.nationality', 'personal.citizenship', 'contacts.personal_info.citizenship'], 'options' => [
             'Filipino' => 'Filipino',
             'American' => 'American',
             'Australian' => 'Australian',
@@ -84,7 +83,7 @@ final class RegistrarStudentProfileWorkbook
             'Vietnamese' => 'Vietnamese',
             'Other' => 'Other',
         ]],
-        ['key' => 'religion', 'label' => 'Religion', 'group' => 'Personal', 'type' => 'choice', 'max' => 50, 'read' => ['student.religion', 'personal.religion'], 'write' => ['student.religion', 'personal.religion'], 'options' => [
+        ['key' => 'religion', 'label' => 'Religion', 'group' => 'Personal', 'type' => 'choice', 'allow_custom' => true, 'max' => 100, 'read' => ['student.religion', 'personal.religion'], 'write' => ['student.religion', 'personal.religion'], 'options' => [
             'Roman Catholic' => 'Roman Catholic',
             'Islam' => 'Islam',
             'Iglesia ni Cristo' => 'Iglesia ni Cristo',
@@ -222,16 +221,7 @@ final class RegistrarStudentProfileWorkbook
     /** @return list<array<string, mixed>> */
     public function fields(): array
     {
-        $mode = (string) config('income_brackets.default_mode', 'annual');
-        $currency = app(SiteSettings::class)->getCurrency();
-        $symbol = match ($currency) {
-            'PHP' => '₱',
-            'USD' => '$',
-            default => $currency,
-        };
-        $options = collect(config('income_brackets.modes.'.$mode.'.brackets', []))
-            ->mapWithKeys(fn (array $bracket, string $key): array => [$key => str_replace('{symbol}', $symbol, $bracket['label'])])
-            ->all();
+        $options = app(\App\Services\IncomeBracketPolicyService::class)->workbookOptions();
 
         return array_map(function (array $field) use ($options): array {
             if (in_array($field['key'], ['family_income_bracket', 'father_income_bracket', 'mother_income_bracket'], true) && $options !== []) {
@@ -362,21 +352,7 @@ final class RegistrarStudentProfileWorkbook
     /** @return array<string, string> */
     public function incomeOptionsForMode(string $mode): array
     {
-        $brackets = config('income_brackets.modes.'.$mode.'.brackets', []);
-        if (! is_array($brackets) || $brackets === []) {
-            return [];
-        }
-
-        $currency = app(SiteSettings::class)->getCurrency();
-        $symbol = match ($currency) {
-            'PHP' => '₱',
-            'USD' => '$',
-            default => $currency,
-        };
-
-        return collect($brackets)
-            ->mapWithKeys(fn (array $bracket, string $key): array => [$key => str_replace('{symbol}', $symbol, $bracket['label'])])
-            ->all();
+        return app(\App\Services\IncomeBracketPolicyService::class)->workbookOptions(null, $mode);
     }
 
     public function displayIntakeCategory(?string $value): string
@@ -455,6 +431,14 @@ final class RegistrarStudentProfileWorkbook
             $alias = $this->choiceAlias($key, $text);
             if ($alias !== null) {
                 return [$alias, null];
+            }
+
+            if (($field['allow_custom'] ?? false) === true) {
+                if (isset($field['max']) && mb_strlen($text) > $field['max']) {
+                    return [null, $field['label'].' may not exceed '.$field['max'].' characters.'];
+                }
+
+                return [$text, null];
             }
 
             return [null, $field['label'].' contains an unsupported value.'];

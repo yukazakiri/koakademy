@@ -16,6 +16,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -238,14 +239,6 @@ final class ClassPostController extends Controller
         $this->authorize('delete', $post);
 
         try {
-            // Delete associated attachment files
-            if ($post->attachments) {
-                foreach ($post->attachments as $attachment) {
-                    Storage::disk('private')->delete($attachment);
-                    Storage::disk('public')->delete($attachment);
-                }
-            }
-
             $post->delete();
 
             return response()->json([
@@ -429,23 +422,28 @@ final class ClassPostController extends Controller
         $this->authorize('update', $post);
 
         try {
-            $attachments = $post->attachments ?? [];
-
-            if (! isset($attachments[$attachmentIndex])) {
+            $attachments = is_array($post->attachments) ? array_values($post->attachments) : [];
+            if (! array_key_exists($attachmentIndex, $attachments)) {
                 return response()->json([
                     'message' => 'Attachment not found',
                     'data' => null,
                 ], 404);
             }
 
-            // Delete the file from storage
-            Storage::disk('private')->delete($attachments[$attachmentIndex]);
-            Storage::disk('public')->delete($attachments[$attachmentIndex]);
+            $removed = $attachments[$attachmentIndex];
+            $removedPath = is_array($removed) ? (string) ($removed['path'] ?? $removed['url'] ?? '') : (string) $removed;
 
-            // Remove from array
             array_splice($attachments, $attachmentIndex, 1);
-            $post->attachments = $attachments;
-            $post->save();
+
+            DB::transaction(function () use ($post, $attachments): void {
+                $post->attachments = array_values($attachments);
+                $post->save();
+            });
+
+            if ($removedPath !== '') {
+                Storage::disk('private')->delete($removedPath);
+                Storage::disk('public')->delete($removedPath);
+            }
 
             return response()->json([
                 'message' => 'Attachment deleted successfully',

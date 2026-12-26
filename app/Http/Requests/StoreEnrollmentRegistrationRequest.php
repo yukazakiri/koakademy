@@ -20,9 +20,12 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
     public function rules(): array
     {
         app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool($this->integer('course_id') ?: null);
-        $incomeModes = array_keys(config('income_brackets.modes', []));
-        $selectedMode = (string) $this->input('income_bracket_mode', config('income_brackets.default_mode', 'annual'));
-        $incomeBracketKeys = $this->incomeBracketKeysForMode($selectedMode);
+        $schoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+        $incomePolicy = app(\App\Services\IncomeBracketPolicyService::class);
+        $incomeEnabled = $incomePolicy->isEnabled($schoolId);
+        $incomeModes = $incomePolicy->allowedModes($schoolId);
+        $selectedMode = (string) $this->input('income_bracket_mode', $incomePolicy->defaultMode($schoolId));
+        $incomeBracketKeys = $incomePolicy->allowedKeysForMode($selectedMode, $schoolId);
 
         $rules = [
             'student_type' => ['required', 'in:college,tesda'],
@@ -97,11 +100,11 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
             'is_magna_carta' => ['nullable', 'boolean'],
             'is_underprivileged' => ['nullable', 'boolean'],
             'is_first_generation' => ['nullable', 'boolean'],
-            'income_bracket_mode' => ['required', 'string', 'in:'.implode(',', $incomeModes)],
+            'income_bracket_mode' => $incomeEnabled ? ['required', 'string', 'in:'.implode(',', $incomeModes)] : ['nullable', 'string', 'max:50'],
             'use_same_parent_income' => ['nullable', 'boolean'],
-            'family_income_bracket' => ['required_if:use_same_parent_income,true,1', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)],
-            'father_income_bracket' => ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)],
-            'mother_income_bracket' => ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)],
+            'family_income_bracket' => $incomeEnabled ? ['required_if:use_same_parent_income,true,1', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)] : ['nullable', 'string', 'max:100'],
+            'father_income_bracket' => $incomeEnabled ? ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)] : ['nullable', 'string', 'max:100'],
+            'mother_income_bracket' => $incomeEnabled ? ['required_if:use_same_parent_income,false,0', 'nullable', 'string', 'in:'.implode(',', $incomeBracketKeys)] : ['nullable', 'string', 'max:100'],
             'remarks' => ['nullable', 'string', 'max:2000'],
 
             // Social media
@@ -206,8 +209,11 @@ final class StoreEnrollmentRegistrationRequest extends FormRequest
             'department' => $course?->department?->code,
         ]);
 
-        if (! $this->filled('income_bracket_mode')) {
-            $this->merge(['income_bracket_mode' => (string) config('income_brackets.default_mode', 'annual')]);
+        app(\App\Services\StudentConfigurationService::class)->resolvePublicSchool($courseId > 0 ? $courseId : null);
+        $schoolId = app(\App\Services\TenantContext::class)->getCurrentSchoolId();
+        $incomePolicy = app(\App\Services\IncomeBracketPolicyService::class);
+        if (! $this->filled('income_bracket_mode') && $incomePolicy->isEnabled($schoolId)) {
+            $this->merge(['income_bracket_mode' => $incomePolicy->defaultMode($schoolId)]);
         }
 
         // Sanitize name fields to prevent stored XSS attacks

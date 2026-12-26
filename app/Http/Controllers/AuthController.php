@@ -9,6 +9,7 @@ use App\Enums\UserRole;
 use App\Models\Faculty;
 use App\Models\User;
 use App\Services\Auth\LoginAttemptService;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\Auth\PendingSocialSignupService;
 use App\Services\Auth\SignupEmailLookupService;
 use App\Services\Auth\SignupOtpService;
@@ -42,6 +43,7 @@ final class AuthController extends Controller
         private readonly PendingSocialSignupService $pendingSocial,
         private readonly SignupEmailLookupService $emailLookup,
         private readonly StudentConfigurationService $studentConfig,
+        private readonly PendingMfaChallengeService $pendingMfa,
     ) {}
 
     public function showLoginForm(Request $request): Response
@@ -104,8 +106,7 @@ final class AuthController extends Controller
             // Check for enabled 2FA login challenges without removing configured credentials.
             if ($user->requiresTwoFactorChallenge()) {
                 Auth::logout();
-                $request->session()->put('auth.2fa.id', $user->id);
-                $request->session()->put('auth.2fa.remember', $remember);
+                $this->pendingMfa->startBrowserChallenge($request, $user, $remember);
 
                 return redirect()->route('two-factor.login');
             }

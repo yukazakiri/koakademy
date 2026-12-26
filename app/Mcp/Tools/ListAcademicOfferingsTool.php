@@ -45,7 +45,7 @@ final class ListAcademicOfferingsTool extends Tool
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string', 'regex:/^\d{4}\s?-\s?\d{4}$/'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'limit' => ['nullable', 'integer', 'min:1', 'max:50'],
         ], [
             'school_year.regex' => 'School year must use YYYY - YYYY or YYYY-YYYY format.',
@@ -112,7 +112,7 @@ final class ListAcademicOfferingsTool extends Tool
     {
         return [
             'school_year' => $schema->string()->description('Optional school year as YYYY - YYYY. Defaults to the current academic period.'),
-            'semester' => $schema->integer()->enum([1, 2])->description('Optional semester. Defaults to the current academic period.'),
+            'semester' => $schema->integer()->enum([1, 2, 3])->description('Optional semester. Defaults to the current academic period.'),
             'limit' => $schema->integer()->min(1)->max(50)->description('Maximum courses and classes to return for each list. Defaults to 25.'),
         ];
     }

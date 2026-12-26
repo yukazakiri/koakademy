@@ -1068,9 +1068,57 @@ final class AdminReportingApiController extends Controller
             /** @var array<string, array{name: string, role: string, count: int, volume: float}> $cashierAgg */
             $cashierAgg = [];
 
+            $canonicalSchoolYear = GeneralSettingsService::normalizeSchoolYear(str_replace('–', '-', $schoolYear));
+
             foreach ($transactions as $tx) {
                 $row = $this->originResolver->serializeRow($tx);
                 $amount = (float) ($row['amount'] ?? 0.0);
+                $chargeItems = (array) ($row['charge_items'] ?? []);
+
+                if ($range === 'term' && $tx->relationLoaded('paymentAllocations') && $tx->paymentAllocations->isNotEmpty()) {
+                    $hasEnrollmentPeriod = $tx->relationLoaded('studentTransactions')
+                        && $tx->studentTransactions->contains(static fn ($st): bool => $st->enrollment?->school_year !== null
+                            && $st->enrollment->semester !== null
+                            && \App\Support\AcademicTerm::isSupported((int) $st->enrollment->semester));
+
+                    if (! $hasEnrollmentPeriod) {
+                        $hasTargetedAllocation = $tx->paymentAllocations->contains(static function ($alloc): bool {
+                            $target = $alloc->enrollment ?? $alloc->tuition;
+
+                            return $target?->school_year !== null
+                                && $target->semester !== null
+                                && \App\Support\AcademicTerm::isSupported((int) $target->semester);
+                        });
+
+                        if ($hasTargetedAllocation) {
+                            $matchingAllocations = $tx->paymentAllocations->filter(static function ($alloc) use ($canonicalSchoolYear, $semester): bool {
+                                $target = $alloc->enrollment ?? $alloc->tuition;
+                                if ($target?->school_year === null || $target->semester === null) {
+                                    return false;
+                                }
+
+                                return GeneralSettingsService::normalizeSchoolYear(str_replace('–', '-', (string) $target->school_year)) === $canonicalSchoolYear
+                                    && (int) $target->semester === $semester;
+                            });
+
+                            $amount = round((float) $matchingAllocations->sum('amount'), 2);
+                            if ($amount <= 0.0) {
+                                continue;
+                            }
+
+                            $chargeItems = $matchingAllocations->map(static function ($alloc): array {
+                                $key = (string) ($alloc->charge_category ?: 'others');
+
+                                return [
+                                    'key' => $key,
+                                    'label' => ucfirst(str_replace('_', ' ', $key)),
+                                    'amount' => (float) $alloc->amount,
+                                ];
+                            })->values()->all();
+                        }
+                    }
+                }
+
                 $periodVolume += $amount;
                 $periodTransactions++;
 
@@ -1082,7 +1130,7 @@ final class AdminReportingApiController extends Controller
                 $methodAgg[$method]['volume'] += $amount;
 
                 $seenCategories = [];
-                foreach ((array) ($row['charge_items'] ?? []) as $item) {
+                foreach ($chargeItems as $item) {
                     if (! is_array($item)) {
                         continue;
                     }
@@ -1210,20 +1258,28 @@ final class AdminReportingApiController extends Controller
     }
 
     /**
-     * @return list<string>
+     * @return array<int|string, mixed>
      */
     private function transactionEagerRelations(): array
     {
         $relations = [
             'studentTransactions.student.Course',
-            'studentTransactions.enrollment',
+            'studentTransactions.enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed(),
             'adminTransactions',
             'user:id,name,role',
         ];
 
         try {
             if (Schema::hasTable('payment_allocations')) {
-                $relations[] = 'paymentAllocations';
+                $relations['paymentAllocations.enrollment'] = static fn ($q) => $q->withoutSchoolScope()->withTrashed();
+                $relations['paymentAllocations.tuition'] = static fn ($q) => $q->withTrashed();
+            }
+        } catch (Throwable) {
+        }
+
+        try {
+            if (Schema::hasTable('student_tuition_update_requests')) {
+                $relations[] = 'tuitionUpdateRequests';
             }
         } catch (Throwable) {
         }
@@ -1262,18 +1318,7 @@ final class AdminReportingApiController extends Controller
     private function applyFinanceRange(Builder $query, string $range, string $schoolYear, int $semester): void
     {
         if ($range === 'term') {
-            $compactYear = str_replace(' ', '', GeneralSettingsService::normalizeSchoolYear($schoolYear));
-            $query->where(static function (Builder $nested) use ($schoolYear, $compactYear, $semester): void {
-                $nested->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($schoolYear, $semester): void {
-                    $enrollment->withoutSchoolScope()->forAcademicPeriod($schoolYear, $semester);
-                });
-
-                if (in_array($semester, [1, 2], true)) {
-                    $nested->orWhere(static function (Builder $periodQuery) use ($compactYear, $semester): void {
-                        $periodQuery->forAcademicPeriod($compactYear, $semester);
-                    });
-                }
-            });
+            $query->forAcademicPeriod($schoolYear, $semester);
 
             return;
         }

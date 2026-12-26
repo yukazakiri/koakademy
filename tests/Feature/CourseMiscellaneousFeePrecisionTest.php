@@ -157,11 +157,41 @@ it('preserves existing snapshots and tuition when new snapshots are resolved', f
 });
 
 it('returns the fractional fee to public continuing-enrollment clients', function (): void {
+    Illuminate\Support\Facades\Mail::fake();
     GeneralSetting::factory()->create(['school_starting_date' => '2026-06-01', 'school_ending_date' => '2027-03-31', 'semester' => 1]);
     $course = Course::factory()->create(['miscelaneous' => '125.75']);
     $student = Student::factory()->create(['course_id' => $course->id, 'email' => 'fractional@example.com', 'student_id' => '209901']);
 
-    $this->postJson(route('enrollment.subjects'), ['email' => $student->email, 'student_id' => (string) $student->student_id])
+    $sessionCookie = (string) config('session.cookie');
+    $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'action' => 'continuing_lookup',
+    ])->assertOk();
+
+    $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+    if ($cookieValue !== null) {
+        $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+    }
+
+    $otp = null;
+    Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+        $otp = $mail->otp;
+
+        return true;
+    });
+
+    $lookup = $this->postJson(route('enrollment.lookup'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'verification_code' => $otp,
+    ])->assertOk();
+
+    $this->postJson(route('enrollment.subjects'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'proof_token' => $lookup->json('subjects_proof'),
+    ])
         ->assertSuccessful()
         ->assertJsonPath('course.miscellaneous', 125.75)
         ->assertJsonPath('course.miscellaneous_fee_configured', true);
@@ -251,7 +281,18 @@ it('surfaces missing miscellaneous fee in batch preview, transfer quote, and pub
         ->and($quote['new_tuition_total'])->toBeNull()
         ->and($quote['fee_delta'])->toBeNull();
 
-    $this->postJson(route('enrollment.subjects'), ['email' => $student->email, 'student_id' => (string) $student->student_id])
+    $subjectsProof = app(App\Services\Enrollment\EnrollmentIdentityProofService::class)->issueActionProof(
+        action: App\Services\Enrollment\EnrollmentIdentityProofService::ACTION_CONTINUING_SUBJECTS,
+        student: $student,
+        email: (string) $student->email,
+        studentNumber: (string) $student->student_id,
+    );
+
+    $this->postJson(route('enrollment.subjects'), [
+        'email' => $student->email,
+        'student_id' => (string) $student->student_id,
+        'proof_token' => $subjectsProof,
+    ])
         ->assertSuccessful()
         ->assertJsonPath('course.miscellaneous', null)
         ->assertJsonPath('course.miscellaneous_fee_configured', false);

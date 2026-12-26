@@ -2,6 +2,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { Head, Link } from "@inertiajs/react";
@@ -19,6 +20,7 @@ import {
     LogIn,
     Mail,
     Search,
+    ShieldCheck,
     Sparkles,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -59,17 +61,88 @@ interface EnrollmentStatusProps {
         email?: string;
         reference_id?: string;
     };
+    authenticated_student?: {
+        email: string;
+        reference_id: string;
+    } | null;
 }
 
-export default function EnrollmentStatusPage({ school_name = "KoAkademy", prefill }: EnrollmentStatusProps) {
-    const [email, setEmail] = useState(prefill?.email ?? "");
-    const [referenceId, setReferenceId] = useState(prefill?.reference_id ?? "");
+export default function EnrollmentStatusPage({
+    school_name = "KoAkademy",
+    prefill,
+    authenticated_student = null,
+}: EnrollmentStatusProps) {
+    const [email, setEmail] = useState(prefill?.email || authenticated_student?.email || "");
+    const [referenceId, setReferenceId] = useState(prefill?.reference_id || authenticated_student?.reference_id || "");
+    const [otpCode, setOtpCode] = useState("");
+    const [otpSent, setOtpSent] = useState(false);
+    const [otpNotice, setOtpNotice] = useState<string | null>(null);
+    const [isSendingOtp, setIsSendingOtp] = useState(false);
     const [isChecking, setIsChecking] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [application, setApplication] = useState<ApplicationStatusPayload | null>(null);
     const didAutoLookup = useRef(false);
+    const otpRequestSeqRef = useRef(0);
 
-    const performLookup = async (lookupEmail: string, lookupRef: string) => {
+    const isMatchingAuthenticatedStudent = Boolean(
+        authenticated_student &&
+            email.trim().toLowerCase() === authenticated_student.email.trim().toLowerCase() &&
+            referenceId.trim() === authenticated_student.reference_id.trim(),
+    );
+
+    const requestVerificationCode = async () => {
+        if (isSendingOtp) {
+            return;
+        }
+        const requestedEmail = email.trim();
+        const requestedRef = referenceId.trim();
+        if (!requestedEmail || !requestedRef) {
+            setErrorMessage("Please enter both your registered email address and Reference / Applicant ID.");
+            return;
+        }
+
+        const requestSeq = ++otpRequestSeqRef.current;
+        setIsSendingOtp(true);
+        setErrorMessage(null);
+        setApplication(null);
+
+        try {
+            const response = await axios.post<{ sent?: boolean; message?: string }>("/enrollment/identity-proof/request", {
+                email: requestedEmail,
+                student_id: requestedRef,
+                action: "status_lookup",
+            });
+
+            if (requestSeq !== otpRequestSeqRef.current) {
+                return;
+            }
+
+            setOtpSent(true);
+            setOtpCode("");
+            setOtpNotice(
+                response.data?.message ||
+                    "If a matching student record is found, we have sent a 6-digit verification code to the email address on file.",
+            );
+            toast.success("Check your email for your 6-digit verification code.");
+        } catch (error: unknown) {
+            if (requestSeq !== otpRequestSeqRef.current) {
+                return;
+            }
+            const err = error as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } };
+            const message =
+                err.response?.data?.message ||
+                (err.response?.data?.errors && Object.values(err.response.data.errors)[0]?.[0]) ||
+                "We could not send a verification code right now. Please try again.";
+            setErrorMessage(message);
+            toast.error(message);
+        } finally {
+            if (requestSeq === otpRequestSeqRef.current) {
+                setIsSendingOtp(false);
+            }
+        }
+    };
+
+    const performLookup = async (lookupEmail: string, lookupRef: string, verificationCode?: string) => {
         if (!lookupEmail.trim() || !lookupRef.trim()) {
             setErrorMessage("Please enter both your registered email address and Reference / Applicant ID.");
             return;
@@ -82,21 +155,27 @@ export default function EnrollmentStatusPage({ school_name = "KoAkademy", prefil
             const response = await axios.post("/enrollment/status", {
                 email: lookupEmail.trim(),
                 reference_id: lookupRef.trim(),
+                verification_code: verificationCode || undefined,
             });
 
             if (response.data?.found && response.data?.application) {
                 setApplication(response.data.application as ApplicationStatusPayload);
+                setOtpSent(false);
+                setOtpCode("");
+                setOtpNotice(null);
             } else {
                 setApplication(null);
-                setErrorMessage(response.data?.message || "No matching application was found.");
+                setErrorMessage(response.data?.message || "We could not verify your identity.");
             }
         } catch (error: unknown) {
             setApplication(null);
-            const err = error as { response?: { data?: { message?: string; errors?: Record<string, string[]> } } };
+            const err = error as {
+                response?: { status?: number; data?: { message?: string; errors?: Record<string, string[]> } };
+            };
             const message =
                 err.response?.data?.message ||
                 (err.response?.data?.errors && Object.values(err.response.data.errors)[0]?.[0]) ||
-                "We could not find an application matching that email and Reference ID.";
+                "We could not verify your identity. Please check your details or request a new code.";
             setErrorMessage(message);
             toast.error(message);
         } finally {
@@ -105,15 +184,39 @@ export default function EnrollmentStatusPage({ school_name = "KoAkademy", prefil
     };
 
     useEffect(() => {
-        if (!didAutoLookup.current && prefill?.email && prefill?.reference_id) {
-            didAutoLookup.current = true;
-            void performLookup(prefill.email, prefill.reference_id);
+        if (didAutoLookup.current || !authenticated_student) {
+            return;
         }
-    }, [prefill?.email, prefill?.reference_id]);
+
+        const targetEmail = (prefill?.email || authenticated_student.email).trim().toLowerCase();
+        const targetRef = (prefill?.reference_id || authenticated_student.reference_id).trim();
+        if (
+            targetEmail === authenticated_student.email.trim().toLowerCase() &&
+            targetRef === authenticated_student.reference_id.trim()
+        ) {
+            didAutoLookup.current = true;
+            void performLookup(authenticated_student.email, authenticated_student.reference_id);
+        }
+    }, [authenticated_student, prefill?.email, prefill?.reference_id]);
 
     const handleSubmit = (e: FormEvent) => {
         e.preventDefault();
-        void performLookup(email, referenceId);
+        if (isMatchingAuthenticatedStudent) {
+            void performLookup(email, referenceId);
+            return;
+        }
+
+        if (!otpSent) {
+            void requestVerificationCode();
+            return;
+        }
+
+        if (!/^\d{6}$/.test(otpCode.trim())) {
+            setErrorMessage("Please enter the 6-digit verification code sent to your email.");
+            return;
+        }
+
+        void performLookup(email, referenceId, otpCode.trim());
     };
 
     return (
@@ -148,7 +251,9 @@ export default function EnrollmentStatusPage({ school_name = "KoAkademy", prefil
                     <CardHeader className="pb-4">
                         <CardTitle className="text-base">Find Your Application</CardTitle>
                         <CardDescription className="text-xs">
-                            Both fields are required to keep your admission record private.
+                            {isMatchingAuthenticatedStudent
+                                ? "Signed in as the owner of this record. View your live status below."
+                                : "To protect your admission record, we verify ownership with a one-time code sent to the email address on file."}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
@@ -163,8 +268,14 @@ export default function EnrollmentStatusPage({ school_name = "KoAkademy", prefil
                                         id="status-email"
                                         type="email"
                                         required
+                                        disabled={(otpSent || isSendingOtp) && !isMatchingAuthenticatedStudent}
                                         value={email}
-                                        onChange={(e) => setEmail(e.target.value)}
+                                        onChange={(e) => {
+                                            setEmail(e.target.value);
+                                            setOtpSent(false);
+                                            setOtpCode("");
+                                            setOtpNotice(null);
+                                        }}
                                         placeholder="applicant@email.com"
                                         className="pl-9"
                                     />
@@ -181,25 +292,102 @@ export default function EnrollmentStatusPage({ school_name = "KoAkademy", prefil
                                         id="status-ref"
                                         type="text"
                                         required
+                                        disabled={(otpSent || isSendingOtp) && !isMatchingAuthenticatedStudent}
                                         value={referenceId}
-                                        onChange={(e) => setReferenceId(e.target.value)}
+                                        onChange={(e) => {
+                                            setReferenceId(e.target.value);
+                                            setOtpSent(false);
+                                            setOtpCode("");
+                                            setOtpNotice(null);
+                                        }}
                                         placeholder="e.g. 20260001"
                                         className="pl-9 font-mono"
                                     />
                                 </div>
                             </div>
 
+                            {otpSent && !isMatchingAuthenticatedStudent && (
+                                <div className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4 sm:col-span-2">
+                                    <div className="flex items-start gap-2.5">
+                                        <ShieldCheck className="text-primary mt-0.5 size-4 shrink-0" />
+                                        <p className="text-foreground text-xs leading-relaxed">
+                                            {otpNotice ||
+                                                "If a matching student record is found, we have sent a 6-digit verification code to the email address on file."}
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-col items-center gap-2 sm:items-start">
+                                        <Label htmlFor="status-otp" className="text-xs font-semibold">
+                                            6-Digit Verification Code
+                                        </Label>
+                                        <InputOTP
+                                            id="status-otp"
+                                            maxLength={6}
+                                            value={otpCode}
+                                            onChange={(value) => setOtpCode(value.replace(/\D/g, ""))}
+                                        >
+                                            <InputOTPGroup>
+                                                <InputOTPSlot index={0} />
+                                                <InputOTPSlot index={1} />
+                                                <InputOTPSlot index={2} />
+                                                <InputOTPSlot index={3} />
+                                                <InputOTPSlot index={4} />
+                                                <InputOTPSlot index={5} />
+                                            </InputOTPGroup>
+                                        </InputOTP>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                                        <button
+                                            type="button"
+                                            disabled={isSendingOtp}
+                                            onClick={() => void requestVerificationCode()}
+                                            className="text-primary font-medium hover:underline disabled:opacity-50"
+                                        >
+                                            {isSendingOtp ? "Sending..." : "Resend code"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                otpRequestSeqRef.current += 1;
+                                                setIsSendingOtp(false);
+                                                setOtpSent(false);
+                                                setOtpCode("");
+                                                setOtpNotice(null);
+                                                setErrorMessage(null);
+                                            }}
+                                            className="text-muted-foreground hover:text-foreground hover:underline"
+                                        >
+                                            Change email or ID
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="sm:col-span-2">
-                                <Button type="submit" disabled={isChecking} className="w-full gap-2">
-                                    {isChecking ? (
+                                <Button type="submit" disabled={isChecking || isSendingOtp} className="w-full gap-2">
+                                    {isSendingOtp ? (
                                         <>
                                             <Loader2 className="size-4 animate-spin" />
-                                            Checking Application...
+                                            Sending Verification Code...
                                         </>
-                                    ) : (
+                                    ) : isChecking ? (
+                                        <>
+                                            <Loader2 className="size-4 animate-spin" />
+                                            Verifying...
+                                        </>
+                                    ) : isMatchingAuthenticatedStudent ? (
                                         <>
                                             <Search className="size-4" />
                                             Check Status
+                                        </>
+                                    ) : otpSent ? (
+                                        <>
+                                            <ShieldCheck className="size-4" />
+                                            Verify &amp; View Status
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Mail className="size-4" />
+                                            Send Verification Code
                                         </>
                                     )}
                                 </Button>

@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
 use App\Filament\Auth\MultiFactor\SecurityAwareEmailAuthentication;
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\Auth\PendingSocialSignupService;
 use App\Services\Auth\TwoFactorAttemptService;
 use App\Services\UserSecurityActivityService;
@@ -15,6 +16,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Laravel\Passkeys\Actions\GenerateVerificationOptions;
@@ -28,24 +31,28 @@ final class TwoFactorChallengeController extends Controller
 {
     use ConfiguresPasskeysForRequest;
 
-    private const string VERIFICATION_OPTIONS_SESSION_KEY = 'passkey.two_factor_verification_options';
+    private const string VERIFICATION_OPTIONS_SESSION_KEY = PendingMfaChallengeService::SESSION_PASSKEY_OPTIONS;
+
+    private const string EXPIRED_CHALLENGE_MESSAGE = 'Your two-factor verification session expired. Please sign in again.';
 
     public function __construct(
         private readonly SecurityAwareAppAuthentication $appAuthentication,
         private readonly SecurityAwareEmailAuthentication $emailAuthentication,
         private readonly TwoFactorAttemptService $attempts,
+        private readonly PendingMfaChallengeService $challenges,
     ) {}
 
     public function create(Request $request)
     {
-        if (! $request->session()->has('auth.2fa.id')) {
+        if (! $this->challenges->hasBrowserChallenge($request)) {
             return redirect()->route('login');
         }
 
-        $user = User::find($request->session()->get('auth.2fa.id'));
+        $challenge = $this->challenges->readBrowserChallenge($request);
+        $user = $challenge !== null ? User::query()->find($challenge['user_id']) : null;
 
-        if (! $user) {
-            return redirect()->route('login');
+        if ($challenge === null || ! $this->challenges->matchesUser($challenge, $user)) {
+            return $this->invalidateChallengeRedirect($request);
         }
 
         return Inertia::render('auth/two-factor-challenge', [
@@ -62,77 +69,132 @@ final class TwoFactorChallengeController extends Controller
             'recovery_code' => 'nullable|string',
         ]);
 
-        if (! $request->session()->has('auth.2fa.id')) {
+        if (! $this->challenges->hasBrowserChallenge($request)) {
             return redirect()->route('login');
         }
 
-        $user = User::find($request->session()->get('auth.2fa.id'));
+        $challenge = $this->challenges->readBrowserChallenge($request);
 
-        if (! $user) {
-            return redirect()->route('login');
+        if ($challenge === null) {
+            return $this->invalidateChallengeRedirect($request);
         }
 
-        $challenge = $this->challengeKey($user);
-
-        // A six digit code has a million possible values, so the challenge
-        // itself has to be the thing that is bounded.
-        if ($this->attempts->tooManyAttempts($challenge)) {
-            return $this->destroyChallenge($request);
-        }
-
-        if ($request->filled('recovery_code')) {
-            if ($this->appAuthentication->isEnabled($user) && $this->verifyRecoveryCode($user, $request->recovery_code)) {
-                $this->attempts->recordSuccess($challenge);
-
-                return $this->loginUser($request, $user);
-            }
-
-            app(UserSecurityActivityService::class)->record($user, 'mfa_failed', 'failure');
-
-            return $this->failedAttempt($request, $challenge, 'recovery_code', 'The provided recovery code was invalid.');
-        }
-
+        $recoveryCode = $request->filled('recovery_code') ? (string) $request->recovery_code : null;
         $code = preg_replace('/[\s-]+/', '', (string) $request->code) ?? '';
 
-        if (blank($code)) {
-            return back()->withErrors(['code' => 'The authentication code is required.']);
-        }
+        /** @var array{status: string, user?: User, attempt_key?: string, field?: string, message?: string} $result */
+        $result = DB::transaction(function () use ($challenge, $recoveryCode, $code): array {
+            $user = PendingMfaChallengeService::lockUser($challenge['user_id']);
 
-        if ($this->appAuthentication->isEnabled($user)) {
-            $secret = $user->getAppAuthenticationSecret();
-
-            if (filled($secret) && $this->appAuthentication->verifyCode($code, $secret, shouldPreventCodeReuse: true)) {
-                $this->attempts->recordSuccess($challenge);
-
-                return $this->loginUser($request, $user);
+            if (! $this->challenges->matchesUser($challenge, $user)) {
+                return ['status' => 'invalid_challenge'];
             }
-        }
 
-        // The user is not authenticated until this challenge succeeds.
-        if ($this->emailAuthentication->isEnabled($user) && $this->emailAuthentication->verifyCode($code, $user)) {
-            $this->attempts->recordSuccess($challenge);
+            $attemptKey = $this->challengeKey($user);
 
-            return $this->loginUser($request, $user);
-        }
+            // A six digit code has a million possible values, so the challenge
+            // itself has to be the thing that is bounded.
+            if ($this->attempts->tooManyAttempts($attemptKey)) {
+                return ['status' => 'locked'];
+            }
 
-        app(UserSecurityActivityService::class)->record($user, 'mfa_failed', 'failure');
+            if ($recoveryCode !== null) {
+                if ($this->appAuthentication->isEnabled($user) && $this->verifyRecoveryCode($user, $recoveryCode)) {
+                    Auth::login($user, $challenge['remember']);
 
-        return $this->failedAttempt($request, $challenge, 'code', 'The provided authentication code was invalid.');
+                    return [
+                        'status' => 'verified',
+                        'user' => $user,
+                        'attempt_key' => $attemptKey,
+                    ];
+                }
+
+                return [
+                    'status' => 'failed',
+                    'user' => $user,
+                    'attempt_key' => $attemptKey,
+                    'field' => 'recovery_code',
+                    'message' => 'The provided recovery code was invalid.',
+                ];
+            }
+
+            if (blank($code)) {
+                return ['status' => 'missing_code'];
+            }
+
+            if ($this->appAuthentication->isEnabled($user)) {
+                $secret = $user->getAppAuthenticationSecret();
+
+                if (filled($secret) && $this->appAuthentication->verifyCode($code, $secret, shouldPreventCodeReuse: true)) {
+                    Auth::login($user, $challenge['remember']);
+
+                    return [
+                        'status' => 'verified',
+                        'user' => $user,
+                        'attempt_key' => $attemptKey,
+                    ];
+                }
+            }
+
+            // The user is not authenticated until this challenge succeeds.
+            if ($this->emailAuthentication->isEnabled($user) && $this->emailAuthentication->verifyCode($code, $user)) {
+                Auth::login($user, $challenge['remember']);
+
+                return [
+                    'status' => 'verified',
+                    'user' => $user,
+                    'attempt_key' => $attemptKey,
+                ];
+            }
+
+            return [
+                'status' => 'failed',
+                'user' => $user,
+                'attempt_key' => $attemptKey,
+                'field' => 'code',
+                'message' => 'The provided authentication code was invalid.',
+            ];
+        });
+
+        return match ($result['status']) {
+            'invalid_challenge' => $this->invalidateChallengeRedirect($request),
+            'locked' => $this->destroyChallenge($request),
+            'missing_code' => back()->withErrors(['code' => 'The authentication code is required.']),
+            'verified' => $this->completeAuthenticatedChallenge($request, $result['user'], $result['attempt_key']),
+            default => $this->recordFailedStoreAttempt(
+                $request,
+                $result['user'],
+                $result['attempt_key'],
+                $result['field'],
+                $result['message'],
+            ),
+        };
     }
 
     public function sendEmailCode(Request $request)
     {
-        if (! $request->session()->has('auth.2fa.id')) {
-            return $request->expectsJson()
-                ? response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403)
-                : redirect()->route('login');
+        if (! $this->challenges->hasBrowserChallenge($request)) {
+            return $this->missingEmailChallengeResponse($request);
         }
-        $user = User::find($request->session()->get('auth.2fa.id'));
 
-        if (! $user) {
-            return $request->expectsJson()
-                ? response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403)
-                : redirect()->route('login');
+        $challenge = $this->challenges->readBrowserChallenge($request);
+
+        if ($challenge === null) {
+            $this->challenges->clearBrowserChallenge($request);
+
+            return $this->missingEmailChallengeResponse($request);
+        }
+
+        $user = DB::transaction(function () use ($challenge): ?User {
+            $locked = PendingMfaChallengeService::lockUser($challenge['user_id']);
+
+            return $this->challenges->matchesUser($challenge, $locked) ? $locked : null;
+        });
+
+        if (! $user instanceof User) {
+            $this->challenges->clearBrowserChallenge($request);
+
+            return $this->missingEmailChallengeResponse($request);
         }
 
         if (! $this->emailAuthentication->isEnabled($user)) {
@@ -154,14 +216,28 @@ final class TwoFactorChallengeController extends Controller
 
     public function passkeyOptions(Request $request, GenerateVerificationOptions $generate): JsonResponse
     {
-        if (! $request->session()->has('auth.2fa.id')) {
+        if (! $this->challenges->hasBrowserChallenge($request)) {
             return response()->json(['error' => 'No active two-factor session.'], 403);
         }
 
-        $user = User::find($request->session()->get('auth.2fa.id'));
+        $challenge = $this->challenges->readBrowserChallenge($request);
 
-        if (! $user) {
-            return response()->json(['error' => 'User not found.'], 404);
+        if ($challenge === null) {
+            $this->challenges->clearBrowserChallenge($request);
+
+            return response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403);
+        }
+
+        $user = DB::transaction(function () use ($challenge): ?User {
+            $locked = PendingMfaChallengeService::lockUser($challenge['user_id']);
+
+            return $this->challenges->matchesUser($challenge, $locked) ? $locked : null;
+        });
+
+        if (! $user instanceof User) {
+            $this->challenges->clearBrowserChallenge($request);
+
+            return response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403);
         }
 
         if (! $user->passkeys()->exists()) {
@@ -186,21 +262,30 @@ final class TwoFactorChallengeController extends Controller
             'credential' => ['nullable', 'array'],
         ]);
 
-        if (! $request->session()->has('auth.2fa.id')) {
+        if (! $this->challenges->hasBrowserChallenge($request)) {
             return response()->json(['error' => 'No active two-factor session.'], 403);
         }
 
-        $user = User::find($request->session()->get('auth.2fa.id'));
+        $challenge = $this->challenges->readBrowserChallenge($request);
 
-        if (! $user) {
-            return response()->json(['error' => 'User not found.'], 404);
+        if ($challenge === null) {
+            $this->challenges->clearBrowserChallenge($request);
+
+            return response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403);
         }
 
-        $challenge = $this->challengeKey($user);
+        $user = User::query()->find($challenge['user_id']);
 
-        if ($this->attempts->tooManyAttempts($challenge)) {
-            $request->session()->forget('auth.2fa.id');
-            $request->session()->forget('auth.2fa.remember');
+        if (! $this->challenges->matchesUser($challenge, $user)) {
+            $this->challenges->clearBrowserChallenge($request);
+
+            return response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403);
+        }
+
+        $attemptKey = $this->challengeKey($user);
+
+        if ($this->attempts->tooManyAttempts($attemptKey)) {
+            $this->challenges->clearBrowserChallenge($request);
 
             return response()->json(['error' => 'Too many failed authentication attempts. Please sign in again.'], 429);
         }
@@ -220,47 +305,87 @@ final class TwoFactorChallengeController extends Controller
                 $user,
             );
 
-            $this->attempts->recordSuccess($challenge);
-            app(UserSecurityActivityService::class)->record($user, 'mfa_passed', 'success');
-            Auth::login($user, $request->session()->get('auth.2fa.remember', false));
-            $request->session()->forget('auth.2fa.id');
-            $request->session()->forget('auth.2fa.remember');
+            // Re-validate under a user row lock so revocation cannot race between
+            // WebAuthn verification and establishing the authenticated session.
+            /** @var array{status: string, user?: User} $completion */
+            $completion = DB::transaction(function () use ($challenge): array {
+                $locked = PendingMfaChallengeService::lockUser($challenge['user_id']);
+
+                if (! $this->challenges->matchesUser($challenge, $locked)) {
+                    return ['status' => 'invalid_challenge'];
+                }
+
+                if ($this->attempts->tooManyAttempts($this->challengeKey($locked))) {
+                    return ['status' => 'locked'];
+                }
+
+                Auth::login($locked, $challenge['remember']);
+
+                return ['status' => 'verified', 'user' => $locked];
+            });
+
+            if ($completion['status'] === 'invalid_challenge') {
+                $this->challenges->clearBrowserChallenge($request);
+
+                return response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403);
+            }
+
+            if ($completion['status'] === 'locked') {
+                $this->challenges->clearBrowserChallenge($request);
+
+                return response()->json(['error' => 'Too many failed authentication attempts. Please sign in again.'], 429);
+            }
+
+            $authenticatedUser = $completion['user'];
+            $this->attempts->recordSuccess($attemptKey);
+            $this->challenges->clearBrowserChallenge($request);
             $request->session()->regenerate();
-            $defaultRedirect = $this->getRedirectForUser($user);
+            app(UserSecurityActivityService::class)->record($authenticatedUser, 'mfa_passed', 'success');
+            $defaultRedirect = $this->getRedirectForUser($authenticatedUser);
             $redirect = redirect()->intended($defaultRedirect)->getTargetUrl();
             $redirect = $redirect === url($defaultRedirect) ? $defaultRedirect : $redirect;
             $request->session()->save();
 
             return response()->json(['url' => $redirect, 'redirect' => $redirect]);
         } catch (ValidationException $exception) {
-            $this->attempts->recordFailure($challenge);
+            $this->attempts->recordFailure($attemptKey);
             app(UserSecurityActivityService::class)->record($user, 'mfa_failed', 'failure');
 
-            if ($this->attempts->tooManyAttempts($challenge)) {
-                $request->session()->forget('auth.2fa.id');
-                $request->session()->forget('auth.2fa.remember');
+            if ($this->attempts->tooManyAttempts($attemptKey)) {
+                $this->challenges->clearBrowserChallenge($request);
 
                 return response()->json(['error' => 'Too many failed authentication attempts. Please sign in again.'], 429);
             }
 
             throw $exception;
         } catch (Throwable $exception) {
-            $this->attempts->recordFailure($challenge);
+            $this->attempts->recordFailure($attemptKey);
             app(UserSecurityActivityService::class)->record($user, 'mfa_failed', 'failure');
-            \Illuminate\Support\Facades\Log::warning('Two-factor passkey verification failed.', [
+            Log::warning('Two-factor passkey verification failed.', [
                 'user_id' => $user->id,
                 'exception' => $exception->getMessage(),
             ]);
 
-            if ($this->attempts->tooManyAttempts($challenge)) {
-                $request->session()->forget('auth.2fa.id');
-                $request->session()->forget('auth.2fa.remember');
+            if ($this->attempts->tooManyAttempts($attemptKey)) {
+                $this->challenges->clearBrowserChallenge($request);
 
                 return response()->json(['error' => 'Too many failed authentication attempts. Please sign in again.'], 429);
             }
 
             return response()->json(['error' => 'Passkey verification failed.'], 400);
         }
+    }
+
+    private function recordFailedStoreAttempt(
+        Request $request,
+        User $user,
+        string $challenge,
+        string $field,
+        string $message,
+    ): RedirectResponse {
+        app(UserSecurityActivityService::class)->record($user, 'mfa_failed', 'failure');
+
+        return $this->failedAttempt($request, $challenge, $field, $message);
     }
 
     /**
@@ -278,17 +403,36 @@ final class TwoFactorChallengeController extends Controller
     }
 
     /**
+     * Clear an invalidated, expired, or tampered challenge and prompt sign-in again.
+     */
+    private function invalidateChallengeRedirect(Request $request): RedirectResponse
+    {
+        $this->challenges->clearBrowserChallenge($request);
+        $request->session()->regenerate();
+
+        return redirect()->route('login')->withErrors([
+            'code' => self::EXPIRED_CHALLENGE_MESSAGE,
+        ]);
+    }
+
+    /**
      * End a challenge that used up its attempts.
      */
     private function destroyChallenge(Request $request): RedirectResponse
     {
-        $request->session()->forget('auth.2fa.id');
-        $request->session()->forget('auth.2fa.remember');
+        $this->challenges->clearBrowserChallenge($request);
         $request->session()->regenerate();
 
         return redirect()->route('login')->withErrors([
             'code' => 'Too many incorrect verification attempts. Please sign in again.',
         ]);
+    }
+
+    private function missingEmailChallengeResponse(Request $request): JsonResponse|RedirectResponse
+    {
+        return $request->expectsJson()
+            ? response()->json(['error' => 'No active two-factor session. Please sign in again.'], 403)
+            : redirect()->route('login')->withErrors(['code' => self::EXPIRED_CHALLENGE_MESSAGE]);
     }
 
     /**
@@ -326,13 +470,12 @@ final class TwoFactorChallengeController extends Controller
         return true;
     }
 
-    private function loginUser(Request $request, User $user)
+    private function completeAuthenticatedChallenge(Request $request, User $user, string $attemptKey): RedirectResponse
     {
-        app(UserSecurityActivityService::class)->record($user, 'mfa_passed', 'success');
-        Auth::login($user, $request->session()->get('auth.2fa.remember', false));
-        $request->session()->forget('auth.2fa.id');
-        $request->session()->forget('auth.2fa.remember');
+        $this->attempts->recordSuccess($attemptKey);
+        $this->challenges->clearBrowserChallenge($request);
         $request->session()->regenerate();
+        app(UserSecurityActivityService::class)->record($user, 'mfa_passed', 'success');
 
         $pendingSocial = app(PendingSocialSignupService::class);
         $linkedProvider = $pendingSocial->pendingLoginLinkPayload($request) !== null

@@ -8,7 +8,6 @@ use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentFeePolicy;
 use App\Enums\StudentStatus;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
-use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\Student;
@@ -374,13 +373,18 @@ final class EnrollStudentSubjectTool extends Tool
                     ]);
                 }
 
-                $enrolledCount = $class->class_enrollments()->where('status', true)->count();
-                $alreadyEnrolledInClass = ClassEnrollment::query()
-                    ->where('class_id', $class->id)
-                    ->where('student_id', $enrollment->student_id)
-                    ->exists();
+                $alreadyEnrolledInClass = $this->classEnrollments->hasActiveSeat(
+                    (int) $class->id,
+                    (int) $enrollment->student_id,
+                    lockForUpdate: true,
+                );
+                $enrolledCount = $this->classEnrollments->activeSeatCount(
+                    (int) $class->id,
+                    excludeStudentId: (int) $enrollment->student_id,
+                    lockForUpdate: true,
+                );
 
-                if (! $alreadyEnrolledInClass && (int) $class->maximum_slots > 0 && $enrolledCount >= (int) $class->maximum_slots) {
+                if (! $alreadyEnrolledInClass && $class->hasSeatLimit() && $enrolledCount >= (int) $class->maximum_slots) {
                     throw ValidationException::withMessages([
                         'class_id' => "Class section [{$class->section}] has no available seats ({$enrolledCount}/{$class->maximum_slots}).",
                     ]);

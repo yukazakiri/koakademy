@@ -23,7 +23,7 @@ final class UpdateDesktopContextRequest extends FormRequest
     {
         return [
             'school_id' => ['sometimes', 'nullable', 'integer', 'exists:schools,id'],
-            'semester' => ['sometimes', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true, sometimes: true),
             'school_year_start' => ['sometimes', 'integer', 'min:2000', 'max:2100'],
         ];
     }

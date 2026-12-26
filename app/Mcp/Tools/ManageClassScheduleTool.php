@@ -241,7 +241,7 @@ final class ManageClassScheduleTool extends Tool
             'faculty_name' => ['nullable', 'string'],
             'maximum_slots' => ['nullable', 'integer', 'between:1,150'],
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
         ]);
 
         $schoolYear = $validated['school_year'] ?? $this->settings->getCurrentSchoolYearString();
@@ -322,7 +322,7 @@ final class ManageClassScheduleTool extends Tool
             'classes.*.faculty_name' => ['nullable', 'string'],
             'classes.*.maximum_slots' => ['nullable', 'integer', 'between:1,150'],
             'classes.*.school_year' => ['nullable', 'string'],
-            'classes.*.semester' => ['nullable', 'integer', 'in:1,2'],
+            'classes.*.semester' => ['nullable', 'integer', 'in:1,2,3'],
         ]);
 
         $defaultSchoolYear = $this->settings->getCurrentSchoolYearString();

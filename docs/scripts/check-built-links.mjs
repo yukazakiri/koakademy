@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 // Resolve links as a browser does on GitHub Pages: each docs route ends in /.
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-const origin = "https://yukazakiri.github.io";
+const origin = new URL(process.env.KOAKADEMY_DOCS_SITE || "https://yukazakiri.github.io").origin;
 const base = "/koakademy/";
 const pages = new Map();
 for (const file of readdirSync(dist, { recursive: true })) {

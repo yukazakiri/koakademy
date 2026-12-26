@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Data\Enrollment;
 
 use App\Models\User;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 
 final readonly class EnrollmentSubmissionData
@@ -80,7 +81,14 @@ final readonly class EnrollmentSubmissionData
         }
 
         return match ($handler) {
-            'enrollment.assign_subjects' => ['subjects' => $this->subjects],
+            'enrollment.assign_subjects' => [
+                'subjects' => in_array($this->channel, ['public', 'continuing'], true)
+                    ? array_map(
+                        static fn (array $subject): array => Arr::except($subject, ['lecture_fee', 'laboratory_fee']),
+                        $this->subjects,
+                    )
+                    : $this->subjects,
+            ],
             'enrollment.assign_classes' => [
                 'assignments' => $this->classAssignments,
                 'force_overload' => (bool) ($this->facts['force_overload'] ?? false),

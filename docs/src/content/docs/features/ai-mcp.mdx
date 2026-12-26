@@ -11,7 +11,7 @@ KoAkademy integrates artificial intelligence through two tightly governed channe
 
 ## 1. In-App AI Assistant & External MCP Connections
 
-Inside the administrative workspace (`AdministratorAiController` and domain AI agents), staff can query institutional records and execute approval-gated workflows in natural language:
+Inside the administrative workspace (`AdministratorAiController` and domain AI agents), staff can query institutional records and execute approval-gated workflows in natural language. This is an illustrative example using synthetic values, not a live campus result:
 
 ```text
 ┌────────────────────────────────────────────────────────┐
@@ -36,7 +36,7 @@ Inside the administrative workspace (`AdministratorAiController` and domain AI a
 - **Enrollment & Registrar Intelligence:** Query enrollment counts, pending queues, curriculum checklists, prerequisite gaps, and CHED Form B/C data-quality flags.
 - **Financial & Scheduling Insights:** Inspect live collections, receivables, fee breakdowns, timetable clashes, and room availability strictly within the asking user's RBAC scope.
 - **Approval-Gated Mutations:** High-impact actions (student transfers, enrollment updates, grade modifications, curriculum changes) require explicit human confirmation in chat; non-destructive auto-approval is disabled by default (`AI_MCP_ALLOW_NON_DESTRUCTIVE_AUTO_APPROVE=false`).
-- **Dynamic Extension Module Agentic Bridge:** Every built-in persona agent (`AdminExecutiveAgent`, `FacultyCopilotAgent`, `StudentAdvisorAgent`, and read-only specialists `CampusSupportAgent`, `RegistrarAuditAgent`, `BursarFinanceAgent`) dynamically connects to all installed and enabled extension modules via `discover-module-capabilities`, `execute-module-mcp-tool`, and `read-module-mcp-resource`. When a school enables or one-click installs an MCP-capable module (such as **Announcement**, **LibrarySystem**, **Forms**, **OnlineResources**, **Inventory**, **NotificationCenter**, or **EnterpriseReporting**), agents immediately discover its schemas and instructions strictly within the signed-in user's role, school, and license — requiring human approval automatically for every mutating module action and recording every call in `mcp_audit_logs`.
+- **Dynamic Extension Module Agentic Bridge:** Every built-in persona agent (`AdminExecutiveAgent`, `FacultyCopilotAgent`, `StudentAdvisorAgent`, and read-only specialists `CampusSupportAgent`, `RegistrarAuditAgent`, `BursarFinanceAgent`) dynamically connects to all installed and enabled extension modules via `discover-module-capabilities`, `execute-module-mcp-tool`, and `read-module-mcp-resource`. When an administrator enables or installs a compatible MCP-capable module (such as **Announcement**, **LibrarySystem**, **Forms**, **OnlineResources**, **Inventory**, **NotificationCenter**, or **EnterpriseReporting**), agents can discover its schemas and instructions after the extension is active and workers have loaded its code strictly within the signed-in user's role, school, and license — requiring human approval automatically for every mutating module action and recording every call in `mcp_audit_logs`.
 - **Hardened External MCP Connectors:** Administrators can register external HTTP MCP servers per school (`McpServerService`) with SSRF endpoint guards (`AiEndpointGuard`), encrypted write-only bearer tokens, and per-server tool allowlists.
 
 ---
@@ -49,8 +49,8 @@ KoAkademy implements the open **Model Context Protocol (MCP `2025-11-25`)** over
 ┌──────────────────────┐        MCP JSON-RPC 2.0        ┌──────────────────────────┐
 │  AI Client / Agent   │ ─────────────────────────────▶ │ KoAkademy MCP Server     │
 │  (OpenCode, Claude,  │ ◀───────────────────────────── │ POST /mcp/koakademy      │
-│   Cursor, VS Code)   │    OAuth 2.0 / Sanctum Token   │ (79 Tools · 8 Resources  │
-└──────────────────────┘                                │  · 8 Guided Prompts)     │
+│   Cursor, VS Code)   │    OAuth 2.0 / Sanctum Token   │ (Role-scoped tools,     │
+└──────────────────────┘                                │  resources and prompts) │
                                                         └────────────┬─────────────┘
                                                                      │
                                         ┌────────────────────────────┼────────────────────────────┐
@@ -71,11 +71,11 @@ KoAkademy implements the open **Model Context Protocol (MCP `2025-11-25`)** over
   - **Agent-Guided Operations & Governance:** Unified pending-queue triage, student holds, grade-release publication, tuition update requests, optimistic-locked tuition adjustment batches, load changes, document reviews, credential processing, conflict resolution, duplicate student merges, staged workbook confirmation, help tickets, and redacted audit-log forensics.
   - **Bulk Student & Full Curriculum Management:** Up to 100-row dry-run/idempotent student bulk inserts and partial updates (`manage-student-tool`), complete degree program CRUD & unit synchronization (`manage-curriculum-program-tool`), 2-pass curriculum subject batch upserts with canonical prerequisite resolution and DAG cycle detection (`manage-curriculum-subject-tool`), and staged curriculum workbook import review/apply.
 - **Faculty (Strictly Class-Scoped):**
-  - **7 Read Tools + 1 Resource:** Assigned classes (`faculty://my-classes`), academic-only rosters (no sensitive personal/financial/equity PII), attendance summaries, grade sheets, at-risk student alerts, class posts/submissions, and institutional deadlines.
-  - **4 Write Tools + 2 Guided Prompts:** Record attendance sessions, manage class posts/assignments, grade submissions, and encode/submit class grades (blocked automatically once grades are verified or published).
+  - **Read capabilities:** Assigned classes (`faculty://my-classes`), academic-only rosters (no sensitive personal/financial/equity PII), attendance summaries, grade sheets, at-risk student alerts, class posts/submissions, and institutional deadlines.
+  - **Write capabilities:** Record attendance sessions, manage class posts/assignments, grade submissions, and encode/submit class grades (blocked automatically once grades are verified or published).
 - **Students (Strictly Self-Scoped):**
-  - **9 Read Tools + 1 Resource + 1 Guided Prompt:** Personal dashboard (`student://my-summary`), timetable, curriculum checklist (published grades only), eligible subjects, attendance, published class posts/assignments, holds/clearances, document status, credential catalog, tuition requests, campus events, and help tickets.
-  - **4 Opt-In Safe Self-Service Tools:** Continuing enrollment planning/submission, credential request creation/cancellation, help ticket creation/replies, and campus event RSVPs — disabled by default and gated by both `MCP_STUDENT_SELF_SERVICE_ENABLED` and the dedicated `mcp:student-action` scope.
+  - **Read capabilities:** Personal dashboard (`student://my-summary`), timetable, curriculum checklist (published grades only), eligible subjects, attendance, published class posts/assignments, holds/clearances, document status, credential catalog, tuition requests, campus events, and help tickets.
+  - **Opt-in self-service:** Continuing enrollment planning/submission, credential request creation/cancellation, help ticket creation/replies, and campus event RSVPs — disabled by default and gated by both `MCP_STUDENT_SELF_SERVICE_ENABLED` and the dedicated `mcp:student-action` scope.
 
 ### Security & Privacy Architecture
 
@@ -83,4 +83,8 @@ KoAkademy implements the open **Model Context Protocol (MCP `2025-11-25`)** over
 - **Strict Tenant & Department Isolation:** Every call is pinned to the authorized school (`X-KoAkademy-School`); `DepartmentHead` and `ProgramChair` roles are further pinned to their assigned department.
 - **Preview-Before-Commit & Redacted Auditing:** High-impact mutations require explicit preview followed by `confirm=true` and `idempotency_key`. Every MCP call is logged to `mcp_audit_logs` with PII and secrets recursively redacted, and student medical records are strictly excluded from MCP.
 
-For the complete 79-tool catalog, resource URIs, guided prompts, OAuth/Sanctum scopes, and client configuration snippets, see the [MCP API Reference](/koakademy/api/mcp/).
+For the documented tool catalog, resource URIs, guided prompts, OAuth/Sanctum scopes, and client configuration snippets, see the [MCP API Reference](/koakademy/api/mcp/).
+
+## Current capability versus roadmap
+
+The in-app assistant, role-scoped MCP and Enrollment Blueprints are existing capabilities. The dedicated Registrar Agent and Enrollment Change Lab described in the [project roadmap](https://github.com/yukazakiri/koakademy#roadmap-an-agentic-sis) are planned, not shipped features. Verify the available tools with `tools/list`, `resources/list` and `prompts/list` on your deployed instance. AI output is advisory; staff remain responsible for review and approval.

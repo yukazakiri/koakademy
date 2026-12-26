@@ -5,84 +5,39 @@ description: Maintain existing extensions in their dedicated repositories and in
 
 ## One source owner per extension
 
-`Modules/` is a Laravel module layout and PHP namespace. `extensions/starter/`
-is the development template. Neither name determines whether a feature is free,
-paid, or installed. Production extension code is delivered through Composer into
-`vendor/`, compiled into the application image, and managed in Extensions & licenses.
+The production dependency manifest (`composer.json`) requires the following packages. These constraints describe the current development branch, not the exact versions in every deployed image. Check `composer.lock` for resolved versions and Extensions & licenses for the effective installed version, including any runtime overlay.
 
-The established domain extensions have these source owners:
+| Extension | Composer package | Required constraint | Source repository |
+| --- | --- | --- | --- |
+| Announcements | `koakademy/announcement` | `^1.2` | [Source](https://github.com/yukazakiri/koakademy-module-announcement) |
+| Cashier | `koakademy/cashier` | `^1.1` | [Source](https://github.com/yukazakiri/koakademy-module-cashier) |
+| Forms | `koakademy/forms` | `^1.10` | [Source](https://github.com/yukazakiri/koakademy-module-forms) |
+| Inventory | `koakademy/inventory` | `^1.1` | [Source](https://github.com/yukazakiri/koakademy-module-inventory) |
+| Library System | `koakademy/library-system` | `^1.7` | [Source](https://github.com/yukazakiri/koakademy-module-library-system) |
+| Notification Center | `koakademy/notification-center` | `^1.1` | [Source](https://github.com/yukazakiri/koakademy-module-notification-center) |
+| Online Resources | `koakademy/online-resources` | `^1.4` | [Source](https://github.com/yukazakiri/koakademy-module-online-resources) |
+| Student Medical Records | `koakademy/student-medical-records` | `^1.1` | [Source](https://github.com/yukazakiri/koakademy-module-student-medical-records) |
 
-| Extension             | Composer package                    | Source repository                                                                         |
-| --------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- |
-| Announcement          | `koakademy/announcement`            | [Announcement](https://github.com/yukazakiri/koakademy-module-announcement)               |
-| Cashier               | `koakademy/cashier`                 | [Cashier](https://github.com/yukazakiri/koakademy-module-cashier)                         |
-| Inventory             | `koakademy/inventory`               | [Inventory](https://github.com/yukazakiri/koakademy-module-inventory)                     |
-| LibrarySystem         | `koakademy/library-system`          | [Library](https://github.com/yukazakiri/koakademy-module-library-system)                  |
-| NotificationCenter    | `koakademy/notification-center`     | [Notification Center](https://github.com/yukazakiri/koakademy-module-notification-center) |
-| StudentMedicalRecords | `koakademy/student-medical-records` | [Medical Records](https://github.com/yukazakiri/koakademy-module-student-medical-records) |
-| Forms                 | `koakademy/forms`                   | [Forms](https://github.com/yukazakiri/koakademy-module-forms)                             |
+`Modules/EnterpriseReporting` remains in the core source tree; its capabilities require a school entitlement. HR Management is catalog-listed, not a default production dependency. `extensions/starter/` is a development-only package and template; it is not shipped as a school feature.
 
-Forms was already Composer-installed. HR Management is catalog-listed but is
-not installed by this application. EnterpriseReporting remains bundled while
-its first package and release process are developed; it is not silently added
-to another feature's repository. The starter remains development-only.
+## Deliver an extension
 
-## Complete the 1.1 package handoff
-
-The six merged package changes reconcile their source with core commit
-`ff3cae913b14b11737380446472f2119e3e60b28`. This includes Library stock accounting,
-authorization, and school isolation fixes, the missing Inventory migration,
-Announcement schema-cache invalidation, Cashier behavior, and current medical
-and notification fixes. Provider paths are relative to the package rather than
-dependent on discovery order.
-
-1. All six packages have reviewed `v1.1.0` tags whose `module.json` versions are `1.1.0`. Do not replace existing tags.
-2. Submit each public repository to Packagist using a maintainer account for the `koakademy` vendor namespace. Verify the package, version, and source commit are visible.
-3. Review and sign the Marketplace registry's generated catalog PR using the existing key.
-4. After all six packages are available on Packagist, remove the temporary Git fallbacks, update their lockfile entries, and run the full checks. Build and deploy the new image through the normal release process.
-
-The application requires all six packages with stable `^1.1` constraints and
-locks them to their `v1.1.0` tags. Packagist is preferred for public packages;
-direct Git fallbacks keep the six packages installable until their first
-compatible releases appear there.
-The signed Marketplace catalog and legacy Composer index remain separate from
-Packagist publication.
+- **Composer / immutable image:** Publish and verify a tagged package on Packagist, update the host lockfile, run package and host checks, build browser and SSR assets, then deploy the new image and run migrations.
+- **Signed runtime extension:** If enabled, the Marketplace installs a compatible reviewed release archive under persistent application storage. It can supersede the image's package at runtime; it cannot fetch missing Composer dependencies or rebuild the host frontend. Use the [module registry guide](/koakademy/maintainers/module-registry/) for the security checks, rollback limits and operator steps.
+- **Catalog publication:** A reviewed and signed catalog entry is separate from publication to Packagist and from installation. Do not reuse or replace release tags.
 
 ## Preserve existing installations
 
-Remove a bundled directory in the same application dependency change that adds
-its Composer package. The host rejects duplicate module names, aliases, and
-package identities. Moving the directory to `extensions/` would preserve the
-duplicate ownership problem.
+Keep module identity, namespaces, providers, routes, table names and historical migration filenames stable. Do not ship a second independent source-tree or Composer copy of the same module. Runtime overlays are a supported, explicitly managed exception, not a reason to duplicate ownership in source.
 
-Keep existing PHP namespaces, provider names, routes, table names, historical
-migration filenames, and module identities. Existing imports and database rows
-then continue to refer to the same feature. Do not reset the school database,
-delete module-installation records, run `migrate:fresh`, or reseed customer data.
+Do not delete module-installation records, reset the school database, run `migrate:fresh`, or reseed customer data to migrate a module. Back up the database and persistent storage, test migrations with representative data, and verify all replicas.
 
-In the release container, run the normal migrations, synchronize permissions,
-validate installed contracts, clear/rebuild application and module caches, and
-roll all workers. Keep `MODULE_SCAN_VENDOR=true`. Synchronize installation
-metadata without overwriting administrator enable/disable choices. Preserve
-the existing persistent module status file and acknowledge a completed rollout
-only after all replicas are healthy.
-
-The application requires all six packages by default to preserve the features
-already delivered by its images. Administrators can keep any of them disabled.
-Community extensions do not acquire a commercial license requirement through
-this ownership migration. Enterprise capabilities still use their separate
-school entitlement and user-permission checks.
+The database-backed `module_installations` state is authoritative after migration; `modules_statuses.json` supplies initial defaults and supports older releases. Keep vendor scanning enabled for installed Composer packages. Community packages can be disabled without deleting their data. Enterprise entitlements, feature flags and user permissions are separate from module activation.
 
 ## Future contributions
 
-Change an extension in its own repository, run its package and host checks,
-release a new tag, publish it to Packagist, review/sign the catalog, then update the host lockfile and
-image. Change shared SDK contracts or cross-extension integration in core.
-Additional frontend dependencies require a host npm lockfile change. Package
-CI installs the contribution into a clean host checkout, removes its bundled
-duplicate where needed, and builds both browser and SSR assets.
+Change an extension in its own repository; change the shared SDK or cross-extension integrations in core. Run module and clean-host CI, release a new tag, confirm Packagist publication, and submit the catalog update for review and signing. Then update the host lockfile for the next image.
 
-The host's Tailwind sources explicitly include installed packages' frontend and
-view directories, and the Filament theme includes their resource classes and
-views. Keep those package layouts when contributing UI so moving code into
-Composer's ignored `vendor/` directory does not remove its generated styles.
+For host-integrated frontend dependencies, update the host npm lockfile when necessary and verify both the browser and SSR builds. Runtime extensions must ship compatible prebuilt assets. Keep the package's frontend and view paths compatible with the host Tailwind and Filament source scanning.
+
+The historical six-package handoff is recorded in core commit [ff3cae9](https://github.com/yukazakiri/koakademy/commit/ff3cae913b14b11737380446472f2119e3e60b28). Use the current dependency manifest rather than the original 1.1 release constraints.

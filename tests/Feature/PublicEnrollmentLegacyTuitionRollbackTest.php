@@ -278,8 +278,38 @@ it('rolls back public continuing enrollment on failure before tuition insert and
         'consent' => true,
     ];
 
+    $issueProof = function () use ($student): string {
+        Illuminate\Support\Facades\Mail::fake();
+        $sessionCookie = (string) config('session.cookie');
+        $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+            'email' => $student->email,
+            'student_id' => (string) $student->student_id,
+            'action' => 'continuing_lookup',
+        ])->assertOk();
+
+        $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+        if ($cookieValue !== null) {
+            $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+        }
+
+        $otp = null;
+        Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+            $otp = $mail->otp;
+
+            return true;
+        });
+
+        $lookup = $this->postJson(route('enrollment.lookup'), [
+            'email' => $student->email,
+            'student_id' => (string) $student->student_id,
+            'verification_code' => $otp,
+        ])->assertOk()->assertJsonPath('matched', true);
+
+        return (string) $lookup->json('submit_proof');
+    };
+
     // 1. Failure before tuition insert -> rolls back enrollment & subjects
-    $this->post(route('enrollment.continuing.store'), $continuingPayload)
+    $this->post(route('enrollment.continuing.store'), [...$continuingPayload, 'proof_token' => $issueProof()])
         ->assertRedirect()
         ->assertSessionHas('flash.error')
         ->assertSessionMissing('flash.success');
@@ -298,7 +328,7 @@ it('rolls back public continuing enrollment on failure before tuition insert and
         }
     });
 
-    $this->post(route('enrollment.continuing.store'), $continuingPayload)
+    $this->post(route('enrollment.continuing.store'), [...$continuingPayload, 'proof_token' => $issueProof()])
         ->assertRedirect()
         ->assertSessionHas('flash.error')
         ->assertSessionMissing('flash.success');
@@ -309,7 +339,7 @@ it('rolls back public continuing enrollment on failure before tuition insert and
         ->and(StudentTuition::query()->where('student_id', $student->id)->count())->toBe(0);
 
     // 3. Without failure -> happy path succeeds
-    $this->post(route('enrollment.continuing.store'), $continuingPayload)
+    $this->post(route('enrollment.continuing.store'), [...$continuingPayload, 'proof_token' => $issueProof()])
         ->assertRedirect(route('enrollment.create'))
         ->assertSessionHas('flash.success');
 

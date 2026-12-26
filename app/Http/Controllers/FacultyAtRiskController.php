@@ -41,6 +41,9 @@ final class FacultyAtRiskController extends Controller
         $currentSemester = (string) $settingsService->getCurrentSemester();
         $currentSchoolYear = $settingsService->getCurrentSchoolYearString();
         $policy = $gradingSystem->getConfig();
+        $school = app(\App\Services\TenantContext::class)->getCurrentSchool()
+            ?? ($faculty->school_id !== null ? \App\Models\School::query()->find($faculty->school_id) : null);
+        $riskPolicy = app(\App\Services\AcademicStandingPolicyService::class)->resolveAtRiskPolicy($school);
 
         $classes = $faculty->classes()
             ->currentAcademicPeriod()
@@ -123,19 +126,21 @@ final class FacultyAtRiskController extends Controller
                 $categories = [];
 
                 $hasAttendanceRisk = false;
-                if ($absences >= 3) {
-                    $hasAttendanceRisk = true;
-                    $categories[] = 'attendance';
-                    $signals[] = sprintf('%d absence%s recorded', $absences, $absences === 1 ? '' : 's');
-                }
-                if ($lates >= 4) {
-                    $hasAttendanceRisk = true;
-                    if (! in_array('attendance', $categories, true)) {
+                if ($riskPolicy['attendance_enabled']) {
+                    if ($riskPolicy['absence_medium_threshold'] !== null && $absences >= $riskPolicy['absence_medium_threshold']) {
+                        $hasAttendanceRisk = true;
                         $categories[] = 'attendance';
+                        $signals[] = sprintf('%d absence%s recorded (threshold: %d)', $absences, $absences === 1 ? '' : 's', $riskPolicy['absence_medium_threshold']);
                     }
-                    $signals[] = sprintf('%d late arrivals', $lates);
-                } elseif ($hasAttendanceRisk && $lates > 0) {
-                    $signals[] = sprintf('%d late arrival%s', $lates, $lates === 1 ? '' : 's');
+                    if ($riskPolicy['late_medium_threshold'] !== null && $lates >= $riskPolicy['late_medium_threshold']) {
+                        $hasAttendanceRisk = true;
+                        if (! in_array('attendance', $categories, true)) {
+                            $categories[] = 'attendance';
+                        }
+                        $signals[] = sprintf('%d late arrivals (threshold: %d)', $lates, $riskPolicy['late_medium_threshold']);
+                    } elseif ($hasAttendanceRisk && $lates > 0) {
+                        $signals[] = sprintf('%d late arrival%s', $lates, $lates === 1 ? '' : 's');
+                    }
                 }
 
                 $failingGradeSignals = $this->detectFailingGrades($enrollment, $policy, $gradeEvaluation);
@@ -153,10 +158,14 @@ final class FacultyAtRiskController extends Controller
                 $hasFailingAverage = $enrollment->total_average !== null
                     && $this->isFailingNumeric((float) $enrollment->total_average, $policy, $gradeEvaluation);
 
+                $hasHighAbsenceRisk = $riskPolicy['attendance_enabled']
+                    && $riskPolicy['absence_high_threshold'] !== null
+                    && $absences >= $riskPolicy['absence_high_threshold'];
+
                 $isHighRisk = ($hasAttendanceRisk && $hasAcademicRisk)
-                    || $absences >= 5
+                    || $hasHighAbsenceRisk
                     || $hasFailingAverage
-                    || count($failingGradeSignals) >= 2;
+                    || count($failingGradeSignals) >= $riskPolicy['failing_components_high_threshold'];
 
                 $riskLevel = $isHighRisk ? 'high' : 'medium';
 
@@ -197,6 +206,8 @@ final class FacultyAtRiskController extends Controller
                     ],
                     'signals' => $signals,
                     'signal_count' => count($signals),
+                    'criteria_source' => $riskPolicy['source'],
+                    'is_official_determination' => false,
                     'links' => [
                         'open_class' => "/faculty/classes/{$class->id}",
                         'view_grades' => "/faculty/classes/{$class->id}?tab=grades",
@@ -262,6 +273,7 @@ final class FacultyAtRiskController extends Controller
             'alerts' => $filteredAlerts,
             'classes' => $classOptions,
             'summary' => $summary,
+            'criteria' => $riskPolicy,
             'filters' => [
                 'class_id' => $selectedClassIdInt !== null ? (string) $selectedClassIdInt : 'all',
                 'risk_level' => $selectedRiskLevel,

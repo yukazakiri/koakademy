@@ -17,7 +17,7 @@ final class ResolveTuitionAdjustmentRowsRequest extends FormRequest
     {
         return [
             'school_year' => ['required', 'string', 'max:30'],
-            'semester' => ['required', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
             'rows' => ['required', 'array', 'min:1', 'max:250'],
             'rows.*.client_row_id' => ['required', 'string', 'max:100'],
             'rows.*.identifier' => ['required', 'string', 'max:255'],

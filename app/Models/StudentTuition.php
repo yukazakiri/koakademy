@@ -143,7 +143,7 @@ final class StudentTuition extends Model
      */
     protected function formattedTotalPaid(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format($this->total_paid, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->total_paid));
     }
 
     /**
@@ -170,7 +170,7 @@ final class StudentTuition extends Model
         return Attribute::make(get: function (): string {
             $balance = app(EnrollmentBillingService::class)->balanceDue($this);
 
-            return $this->getCurrencySymbol().' '.number_format($balance, 2);
+            return $this->formatCurrencyAmount($balance);
         });
     }
 
@@ -179,7 +179,7 @@ final class StudentTuition extends Model
      */
     protected function formattedOverallTuition(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format((float) $this->overall_tuition, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->overall_tuition));
     }
 
     /**
@@ -187,7 +187,7 @@ final class StudentTuition extends Model
      */
     protected function formattedTotalTuition(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format((float) $this->total_tuition, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->total_tuition));
     }
 
     /**
@@ -226,7 +226,7 @@ final class StudentTuition extends Model
      */
     protected function formattedTotalLectures(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format((float) $this->total_lectures, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->total_lectures));
     }
 
     /**
@@ -234,7 +234,7 @@ final class StudentTuition extends Model
      */
     protected function formattedTotalLaboratory(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format((float) $this->total_laboratory, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->total_laboratory));
     }
 
     /**
@@ -242,7 +242,7 @@ final class StudentTuition extends Model
      */
     protected function formattedTotalMiscelaneousFees(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format((float) $this->total_miscelaneous_fees, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->total_miscelaneous_fees));
     }
 
     /**
@@ -250,7 +250,7 @@ final class StudentTuition extends Model
      */
     protected function formattedDownpayment(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format((float) $this->downpayment, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->downpayment));
     }
 
     /**
@@ -291,10 +291,11 @@ final class StudentTuition extends Model
         ];
     }
 
-    private function getCurrencySymbol(): string
+    private function formatCurrencyAmount(float|int|string|null $amount): string
     {
         $currency = app(\App\Settings\SiteSettings::class)->getCurrency();
+        $decimals = \App\Support\Currency::decimals($currency);
 
-        return $currency === 'USD' ? '$' : '₱';
+        return \App\Support\Currency::symbol($currency).' '.number_format((float) ($amount ?? 0), $decimals);
     }
 }

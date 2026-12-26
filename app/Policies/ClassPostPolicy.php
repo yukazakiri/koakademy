@@ -12,6 +12,7 @@ use App\Models\ClassPost;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\TenantContext;
 use App\Support\Database\JsonArrayQuery;
 use Illuminate\Auth\Access\HandlesAuthorization;
 use Illuminate\Database\Eloquent\Builder;
@@ -21,6 +22,12 @@ use Illuminate\Support\Facades\Schema;
 final class ClassPostPolicy
 {
     use HandlesAuthorization;
+
+    private const array PLATFORM_ADMIN_ROLES = [
+        UserRole::Developer,
+        UserRole::SuperAdmin,
+        UserRole::Admin,
+    ];
 
     private const array ADMIN_OR_REGISTRAR_ROLES = [
         UserRole::Developer,
@@ -36,29 +43,36 @@ final class ClassPostPolicy
 
     public function viewAny(AuthUser $authUser): bool
     {
+        if (! $authUser instanceof User || ! $this->hasAccessibleSchoolContext($authUser)) {
+            return false;
+        }
+
         return $authUser->can('ViewAny:ClassPost')
-            || ($authUser instanceof User && (
-                $authUser->isAdministrative()
-                || $authUser->isFaculty()
-                || $authUser->isStudentRole()
-                || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true)
-            ));
+            || $authUser->isAdministrative()
+            || $authUser->isFaculty()
+            || $authUser->isStudentRole()
+            || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true);
     }
 
     public function view(AuthUser $authUser, ?ClassPost $post = null): bool
     {
-        if ($authUser instanceof User && $authUser->isStudentRole()) {
-            return $post !== null && $this->isPostVisibleToStudent($authUser, $post);
+        if (! $authUser instanceof User || ! $post instanceof ClassPost || ! $this->canAccessPost($authUser, $post)) {
+            return false;
+        }
+
+        if ($authUser->isStudentRole()) {
+            return $this->isPostVisibleToStudent($authUser, $post);
         }
 
         if ($authUser->can('View:ClassPost')
-            || ($authUser instanceof User && ($authUser->isAdministrative() || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true)))
+            || $authUser->isAdministrative()
+            || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true)
         ) {
             return true;
         }
 
-        if ($post !== null && $authUser instanceof User && $authUser->isFaculty()) {
-            return $this->ownsClass($authUser, $post->class);
+        if ($authUser->isFaculty()) {
+            return $this->ownsClass($authUser, $this->resolvePostClass($post));
         }
 
         return false;
@@ -66,13 +80,26 @@ final class ClassPostPolicy
 
     public function create(AuthUser $authUser, ?Classes $class = null): bool
     {
+        if (! $authUser instanceof User) {
+            return false;
+        }
+
+        if ($class === null) {
+            return $this->hasAccessibleSchoolContext($authUser)
+                && ($authUser->can('Create:ClassPost') || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true));
+        }
+
+        if (! $this->canAccessClass($authUser, $class)) {
+            return false;
+        }
+
         if ($authUser->can('Create:ClassPost')
-            || ($authUser instanceof User && in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true))
+            || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true)
         ) {
             return true;
         }
 
-        if ($class !== null && $authUser instanceof User && $authUser->isFaculty()) {
+        if ($authUser->isFaculty()) {
             return $this->ownsClass($authUser, $class);
         }
 
@@ -81,14 +108,18 @@ final class ClassPostPolicy
 
     public function update(AuthUser $authUser, ?ClassPost $post = null): bool
     {
+        if (! $authUser instanceof User || ! $post instanceof ClassPost || ! $this->canAccessPost($authUser, $post)) {
+            return false;
+        }
+
         if ($authUser->can('Update:ClassPost')
-            || ($authUser instanceof User && in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true))
+            || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true)
         ) {
             return true;
         }
 
-        if ($post !== null && $authUser instanceof User && $authUser->isFaculty()) {
-            return $this->ownsClass($authUser, $post->class);
+        if ($authUser->isFaculty()) {
+            return $this->ownsClass($authUser, $this->resolvePostClass($post));
         }
 
         return false;
@@ -96,14 +127,18 @@ final class ClassPostPolicy
 
     public function delete(AuthUser $authUser, ?ClassPost $post = null): bool
     {
+        if (! $authUser instanceof User || ! $post instanceof ClassPost || ! $this->canAccessPost($authUser, $post)) {
+            return false;
+        }
+
         if ($authUser->can('Delete:ClassPost')
-            || ($authUser instanceof User && in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true))
+            || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true)
         ) {
             return true;
         }
 
-        if ($post !== null && $authUser instanceof User && $authUser->isFaculty()) {
-            return $this->ownsClass($authUser, $post->class);
+        if ($authUser->isFaculty()) {
+            return $this->ownsClass($authUser, $this->resolvePostClass($post));
         }
 
         return false;
@@ -111,23 +146,27 @@ final class ClassPostPolicy
 
     public function restore(AuthUser $authUser, ?ClassPost $post = null): bool
     {
+        if (! $authUser instanceof User || ! $post instanceof ClassPost || ! $this->canAccessPost($authUser, $post)) {
+            return false;
+        }
+
         return $authUser->can('Restore:ClassPost')
-            || ($authUser instanceof User && in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true));
+            || in_array($authUser->role, self::ADMIN_OR_REGISTRAR_ROLES, true);
     }
 
     public function forceDelete(AuthUser $authUser, ?ClassPost $post = null): bool
     {
+        if (! $authUser instanceof User || ! $post instanceof ClassPost || ! $this->canAccessPost($authUser, $post)) {
+            return false;
+        }
+
         return $authUser->can('ForceDelete:ClassPost')
-            || ($authUser instanceof User && in_array($authUser->role, [
-                UserRole::Developer,
-                UserRole::SuperAdmin,
-                UserRole::Admin,
-            ], true));
+            || in_array($authUser->role, self::PLATFORM_ADMIN_ROLES, true);
     }
 
     public function hasBroadListAccess(User $user): bool
     {
-        if ($user->isStudentRole()) {
+        if ($user->isStudentRole() || ! $this->hasAccessibleSchoolContext($user)) {
             return false;
         }
 
@@ -136,8 +175,83 @@ final class ClassPostPolicy
             || in_array($user->role, self::ADMIN_OR_REGISTRAR_ROLES, true);
     }
 
+    /**
+     * Global cross-school access is restricted to platform administrators who
+     * have explicit unscoped API global access (no school selected).
+     */
+    public function hasGlobalPlatformAccess(User $user): bool
+    {
+        if (! in_array($user->role, self::PLATFORM_ADMIN_ROLES, true)) {
+            return false;
+        }
+
+        if (! app()->bound(TenantContext::class)) {
+            return false;
+        }
+
+        $tenantContext = app(TenantContext::class);
+
+        return $tenantContext->getCurrentSchoolId() === null
+            && $tenantContext->hasApiGlobalAccess();
+    }
+
+    public function canAccessClass(User $user, ?Classes $class): bool
+    {
+        if (! $class instanceof Classes || $class->trashed() || $class->school_id === null) {
+            return false;
+        }
+
+        if ($this->hasGlobalPlatformAccess($user)) {
+            return true;
+        }
+
+        $currentSchoolId = $this->resolveCurrentSchoolId();
+        if ($currentSchoolId === null) {
+            return false;
+        }
+
+        $classSchoolId = (int) $class->school_id;
+
+        return $classSchoolId === $currentSchoolId
+            && $this->canAccessSchoolId($user, $classSchoolId);
+    }
+
+    /**
+     * Constrain a class-post query to active classes inside the caller's
+     * selected accessible school (or leave school unfiltered only for unscoped
+     * platform administrators with explicit global API access).
+     *
+     * @param  Builder<ClassPost>  $query
+     */
+    public function scopeToAccessibleSchool(Builder $query, User $user): void
+    {
+        if ($this->hasGlobalPlatformAccess($user)) {
+            $query->whereHas('class', static function (Builder $classQuery): void {
+                $classQuery->whereNotNull('classes.school_id');
+            });
+
+            return;
+        }
+
+        $currentSchoolId = $this->resolveCurrentSchoolId();
+
+        if ($currentSchoolId === null || ! $this->canAccessSchoolId($user, $currentSchoolId)) {
+            $query->whereRaw('0 = 1');
+
+            return;
+        }
+
+        $query->whereHas('class', static function (Builder $classQuery) use ($currentSchoolId): void {
+            $classQuery->where('classes.school_id', $currentSchoolId);
+        });
+    }
+
     public function isPostVisibleToStudent(User $user, ClassPost $post): bool
     {
+        if (! $this->canAccessPost($user, $post)) {
+            return false;
+        }
+
         $student = $this->resolveAuthenticatedStudent($user);
 
         if (! $student instanceof Student) {
@@ -213,7 +327,7 @@ final class ClassPostPolicy
 
     public function ownsClass(User $user, ?Classes $class): bool
     {
-        if (! $class || $class->faculty_id === null || ! $user->role?->isFaculty()) {
+        if (! $class || $class->faculty_id === null || ! $user->role?->isFaculty() || ! $this->canAccessClass($user, $class)) {
             return false;
         }
 
@@ -300,5 +414,47 @@ final class ClassPostPolicy
 
         return $type === ClassPostType::Assignment->value
             && $post->audience_mode === self::AUDIENCE_SPECIFIC_STUDENTS;
+    }
+
+    private function canAccessPost(User $user, ClassPost $post): bool
+    {
+        return $this->canAccessClass($user, $this->resolvePostClass($post));
+    }
+
+    private function resolvePostClass(ClassPost $post): ?Classes
+    {
+        if ($post->relationLoaded('class')) {
+            $class = $post->getRelation('class');
+
+            return $class instanceof Classes ? $class : null;
+        }
+
+        return $post->class;
+    }
+
+    private function canAccessSchoolId(User $user, int $schoolId): bool
+    {
+        return in_array($user->role, self::PLATFORM_ADMIN_ROLES, true)
+            || $user->hasAccessToOrganization($schoolId);
+    }
+
+    private function hasAccessibleSchoolContext(User $user): bool
+    {
+        if ($this->hasGlobalPlatformAccess($user)) {
+            return true;
+        }
+
+        $currentSchoolId = $this->resolveCurrentSchoolId();
+
+        return $currentSchoolId !== null && $this->canAccessSchoolId($user, $currentSchoolId);
+    }
+
+    private function resolveCurrentSchoolId(): ?int
+    {
+        if (! app()->bound(TenantContext::class)) {
+            return null;
+        }
+
+        return app(TenantContext::class)->getCurrentSchoolId();
     }
 }

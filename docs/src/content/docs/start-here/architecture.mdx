@@ -31,38 +31,23 @@ Docker Secrets are the infrastructure credential boundary. The app loads secrets
 - Laravel adapters integrate storage, mail, queues, search, PDF rendering, and external APIs.
 - Optional modules extend the monolith while sharing authentication and deployment lifecycle.
 
-## Public module distribution
+## Extensions and distribution
 
-The core repository ships the application and the local module contract. Each
-module manifest declares its semantic version, license, providers, core/PHP
-requirements, and Laravel/Filament compatibility. The six bundled modules
-remain in Modules/ for the core application's backward-compatible defaults;
-matching standalone Composer repositories are published for independent use.
-Additional packages, such as the Forms module, can be added to the application
-image through Composer without copying their source into the core repository.
-
-The public distribution boundary is intentionally separate:
+The core repository maintains the application and the extension SDK. Eight first-party domain packages are required by the current production Composer manifest and installed under `vendor/koakademy/`; see the [package inventory](/koakademy/maintainers/module-ownership/) for the exact constraints. EnterpriseReporting remains under `Modules/`, and the starter extension is development-only.
 
 ~~~text
-yukazakiri/koakademy                       -> core application and marketplace client
-yukazakiri/koakademy-modules               -> signed catalog and Composer repository
-yukazakiri/koakademy-module-<name>         -> one standalone Composer package per module
+Core application                     -> Laravel, portals, administration, SDK
+Individual module repositories       -> Composer packages and release archives
+Signed KoAkademy module registry     -> Marketplace catalog and release checksums
 ~~~
 
-The Marketplace client is enabled by default in the current installer and
-Swarm configuration. It accepts only an HTTPS catalog with an Ed25519
-signature and a SHA-256 checksum declaration for every release asset. Composer
-remains the installation boundary: a host explicitly adds a package from the
-signed catalog's `packages.json`, then the image build installs the locked
-package and Laravel discovers its provider and module manifest. The Marketplace
-does not execute Composer, download PHP code, or replace an already-running
-container.
+There are two delivery paths:
 
-The module status file is persistent. The bundled image statuses preserve the
-existing six modules as enabled, and upgrades do not overwrite an operator's
-choices. A newly installed standalone package must be present in the image
-before it can be enabled from **Administrators → Marketplace**. Existing
-source-tree modules remain source-tree modules until the application is
-deliberately migrated to their Composer package.
+- **Immutable images:** Composer and the lockfile determine which code is shipped. Update dependencies, build the image and frontend assets, run migrations as part of a controlled release, and roll workers.
+- **Runtime extensions:** With the Marketplace and runtime installer enabled, a super administrator can install or update compatible signed archives into persistent `storage/app/extensions/`. A runtime overlay can supersede an image package. The installer verifies catalog signatures, archive checksums, compatibility and existing dependencies; it does not execute Composer to fetch new libraries.
 
-Production migrations are explicit release jobs. Application startup never migrates the database, and rollback never assumes database migrations can be safely reversed.
+The registry catalog is distinct from both delivery paths: refreshing it does not install code. See [module registry](/koakademy/maintainers/module-registry/) for prerequisites and operational risks.
+
+Installed-module activation is database-backed and supported access checks apply dynamically. Runtime code changes may need worker reloads or restarts; verify all replicas. Feature flags, school-level enterprise entitlements, and user permissions remain separate controls. Never infer feature access from a package's presence alone.
+
+Production image migrations are explicit release jobs unless the operator deliberately enables an automated migration path. Rolling updates require backwards-compatible migrations; rollback changes code, not the database schema. See [deployment and recovery](/koakademy/self-hosting/deployment/).

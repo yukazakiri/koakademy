@@ -904,7 +904,7 @@ final class AdministratorFinanceController extends Controller
             ],
             'filters' => [
                 'school_years' => $schoolYears,
-                'semesters' => [1, 2],
+                'semesters' => \App\Support\AcademicTerm::values(),
                 'payment_methods' => app(\App\Services\PaymentMethodSettingsService::class)->enabledValues(),
                 'current_school_year' => $settingsService->getCurrentSchoolYearString(),
                 'current_semester' => $currentSemester,
@@ -1036,12 +1036,12 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'min_balance' => ['nullable', 'numeric', 'min:0'],
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();
-        $semester = $validated['semester'] ?? $settingsService->getCurrentSemester();
+        $semester = (int) ($validated['semester'] ?? $settingsService->getCurrentSemester());
 
         $query = StudentTuition::query()
             ->with(['student.Course', 'enrollment'])
@@ -1098,11 +1098,11 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();
-        $semester = $validated['semester'] ?? $settingsService->getCurrentSemester();
+        $semester = (int) ($validated['semester'] ?? $settingsService->getCurrentSemester());
 
         $tuitions = StudentTuition::query()
             ->with(['student.Course', 'enrollment'])
@@ -1161,11 +1161,11 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();
-        $semester = $validated['semester'] ?? $settingsService->getCurrentSemester();
+        $semester = (int) ($validated['semester'] ?? $settingsService->getCurrentSemester());
 
         $transactions = Transaction::query()
             ->forAcademicPeriod($schoolYear, $semester)
@@ -1226,11 +1226,11 @@ final class AdministratorFinanceController extends Controller
 
         $validated = $request->validate([
             'school_year' => ['nullable', 'string'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
         ]);
 
         $schoolYear = $validated['school_year'] ?? $settingsService->getCurrentSchoolYearString();
-        $semester = $validated['semester'] ?? $settingsService->getCurrentSemester();
+        $semester = (int) ($validated['semester'] ?? $settingsService->getCurrentSemester());
 
         $tuitions = StudentTuition::query()
             ->with(['student.Course', 'enrollment'])

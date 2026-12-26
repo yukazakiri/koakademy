@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Department;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\OnlineUserPresenceService;
 use App\Services\UserSecurityActivityService;
 use App\Services\UserSystemRoleService;
@@ -251,6 +252,9 @@ final class AdminUserManagementApiController extends Controller
         }
 
         DB::transaction(function () use ($targetUser, $validated, $isSelf, $requestedRole): void {
+            $locked = PendingMfaChallengeService::lockUser($targetUser->getKey());
+            abort_unless($locked instanceof User, 404);
+
             $updates = [];
 
             if (array_key_exists('name', $validated)) {
@@ -278,7 +282,7 @@ final class AdminUserManagementApiController extends Controller
             }
             if (array_key_exists('email_verified', $validated)) {
                 $updates['email_verified_at'] = (bool) $validated['email_verified']
-                    ? ($targetUser->email_verified_at ?? now())
+                    ? ($locked->email_verified_at ?? now())
                     : null;
             }
             if (array_key_exists('security_two_factor_enabled', $validated)) {
@@ -290,22 +294,22 @@ final class AdminUserManagementApiController extends Controller
                 $updates['password'] = Hash::make((string) $validated['password']);
                 $updates['remember_token'] = Str::random(60);
                 if (Schema::hasColumn('users', 'session_version')) {
-                    $updates['session_version'] = ((int) ($targetUser->session_version ?? 0)) + 1;
+                    $updates['session_version'] = ((int) ($locked->session_version ?? 0)) + 1;
                 }
             }
 
             if ($updates !== []) {
-                $targetUser->forceFill($updates)->save();
+                $locked->forceFill($updates)->save();
             }
 
             if ($passwordChanged) {
-                $targetUser->tokens()->delete();
-                $targetUser->revokeMcpOAuthTokens();
+                $locked->tokens()->delete();
+                $locked->revokeMcpOAuthTokens();
             }
 
-            if (! $isSelf && $requestedRole instanceof UserRole && $requestedRole !== $targetUser->role) {
-                $this->systemRoles->assign($targetUser, $requestedRole);
-                $targetUser->revokeMcpOAuthTokens();
+            if (! $isSelf && $requestedRole instanceof UserRole && $requestedRole !== $locked->role) {
+                $this->systemRoles->assign($locked, $requestedRole);
+                $locked->revokeMcpOAuthTokens();
             }
         });
 
@@ -345,9 +349,18 @@ final class AdminUserManagementApiController extends Controller
         }
 
         $name = (string) $targetUser->name;
-        $targetUser->tokens()->delete();
-        $targetUser->revokeMcpOAuthTokens();
-        $targetUser->delete();
+        DB::transaction(function () use ($targetUser): void {
+            $locked = PendingMfaChallengeService::lockUser($targetUser->getKey());
+            abort_unless($locked instanceof User, 404);
+
+            $locked->forceFill([
+                'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ])->save();
+            $locked->tokens()->delete();
+            $locked->revokeMcpOAuthTokens();
+            $locked->delete();
+        });
 
         try {
             app(UserSecurityActivityService::class)->record($targetUser, 'account_deleted', 'success', $admin);
@@ -386,7 +399,20 @@ final class AdminUserManagementApiController extends Controller
             ], 403);
         }
 
-        $targetUser->restore();
+        DB::transaction(function () use ($targetUser): void {
+            $model = new User;
+            $connection = $model->getConnection();
+            if ($connection->getDriverName() === 'sqlite') {
+                $connection->table($model->getTable())->where('id', -1)->update(['session_version' => 0]);
+            }
+
+            $locked = User::onlyTrashed()->whereKey($targetUser->getKey())->lockForUpdate()->firstOrFail();
+            $locked->restore();
+            $locked->forceFill([
+                'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ])->save();
+        });
 
         try {
             app(UserSecurityActivityService::class)->record($targetUser, 'account_restored', 'success', $admin);
@@ -419,15 +445,24 @@ final class AdminUserManagementApiController extends Controller
             ], 403);
         }
 
-        $updates = ['security_two_factor_enabled' => false];
-        if (Schema::hasColumn('users', 'app_authentication_secret')) {
-            $updates['app_authentication_secret'] = null;
-        }
-        if (Schema::hasColumn('users', 'app_authentication_recovery_codes')) {
-            $updates['app_authentication_recovery_codes'] = null;
-        }
+        DB::transaction(function () use ($targetUser): void {
+            $locked = PendingMfaChallengeService::lockUser($targetUser->getKey());
+            abort_unless($locked instanceof User, 404);
 
-        $targetUser->forceFill($updates)->save();
+            $updates = [
+                'security_two_factor_enabled' => false,
+                'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ];
+            if (Schema::hasColumn('users', 'app_authentication_secret')) {
+                $updates['app_authentication_secret'] = null;
+            }
+            if (Schema::hasColumn('users', 'app_authentication_recovery_codes')) {
+                $updates['app_authentication_recovery_codes'] = null;
+            }
+
+            $locked->forceFill($updates)->save();
+        });
 
         try {
             app(UserSecurityActivityService::class)->record($targetUser, 'two_factor_reset_by_admin', 'success', $admin);

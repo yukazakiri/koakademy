@@ -426,15 +426,42 @@ final class EnrollmentRegistrationController extends Controller
         $resolvedSchoolId = $course->school_id !== null
             ? (int) $course->school_id
             : ($course->department?->school_id !== null ? (int) $course->department->school_id : $this->resolveSiteSchoolId());
+        $systemSchoolYearStart = $settings->getSystemDefaultSchoolYearStart();
+        $submissionSchoolYear = $systemSchoolYearStart.' - '.($systemSchoolYearStart + 1);
+        $submissionSemester = $settings->getSystemDefaultSemester();
+        $periodStatus = $this->resolvePublicEnrollmentPeriod($resolvedSchoolId, $submissionSchoolYear, $submissionSemester);
+        if (
+            ($periodStatus['configured'] ?? false) === true
+            && ($periodStatus['enforce_windows'] ?? false) === true
+            && ($periodStatus['can_enroll'] ?? true) === false
+        ) {
+            return redirect()->back()->with('flash', [
+                'error' => (string) ($periodStatus['summary_text'] ?? 'The enrollment window for this term is currently closed.'),
+            ]);
+        }
+        $automaticAdditionalFees = app(\App\Services\EnrollmentPeriodService::class)
+            ->appendLateFeeIfApplicable([], $periodStatus);
+
         $resolvedNotice = $legalNotices->resolveForSchoolId($resolvedSchoolId);
         $legalNotices->assertNoticeHashMatches(
             $resolvedNotice,
             isset($payload['legal_notice_hash']) ? (string) $payload['legal_notice_hash'] : null,
         );
 
+        $tenantContext = app(\App\Services\TenantContext::class);
+        $previousSchool = $tenantContext->getCurrentSchool();
+        $switchedTenant = false;
+        if ($resolvedSchoolId !== null && $tenantContext->getCurrentSchoolId() !== $resolvedSchoolId) {
+            $targetSchool = School::query()->find($resolvedSchoolId);
+            if ($targetSchool instanceof School) {
+                $tenantContext->setApiSchool($targetSchool);
+                $switchedTenant = true;
+            }
+        }
+
         try {
             /** @var Student $student */
-            $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice): Student {
+            $student = DB::transaction(function () use ($request, $payload, $studentType, $birthDate, $courseId, $academicYear, $settings, $workflowCoordinator, $legalNotices, $resolvedSchoolId, $resolvedNotice, $automaticAdditionalFees): Student {
                 app(\App\Services\IdentifierGenerator::class)->sequenceFor('student', lock: true);
                 $configuration = app(StudentConfigurationService::class);
                 $configuration->forget();
@@ -607,6 +634,7 @@ final class EnrollmentRegistrationController extends Controller
                         shouldAutoAssignSubjects: $this->shouldAutoAssignSubjects(),
                         workflowCoordinator: $workflowCoordinator,
                         uploadedDocuments: $uploadedDocuments,
+                        additionalFees: $automaticAdditionalFees,
                     );
                 }
 
@@ -636,6 +664,14 @@ final class EnrollmentRegistrationController extends Controller
             return redirect()->back()->with('flash', [
                 'error' => 'We could not complete your tuition assessment right now. Your registration was not saved. Please try again or contact the registrar.',
             ]);
+        } finally {
+            if ($switchedTenant) {
+                if ($previousSchool !== null) {
+                    $tenantContext->setApiSchool($previousSchool);
+                } else {
+                    $tenantContext->reset();
+                }
+            }
         }
 
         $systemSchoolYearStart = $settings->getSystemDefaultSchoolYearStart();
@@ -1394,8 +1430,9 @@ final class EnrollmentRegistrationController extends Controller
         $schoolYear = $systemSchoolYearStart.' - '.($systemSchoolYearStart + 1);
         $semester = (int) ($validated['semester'] ?? $settings->getSystemDefaultSemester());
 
+        $schoolId = $this->resolveSiteSchoolId($student);
         $periodService = app(\App\Services\EnrollmentPeriodService::class);
-        $periodStatus = $periodService->describe($schoolYear, $semester);
+        $periodStatus = $this->resolvePublicEnrollmentPeriod($schoolId, $schoolYear, $semester);
         if (
             ($periodStatus['configured'] ?? false) === true
             && ($periodStatus['enforce_windows'] ?? false) === true
@@ -1405,6 +1442,7 @@ final class EnrollmentRegistrationController extends Controller
                 'error' => (string) ($periodStatus['summary_text'] ?? 'The enrollment window for this term is currently closed.'),
             ]);
         }
+        $automaticAdditionalFees = $periodService->appendLateFeeIfApplicable([], $periodStatus);
 
         $policyBillingConfig = [];
         if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class)) {
@@ -1539,7 +1577,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         try {
-            [$enrollment, $tuition] = DB::transaction(function () use ($validated, $computedSubjects, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator, $legalNotices, $schoolId, $resolvedNotice): array {
+            [$enrollment, $tuition] = DB::transaction(function () use ($validated, $computedSubjects, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator, $legalNotices, $schoolId, $resolvedNotice, $automaticAdditionalFees): array {
                 $consentTimestamp = now();
                 $marketingConsent = (bool) ($validated['marketing_consent'] ?? false);
                 $student->update([
@@ -1572,13 +1610,14 @@ final class EnrollmentRegistrationController extends Controller
                         'school_year' => $schoolYear,
                     ],
                     subjects: $computedSubjects,
+                    additionalFees: $automaticAdditionalFees,
                     billingOverrides: ['discount_percentage' => 0, 'downpayment' => 0],
                     channel: 'continuing',
                     idempotencyKey: $continuingIdempotencyKey,
                 );
                 $enrollment = $workflowCoordinator->submit(
                     $submission,
-                    function (StudentEnrollment $legacyEnrollment) use ($validated, $computedSubjects, $schoolId, $student, $schoolYear, $semester, $enrollmentService): void {
+                    function (StudentEnrollment $legacyEnrollment) use ($validated, $computedSubjects, $schoolId, $student, $schoolYear, $semester, $enrollmentService, $automaticAdditionalFees): void {
                         foreach ($computedSubjects as $subjectData) {
                             $legacyEnrollment->subjectsEnrolled()->create([
                                 ...$subjectData,
@@ -1590,11 +1629,17 @@ final class EnrollmentRegistrationController extends Controller
                                 'semester' => $semester,
                             ]);
                         }
+                        foreach ($automaticAdditionalFees as $fee) {
+                            $legacyEnrollment->additionalFees()->create([
+                                'fee_name' => (string) $fee['fee_name'],
+                                'amount' => round((float) $fee['amount'], 2),
+                            ]);
+                        }
                         $tuition = $enrollmentService->createStudentTuition($legacyEnrollment, [
                             'subjectsEnrolled' => $computedSubjects,
                             'discount' => 0,
                             'downpayment' => 0,
-                            'additionalFees' => [],
+                            'additionalFees' => $automaticAdditionalFees,
                         ]);
                         if (! $tuition instanceof StudentTuition) {
                             throw new LegacyTuitionCreationException('Failed to create the tuition assessment for continuing enrollment.');
@@ -1931,6 +1976,43 @@ final class EnrollmentRegistrationController extends Controller
         return (bool) ($automation['default_new_applicant_to_first_year'] ?? true);
     }
 
+    /**
+     * Resolve the target school's enrollment period without leaking TenantContext state.
+     *
+     * @return array<string, mixed>
+     */
+    private function resolvePublicEnrollmentPeriod(?int $schoolId, string $schoolYear, int $semester): array
+    {
+        $tenantContext = app(\App\Services\TenantContext::class);
+        $previousSchool = $tenantContext->getCurrentSchool();
+        $hadSchool = $previousSchool !== null;
+        $switched = false;
+
+        if ($schoolId !== null && $tenantContext->getCurrentSchoolId() !== $schoolId) {
+            $school = School::query()->find($schoolId);
+            if ($school instanceof School) {
+                $tenantContext->setApiSchool($school);
+                $switched = true;
+            }
+        }
+
+        try {
+            return app(\App\Services\EnrollmentPeriodService::class)->describe($schoolYear, $semester);
+        } finally {
+            if ($switched) {
+                if ($hadSchool) {
+                    $tenantContext->setApiSchool($previousSchool);
+                } else {
+                    $tenantContext->reset();
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $uploadedDocuments
+     * @param  array<int, array<string, mixed>>  $additionalFees
+     */
     private function createApplicantEnrollmentRecords(
         Student $student,
         ?int $academicYear,
@@ -1939,6 +2021,7 @@ final class EnrollmentRegistrationController extends Controller
         bool $shouldAutoAssignSubjects,
         EnrollmentWorkflowCoordinator $workflowCoordinator,
         array $uploadedDocuments = [],
+        array $additionalFees = [],
     ): void {
         $schoolYearStart = $settings->getSystemDefaultSchoolYearStart();
         $schoolYear = $schoolYearStart.' - '.($schoolYearStart + 1);
@@ -2015,6 +2098,7 @@ final class EnrollmentRegistrationController extends Controller
             ],
             subjects: $subjectPayloads,
             classAssignments: $classAssignments,
+            additionalFees: $additionalFees,
             billingOverrides: ['discount_percentage' => 0, 'downpayment' => 0],
             channel: 'public',
             idempotencyKey: 'public-applicant-'.$student->id.'-'.$schoolYear.'-'.$semester,
@@ -2029,7 +2113,14 @@ final class EnrollmentRegistrationController extends Controller
             $targetAcademicYear,
             $schoolYear,
             $semester,
+            $additionalFees,
         ): void {
+            foreach ($additionalFees as $fee) {
+                $legacyEnrollment->additionalFees()->create([
+                    'fee_name' => (string) $fee['fee_name'],
+                    'amount' => round((float) $fee['amount'], 2),
+                ]);
+            }
             if ($subjectPayloads === []) {
                 return;
             }
@@ -2055,7 +2146,7 @@ final class EnrollmentRegistrationController extends Controller
                 'subjectsEnrolled' => $subjectPayloads,
                 'discount' => 0,
                 'downpayment' => 0,
-                'additionalFees' => [],
+                'additionalFees' => $additionalFees,
             ]);
             if (! $tuition instanceof StudentTuition) {
                 throw new LegacyTuitionCreationException('Failed to create the tuition assessment for applicant enrollment.');

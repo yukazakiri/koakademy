@@ -230,7 +230,7 @@ function seedLegacySeatScenario(array $sectionDefinitions): array
         [
             'semester' => 1,
             'school_starting_date' => now()->startOfYear()->toDateString(),
-            'school_ending_date' => now()->endOfYear()->toDateString(),
+            'school_ending_date' => now()->startOfYear()->addYear()->toDateString(),
             'more_configs' => [
                 'enrollment_pipeline' => [
                     'submitted_label' => 'Submitted',

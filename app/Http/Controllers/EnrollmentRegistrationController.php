@@ -44,6 +44,7 @@ use BackedEnum;
 use Closure;
 use Exception;
 use Filament\Notifications\Notification as FilamentNotification;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -2277,7 +2278,7 @@ final class EnrollmentRegistrationController extends Controller
         $schoolId = $publicContext?->schoolId ?? $this->resolveSiteSchoolId($student);
         $targetAcademicYear = $publicContext?->yearLevel ?? $contextResolver->resolveYearLevel($academicYear, $preferFirstYearSubjects);
 
-        $enrollment = StudentEnrollment::query()->where([
+        $enrollment = StudentEnrollment::withoutSchoolScope()->where([
             'student_id' => $student->id,
             'course_id' => $student->course_id,
             'school_year' => $schoolYear,
@@ -2287,16 +2288,17 @@ final class EnrollmentRegistrationController extends Controller
             return;
         }
 
+        $courseId = (int) $student->course_id;
         $subjects = ! Feature::active(\App\Features\DynamicEnrollmentPolicies::class) && $shouldAutoAssignSubjects
             ? Subject::withoutSchoolScope()
-                ->where('course_id', $student->course_id)
+                ->where('course_id', $courseId)
                 ->where('academic_year', $targetAcademicYear)
                 ->where('semester', $semester)
                 ->orderBy('code')
                 ->get()
             : collect();
 
-        $course = Course::withoutSchoolScope()->find($student->course_id);
+        $course = Course::withoutSchoolScope()->find($courseId);
         $feeCalculator = app(EnrollmentFeeCalculator::class);
         $feePolicy = app(EnrollmentFeePolicy::class);
 
@@ -2313,6 +2315,8 @@ final class EnrollmentRegistrationController extends Controller
                 subject: $subject,
                 schoolYear: $schoolYear,
                 semester: $semester,
+                courseId: $courseId,
+                schoolId: $schoolId,
             );
         }
 
@@ -2325,7 +2329,7 @@ final class EnrollmentRegistrationController extends Controller
         $submission = new EnrollmentSubmissionData(
             enrollmentAttributes: [
                 'student_id' => $student->id,
-                'course_id' => $student->course_id,
+                'course_id' => $courseId,
                 'school_year' => $schoolYear,
                 'semester' => $semester,
                 'school_id' => $schoolId,
@@ -2345,6 +2349,7 @@ final class EnrollmentRegistrationController extends Controller
         $workflowCoordinator->submit($submission, function (StudentEnrollment $legacyEnrollment) use (
             $subjects,
             $course,
+            $courseId,
             $feeCalculator,
             $feePolicy,
             $subjectPayloads,
@@ -2397,8 +2402,26 @@ final class EnrollmentRegistrationController extends Controller
                         attributes: ['school_id' => $schoolId],
                         forceOverload: false,
                         actor: null,
+                        candidateFilter: $subjectModel instanceof Subject
+                            ? static fn (Classes $lockedClass): bool => ($schoolId === null || (int) $lockedClass->school_id === $schoolId)
+                                && (int) $lockedClass->semester === $semester
+                                && $lockedClass->matchesCourse($courseId)
+                                && $lockedClass->matchesSubject($subjectModel)
+                            : null,
                     )
                     : null;
+
+                if ($reserved === null) {
+                    Log::info('Legacy applicant subject left unassigned because no eligible open class was found.', [
+                        'student_id' => $student->id,
+                        'school_id' => $schoolId,
+                        'course_id' => $courseId,
+                        'subject_id' => $subjectPayload['subject_id'],
+                        'subject_code' => $subjectModel instanceof Subject ? $subjectModel->code : null,
+                        'school_year' => $schoolYear,
+                        'semester' => $semester,
+                    ]);
+                }
 
                 $legacyEnrollment->subjectsEnrolled()->create([
                     ...$subjectPayload,
@@ -2426,49 +2449,56 @@ final class EnrollmentRegistrationController extends Controller
     }
 
     /**
+     * Return eligible class IDs (in ascending ID order) strictly matching the applicant's
+     * school, academic period, program/course, and subject. Capacity is verified atomically
+     * under lock by ClassEnrollmentService::reserveFirstAvailableSeat().
+     *
      * @return list<int>
      */
-    private function candidateClassIdsForSubject(Subject $subject, string $schoolYear, int $semester): array
-    {
-        $normalizedSchoolYear = GeneralSettingsService::normalizeSchoolYear($schoolYear);
-        $configuredSchoolYear = app(GeneralSettingsService::class)->getGlobalSettingsModel()?->getSchoolYearString();
-        $schoolYearVariants = array_values(array_unique(array_filter([
-            $schoolYear,
-            $normalizedSchoolYear,
-            str_replace(' ', '', $normalizedSchoolYear),
-            preg_replace('/\s*[-–]\s*/', '-', $schoolYear) ?? $schoolYear,
-            $configuredSchoolYear,
-            is_string($configuredSchoolYear) ? str_replace(' ', '', $configuredSchoolYear) : null,
-        ])));
-
-        $subjectCode = mb_strtolower(mb_trim((string) $subject->code));
-
-        $baseQuery = Classes::query()
-            ->whereIn('school_year', $schoolYearVariants)
-            ->where('semester', $semester)
-            ->where(function ($query) use ($subject, $subjectCode): void {
-                $query->where('subject_id', $subject->id)
-                    ->orWhereJsonContains('subject_ids', (int) $subject->id)
-                    ->orWhereJsonContains('subject_ids', (string) $subject->id)
-                    ->orWhereRaw('LOWER(TRIM(subject_code)) = ?', [$subjectCode]);
-            })
-            ->orderBy('id');
-
-        $classes = (clone $baseQuery)
-            ->where(function ($query) use ($subject): void {
-                $query->whereJsonContains('course_codes', (int) $subject->course_id)
-                    ->orWhereJsonContains('course_codes', (string) $subject->course_id);
-            })
-            ->pluck('id');
-
-        if ($classes->isEmpty()) {
-            $classes = $baseQuery->pluck('id');
+    private function candidateClassIdsForSubject(
+        Subject $subject,
+        string $schoolYear,
+        int $semester,
+        int $courseId,
+        ?int $schoolId = null,
+    ): array {
+        if ($courseId <= 0) {
+            return [];
         }
 
-        return $classes
-            ->map(static fn (mixed $id): int => (int) $id)
-            ->values()
-            ->all();
+        $normalizedSchoolYear = GeneralSettingsService::normalizeSchoolYear($schoolYear);
+        $subjectCode = mb_strtolower(mb_trim((string) ($subject->code ?? '')));
+
+        $classes = Classes::withoutSchoolScope()
+            ->forAcademicPeriod($normalizedSchoolYear, $semester)
+            ->when($schoolId !== null, fn (Builder $query): Builder => $query->where('classes.school_id', $schoolId))
+            ->where(function (Builder $query) use ($courseId): void {
+                $query->whereJsonContains('course_codes', $courseId)
+                    ->orWhereJsonContains('course_codes', (string) $courseId);
+            })
+            ->where(function (Builder $query) use ($subject, $subjectCode): void {
+                $query->where('subject_id', (int) $subject->id)
+                    ->orWhereJsonContains('subject_ids', (int) $subject->id)
+                    ->orWhereJsonContains('subject_ids', (string) $subject->id);
+
+                if ($subjectCode !== '') {
+                    $query->orWhereRaw('LOWER(TRIM(subject_code)) = ?', [$subjectCode])
+                        ->orWhereRaw('LOWER(subject_code) LIKE ?', ['%'.$subjectCode.'%']);
+                }
+            })
+            ->orderBy('classes.id')
+            ->get();
+
+        $candidateIds = [];
+        foreach ($classes as $class) {
+            if (! $class->matchesCourse($courseId) || ! $class->matchesSubject($subject)) {
+                continue;
+            }
+
+            $candidateIds[] = (int) $class->id;
+        }
+
+        return $candidateIds;
     }
 
     /**

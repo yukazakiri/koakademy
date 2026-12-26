@@ -10,11 +10,13 @@ use App\Enrollment\EnrollmentFeeCalculator;
 use App\Enrollment\EnrollmentPolicyResolver;
 use App\Enrollment\EnrollmentWorkflowCoordinator;
 use App\Enums\EnrollStat;
+use App\Exceptions\LegacyTuitionCreationException;
 use App\Features\DynamicEnrollmentPolicies;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentTuition;
 use App\Models\Subject;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
@@ -359,12 +361,15 @@ final class StudentContinuingEnrollmentService
                         ]);
                     }
 
-                    $this->enrollmentService->createStudentTuition($legacyEnrollment, [
+                    $tuition = $this->enrollmentService->createStudentTuition($legacyEnrollment, [
                         'subjectsEnrolled' => $computedSubjects,
                         'discount' => 0,
                         'downpayment' => 0,
                         'additionalFees' => [],
                     ]);
+                    if (! $tuition instanceof StudentTuition) {
+                        throw new LegacyTuitionCreationException('Failed to create the tuition assessment for continuing enrollment.');
+                    }
                 },
             );
         });

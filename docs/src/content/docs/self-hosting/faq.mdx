@@ -20,48 +20,15 @@ are contributed explicitly. See the [Regulatory Report Provider guide](https://g
 
 Only the latest stable, non-prerelease release is supported. Development and prerelease images are for evaluation. Read the changelog and release notes before upgrading.
 
-## How do I install a module?
+## How do I install or update a module?
 
-The Marketplace is enabled by default in the current installer and shows the
-signed public catalog alongside modules already installed in the application
-image. It does not install packages itself. Add the module's Composer package
-to the KoAkademy application, commit the generated `composer.lock`, build and
-deploy a new image, run migrations when required, and then enable the module in
-**Administrators → Marketplace**.
+The Marketplace displays signed catalog entries and installed modules. With both the Marketplace and runtime installer enabled, a super administrator can install or update a compatible signed archive in persistent storage. Runtime installation verifies the package and existing dependencies, applies module migrations and attempts a worker reload.
 
-For example, a Forms installation from the application repository is:
-
-```sh
-composer require koakademy/forms:^1.0
-php artisan migrate --force
-php artisan optimize:clear
-```
-
-The production image must also run the normal frontend build. Do not run
-Composer as a web request or depend on a live container changing its own
-`vendor/` directory.
-
-## How does a module update reach an existing deployment?
-
-Publishing a new module tag updates the registry catalog only after a
-maintainer signs and merges the registry change. The KoAkademy application must
-then update its Composer lockfile and publish a new image. Dokploy or the
-Swarm operator deploys that image, runs the release migration/cache steps, and
-rolls the replicas. An existing container remains on its previous module
-version until that image rollout occurs.
-
-If the module is still a local source-tree module under `Modules/`, its
-standalone repository updates do not affect it. Migrate the application to the
-Composer package as a separate, tested change first.
+For strict immutable images, disable runtime installation and add or update the Composer package in the application; commit the lockfile, build the frontend and image, apply release migrations and roll workers. The catalog refresh alone does not change deployed code. See [Module Registry](/koakademy/maintainers/module-registry/) for both workflows, including code-only rollback.
 
 ## Why does Marketplace show a module as disabled?
 
-The package may be installed but absent or disabled in the persistent module
-status file. A super administrator can enable it from **Administrators →
-Marketplace** after confirming the compatibility checks pass. If it is not
-installed in the image, enabling is not possible; update Composer and redeploy
-the image first. Existing status choices are preserved during application
-upgrades.
+An installed module may have been disabled by the administrator or may require compatible dependencies. A super administrator can check the installed version and enable it from **Administrators → Extensions & licenses**. A catalog-only release needs installation first. Database-backed activation preserves existing choices across upgrades; school feature settings and user permissions still apply.
 
 ## What does the one-line installer change?
 

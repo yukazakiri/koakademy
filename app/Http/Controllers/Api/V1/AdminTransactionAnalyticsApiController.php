@@ -425,20 +425,28 @@ final class AdminTransactionAnalyticsApiController extends Controller
     }
 
     /**
-     * @return list<string>
+     * @return array<int|string, mixed>
      */
     private function eagerRelations(): array
     {
         $relations = [
             'studentTransactions.student.Course',
-            'studentTransactions.enrollment',
+            'studentTransactions.enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed(),
             'adminTransactions',
             'user:id,name,role',
         ];
 
         try {
             if (Schema::hasTable('payment_allocations')) {
-                $relations[] = 'paymentAllocations';
+                $relations['paymentAllocations.enrollment'] = static fn ($q) => $q->withoutSchoolScope()->withTrashed();
+                $relations['paymentAllocations.tuition'] = static fn ($q) => $q->withTrashed();
+            }
+        } catch (Throwable) {
+        }
+
+        try {
+            if (Schema::hasTable('student_tuition_update_requests')) {
+                $relations[] = 'tuitionUpdateRequests';
             }
         } catch (Throwable) {
         }
@@ -506,7 +514,7 @@ final class AdminTransactionAnalyticsApiController extends Controller
                 $schoolYear = "{$startYr}-{$endYr}";
             }
             $semester = (int) ($general?->semester ?? 1);
-            if (! in_array($semester, [1, 2], true)) {
+            if (! \App\Support\AcademicTerm::isSupported($semester)) {
                 $semester = 1;
             }
             $query->forAcademicPeriod(str_replace('–', '-', $schoolYear), $semester);

@@ -309,22 +309,18 @@ final class StudentChecklistService
             ? round(($completedUnits / $totalCurriculumUnits) * 100, 1)
             : 0.0;
 
-        // Determine Academic Standing
-        $standing = 'Good Standing';
-        if ($failedSubjectsCount >= 3) {
-            $standing = 'Academic Probation';
-        } elseif ($failedSubjectsCount >= 1) {
-            $standing = 'Academic Warning';
-        } elseif ($progressPercentage >= 85.0 && count($deficiencies) <= 4) {
-            $standing = 'Graduating Candidate';
-        } elseif ($cumulativeGwa !== null) {
-            $isPoint = ($gradingConfig['direction'] ?? 'higher_is_better') === 'lower_is_better';
-            if ($isPoint && $cumulativeGwa <= 1.45 && $failedSubjectsCount === 0) {
-                $standing = "Dean's Honor List Candidate";
-            } elseif (! $isPoint && $cumulativeGwa >= 90.0 && $failedSubjectsCount === 0) {
-                $standing = "Dean's Honor List Candidate";
-            }
-        }
+        $school = $student->relationLoaded('school')
+            ? $student->school
+            : ($student->school_id !== null ? \App\Models\School::query()->find($student->school_id) : null);
+
+        $standingEvaluation = app(AcademicStandingPolicyService::class)->evaluateStanding(
+            school: $school,
+            gradingConfig: $gradingConfig,
+            cumulativeGwa: $cumulativeGwa,
+            progressPercentage: $progressPercentage,
+            failedSubjectsCount: $failedSubjectsCount,
+            deficienciesCount: count($deficiencies),
+        );
 
         return [
             'student' => [
@@ -343,7 +339,12 @@ final class StudentChecklistService
             'academic_summary' => [
                 'progress_percentage' => $progressPercentage,
                 'cumulative_gwa' => $cumulativeGwa,
-                'academic_standing' => $standing,
+                'academic_standing' => $standingEvaluation['academic_standing'],
+                'standing_policy_configured' => $standingEvaluation['standing_policy_configured'],
+                'standing_policy_version' => $standingEvaluation['standing_policy_version'],
+                'standing_is_official' => $standingEvaluation['standing_is_official'],
+                'standing_indicator' => $standingEvaluation['standing_indicator'],
+                'standing_explanation' => $standingEvaluation['standing_explanation'],
                 'total_curriculum_units' => $totalCurriculumUnits,
                 'completed_units' => $completedUnits,
                 'in_progress_units' => $inProgressUnits,

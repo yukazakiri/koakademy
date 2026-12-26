@@ -59,11 +59,14 @@ Your enrollment application status has been officially updated to:
 @endif
 
 @if(!empty($include_tuition) && !empty($tuition))
+@php
+    $emailCurrency = $currency_code ?? app(\App\Settings\SiteSettings::class)->getCurrency();
+@endphp
 ### Financial Summary
 <x-mail::panel>
-**Total Tuition:** ₱{{ number_format($tuition->overall_tuition ?? 0, 2) }}
+**Total Tuition:** {{ \App\Support\Currency::format($tuition->overall_tuition ?? 0, $emailCurrency) }}
 <br>
-**Downpayment Due:** ₱{{ number_format($tuition->downpayment ?? 0, 2) }}
+**Downpayment Due:** {{ \App\Support\Currency::format($tuition->downpayment ?? 0, $emailCurrency) }}
 </x-mail::panel>
 @endif
 

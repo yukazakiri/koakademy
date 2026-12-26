@@ -504,7 +504,7 @@ export default function EnrollmentStatusPage({
                             </ol>
 
                             {/* Next-Step Portal Activation Handoff */}
-                            {application.can_activate_portal && (
+                            {(application.has_portal_account || application.can_activate_portal) && (
                                 <div className="flex flex-col gap-3 rounded-2xl border border-primary/30 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between">
                                     <div className="space-y-0.5">
                                         <p className="text-sm font-semibold text-foreground">

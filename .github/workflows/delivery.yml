@@ -318,6 +318,40 @@ jobs:
           manifest-file: .release-please-manifest.json
           release-as: ${{ needs.trust.outputs.manual_version }}
 
+  recovery-audit:
+    name: Recheck live dependency advisories for recovered source
+    if: needs.trust.outputs.mode == 'recovery' && needs.trust.outputs.reuse_validation == 'true'
+    needs:
+      - trust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out immutable recovery source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.trust.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Set up patched PHP and Composer
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.5.12"
+          coverage: none
+          tools: composer:v2
+
+      - name: Set up patched Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Audit current PHP advisories
+        run: composer audit --locked --abandoned=report
+
+      - name: Audit current JavaScript production advisories
+        run: bash scripts/audit-production-deps.sh
+
   prepare:
     name: Select delivery channel
     if: >-
@@ -325,13 +359,14 @@ jobs:
       needs.trust.result == 'success' &&
       (
         needs.validate.result == 'success' ||
-        (needs.trust.outputs.mode == 'recovery' && needs.trust.outputs.reuse_validation == 'true' && needs.validate.result == 'skipped')
+        (needs.trust.outputs.mode == 'recovery' && needs.trust.outputs.reuse_validation == 'true' && needs.validate.result == 'skipped' && needs.recovery-audit.result == 'success')
       ) &&
       (needs.release-please.result == 'success' || needs.release-please.result == 'skipped')
     needs:
       - trust
       - validate
       - release-please
+      - recovery-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

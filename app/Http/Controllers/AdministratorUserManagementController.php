@@ -11,6 +11,7 @@ use App\Http\Requests\Administrators\UpdateUserRequest;
 use App\Models\Department;
 use App\Models\School;
 use App\Models\User;
+use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\OnlineUserPresenceService;
 use App\Services\UserSecurityActivityService;
 use App\Services\UserSystemRoleService;
@@ -23,6 +24,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
 use Spatie\Activitylog\Models\Activity;
@@ -243,7 +245,8 @@ final class AdministratorUserManagementController extends Controller
             $this->authorizeRoleAssignments($data);
         }
 
-        if (empty($data['password'])) {
+        $passwordChanged = ! empty($data['password']);
+        if (! $passwordChanged) {
             unset($data['password']);
         } else {
             $data['password'] = Hash::make($data['password']);
@@ -257,10 +260,32 @@ final class AdministratorUserManagementController extends Controller
             unset($data['role']);
         }
 
-        $user->update($data);
+        $updatedSessionVersion = DB::transaction(function () use ($user, $data, $isSelf, $passwordChanged, $permissionRoles, $request): ?int {
+            $locked = PendingMfaChallengeService::lockUser($user->getKey());
+            abort_unless($locked instanceof User, 404);
 
-        if (! $isSelf) {
-            app(UserSystemRoleService::class)->assign($user, UserRole::from($data['role']), $request->has('roles') ? $permissionRoles : null);
+            $locked->update($data);
+
+            $newSessionVersion = null;
+            if ($passwordChanged) {
+                $newSessionVersion = ((int) ($locked->session_version ?? 0)) + 1;
+                $locked->forceFill([
+                    'session_version' => $newSessionVersion,
+                    'remember_token' => Str::random(60),
+                ])->save();
+                $locked->tokens()->delete();
+                $locked->revokeMcpOAuthTokens();
+            }
+
+            if (! $isSelf) {
+                app(UserSystemRoleService::class)->assign($locked, UserRole::from($data['role']), $request->has('roles') ? $permissionRoles : null);
+            }
+
+            return $newSessionVersion;
+        });
+
+        if ($isSelf && $updatedSessionVersion !== null) {
+            $request->session()->put('user_session_version', $updatedSessionVersion);
         }
 
         app(UserSecurityActivityService::class)->record($user, 'account_updated', 'success', Auth::user());
@@ -278,7 +303,18 @@ final class AdministratorUserManagementController extends Controller
         abort_unless(Auth::user()->hasHigherAuthorityThan($user), 403);
 
         abort_if(Auth::id() === $user->id, 403);
-        $user->delete();
+        DB::transaction(function () use ($user): void {
+            $locked = PendingMfaChallengeService::lockUser($user->getKey());
+            abort_unless($locked instanceof User, 404);
+
+            $locked->forceFill([
+                'session_version' => ((int) ($locked->session_version ?? 0)) + 1,
+                'remember_token' => Str::random(60),
+            ])->save();
+            $locked->tokens()->delete();
+            $locked->revokeMcpOAuthTokens();
+            $locked->delete();
+        });
         app(UserSecurityActivityService::class)->record($user, 'account_deleted', 'success', Auth::user());
 
         return redirect()->back()

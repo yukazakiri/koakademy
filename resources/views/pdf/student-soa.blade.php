@@ -260,15 +260,17 @@
 </head>
 <body>
 @php
-    $currencySymbol = is_string($currency_symbol ?? null) && $currency_symbol !== '' ? $currency_symbol : '₱';
+    $currencyCode = \App\Support\Currency::normalize($currency_code ?? app(\App\Settings\SiteSettings::class)->getCurrency());
+    $currencySymbol = is_string($currency_symbol ?? null) && $currency_symbol !== '' ? $currency_symbol : \App\Support\Currency::symbol($currencyCode);
+    $currencyDecimals = \App\Support\Currency::decimals($currencyCode);
 
-    $formatMoney = static function (int|float|string|null $value) use ($currencySymbol): string {
-        return $currencySymbol.number_format((float) $value, 2);
+    $formatMoney = static function (int|float|string|null $value) use ($currencySymbol, $currencyDecimals): string {
+        return $currencySymbol.number_format((float) $value, $currencyDecimals);
     };
 
     $studentNo = (string) ($student['student_no'] ?? $student['id'] ?? 'N/A');
     $semester = (int) ($filters['semester'] ?? 1);
-    $semesterLabel = $semester === 1 ? '1st Semester' : ($semester === 2 ? '2nd Semester' : 'Semester '.$semester);
+    $semesterLabel = \App\Support\AcademicTerm::label($semester);
     $schoolYear = (string) ($filters['school_year'] ?? '');
     $documentNo = $document_number ?? ($studentNo.'-'.preg_replace('/\s|-/u', '', $schoolYear).'-'.$semester);
 

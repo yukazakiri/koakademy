@@ -97,7 +97,7 @@ final class ManageClassScheduleTool implements Approvable, Tool
             'faculty_email' => $schema->string()->description('Instructor email. Used when faculty_id is unavailable.'),
             'maximum_slots' => $schema->integer()->description('Maximum student capacity (default 40).'),
             'school_year' => $schema->string()->description('Academic year (e.g. "2026-2027").'),
-            'semester' => $schema->integer()->enum([1, 2])->description('Semester (1 or 2).'),
+            'semester' => $schema->integer()->enum([1, 2, 3])->description('Semester (1, 2, or 3).'),
         ];
     }
 
@@ -301,7 +301,7 @@ final class ManageClassScheduleTool implements Approvable, Tool
             'faculty_name' => 'nullable|string',
             'maximum_slots' => 'nullable|integer|between:1,150',
             'school_year' => 'nullable|string',
-            'semester' => 'nullable|integer|in:1,2',
+            'semester' => 'nullable|integer|in:1,2,3',
         ]);
 
         $schoolYear = $validated['school_year'] ?? $this->settings->getCurrentSchoolYearString();
@@ -384,7 +384,7 @@ final class ManageClassScheduleTool implements Approvable, Tool
             'classes.*.faculty_name' => 'nullable|string',
             'classes.*.maximum_slots' => 'nullable|integer|between:1,150',
             'classes.*.school_year' => 'nullable|string',
-            'classes.*.semester' => 'nullable|integer|in:1,2',
+            'classes.*.semester' => 'nullable|integer|in:1,2,3',
         ]);
 
         $defaultSchoolYear = $this->settings->getCurrentSchoolYearString();

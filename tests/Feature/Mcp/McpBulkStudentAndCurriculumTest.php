@@ -142,6 +142,7 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
                 'last_name' => 'Johnson',
                 'middle_name' => 'Goble',
                 'email' => 'katherine.johnson@school.edu',
+                'birth_date' => '2005-08-26',
                 'course_code' => 'BSCS',
                 'academic_year' => 1,
                 'gender' => 'female',
@@ -194,6 +195,7 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
                 'first_name' => 'Linus',
                 'last_name' => 'Torvalds',
                 'email' => 'linus.torvalds@school.edu',
+                'birth_date' => '2004-12-28',
                 'course_id' => $bsit->id,
                 'academic_year' => 2,
                 'gender' => 'male',
@@ -218,6 +220,7 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
                 'first_name' => 'Foreign',
                 'last_name' => 'Course',
                 'email' => 'foreign.course@school.edu',
+                'birth_date' => '2005-04-01',
                 'course_code' => 'FOREIGN-CS',
             ],
             // Error row: missing required identity fields for nonexistent student_id
@@ -230,6 +233,7 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
                 'first_name' => 'Foreign',
                 'last_name' => 'CourseId',
                 'email' => 'foreign.courseid@school.edu',
+                'birth_date' => '2005-04-02',
                 'course_id' => $foreignCourse->id,
             ],
         ],
@@ -258,7 +262,7 @@ it('supports dry-run preview, bulk insert, partial bulk update, idempotency, and
     $katherine = Student::query()->where('email', 'katherine.johnson@school.edu')->firstOrFail();
     expect($katherine->school_id)->toBe($this->school->id)
         ->and($katherine->middle_name)->toBe('Goble')
-        ->and($katherine->gender)->toBe('Female')
+        ->and($katherine->gender)->toBe('female')
         ->and($katherine->phone)->toBe('09171234567')
         ->and($katherine->course_id)->toBe($bscs->id)
         ->and($katherine->region_of_origin)->toBe('CAR')
@@ -362,7 +366,7 @@ it('enforces exact school-scoped matching and granular Create/Update permissions
     KoAkademyServer::actingAs($updateOnlyAdmin)->tool(ManageStudentTool::class, [
         'action' => 'batch_upsert',
         'students' => [
-            ['first_name' => 'Blocked', 'last_name' => 'Insert', 'email' => 'blocked@alpha.edu'],
+            ['first_name' => 'Blocked', 'last_name' => 'Insert', 'email' => 'blocked@alpha.edu', 'birth_date' => '2005-04-01'],
         ],
     ])->assertHasErrors();
 

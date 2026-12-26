@@ -113,6 +113,28 @@ for (const file of files) {
     }
 }
 
+// Keep the authoritative package inventory aligned with the host manifest.
+const composer = JSON.parse(await readFile(path.join(root, "composer.json"), "utf8"));
+const packageInventory = await readFile(path.join(root, "docs/src/content/docs/maintainers/module-ownership.mdx"), "utf8");
+const documentedPackages = new Map();
+for (const [, name, constraint] of packageInventory.matchAll(/^\|[^|]+\|\s*`(koakademy\/[^\x60]+)`\s*\|\s*`([^\x60]+)`\s*\|/gm)) {
+    if (documentedPackages.has(name)) {
+        errors.push(`Duplicate package in module ownership inventory: ${name}`);
+    }
+    documentedPackages.set(name, constraint);
+}
+const requiredPackages = new Map(Object.entries(composer.require).filter(([name]) => name.startsWith("koakademy/")));
+for (const [name, constraint] of requiredPackages) {
+    if (documentedPackages.get(name) !== constraint) {
+        errors.push(`Module ownership inventory must list ${name} with constraint ${constraint}`);
+    }
+}
+for (const name of documentedPackages.keys()) {
+    if (!requiredPackages.has(name)) {
+        errors.push(`Module ownership inventory lists a package not required by composer.json: ${name}`);
+    }
+}
+
 const apiDirectory = path.join(root, "docs/src/content/docs/api");
 const apiContent = (await contentFiles(apiDirectory))
     .map(async (file) => readFile(file, "utf8"))

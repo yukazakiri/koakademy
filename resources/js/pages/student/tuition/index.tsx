@@ -1,4 +1,5 @@
 import { index as tuitionUpdateRequestsIndex } from "@/actions/App/Http/Controllers/StudentTuitionUpdateRequestController";
+import { formatCurrencyAmount, getCurrencySymbol } from "@/lib/currency";
 import StudentLayout from "@/components/student/student-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -98,7 +99,7 @@ const dashboardPanelClass = "border-border/60 bg-card/75 rounded-lg shadow-sm";
 export default function TuitionIndex({ auth, tuition, transactions, filters, history, assessment_download_url }: Props) {
     const { props } = usePage<{ branding?: Branding }>();
     const currency = props.branding?.currency || "PHP";
-    const currencySymbol = currency === "USD" ? "$" : "₱";
+    const currencySymbol = getCurrencySymbol(currency);
 
     const [isFilterLoading, setIsFilterLoading] = useState(false);
 
@@ -392,7 +393,7 @@ export default function TuitionIndex({ auth, tuition, transactions, filters, his
                                                         <div className="text-right font-mono font-bold text-emerald-700 tabular-nums dark:text-emerald-400">
                                                             {tuition.discount >= 100
                                                                 ? "100% Waived"
-                                                                : `-₱${((tuition.overall_tuition / (1 - tuition.discount / 100)) * (tuition.discount / 100)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                                                                : formatCurrencyAmount(-((tuition.overall_tuition / (1 - tuition.discount / 100)) * (tuition.discount / 100)), currency)}
                                                         </div>
                                                     </div>
                                                 </div>

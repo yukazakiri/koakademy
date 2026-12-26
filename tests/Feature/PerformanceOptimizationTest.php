@@ -163,6 +163,9 @@ it('memoizes StudentTuition billing queries across serialized accessors and inva
         'status' => 'Paid',
         'invoicenumber' => 'INV-MEMO-001',
         'transaction_date' => '2026-04-15 12:00:00',
+        'school_year' => $tuition->school_year,
+        'semester' => $tuition->semester,
+        'academic_period_source' => Transaction::PERIOD_SOURCE_EXPLICIT,
     ]);
 
     $transaction->forceFill([

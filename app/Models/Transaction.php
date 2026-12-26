@@ -8,10 +8,13 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Models\Concerns\HasAcademicPeriodScope;
+use App\Services\GeneralSettingsService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Override;
 
@@ -47,6 +50,20 @@ use Override;
  */
 final class Transaction extends Model
 {
+    public const string PERIOD_SOURCE_EXPLICIT = 'explicit';
+
+    public const string PERIOD_SOURCE_ENROLLMENT = 'enrollment';
+
+    public const string PERIOD_SOURCE_ALLOCATION = 'allocation';
+
+    public const string PERIOD_SOURCE_TUITION_REQUEST = 'tuition_request';
+
+    public const string PERIOD_SOURCE_RECONCILED_ENROLLMENT = 'reconciled_enrollment';
+
+    public const string PERIOD_SOURCE_MANUAL = 'manual_reconciliation';
+
+    public const string PERIOD_SOURCE_AMBIGUOUS = 'ambiguous';
+
     #[Override]
     protected $table = 'transactions';
 
@@ -56,6 +73,12 @@ final class Transaction extends Model
         'payment_method',
         'status',
         'transaction_date',
+        'school_year',
+        'semester',
+        'academic_period_source',
+        'period_reconciled_at',
+        'period_reconciled_by',
+        'period_reconciliation_note',
         'transaction_number',
         'transaction_type',
         'settlements',
@@ -107,6 +130,12 @@ final class Transaction extends Model
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    /** @return BelongsTo<User, $this> */
+    public function periodReconciledBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'period_reconciled_by');
     }
 
     protected static function boot(): void
@@ -300,84 +329,265 @@ final class Transaction extends Model
     }
 
     /**
-     * Get the academic period this transaction belongs to
-     * Returns an array with school_year and semester
+     * Resolve the explicit academic period this transaction belongs to.
+     *
+     * Precedence:
+     * 1. Linked student_transactions -> enrollment
+     * 2. Linked payment_allocations -> enrollment / tuition
+     * 3. Linked student_tuition_update_requests
+     * 4. Explicit transactions.school_year + transactions.semester columns
+     *
+     * Never guesses a semester from created_at calendar months.
      */
     protected function academicPeriod(): Attribute
     {
         return Attribute::make(get: function (): array {
-            $transactionDate = $this->created_at;
-            $year = $transactionDate->year;
-            $month = $transactionDate->month;
-            // Determine semester based on month
-            if ($month >= 8 && $month <= 12) {
-                // First semester (August to December)
-                $semester = 1;
-                $schoolYear = $year.'-'.($year + 1);
-            } else {
-                // Second semester (January to July)
-                $semester = 2;
-                $schoolYear = ($year - 1).'-'.$year;
+            $enrollmentPeriods = $this->collectUniquePeriods(
+                $this->relationLoaded('studentTransactions')
+                    ? $this->studentTransactions->map(fn (StudentTransaction $st): ?array => $st->enrollment ? [
+                        'school_year' => $st->enrollment->school_year,
+                        'semester' => $st->enrollment->semester,
+                    ] : null)
+                    : $this->studentTransactions()
+                        ->whereNotNull('student_enrollment_id')
+                        ->with(['enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester'])])
+                        ->get()
+                        ->map(fn (StudentTransaction $st): ?array => $st->enrollment ? [
+                            'school_year' => $st->enrollment->school_year,
+                            'semester' => $st->enrollment->semester,
+                        ] : null)
+            );
+            if ($enrollmentPeriods !== []) {
+                return $this->finalizeResolvedPeriods($enrollmentPeriods, self::PERIOD_SOURCE_ENROLLMENT);
             }
 
+            $allocationRows = $this->relationLoaded('paymentAllocations')
+                ? $this->paymentAllocations
+                : $this->paymentAllocations()
+                    ->with([
+                        'enrollment' => static fn ($q) => $q->withoutSchoolScope()->withTrashed()->select(['id', 'school_year', 'semester']),
+                        'tuition' => static fn ($q) => $q->withTrashed()->select(['id', 'school_year', 'semester']),
+                    ])
+                    ->get();
+            $allocationPeriods = $this->collectUniquePeriods(
+                $allocationRows->map(static function (PaymentAllocation $allocation): ?array {
+                    if ($allocation->enrollment) {
+                        return [
+                            'school_year' => $allocation->enrollment->school_year,
+                            'semester' => $allocation->enrollment->semester,
+                        ];
+                    }
+                    if ($allocation->tuition) {
+                        return [
+                            'school_year' => $allocation->tuition->school_year,
+                            'semester' => $allocation->tuition->semester,
+                        ];
+                    }
+
+                    return null;
+                })
+            );
+            if ($allocationPeriods !== []) {
+                return $this->finalizeResolvedPeriods($allocationPeriods, self::PERIOD_SOURCE_ALLOCATION);
+            }
+
+            $requestRows = $this->relationLoaded('tuitionUpdateRequests')
+                ? $this->tuitionUpdateRequests
+                : $this->tuitionUpdateRequests()->select(['id', 'resolved_transaction_id', 'school_year', 'semester'])->get();
+            $requestPeriods = $this->collectUniquePeriods(
+                $requestRows->map(static fn (StudentTuitionUpdateRequest $req): array => [
+                    'school_year' => $req->school_year,
+                    'semester' => $req->semester,
+                ])
+            );
+            if ($requestPeriods !== []) {
+                return $this->finalizeResolvedPeriods($requestPeriods, self::PERIOD_SOURCE_TUITION_REQUEST);
+            }
+
+            if ($this->school_year !== null && $this->semester !== null) {
+                $parsed = $this->parseSchoolYearRange((string) $this->school_year);
+                $sem = (int) $this->semester;
+                if ($parsed !== null && \App\Support\AcademicTerm::isSupported($sem)) {
+                    return [
+                        'school_year' => GeneralSettingsService::normalizeSchoolYear($parsed[0].' - '.$parsed[1]),
+                        'semester' => $sem,
+                        'source' => (string) ($this->academic_period_source ?: self::PERIOD_SOURCE_EXPLICIT),
+                        'ambiguous' => false,
+                    ];
+                }
+            }
+
+            $source = $this->academic_period_source === self::PERIOD_SOURCE_AMBIGUOUS
+                ? self::PERIOD_SOURCE_AMBIGUOUS
+                : 'unattributed';
+
             return [
-                'school_year' => $schoolYear,
-                'semester' => $semester,
+                'school_year' => null,
+                'semester' => null,
+                'source' => $source,
+                'ambiguous' => $source === self::PERIOD_SOURCE_AMBIGUOUS,
             ];
         });
     }
 
     /**
-     * Scope to filter transactions by academic period
+     * Scope transactions strictly by explicit academic period attribution (enrollment,
+     * payment allocation, tuition update request, or explicit school_year/semester columns).
+     * Mirrors academicPeriod precedence and includes archived enrollments/tuitions.
+     * Never infers overlapping calendar-month windows from created_at.
      */
-    protected function scopeForAcademicPeriod($query, string $schoolYear, int $semester)
+    protected function scopeForAcademicPeriod(Builder $query, string $schoolYear, int $semester): Builder
     {
         $parsedSchoolYear = $this->parseSchoolYearRange($schoolYear);
 
-        if ($parsedSchoolYear === null || ! in_array($semester, [1, 2, 3], true)) {
+        if ($parsedSchoolYear === null || ! \App\Support\AcademicTerm::isSupported($semester)) {
             return $query->whereNull('transactions.id');
         }
 
-        [$startYear, $endYear] = $parsedSchoolYear;
+        $canonicalSchoolYear = $parsedSchoolYear[0].' - '.$parsedSchoolYear[1];
+        $variants = HasAcademicPeriodScope::schoolYearVariants($canonicalSchoolYear);
 
-        if ($semester === 1) {
-            // First semester: include early downpayments before June for the upcoming school year
-            // Range: StartYear-01-01 to StartYear+1-02-28
-            $startDate = $startYear.'-01-01 00:00:00';
-            $endDate = ($startYear + 1).'-02-28 23:59:59';
-        } elseif ($semester === 2) {
-            // Second semester: January to July (extended to StartYear-11-01 to cover early downpayments)
-            // Range: StartYear-11-01 to EndYear-07-31
-            $startDate = $startYear.'-11-01 00:00:00';
-            $endDate = $endYear.'-07-31 23:59:59';
-        } else {
-            // Summer / Intersession term
-            // Range: EndYear-04-01 to EndYear-08-31
-            $startDate = $endYear.'-04-01 00:00:00';
-            $endDate = $endYear.'-08-31 23:59:59';
-        }
+        return $query->where(static function (Builder $period) use ($canonicalSchoolYear, $semester, $variants): void {
+            $hasEnrollmentAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'studentTransactions.enrollment',
+                static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]),
+            );
+            $hasAllocationAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'paymentAllocations',
+                static fn (Builder $pa): Builder => $pa->where(static function (Builder $target): void {
+                    $target->whereHas('enrollment', static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]))
+                        ->orWhereHas('tuition', static fn (Builder $t): Builder => $t->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]));
+                }),
+            );
 
-        return $query->whereBetween('transactions.created_at', [$startDate, $endDate]);
+            $period->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester): void {
+                $enrollment->withoutSchoolScope()->withTrashed()->forAcademicPeriod($canonicalSchoolYear, $semester);
+            })->orWhere(static function (Builder $allocBranch) use ($canonicalSchoolYear, $semester, $variants, $hasEnrollmentAttribution): void {
+                $allocBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereHas('paymentAllocations', static function (Builder $alloc) use ($canonicalSchoolYear, $semester, $variants): void {
+                        $alloc->where(static function (Builder $target) use ($canonicalSchoolYear, $semester, $variants): void {
+                            $target->whereHas('enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester): void {
+                                $enrollment->withoutSchoolScope()->withTrashed()->forAcademicPeriod($canonicalSchoolYear, $semester);
+                            })->orWhereHas('tuition', static function (Builder $tuition) use ($variants, $semester): void {
+                                $tuition->withTrashed()->whereIn('school_year', $variants)->where('semester', $semester);
+                            });
+                        });
+                    });
+            })->orWhere(static function (Builder $requestBranch) use ($variants, $semester, $hasEnrollmentAttribution, $hasAllocationAttribution): void {
+                $requestBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereNot($hasAllocationAttribution)
+                    ->whereHas('tuitionUpdateRequests', static function (Builder $request) use ($variants, $semester): void {
+                        $request->whereIn('school_year', $variants)->where('semester', $semester);
+                    });
+            })->orWhere(static function (Builder $explicit) use ($variants, $semester): void {
+                $explicit->whereIn('transactions.school_year', $variants)
+                    ->where('transactions.semester', $semester)
+                    ->whereDoesntHave('studentTransactions', static fn (Builder $st): Builder => $st->whereNotNull('student_enrollment_id'))
+                    ->whereDoesntHave('paymentAllocations', static fn (Builder $pa): Builder => $pa->where(static function (Builder $linked): void {
+                        $linked->whereNotNull('student_enrollment_id')->orWhereNotNull('student_tuition_id');
+                    }))
+                    ->whereDoesntHave('tuitionUpdateRequests', static fn (Builder $req): Builder => $req->whereNotNull('school_year')->whereNotNull('semester'));
+            });
+        });
     }
 
     protected function scopeForCampusAcademicPeriod(Builder $query, string $schoolYear, int $semester, ?int $schoolId): Builder
     {
-        return $query->where(static function (Builder $period) use ($schoolYear, $semester, $schoolId): void {
-            $period->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($schoolYear, $semester, $schoolId): void {
-                $enrollment->forAcademicPeriod($schoolYear, $semester)
-                    ->when($schoolId !== null, static fn (Builder $q) => $q->where('school_id', $schoolId));
-            })->orWhere(static function (Builder $unlinked) use ($schoolYear, $semester, $schoolId): void {
-                $unlinked->whereDoesntHave('studentTransactions', static fn (Builder $payments) => $payments->whereNotNull('student_enrollment_id'))
-                    ->whereHas('studentTransactions.student', static fn (Builder $student) => $student
-                        ->when($schoolId !== null, static fn (Builder $q) => $q->where('school_id', $schoolId)))
-                    ->forAcademicPeriod($schoolYear, $semester);
+        if ($schoolId === null) {
+            return $this->scopeForAcademicPeriod($query, $schoolYear, $semester);
+        }
+
+        $parsedSchoolYear = $this->parseSchoolYearRange($schoolYear);
+
+        if ($parsedSchoolYear === null || ! \App\Support\AcademicTerm::isSupported($semester)) {
+            return $query->whereNull('transactions.id');
+        }
+
+        $canonicalSchoolYear = $parsedSchoolYear[0].' - '.$parsedSchoolYear[1];
+        $variants = HasAcademicPeriodScope::schoolYearVariants($canonicalSchoolYear);
+
+        return $query->where(static function (Builder $period) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
+            $hasEnrollmentAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'studentTransactions.enrollment',
+                static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]),
+            );
+            $hasAllocationAttribution = static fn (Builder $q): Builder => $q->whereHas(
+                'paymentAllocations',
+                static fn (Builder $pa): Builder => $pa->where(static function (Builder $target): void {
+                    $target->whereHas('enrollment', static fn (Builder $e): Builder => $e->withoutSchoolScope()->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]))
+                        ->orWhereHas('tuition', static fn (Builder $t): Builder => $t->withTrashed()->whereNotNull('school_year')->whereIn('semester', [1, 2, 3]));
+                }),
+            );
+
+            $period->whereHas('studentTransactions.enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester, $schoolId): void {
+                $enrollment->withoutSchoolScope()->withTrashed()
+                    ->forAcademicPeriod($canonicalSchoolYear, $semester)
+                    ->where('school_id', $schoolId);
+            })->orWhere(static function (Builder $allocBranch) use ($canonicalSchoolYear, $semester, $variants, $schoolId, $hasEnrollmentAttribution): void {
+                $allocBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereHas('paymentAllocations', static function (Builder $alloc) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
+                        $alloc->where(static function (Builder $target) use ($canonicalSchoolYear, $semester, $variants, $schoolId): void {
+                            $target->whereHas('enrollment', static function (Builder $enrollment) use ($canonicalSchoolYear, $semester, $schoolId): void {
+                                $enrollment->withoutSchoolScope()->withTrashed()
+                                    ->forAcademicPeriod($canonicalSchoolYear, $semester)
+                                    ->where('school_id', $schoolId);
+                            })->orWhereHas('tuition', static function (Builder $tuition) use ($variants, $semester, $schoolId): void {
+                                $tuition->withTrashed()->whereIn('school_year', $variants)
+                                    ->where('semester', $semester)
+                                    ->whereHas('student', static fn (Builder $s): Builder => $s->withoutSchoolScope()->where('school_id', $schoolId));
+                            });
+                        });
+                    });
+            })->orWhere(static function (Builder $requestBranch) use ($variants, $semester, $schoolId, $hasEnrollmentAttribution, $hasAllocationAttribution): void {
+                $requestBranch->whereNot($hasEnrollmentAttribution)
+                    ->whereNot($hasAllocationAttribution)
+                    ->whereHas('tuitionUpdateRequests', static function (Builder $request) use ($variants, $semester, $schoolId): void {
+                        $request->whereIn('school_year', $variants)
+                            ->where('semester', $semester)
+                            ->whereHas('student', static fn (Builder $s): Builder => $s->withoutSchoolScope()->where('school_id', $schoolId));
+                    });
+            })->orWhere(static function (Builder $explicit) use ($variants, $semester, $schoolId): void {
+                $explicit->whereIn('transactions.school_year', $variants)
+                    ->where('transactions.semester', $semester)
+                    ->whereDoesntHave('studentTransactions', static fn (Builder $st): Builder => $st->whereNotNull('student_enrollment_id'))
+                    ->whereDoesntHave('paymentAllocations', static fn (Builder $pa): Builder => $pa->where(static function (Builder $linked): void {
+                        $linked->whereNotNull('student_enrollment_id')->orWhereNotNull('student_tuition_id');
+                    }))
+                    ->whereDoesntHave('tuitionUpdateRequests', static fn (Builder $req): Builder => $req->whereNotNull('school_year')->whereNotNull('semester'))
+                    ->where(static function (Builder $school) use ($schoolId): void {
+                        $school->whereHas('studentTransactions.student', static fn (Builder $s): Builder => $s->withoutSchoolScope()->where('school_id', $schoolId))
+                            ->orWhere(static function (Builder $nonStudent) use ($schoolId): void {
+                                $nonStudent->whereDoesntHave('studentTransactions')
+                                    ->whereHas('user', static fn (Builder $u): Builder => $u->where('school_id', $schoolId));
+                            });
+                    });
             });
         });
+    }
+
+    /**
+     * Scope to historical transactions lacking any explicit enrollment, allocation,
+     * tuition-update-request, or column-level academic period attribution.
+     */
+    protected function scopeUnattributedPeriod(Builder $query): Builder
+    {
+        return $query
+            ->where(static function (Builder $q): void {
+                $q->whereNull('transactions.school_year')->orWhereNull('transactions.semester');
+            })
+            ->whereDoesntHave('studentTransactions', static fn (Builder $st): Builder => $st->whereNotNull('student_enrollment_id'))
+            ->whereDoesntHave('paymentAllocations', static fn (Builder $pa): Builder => $pa->where(static function (Builder $linked): void {
+                $linked->whereNotNull('student_enrollment_id')->orWhereNotNull('student_tuition_id');
+            }))
+            ->whereDoesntHave('tuitionUpdateRequests', static fn (Builder $req): Builder => $req->whereNotNull('school_year')->whereNotNull('semester'));
     }
 
     protected function casts(): array
     {
         return [
+            'semester' => 'integer',
+            'period_reconciled_at' => 'datetime',
+            'period_reconciled_by' => 'integer',
             'settlements' => 'array',
             'transaction_date' => 'datetime',
             'created_at' => 'datetime',
@@ -388,13 +598,74 @@ final class Transaction extends Model
     }
 
     /**
+     * @param  iterable<int, array{school_year: mixed, semester: mixed}|null>  $items
+     * @return list<array{school_year: string, semester: int}>
+     */
+    private function collectUniquePeriods(iterable $items): array
+    {
+        $seen = [];
+        $periods = [];
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $sy = $item['school_year'] ?? null;
+            $sem = $item['semester'] ?? null;
+            if (! is_string($sy) || $sy === '' || ! is_numeric($sem)) {
+                continue;
+            }
+            $parsed = $this->parseSchoolYearRange($sy);
+            $semInt = (int) $sem;
+            if ($parsed === null || ! in_array($semInt, [1, 2, 3], true)) {
+                continue;
+            }
+            $canonical = $parsed[0].' - '.$parsed[1];
+            $key = "{$canonical}|{$semInt}";
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $periods[] = [
+                'school_year' => $canonical,
+                'semester' => $semInt,
+            ];
+        }
+
+        return $periods;
+    }
+
+    /**
+     * @param  list<array{school_year: string, semester: int}>  $periods
+     * @return array{school_year: ?string, semester: ?int, source: string, ambiguous: bool}
+     */
+    private function finalizeResolvedPeriods(array $periods, string $source): array
+    {
+        if (count($periods) === 1) {
+            return [
+                'school_year' => $periods[0]['school_year'],
+                'semester' => $periods[0]['semester'],
+                'source' => $source,
+                'ambiguous' => false,
+            ];
+        }
+
+        return [
+            'school_year' => null,
+            'semester' => null,
+            'source' => 'multi_period',
+            'ambiguous' => true,
+        ];
+    }
+
+    /**
      * Parse and validate a school year string into [startYear, endYear].
      *
      * @return array{0: int, 1: int}|null
      */
     private function parseSchoolYearRange(string $schoolYear): ?array
     {
-        $normalizedSchoolYear = str_replace(' ', '', $schoolYear);
+        $normalizedSchoolYear = str_replace([' ', '–', '—'], ['', '-', '-'], $schoolYear);
 
         if (preg_match('/^(\d{4})-(\d{4})$/', $normalizedSchoolYear, $matches) !== 1) {
             return null;

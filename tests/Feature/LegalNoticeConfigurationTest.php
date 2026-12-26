@@ -525,9 +525,40 @@ it('rejects stale legal_notice_hash on applicant and continuing enrollment and p
         'academic_year' => 2,
     ]);
 
+    Illuminate\Support\Facades\Mail::fake();
+    $issueContinuingProof = function () use ($student): string {
+        $sessionCookie = (string) config('session.cookie');
+        $otpResponse = $this->postJson(route('enrollment.identity-proof.request'), [
+            'email' => $student->email,
+            'student_id' => (string) $student->student_id,
+            'action' => 'continuing_lookup',
+        ])->assertOk();
+
+        $cookieValue = $otpResponse->getCookie($sessionCookie)?->getValue();
+        if ($cookieValue !== null) {
+            $this->withCredentials()->withCookie($sessionCookie, $cookieValue);
+        }
+
+        $otp = null;
+        Illuminate\Support\Facades\Mail::assertQueued(App\Mail\EnrollmentIdentityVerificationMail::class, function (App\Mail\EnrollmentIdentityVerificationMail $mail) use (&$otp): bool {
+            $otp = $mail->otp;
+
+            return true;
+        });
+
+        $lookup = $this->postJson(route('enrollment.lookup'), [
+            'email' => $student->email,
+            'student_id' => (string) $student->student_id,
+            'verification_code' => $otp,
+        ])->assertOk()->assertJsonPath('matched', true);
+
+        return (string) $lookup->json('submit_proof');
+    };
+
     post(route('enrollment.continuing.store'), [
         'email' => 'continuing@snapshot.edu',
         'student_id' => 'SNAP-2001',
+        'proof_token' => $issueContinuingProof(),
         'academic_year' => 2,
         'semester' => 1,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
@@ -540,6 +571,7 @@ it('rejects stale legal_notice_hash on applicant and continuing enrollment and p
     post(route('enrollment.continuing.store'), [
         'email' => 'continuing@snapshot.edu',
         'student_id' => 'SNAP-2001',
+        'proof_token' => $issueContinuingProof(),
         'academic_year' => 2,
         'semester' => 1,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],
@@ -564,6 +596,7 @@ it('rejects stale legal_notice_hash on applicant and continuing enrollment and p
     post(route('enrollment.continuing.store'), [
         'email' => 'continuing@snapshot.edu',
         'student_id' => 'SNAP-2001',
+        'proof_token' => $issueContinuingProof(),
         'academic_year' => 2,
         'semester' => 2,
         'subjects' => [['subject_id' => $subject->id, 'is_modular' => false]],

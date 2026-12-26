@@ -352,5 +352,6 @@ export function normalizeSemesterOptions(
     return [
         { value: "1", label: "1st Semester" },
         { value: "2", label: "2nd Semester" },
+        { value: "3", label: "Summer / 3rd Term" },
     ];
 }

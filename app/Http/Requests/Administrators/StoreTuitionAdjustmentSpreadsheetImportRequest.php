@@ -18,7 +18,7 @@ final class StoreTuitionAdjustmentSpreadsheetImportRequest extends FormRequest
         return [
             'file' => ['required', 'file', 'mimes:xlsx', 'max:5120'],
             'school_year' => ['required', 'string', 'max:30'],
-            'semester' => ['required', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(required: true),
         ];
     }
 }

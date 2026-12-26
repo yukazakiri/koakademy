@@ -100,6 +100,7 @@ function newStudentRow(string $email = 'new.student@example.com'): array
         'course_code' => 'BSIT',
         'academic_year' => 1,
         'status' => 'applicant',
+        'birth_date' => '2005-01-15',
     ];
 }
 
@@ -628,6 +629,7 @@ it('scopes batch_upsert permission matching strictly to the active school', func
                 'email' => 'foreign@beta.example.com',
                 'lrn' => '999888777666',
                 'course_code' => 'BSIT',
+                'birth_date' => '2005-02-20',
             ],
         ],
     ])), true);

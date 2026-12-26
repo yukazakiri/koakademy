@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Laravel\Scout\Searchable;
 use Override;
@@ -35,6 +36,7 @@ use Spatie\Activitylog\Support\LogOptions;
  * @method static Builder<static>|ClassEnrollment onlyTrashed()
  * @method static Builder<static>|ClassEnrollment query()
  * @method static Builder<static>|ClassEnrollment withTrashed(bool $withTrashed = true)
+ * @method static Builder<static>|ClassEnrollment activeSeat()
  * @method static Builder<static>|ClassEnrollment currentAcademicPeriod()
  * @method static Builder<static>|ClassEnrollment forAcademicPeriod(string $schoolYear, int $semester)
  *
@@ -73,6 +75,39 @@ final class ClassEnrollment extends Model implements RecordsActivity
         self::STATUS_ENROLLED,
         self::STATUS_INCOMPLETE,
         self::STATUS_AUDIT,
+    ];
+
+    /**
+     * Grade value and derived evaluation columns locked after finalization or verification.
+     *
+     * @var list<string>
+     */
+    public const array GRADE_MUTATION_FIELDS = [
+        'prelim_grade',
+        'midterm_grade',
+        'finals_grade',
+        'total_average',
+        'grading_policy_version_id',
+        'grading_components',
+        'grade_symbol',
+        'grade_outcome',
+        'grade_quality_points',
+    ];
+
+    /**
+     * Finalization and verification workflow columns managed only by dedicated transitions.
+     *
+     * @var list<string>
+     */
+    public const array GRADE_WORKFLOW_FIELDS = [
+        'is_grades_finalized',
+        'is_grades_verified',
+        'verified_by',
+        'verified_at',
+        'verification_notes',
+        'is_prelim_submitted',
+        'is_midterms_submitted',
+        'is_finals_submitted',
     ];
 
     #[Override]
@@ -313,6 +348,36 @@ final class ClassEnrollment extends Model implements RecordsActivity
         };
     }
 
+    /** Match resolvedEnrollmentStatus() for records that consume a class seat. */
+    public static function applyActiveSeatFilter(Builder|QueryBuilder $query): Builder|QueryBuilder
+    {
+        return self::applyActiveForNotices($query);
+    }
+
+    /**
+     * Upgrade SQLite transactions to a write lock before reading grade lock flags.
+     *
+     * PostgreSQL, MySQL, and MariaDB enforce row-level locks via lockForUpdate().
+     * SQLite ignores FOR UPDATE, so a no-op write inside the active transaction
+     * prevents concurrent finalization/verification from racing with grade edits.
+     */
+    public static function acquireGradeWriteLock(): void
+    {
+        $connection = DB::connection((new self)->getConnectionName());
+
+        if ($connection->getDriverName() !== 'sqlite') {
+            return;
+        }
+
+        $firstMigrationId = $connection->table('migrations')->min('id');
+
+        if ($firstMigrationId !== null) {
+            $connection->table('migrations')
+                ->where('id', $firstMigrationId)
+                ->update(['migration' => DB::raw('migration')]);
+        }
+    }
+
     public function resolvedEnrollmentStatus(): string
     {
         $status = $this->enrollment_status;
@@ -337,6 +402,17 @@ final class ClassEnrollment extends Model implements RecordsActivity
         return $query;
     }
 
+    /**
+     * @param  Builder<static>  $query
+     * @return Builder<static>
+     */
+    public function scopeActiveSeat(Builder $query): Builder
+    {
+        self::applyActiveSeatFilter($query);
+
+        return $query;
+    }
+
     public function isGradeProtected(): bool
     {
         return (bool) $this->is_grades_verified
@@ -345,6 +421,42 @@ final class ClassEnrollment extends Model implements RecordsActivity
             || $this->midterm_grade !== null
             || $this->finals_grade !== null
             || $this->total_average !== null;
+    }
+
+    public function isGradeLocked(): bool
+    {
+        return (bool) $this->is_grades_finalized || (bool) $this->is_grades_verified;
+    }
+
+    /**
+     * Return the API error code and message when this enrollment's grades are locked.
+     *
+     * @return array{code: string, message: string}|null
+     */
+    public function gradeLockError(): ?array
+    {
+        if ((bool) $this->is_grades_finalized && (bool) $this->is_grades_verified) {
+            return [
+                'code' => 'GRADES_FINALIZED',
+                'message' => 'Grades for this enrollment are already finalized and verified and cannot be modified. Unlock and unverify them through the registrar workflow first.',
+            ];
+        }
+
+        if ((bool) $this->is_grades_finalized) {
+            return [
+                'code' => 'GRADES_FINALIZED',
+                'message' => 'Grades for this enrollment are already finalized and cannot be modified.',
+            ];
+        }
+
+        if ((bool) $this->is_grades_verified) {
+            return [
+                'code' => 'GRADES_VERIFIED',
+                'message' => 'Grades for this enrollment are already verified and cannot be modified. Unverify them through the registrar workflow first.',
+            ];
+        }
+
+        return null;
     }
 
     /**

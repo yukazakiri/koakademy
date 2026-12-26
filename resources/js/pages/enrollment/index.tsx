@@ -49,6 +49,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SignaturePad from "signature_pad";
 import { toast } from "sonner";
 import { z } from "zod";
+import {
+    buildContinuingSubmissionSubjects,
+    calculateContinuingTotals,
+    DEFAULT_CONTINUING_BILLING,
+    repriceSelectedSubjects,
+    resolveSubjectQuote,
+    type ContinuingBillingPolicy,
+    type ContinuingCourseInfo,
+    type ContinuingSubjectOption,
+    type SelectedContinuingSubject,
+} from "./continuing-quote";
 import { formatPhp } from "./format-php";
 import { getAvailableCourses, getAvailableDepartments, resolveSubmissionDepartment } from "./program-selection";
 
@@ -85,11 +96,15 @@ type FlashSubject = {
     is_modular: boolean;
     lecture_fee: number;
     laboratory_fee: number;
+    modular_fee?: number;
 };
 
 type FlashTuition = {
     total_lectures: number;
     total_laboratory: number;
+    modular_count?: number;
+    modular_fee_per_subject?: number;
+    total_modular?: number;
     total_tuition: number;
     miscellaneous: number;
     overall: number;
@@ -479,52 +494,17 @@ export default function EnrollmentCreate({
     const [matchedStudent, setMatchedStudent] = useState<MatchedStudent | null>(null);
 
     // Continuing-student form state
-    type SubjectOption = {
-        id: number;
-        code: string;
-        title: string;
-        lecture: number;
-        laboratory: number;
-        academic_year: number;
-        semester: number;
-        lec_per_unit: number;
-        lab_per_unit: number;
-        has_classes: boolean;
-    };
-    type SelectedSubject = {
-        subject_id: number;
-        code: string;
-        title: string;
-        lecture_units: number;
-        laboratory_units: number;
-        lec_per_unit: number;
-        lab_per_unit: number;
-        is_modular: boolean;
-        lecture_fee: number;
-        laboratory_fee: number;
-    };
-    type CourseInfo = {
-        id: number;
-        code: string;
-        title: string;
-        lec_per_unit: number;
-        lab_per_unit: number;
-        miscellaneous: number | null;
-        miscellaneous_fee_configured?: boolean;
-    };
-
     const [continuingStep, setContinuingStep] = useState<0 | 1 | 2>(0); // 0=confirm, 1=subjects, 2=review
     const [continuingYear, setContinuingYear] = useState("");
     const [continuingSemester, setContinuingSemester] = useState("");
     const [continuingSubmitting, setContinuingSubmitting] = useState(false);
-    const [courseInfo, setCourseInfo] = useState<CourseInfo | null>(null);
-    const [availableSubjects, setAvailableSubjects] = useState<SubjectOption[]>([]);
-    const [selectedSubjects, setSelectedSubjects] = useState<SelectedSubject[]>([]);
+    const [courseInfo, setCourseInfo] = useState<ContinuingCourseInfo | null>(null);
+    const [billingPolicy, setBillingPolicy] = useState<ContinuingBillingPolicy | null>(null);
+    const [availableSubjects, setAvailableSubjects] = useState<ContinuingSubjectOption[]>([]);
+    const [selectedSubjects, setSelectedSubjects] = useState<SelectedContinuingSubject[]>([]);
     const [subjectSearch, setSubjectSearch] = useState("");
     const [subjectsLoading, setSubjectsLoading] = useState(false);
     const [programSearch, setProgramSearch] = useState("");
-
-    const MODULAR_FEE_PER_SUBJECT = 2400;
 
     // Requirements are resolved server-side from the published, matched policy.
     const [policyRequirements, setPolicyRequirements] = useState<PolicyRequirement[]>([]);
@@ -1271,12 +1251,20 @@ export default function EnrollmentCreate({
                 setSubjectSearch("");
                 setAvailableSubjects([]);
                 setCourseInfo(null);
+                setBillingPolicy(null);
                 // Pre-load the course + subject list using the scoped single-use subjects proof (or session).
-                void fetchContinuingSubjects(targetEmail, targetStudentId, payload.subjects_proof ?? null);
+                void fetchContinuingSubjects(
+                    targetEmail,
+                    targetStudentId,
+                    payload.subjects_proof ?? null,
+                    prevYear > 0 ? String(prevYear) : undefined,
+                    undefined,
+                );
                 toast.success(`Welcome back, ${payload.student.first_name}!`);
             } else {
                 setMatchedStudent(null);
                 setSubmitProof(null);
+                setBillingPolicy(null);
                 toast.error("We could not verify your identity. Please check your details or request a new code.");
             }
         } catch (error: unknown) {
@@ -1306,55 +1294,89 @@ export default function EnrollmentCreate({
         setContinuingSemester("");
         setContinuingStep(0);
         setCourseInfo(null);
+        setBillingPolicy(null);
         setAvailableSubjects([]);
         setSelectedSubjects([]);
         setSubjectSearch("");
     };
 
-    const fetchContinuingSubjects = async (email: string, studentId: string, proofToken: string | null) => {
-        setSubjectsLoading(true);
-        try {
-            const { data: payload } = await axios.post<{ course: CourseInfo; subjects: SubjectOption[] }>("/enrollment/subjects", {
-                email,
-                student_id: studentId,
-                proof_token: proofToken || undefined,
-            });
-            setCourseInfo(payload.course);
-            setAvailableSubjects(payload.subjects ?? []);
-        } catch (error: unknown) {
-            const err = error as { response?: { status?: number; data?: { message?: string } } };
-            if (err.response?.status === 401 || err.response?.status === 403) {
-                toast.error(err.response?.data?.message || "Your verification session expired. Please verify your identity again.");
-                handleResetLookup();
-                return;
+    const fetchContinuingSubjects = useCallback(
+        async (email: string, studentId: string, proofToken: string | null, academicYear?: string, semester?: string, signal?: AbortSignal) => {
+            setSubjectsLoading(true);
+            try {
+                const { data: payload } = await axios.post<{
+                    course: ContinuingCourseInfo;
+                    billing?: ContinuingBillingPolicy;
+                    subjects: ContinuingSubjectOption[];
+                }>(
+                    "/enrollment/subjects",
+                    {
+                        email,
+                        student_id: studentId,
+                        proof_token: proofToken || undefined,
+                        ...(academicYear ? { academic_year: Number(academicYear) } : {}),
+                        ...(semester ? { semester: Number(semester) } : {}),
+                    },
+                    { signal },
+                );
+                const nextSubjects = payload.subjects ?? [];
+                const nextBilling = payload.billing ?? null;
+                setCourseInfo(payload.course);
+                setBillingPolicy(nextBilling);
+                setAvailableSubjects(nextSubjects);
+                setSelectedSubjects((prev) => repriceSelectedSubjects(prev, nextSubjects, nextBilling));
+            } catch (error: unknown) {
+                if (axios.isCancel(error)) {
+                    return;
+                }
+                const err = error as { response?: { status?: number; data?: { message?: string } } };
+                if (err.response?.status === 401 || err.response?.status === 403) {
+                    toast.error(err.response?.data?.message || "Your verification session expired. Please verify your identity again.");
+                    handleResetLookup();
+                    return;
+                }
+                toast.error("Could not load subjects for your course. Please try again.");
+            } finally {
+                if (!signal?.aborted) {
+                    setSubjectsLoading(false);
+                }
             }
-            toast.error("Could not load subjects for your course. Please try again.");
-        } finally {
-            setSubjectsLoading(false);
+        },
+        [],
+    );
+
+    useEffect(() => {
+        // Guest lookups consume a single-use subjects_proof inside handleLookup.
+        // Only re-fetch on year/semester changes for authenticated session-bound students.
+        if (!matchedStudent || !isAuthenticatedMatch) {
+            return;
         }
-    };
+        const email = (matchedStudent.email ?? lookupEmail).trim();
+        const studentId = (matchedStudent.student_id || lookupStudentId).trim();
+        if (!email || !studentId) {
+            return;
+        }
 
-    // Mirrors admin calculateFees: NSTP lecture is halved, modular halves lab fees.
-    const calcSubjectFees = (subject: SubjectOption, isModular: boolean): { lecture_fee: number; laboratory_fee: number } => {
-        const isNSTP = subject.code.toUpperCase().includes("NSTP");
-        const totalUnits = subject.lecture + subject.laboratory;
-        let lectureFee = subject.lecture ? totalUnits * subject.lec_per_unit : 0;
-        if (isNSTP) lectureFee *= 0.5;
-        let laboratoryFee = subject.laboratory ? 1 * subject.lab_per_unit : 0;
-        if (isModular && subject.laboratory) laboratoryFee = laboratoryFee / 2;
-        return {
-            lecture_fee: Math.round(lectureFee * 100) / 100,
-            laboratory_fee: Math.round(laboratoryFee * 100) / 100,
-        };
-    };
+        const controller = new AbortController();
+        void fetchContinuingSubjects(
+            email,
+            studentId,
+            null,
+            continuingYear || (matchedStudent.academic_year ? String(matchedStudent.academic_year) : undefined),
+            continuingSemester || undefined,
+            controller.signal,
+        );
 
-    const toggleContinuingSubject = (subject: SubjectOption) => {
+        return () => controller.abort();
+    }, [matchedStudent, isAuthenticatedMatch, continuingYear, continuingSemester, fetchContinuingSubjects]);
+
+    const toggleContinuingSubject = (subject: ContinuingSubjectOption) => {
         setSelectedSubjects((prev) => {
             const existingIndex = prev.findIndex((s) => s.subject_id === subject.id);
             if (existingIndex >= 0) {
                 return prev.filter((s) => s.subject_id !== subject.id);
             }
-            const fees = calcSubjectFees(subject, false);
+            const fees = resolveSubjectQuote(subject, false, billingPolicy);
             return [
                 ...prev,
                 {
@@ -1368,6 +1390,7 @@ export default function EnrollmentCreate({
                     is_modular: false,
                     lecture_fee: fees.lecture_fee,
                     laboratory_fee: fees.laboratory_fee,
+                    modular_fee: fees.modular_fee,
                 },
             ];
         });
@@ -1379,8 +1402,14 @@ export default function EnrollmentCreate({
                 if (s.subject_id !== subjectId) return s;
                 const subjectOption = availableSubjects.find((o) => o.id === subjectId);
                 if (!subjectOption) return { ...s, is_modular: isModular };
-                const fees = calcSubjectFees(subjectOption, isModular);
-                return { ...s, is_modular: isModular, lecture_fee: fees.lecture_fee, laboratory_fee: fees.laboratory_fee };
+                const fees = resolveSubjectQuote(subjectOption, isModular, billingPolicy);
+                return {
+                    ...s,
+                    is_modular: isModular,
+                    lecture_fee: fees.lecture_fee,
+                    laboratory_fee: fees.laboratory_fee,
+                    modular_fee: fees.modular_fee,
+                };
             }),
         );
     };
@@ -1391,34 +1420,10 @@ export default function EnrollmentCreate({
         return availableSubjects.filter((s) => s.code.toLowerCase().includes(q) || s.title.toLowerCase().includes(q));
     }, [availableSubjects, subjectSearch]);
 
-    const continuingTotals = useMemo(() => {
-        const totalLectures = selectedSubjects.reduce((sum, s) => sum + Number(s.lecture_fee || 0), 0);
-        const totalLaboratory = selectedSubjects.reduce((sum, s) => sum + Number(s.laboratory_fee || 0), 0);
-        const modularCount = selectedSubjects.filter((s) => s.is_modular).length;
-        const totalModularFee = modularCount * MODULAR_FEE_PER_SUBJECT;
-        const totalTuition = totalLectures + totalLaboratory;
-        const miscellaneous =
-            courseInfo?.miscellaneous !== null && courseInfo?.miscellaneous !== undefined
-                ? Number(courseInfo.miscellaneous)
-                : null;
-        const overallTotal = miscellaneous !== null ? totalTuition + miscellaneous + totalModularFee : null;
-        const totalLectureUnits = selectedSubjects.reduce((sum, s) => sum + Number(s.lecture_units || 0), 0);
-        const totalLabUnits = selectedSubjects.reduce((sum, s) => sum + Number(s.laboratory_units || 0), 0);
-        return {
-            subjectsCount: selectedSubjects.length,
-            totalLectureUnits,
-            totalLabUnits,
-            totalUnits: totalLectureUnits + totalLabUnits,
-            totalLectures,
-            totalLaboratory,
-            modularCount,
-            totalModularFee,
-            totalTuition,
-            miscellaneous,
-            miscellaneousConfigured: miscellaneous !== null,
-            overallTotal,
-        };
-    }, [selectedSubjects, courseInfo]);
+    const continuingTotals = useMemo(
+        () => calculateContinuingTotals(selectedSubjects, courseInfo, billingPolicy),
+        [selectedSubjects, courseInfo, billingPolicy],
+    );
 
     const handleContinueAsNewApplicant = () => {
         if (lookupEmail && !data.email) {
@@ -1451,14 +1456,7 @@ export default function EnrollmentCreate({
                 proof_token: submitProof || undefined,
                 academic_year: continuingYear || "1",
                 semester: continuingSemester || undefined,
-                subjects: selectedSubjects.map((s) => ({
-                    subject_id: s.subject_id,
-                    is_modular: s.is_modular,
-                    lecture_fee: s.lecture_fee,
-                    laboratory_fee: s.laboratory_fee,
-                    enrolled_lecture_units: s.lecture_units,
-                    enrolled_laboratory_units: s.laboratory_units,
-                })),
+                subjects: buildContinuingSubmissionSubjects(selectedSubjects),
                 consent: data.consent,
                 marketing_consent: data.marketing_consent,
                 ...(noticeHash ? { legal_notice_hash: noticeHash } : {}),
@@ -2222,8 +2220,8 @@ export default function EnrollmentCreate({
                                     <div>
                                         <h3 className="text-foreground text-lg font-semibold">Select your subjects</h3>
                                         <p className="text-muted-foreground mt-1 text-sm">
-                                            Tap a subject to add it. Toggle <strong>Modular</strong> for self-paced subjects (flat&nbsp;
-                                            {formatPhp(MODULAR_FEE_PER_SUBJECT)} each).
+                                            Tap a subject to add it. Toggle <strong>Modular</strong> for self-paced subjects (
+                                            {formatPhp(continuingTotals.modularFeePerSubject)} each).
                                         </p>
                                     </div>
 
@@ -2306,6 +2304,9 @@ export default function EnrollmentCreate({
                                                                     {selected.laboratory_fee > 0 && (
                                                                         <div>Lab: {formatPhp(selected.laboratory_fee)}</div>
                                                                     )}
+                                                                    {selected.is_modular && selected.modular_fee > 0 && (
+                                                                        <div>Mod: {formatPhp(selected.modular_fee)}</div>
+                                                                    )}
                                                                 </div>
                                                             </div>
                                                         )}
@@ -2323,7 +2324,10 @@ export default function EnrollmentCreate({
                                             <strong className="text-foreground">{continuingTotals.totalUnits}</strong> unit
                                             {continuingTotals.totalUnits === 1 ? "" : "s"}
                                         </div>
-                                        <div className="text-foreground font-mono font-semibold">{formatPhp(continuingTotals.totalTuition)}</div>
+                                        <div className="text-right">
+                                            <div className="text-muted-foreground text-[11px]">Estimated tuition subtotal</div>
+                                            <div className="text-foreground font-mono font-semibold">{formatPhp(continuingTotals.totalTuition)}</div>
+                                        </div>
                                     </div>
 
                                     <div className="flex flex-col gap-3 sm:flex-row">
@@ -2385,17 +2389,17 @@ export default function EnrollmentCreate({
                                                         </p>
                                                     </div>
                                                     <div className="text-right font-mono text-xs whitespace-nowrap">
-                                                        {formatPhp(s.lecture_fee + s.laboratory_fee)}
+                                                        {formatPhp(s.lecture_fee + s.laboratory_fee + (s.is_modular ? s.modular_fee : 0))}
                                                     </div>
                                                 </div>
                                             ))}
                                         </div>
                                     </div>
 
-                                    {/* Tuition breakdown */}
+                                    {/* Estimated tuition breakdown */}
                                     <div className="bg-muted/30 space-y-2 rounded-lg border p-4 text-sm">
                                         <div className="text-muted-foreground mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase">
-                                            <Sparkles className="h-3.5 w-3.5" /> Tuition breakdown
+                                            <Sparkles className="h-3.5 w-3.5" /> Estimated tuition breakdown
                                         </div>
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">Lecture fees</span>
@@ -2408,14 +2412,14 @@ export default function EnrollmentCreate({
                                         {continuingTotals.modularCount > 0 && (
                                             <div className="flex justify-between">
                                                 <span className="text-muted-foreground">
-                                                    Modular ({continuingTotals.modularCount} × {formatPhp(MODULAR_FEE_PER_SUBJECT)})
+                                                    Modular ({continuingTotals.modularCount} × {formatPhp(continuingTotals.modularFeePerSubject)})
                                                 </span>
                                                 <span className="font-mono">{formatPhp(continuingTotals.totalModularFee)}</span>
                                             </div>
                                         )}
                                         <Separator className="my-1" />
                                         <div className="flex justify-between font-medium">
-                                            <span>Subtotal (tuition)</span>
+                                            <span>Estimated tuition subtotal</span>
                                             <span className="font-mono">{formatPhp(continuingTotals.totalTuition)}</span>
                                         </div>
                                         <div className="flex justify-between">
@@ -2428,13 +2432,13 @@ export default function EnrollmentCreate({
                                         </div>
                                         <Separator className="my-1" />
                                         <div className="text-foreground flex items-center justify-between pt-1 text-base font-bold">
-                                            <span>{continuingTotals.overallTotal !== null ? "Estimated total" : "Tuition subtotal"}</span>
+                                            <span>{continuingTotals.overallTotal !== null ? "Estimated total" : "Estimated tuition subtotal"}</span>
                                             <span className="font-mono">
                                                 {formatPhp(continuingTotals.overallTotal ?? continuingTotals.totalTuition)}
                                             </span>
                                         </div>
                                         <p className="text-muted-foreground mt-2 text-xs">
-                                            Final assessment (discounts, downpayment, additional fees) is handled by the registrar.
+                                            {billingPolicy?.estimate_notice ?? DEFAULT_CONTINUING_BILLING.estimate_notice}
                                         </p>
                                     </div>
 
@@ -2619,7 +2623,7 @@ export default function EnrollmentCreate({
                                                                 </p>
                                                             </div>
                                                             <div className="text-right font-mono text-xs whitespace-nowrap sm:text-sm">
-                                                                {formatPhp(s.lecture_fee + s.laboratory_fee)}
+                                                                {formatPhp(s.lecture_fee + s.laboratory_fee + (s.is_modular ? (s.modular_fee ?? 0) : 0))}
                                                             </div>
                                                         </div>
                                                     ))}
@@ -2631,7 +2635,7 @@ export default function EnrollmentCreate({
                                         {successData.continuing && successData.tuition && (
                                             <div className="bg-primary/5 space-y-2 rounded-lg border p-3 text-sm sm:p-4">
                                                 <div className="text-muted-foreground mb-1 flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase">
-                                                    <Sparkles className="h-3.5 w-3.5" /> Estimated tuition
+                                                    <Sparkles className="h-3.5 w-3.5" /> Estimated tuition breakdown
                                                 </div>
                                                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 sm:gap-x-6">
                                                     <div className="flex justify-between">
@@ -2642,8 +2646,19 @@ export default function EnrollmentCreate({
                                                         <span className="text-muted-foreground">Laboratory fees</span>
                                                         <span className="font-mono">{formatPhp(successData.tuition.total_laboratory)}</span>
                                                     </div>
+                                                    {(successData.tuition.modular_count ?? 0) > 0 && (
+                                                        <div className="flex justify-between">
+                                                            <span className="text-muted-foreground">
+                                                                Modular ({successData.tuition.modular_count} ×{" "}
+                                                                {formatPhp(successData.tuition.modular_fee_per_subject ?? 0)})
+                                                            </span>
+                                                            <span className="font-mono">
+                                                                {formatPhp(successData.tuition.total_modular ?? 0)}
+                                                            </span>
+                                                        </div>
+                                                    )}
                                                     <div className="flex justify-between">
-                                                        <span className="text-muted-foreground">Tuition subtotal</span>
+                                                        <span className="text-muted-foreground">Estimated tuition subtotal</span>
                                                         <span className="font-mono">{formatPhp(successData.tuition.total_tuition)}</span>
                                                     </div>
                                                     <div className="flex justify-between">

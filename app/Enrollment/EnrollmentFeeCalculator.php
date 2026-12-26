@@ -51,7 +51,10 @@ final readonly class EnrollmentFeeCalculator
      */
     public function subject(array $subject, array $configuration = [], bool $modular = false, array $assessedFees = []): array
     {
-        $configuration = [...self::Defaults, ...$configuration];
+        $configuration = [
+            ...self::Defaults,
+            ...array_filter($configuration, static fn (mixed $value): bool => $value !== null),
+        ];
         $lectureUnits = array_key_exists('enrolled_lecture_units', $assessedFees) && $assessedFees['enrolled_lecture_units'] !== null
             ? max(0.0, (float) $assessedFees['enrolled_lecture_units'])
             : max(0.0, (float) ($subject['lecture'] ?? 0));

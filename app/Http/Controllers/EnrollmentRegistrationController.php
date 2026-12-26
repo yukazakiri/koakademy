@@ -1160,6 +1160,8 @@ final class EnrollmentRegistrationController extends Controller
             'email' => ['required', 'email', 'max:255'],
             'student_id' => ['required', 'string', 'max:64'],
             'search' => ['nullable', 'string', 'max:100'],
+            'academic_year' => ['nullable', 'integer', 'in:1,2,3,4,5,11,12'],
+            'semester' => ['nullable', 'integer', 'in:1,2,3'],
             'proof_token' => ['nullable', 'string', 'max:256'],
         ]);
 
@@ -1209,7 +1211,25 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         $schoolYear = $settings->getSystemDefaultSchoolYearString();
-        $semester = $settings->getSystemDefaultSemester();
+        $semester = isset($validated['semester'])
+            ? (int) $validated['semester']
+            : $settings->getSystemDefaultSemester();
+        $academicYear = isset($validated['academic_year'])
+            ? (int) $validated['academic_year']
+            : ($student->academic_year !== null ? (int) $student->academic_year : null);
+
+        $schoolId = $this->resolveSiteSchoolId($student);
+        $resolvedBilling = $this->resolveContinuingBillingConfiguration(
+            student: $student,
+            schoolId: $schoolId,
+            schoolYear: $schoolYear,
+            semester: $semester,
+            academicYear: $academicYear,
+        );
+        $feeConfiguration = $resolvedBilling['configuration'];
+        $feeCalculator = app(EnrollmentFeeCalculator::class);
+        $resolvedLectureRate = (float) ($feeConfiguration['course_lecture_rate_per_unit'] ?? 0);
+        $resolvedLaboratoryRate = (float) ($feeConfiguration['course_laboratory_rate_per_unit'] ?? 0);
 
         // Determine which subject codes have at least one class open this period
         // (mirrors the admin searchSubjects logic so the ⭐ indicator works).
@@ -1271,18 +1291,25 @@ final class EnrollmentRegistrationController extends Controller
             ->orderBy('code')
             ->limit(200)
             ->get()
-            ->map(fn (Subject $subject): array => [
-                'id' => $subject->id,
-                'code' => $subject->code,
-                'title' => $subject->title,
-                'lecture' => (int) ($subject->lecture ?? 0),
-                'laboratory' => (int) ($subject->laboratory ?? 0),
-                'academic_year' => (int) ($subject->academic_year ?? 0),
-                'semester' => (int) ($subject->semester ?? 0),
-                'lec_per_unit' => (float) ($subject->course?->lec_per_unit ?? 0),
-                'lab_per_unit' => (float) ($subject->course?->lab_per_unit ?? 0),
-                'has_classes' => $subjectsWithClasses->contains($subject->code),
-            ])
+            ->map(function (Subject $subject) use ($subjectsWithClasses, $feeCalculator, $feeConfiguration, $resolvedLectureRate, $resolvedLaboratoryRate): array {
+                $standardQuote = $feeCalculator->subject($subject->toArray(), $feeConfiguration, false);
+                $modularQuote = $feeCalculator->subject($subject->toArray(), $feeConfiguration, true);
+
+                return [
+                    'id' => $subject->id,
+                    'code' => $subject->code,
+                    'title' => $subject->title,
+                    'lecture' => (int) ($subject->lecture ?? 0),
+                    'laboratory' => (int) ($subject->laboratory ?? 0),
+                    'academic_year' => (int) ($subject->academic_year ?? 0),
+                    'semester' => (int) ($subject->semester ?? 0),
+                    'lec_per_unit' => $resolvedLectureRate,
+                    'lab_per_unit' => $resolvedLaboratoryRate,
+                    'has_classes' => $subjectsWithClasses->contains($subject->code),
+                    'standard_quote' => $standardQuote,
+                    'modular_quote' => $modularQuote,
+                ];
+            })
             ->values();
 
         return response()->json([
@@ -1290,10 +1317,22 @@ final class EnrollmentRegistrationController extends Controller
                 'id' => $student->Course?->id,
                 'code' => $student->Course?->code,
                 'title' => $student->Course?->title,
-                'lec_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
-                'lab_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
-                'miscellaneous' => $student->Course?->getMiscellaneousFee(),
-                'miscellaneous_fee_configured' => $student->Course?->getMiscellaneousFee() !== null,
+                'lec_per_unit' => $resolvedLectureRate,
+                'lab_per_unit' => $resolvedLaboratoryRate,
+                'miscellaneous' => $resolvedBilling['miscellaneous_fee'],
+                'miscellaneous_fee_configured' => $resolvedBilling['miscellaneous_fee_configured'],
+            ],
+            'billing' => [
+                'runtime' => $resolvedBilling['runtime'],
+                'lecture_fee_basis' => (string) ($feeConfiguration['lecture_fee_basis'] ?? EnrollmentFeeCalculator::Defaults['lecture_fee_basis']),
+                'laboratory_fee_basis' => (string) ($feeConfiguration['laboratory_fee_basis'] ?? EnrollmentFeeCalculator::Defaults['laboratory_fee_basis']),
+                'nstp_code_marker' => (string) ($feeConfiguration['nstp_code_marker'] ?? EnrollmentFeeCalculator::Defaults['nstp_code_marker']),
+                'nstp_lecture_multiplier' => (float) ($feeConfiguration['nstp_lecture_multiplier'] ?? EnrollmentFeeCalculator::Defaults['nstp_lecture_multiplier']),
+                'modular_laboratory_multiplier' => (float) ($feeConfiguration['modular_laboratory_multiplier'] ?? EnrollmentFeeCalculator::Defaults['modular_laboratory_multiplier']),
+                'modular_fee' => round((float) ($feeConfiguration['modular_fee'] ?? EnrollmentFeeCalculator::Defaults['modular_fee']), 2),
+                'miscellaneous_fee' => $resolvedBilling['miscellaneous_fee'],
+                'miscellaneous_fee_configured' => $resolvedBilling['miscellaneous_fee_configured'],
+                'estimate_notice' => 'Estimated fees based on the current billing policy. Final fees are pinned when you submit and confirmed by the registrar.',
             ],
             'subjects' => $subjects,
         ]);
@@ -1486,45 +1525,14 @@ final class EnrollmentRegistrationController extends Controller
         }
         $automaticAdditionalFees = $periodService->appendLateFeeIfApplicable([], $periodStatus);
 
-        $policyBillingConfig = [];
-        if (Feature::active(\App\Features\DynamicEnrollmentPolicies::class)) {
-            $previewContext = new EnrollmentContext(
-                schoolId: $student->school_id !== null ? (int) $student->school_id : null,
-                studentType: $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (is_string($student->student_type) ? $student->student_type : null),
-                courseId: (int) $student->course_id,
-                schoolYear: $schoolYear,
-                semester: $semester,
-                yearLevel: (int) $validated['academic_year'],
-                channel: 'continuing',
-                student: $student,
-            );
-            $policyBillingConfig = data_get(
-                app(EnrollmentPolicyResolver::class)->resolve($previewContext)->configuration,
-                'billing.configuration',
-                [],
-            );
-        }
-
-        $feeCalculator = app(EnrollmentFeeCalculator::class);
-        $feeConfiguration = [
-            ...EnrollmentFeeCalculator::Defaults,
-            ...(is_array($policyBillingConfig) ? $policyBillingConfig : []),
-            'course_lecture_rate_per_unit' => data_get($policyBillingConfig, 'course_lecture_rate_per_unit') ?? (float) ($student->Course?->lec_per_unit ?? 0),
-            'course_laboratory_rate_per_unit' => data_get($policyBillingConfig, 'course_laboratory_rate_per_unit') ?? (float) ($student->Course?->lab_per_unit ?? 0),
-        ];
-
-        $computedSubjects = collect($validated['subjects'])
-            ->map(function (array $row) use ($subjectModels, $feeCalculator, $feeConfiguration): array {
+        $submittedSubjects = collect($validated['subjects'])
+            ->map(function (array $row) use ($subjectModels): array {
                 /** @var Subject $subject */
                 $subject = $subjectModels->get((int) $row['subject_id']);
-                $isModular = (bool) ($row['is_modular'] ?? false);
-                $fees = $feeCalculator->subject($subject->toArray(), $feeConfiguration, $isModular);
 
                 return [
                     'subject_id' => $subject->id,
-                    'is_modular' => $isModular,
-                    'lecture_fee' => $fees['lecture_fee'],
-                    'laboratory_fee' => $fees['laboratory_fee'],
+                    'is_modular' => (bool) ($row['is_modular'] ?? false),
                     'enrolled_lecture_units' => (int) ($subject->lecture ?? 0),
                     'enrolled_laboratory_units' => (int) ($subject->laboratory ?? 0),
                 ];
@@ -1619,7 +1627,7 @@ final class EnrollmentRegistrationController extends Controller
         }
 
         try {
-            [$enrollment, $tuition] = DB::transaction(function () use ($validated, $computedSubjects, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator, $legalNotices, $schoolId, $resolvedNotice, $automaticAdditionalFees): array {
+            [$enrollment, $tuition] = DB::transaction(function () use ($validated, $submittedSubjects, $subjectModels, $student, $schoolYear, $semester, $enrollmentService, $workflowCoordinator, $legalNotices, $schoolId, $resolvedNotice, $automaticAdditionalFees): array {
                 $consentTimestamp = now();
                 $marketingConsent = (bool) ($validated['marketing_consent'] ?? false);
                 $student->update([
@@ -1651,7 +1659,7 @@ final class EnrollmentRegistrationController extends Controller
                         'academic_year' => (int) $validated['academic_year'],
                         'school_year' => $schoolYear,
                     ],
-                    subjects: $computedSubjects,
+                    subjects: $submittedSubjects,
                     additionalFees: $automaticAdditionalFees,
                     billingOverrides: ['discount_percentage' => 0, 'downpayment' => 0],
                     channel: 'continuing',
@@ -1659,10 +1667,30 @@ final class EnrollmentRegistrationController extends Controller
                 );
                 $enrollment = $workflowCoordinator->submit(
                     $submission,
-                    function (StudentEnrollment $legacyEnrollment) use ($validated, $computedSubjects, $schoolId, $student, $schoolYear, $semester, $enrollmentService, $automaticAdditionalFees): void {
-                        foreach ($computedSubjects as $subjectData) {
-                            $legacyEnrollment->subjectsEnrolled()->create([
+                    function (StudentEnrollment $legacyEnrollment) use ($validated, $submittedSubjects, $subjectModels, $schoolId, $student, $schoolYear, $semester, $enrollmentService, $automaticAdditionalFees): void {
+                        $feeCalculator = app(EnrollmentFeeCalculator::class);
+                        $feeConfiguration = app(EnrollmentFeePolicy::class)->forEnrollment($legacyEnrollment);
+                        $legacySubjects = [];
+
+                        foreach ($submittedSubjects as $subjectData) {
+                            /** @var Subject $subject */
+                            $subject = $subjectModels->get((int) $subjectData['subject_id']);
+                            $fees = $feeCalculator->subject(
+                                $subject->toArray(),
+                                $feeConfiguration,
+                                (bool) $subjectData['is_modular'],
+                                $subjectData,
+                            );
+
+                            $row = [
                                 ...$subjectData,
+                                'lecture_fee' => $fees['lecture_fee'],
+                                'laboratory_fee' => $fees['laboratory_fee'],
+                            ];
+                            $legacySubjects[] = $row;
+
+                            $legacyEnrollment->subjectsEnrolled()->create([
+                                ...$row,
                                 'school_id' => $schoolId,
                                 'class_id' => null,
                                 'student_id' => $student->id,
@@ -1678,7 +1706,7 @@ final class EnrollmentRegistrationController extends Controller
                             ]);
                         }
                         $tuition = $enrollmentService->createStudentTuition($legacyEnrollment, [
-                            'subjectsEnrolled' => $computedSubjects,
+                            'subjectsEnrolled' => $legacySubjects,
                             'discount' => 0,
                             'downpayment' => 0,
                             'additionalFees' => $automaticAdditionalFees,
@@ -1688,6 +1716,7 @@ final class EnrollmentRegistrationController extends Controller
                         }
                     },
                 );
+                $enrollment->load(['subjectsEnrolled.subject', 'studentTuition', 'policySnapshot', 'course']);
                 $tuition = $enrollment->studentTuition;
 
                 $legalNotices->recordEnrollmentConsent(
@@ -1760,20 +1789,34 @@ final class EnrollmentRegistrationController extends Controller
             return $redirect;
         }
 
-        // Build a rich summary payload for the success screen.
-        $subjectsSummary = collect($computedSubjects)->map(function (array $row) use ($subjectModels): array {
-            $model = $subjectModels->get($row['subject_id']);
+        // Build a rich summary payload for the success screen from persisted rows.
+        $enrollment->load(['subjectsEnrolled.subject', 'studentTuition', 'policySnapshot', 'course']);
+        $tuition = $enrollment->studentTuition;
+        $persistedFeePolicy = app(EnrollmentFeePolicy::class)->forEnrollment($enrollment);
+        $modularFeePerSubject = round(
+            (float) ($persistedFeePolicy['modular_fee'] ?? EnrollmentFeeCalculator::Defaults['modular_fee']),
+            2,
+        );
+
+        $subjectsSummary = $enrollment->subjectsEnrolled->map(function ($subjectEnrollment) use ($modularFeePerSubject): array {
+            $isModular = (bool) $subjectEnrollment->is_modular;
 
             return [
-                'code' => $model?->code ?? '—',
-                'title' => $model?->title ?? 'Subject',
-                'lecture_units' => (int) ($row['enrolled_lecture_units'] ?? 0),
-                'laboratory_units' => (int) ($row['enrolled_laboratory_units'] ?? 0),
-                'is_modular' => (bool) ($row['is_modular'] ?? false),
-                'lecture_fee' => (float) ($row['lecture_fee'] ?? 0),
-                'laboratory_fee' => (float) ($row['laboratory_fee'] ?? 0),
+                'code' => $subjectEnrollment->subject?->code ?? '—',
+                'title' => $subjectEnrollment->subject?->title ?? 'Subject',
+                'lecture_units' => (int) ($subjectEnrollment->enrolled_lecture_units ?? $subjectEnrollment->subject?->lecture ?? 0),
+                'laboratory_units' => (int) ($subjectEnrollment->enrolled_laboratory_units ?? $subjectEnrollment->subject?->laboratory ?? 0),
+                'is_modular' => $isModular,
+                'lecture_fee' => round((float) ($subjectEnrollment->lecture_fee ?? 0), 2),
+                'laboratory_fee' => round((float) ($subjectEnrollment->laboratory_fee ?? 0), 2),
+                'modular_fee' => $isModular ? $modularFeePerSubject : 0.0,
             ];
         })->values()->all();
+
+        $modularCount = $enrollment->subjectsEnrolled
+            ->filter(static fn ($row): bool => (bool) $row->is_modular && ! (bool) $row->exclude_from_tuition)
+            ->count();
+        $totalModular = round($modularCount * $modularFeePerSubject, 2);
 
         $totalUnits = array_sum(array_map(
             static fn (array $s): int => $s['lecture_units'] + $s['laboratory_units'],
@@ -1810,12 +1853,83 @@ final class EnrollmentRegistrationController extends Controller
             'tuition' => $tuition ? [
                 'total_lectures' => (float) $tuition->total_lectures,
                 'total_laboratory' => (float) $tuition->total_laboratory,
+                'modular_count' => $modularCount,
+                'modular_fee_per_subject' => $modularFeePerSubject,
+                'total_modular' => $totalModular,
                 'total_tuition' => (float) $tuition->total_tuition,
                 'miscellaneous' => (float) $tuition->total_miscelaneous_fees,
                 'overall' => (float) $tuition->overall_tuition,
                 'balance' => (float) $tuition->total_balance,
             ] : null,
         ]);
+    }
+
+    /**
+     * Resolve the effective billing configuration for continuing-enrollment fee quotes.
+     *
+     * @return array{
+     *     runtime: string,
+     *     configuration: array<string, mixed>,
+     *     miscellaneous_fee: ?float,
+     *     miscellaneous_fee_configured: bool,
+     * }
+     */
+    private function resolveContinuingBillingConfiguration(
+        Student $student,
+        ?int $schoolId,
+        string $schoolYear,
+        int $semester,
+        ?int $academicYear,
+    ): array {
+        $resolvedSchoolId = $schoolId ?? $this->resolveSiteSchoolId($student);
+        $runtime = Feature::active(\App\Features\DynamicEnrollmentPolicies::class)
+            ? StudentEnrollment::WorkflowRuntimePolicyV1
+            : StudentEnrollment::WorkflowRuntimeLegacy;
+
+        $policyBillingConfig = [];
+        if ($runtime === StudentEnrollment::WorkflowRuntimePolicyV1) {
+            $studentType = $student->student_type instanceof BackedEnum
+                ? (string) $student->student_type->value
+                : (is_string($student->student_type) ? $student->student_type : null);
+
+            $context = new EnrollmentContext(
+                schoolId: $resolvedSchoolId,
+                studentType: $studentType,
+                courseId: $student->course_id !== null ? (int) $student->course_id : null,
+                schoolYear: $schoolYear,
+                semester: $semester,
+                yearLevel: $academicYear,
+                channel: 'continuing',
+                student: $student,
+            );
+            $rawBilling = data_get(
+                app(EnrollmentPolicyResolver::class)->resolve($context)->configuration,
+                'billing.configuration',
+                [],
+            );
+            $policyBillingConfig = is_array($rawBilling)
+                ? array_filter($rawBilling, static fn (mixed $value): bool => $value !== null)
+                : [];
+        }
+
+        $configuration = [
+            ...EnrollmentFeeCalculator::Defaults,
+            'course_lecture_rate_per_unit' => (float) ($student->Course?->lec_per_unit ?? 0),
+            'course_laboratory_rate_per_unit' => (float) ($student->Course?->lab_per_unit ?? 0),
+            ...$policyBillingConfig,
+        ];
+
+        $miscellaneousFee = EnrollmentFeeCalculator::resolveMiscellaneousFee(
+            $configuration,
+            $student->Course?->getMiscellaneousFee(),
+        );
+
+        return [
+            'runtime' => $runtime,
+            'configuration' => $configuration,
+            'miscellaneous_fee' => $miscellaneousFee,
+            'miscellaneous_fee_configured' => $miscellaneousFee !== null,
+        ];
     }
 
     /**

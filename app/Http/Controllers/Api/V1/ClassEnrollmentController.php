@@ -785,24 +785,56 @@ final class ClassEnrollmentController extends Controller
                 ], 404);
             }
 
-            $grades = $enrollments->pluck('total_average');
+            $grades = $enrollments
+                ->pluck('total_average')
+                ->filter(static fn (mixed $v): bool => is_numeric($v))
+                ->map(static fn (mixed $v): float => (float) $v)
+                ->values();
+
+            $gradingConfig = app(GradingSystemService::class)->getConfig();
+            $gradeEvaluation = app(GradeEvaluationService::class);
+            $direction = (string) ($gradingConfig['direction'] ?? 'higher_is_better');
+            $passingGrade = (float) ($gradingConfig['passing_grade'] ?? ($direction === 'lower_is_better' ? 3.0 : 75.0));
+
+            $passingCount = $grades->filter(static function (float $grade) use ($gradeEvaluation, $gradingConfig, $direction, $passingGrade): bool {
+                $evaluation = $gradeEvaluation->evaluate($grade, $gradingConfig);
+                if (isset($evaluation['outcome'])) {
+                    return in_array($evaluation['outcome'], ['passed', 'pass'], true);
+                }
+
+                return $direction === 'lower_is_better'
+                    ? $grade <= $passingGrade
+                    : $grade >= $passingGrade;
+            })->count();
+
+            $distribution = $direction === 'lower_is_better'
+                ? [
+                    'Excellent (1.00-1.50)' => $grades->filter(static fn (float $g): bool => $g >= 1.0 && $g <= 1.5)->count(),
+                    'Good (1.51-2.25)' => $grades->filter(static fn (float $g): bool => $g > 1.5 && $g <= 2.25)->count(),
+                    'Satisfactory (2.26-3.00)' => $grades->filter(static fn (float $g): bool => $g > 2.25 && $g <= 3.0)->count(),
+                    'Conditional (3.01-4.00)' => $grades->filter(static fn (float $g): bool => $g > 3.0 && $g <= 4.0)->count(),
+                    'Failing (Above 4.00)' => $grades->filter(static fn (float $g): bool => $g > 4.0)->count(),
+                ]
+                : [
+                    'A (93-100)' => $grades->filter(static fn (float $g): bool => $g >= 93.0 && $g <= 100.0)->count(),
+                    'B (85-92)' => $grades->filter(static fn (float $g): bool => $g >= 85.0 && $g < 93.0)->count(),
+                    'C (77-84)' => $grades->filter(static fn (float $g): bool => $g >= 77.0 && $g < 85.0)->count(),
+                    'D (70-76)' => $grades->filter(static fn (float $g): bool => $g >= 70.0 && $g < 77.0)->count(),
+                    'F (Below 70)' => $grades->filter(static fn (float $g): bool => $g < 70.0)->count(),
+                ];
 
             $stats = [
                 'class_id' => $classId,
                 'class_section' => $class->section,
-                'total_students' => $enrollments->count(),
+                'total_students' => $grades->count(),
                 'highest_grade' => $grades->max(),
                 'lowest_grade' => $grades->min(),
                 'average_grade' => round((float) $grades->avg(), 2),
-                'median_grade' => round((float) $grades->sort()->median(), 2),
-                'grade_distribution' => [
-                    'A (93-100)' => $grades->whereBetween('total_average', [93, 100])->count(),
-                    'B (85-92)' => $grades->whereBetween('total_average', [85, 92])->count(),
-                    'C (77-84)' => $grades->whereBetween('total_average', [77, 84])->count(),
-                    'D (70-76)' => $grades->whereBetween('total_average', [70, 76])->count(),
-                    'F (Below 70)' => $grades->where('total_average', '<', 70)->count(),
-                ],
-                'passing_rate' => round(($grades->where('>=', 75)->count() / $grades->count()) * 100, 2),
+                'median_grade' => round((float) $grades->sort()->values()->median(), 2),
+                'grade_distribution' => $distribution,
+                'passing_threshold' => $passingGrade,
+                'grading_direction' => $direction,
+                'passing_rate' => $grades->count() > 0 ? round(($passingCount / $grades->count()) * 100, 2) : 0.0,
             ];
 
             return response()->json([

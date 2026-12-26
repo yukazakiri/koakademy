@@ -333,7 +333,9 @@ final class EnrollmentRegistrationController extends Controller
         };
 
         $courseId = (int) $payload['course_id'];
-        $course = Course::withoutSchoolScope()->with('department')->findOrFail($courseId);
+        $course = Course::withoutSchoolScope()
+            ->with(['department' => fn ($query) => $query->withoutSchoolScope()])
+            ->findOrFail($courseId);
         $courseKind = $capabilityResolver->kindForCourse($course);
 
         if ($studentTypeValue === 'tesda' && $courseKind !== 'tesda_qualification') {

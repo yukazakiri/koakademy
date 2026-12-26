@@ -57,7 +57,7 @@ final class AdministratorSettingsController extends Controller
 
             'school_starting_date' => ['nullable', 'date'],
             'school_ending_date' => ['nullable', 'date', 'after:school_starting_date'],
-            'semester' => ['nullable', 'integer', 'in:1,2'],
+            'semester' => \App\Support\AcademicTerm::validationRules(),
             'curriculum_year' => ['nullable', 'string', 'max:20'],
 
             'school_portal_url' => ['nullable', 'url', 'max:255'],

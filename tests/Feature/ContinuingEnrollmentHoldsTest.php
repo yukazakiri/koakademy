@@ -86,9 +86,18 @@ beforeEach(function (): void {
 
 function continuingPayload(Subject $subject, array $overrides = []): array
 {
+    $student = Student::withoutSchoolScope()->where('email', 'hold.student@example.com')->firstOrFail();
+    $proofToken = app(App\Services\Enrollment\EnrollmentIdentityProofService::class)->issueActionProof(
+        action: App\Services\Enrollment\EnrollmentIdentityProofService::ACTION_CONTINUING_SUBMIT,
+        student: $student,
+        email: (string) $student->email,
+        studentNumber: (string) $student->student_id,
+    );
+
     return [
         'email' => 'hold.student@example.com',
         'student_id' => '209950',
+        'proof_token' => $proofToken,
         'academic_year' => 2,
         'subjects' => [
             [
@@ -165,9 +174,8 @@ it('blocks public continuing enrollment even when override parameters are suppli
         ]),
     );
 
-    $response->assertRedirect();
-    expect((string) session('flash.error'))->toContain('active clearance/account hold')
-        ->and(StudentEnrollment::withoutSchoolScope()->count())->toBe(0)
+    $response->assertForbidden();
+    expect(StudentEnrollment::withoutSchoolScope()->count())->toBe(0)
         ->and($hold->fresh()->status)->toBe(StudentHold::StatusActive)
         ->and($hold->fresh()->overridden_by)->toBeNull();
 });

@@ -540,10 +540,12 @@ final class GeneralSettingsService
 
     /**
      * Get available semesters (can be extended if semesters become dynamic).
+     *
+     * @return array<int, string>
      */
     public function getAvailableSemesters(): array
     {
-        return [1 => '1st Semester', 2 => '2nd Semester'];
+        return \App\Support\AcademicTerm::options();
     }
 
     /**

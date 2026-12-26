@@ -270,7 +270,7 @@
 
     $studentNo = (string) ($student['student_no'] ?? $student['id'] ?? 'N/A');
     $semester = (int) ($filters['semester'] ?? 1);
-    $semesterLabel = $semester === 1 ? '1st Semester' : ($semester === 2 ? '2nd Semester' : 'Semester '.$semester);
+    $semesterLabel = \App\Support\AcademicTerm::label($semester);
     $schoolYear = (string) ($filters['school_year'] ?? '');
     $documentNo = $document_number ?? ($studentNo.'-'.preg_replace('/\s|-/u', '', $schoolYear).'-'.$semester);
 

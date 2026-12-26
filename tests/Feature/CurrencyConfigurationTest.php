@@ -179,6 +179,7 @@ it('formats all StudentTuition money accessors with zero minor units for JPY', f
         ->and($tuition->formatted_total_laboratory)->toBe('¥ 10,000')
         ->and($tuition->formatted_total_miscelaneous_fees)->toBe('¥ 10,000')
         ->and($tuition->formatted_downpayment)->toBe('¥ 10,000')
+        ->and($tuition->formatted_total_paid)->toBe('¥ 0')
         ->and($tuition->formatted_total_balance)->not->toContain('.00');
 });
 

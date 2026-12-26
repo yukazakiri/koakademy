@@ -143,7 +143,7 @@ final class StudentTuition extends Model
      */
     protected function formattedTotalPaid(): Attribute
     {
-        return Attribute::make(get: fn (): string => $this->getCurrencySymbol().' '.number_format($this->total_paid, 2));
+        return Attribute::make(get: fn (): string => $this->formatCurrencyAmount($this->total_paid));
     }
 
     /**

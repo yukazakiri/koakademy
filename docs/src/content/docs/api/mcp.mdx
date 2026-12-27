@@ -28,7 +28,7 @@ POST /mcp/koakademy
 | `Authorization` | `Bearer <oauth_access_token>` or `Bearer <sanctum_personal_access_token>` | **Yes** |
 | `Content-Type` | `application/json` | **Yes** |
 | `Accept` | `application/json` | **Yes** |
-| `X-KoAkademy-School` | School ID to scope operations to | Optional for reads (defaults to caller's primary school); **required** for mutations by multi-school super-admins without a primary school |
+| `X-KoAkademy-School` | School ID to scope operations to | Recommended for all school-bound requests; defaults to caller's primary school. **Required** for mutations by platform administrators without a primary school. |
 
 ### Rate Limiting
 
@@ -39,7 +39,7 @@ POST /mcp/koakademy
 
 ## Persona Isolation & Dynamic Discovery
 
-KoAkademy dynamically tailors `tools/list`, `resources/list`, and `prompts/list` to the authenticated user's persona and permissions (`shouldRegister()`), and enforces a fail-closed `AuthorizedCallTool` handler on `tools/call` so hidden tools can never be invoked directly.
+KoAkademy dynamically tailors `tools/list`, `resources/list`, and `prompts/list` to the authenticated user's persona and permissions (`shouldRegister()`). A direct call to a hidden tool, resource, or prompt is rejected before its handler executes. Hidden tools return a generic authorization error; module, capability, and license checks can return more specific denial reasons. Visible handlers still validate action-specific permissions and input.
 
 | Persona | Typical Roles | Data Scope | Write Capability |
 | --- | --- | --- | --- |
@@ -84,7 +84,7 @@ Keep `storage/oauth-private.key` and `storage/oauth-public.key` persistent acros
 | `MCP_ENABLED` | `true` | Master switch for `/mcp/koakademy` (can also be toggled in **Settings → API & Integrations → Model Context Protocol**) |
 | `MCP_MODULES_ENABLED` | `true` | Global switch enabling or disabling installed module MCP extensions |
 | `MCP_RATE_LIMIT` | `30` | Requests per minute per user/IP (`throttle:mcp`) |
-| `MCP_STUDENT_SELF_SERVICE_ENABLED` | `false` | Opt-in gate enabling the 4 student self-service mutation tools (`mcp:student-action`) |
+| `MCP_STUDENT_SELF_SERVICE_ENABLED` | `false` | Default for the persisted `mcp_student_self_service_enabled` setting, which controls the four student self-service mutation tools (`mcp:student-action`) |
 | `MCP_REDIRECT_DOMAINS` | Trusted clients + loopback | Comma-separated OAuth redirect origin allowlist. Defaults to loopback HTTP (`localhost`, `127.0.0.1`, `[::1]`) plus `https://claude.ai`, `https://chatgpt.com`, `https://chat.openai.com`, `https://vscode.dev`, `https://insiders.vscode.dev`, `https://cursor.sh`, and custom schemes `cursor`, `vscode`, `claude`. Non-loopback plain HTTP is always rejected. |
 | `AI_MCP_ALLOW_NON_DESTRUCTIVE_AUTO_APPROVE` | `false` | Controls whether the in-app Staff AI Assistant may auto-approve non-destructive actions when requested |
 
@@ -92,7 +92,7 @@ Keep `storage/oauth-private.key` and `storage/oauth-public.key` persistent acros
 
 ## Security, Safety & Governance Controls
 
-1. **Multi-Tenant School Isolation:** School-scoped operations resolve an authorized school via `X-KoAkademy-School` or the user's primary organization. Cross-school record references are rejected rather than falling back to defaults. Eligible multi-school administrators may have global API context for explicitly authorized operations, such as licensed consolidated reporting; use a specific school for school-bound mutations.
+1. **Multi-Tenant School Isolation:** School-scoped operations resolve an authorized school via `X-KoAkademy-School` or the user's primary organization. Cross-school record references are rejected rather than falling back to defaults. Eligible platform administrators without a primary school may have global API context. For school-bound reads without a selected school, the MCP resolver can fall back to the first active school (or first available school); school-bound mutations require an explicit school selection. Always send `X-KoAkademy-School` for school-bound requests to avoid unintended selection. Explicitly authorized consolidated reports are a separate case.
 2. **Department Scoping:** `DepartmentHead` and `ProgramChair` callers are pinned to their assigned `department_id` across analytics, curriculum programs/subjects, and queues.
 3. **Preview, Confirmation & Idempotency:** High-impact tools have action-specific contracts; use their preview or inspection step when provided. Some operations require explicit `confirm=true`; others (including student and subject batch upserts) offer `preview=true` and an optional `idempotency_key` but can write when preview is omitted. Tuition batches also use `state_hash` concurrency locking. Never assume an unconfirmed request is harmless: inspect the live tool schema and review the planned changes before issuing the write.
 4. **Published Grade-Release Lock:** Once grades for a term are published, neither faculty (`encode-and-submit-class-grades-tool`) nor standard registrars (`update-subject-enrollment-grade-tool`, `manage-subject-enrollment-tool`) can alter grades unless the caller holds `Manage:GradeRelease` or unpublishes the term first.
@@ -278,7 +278,7 @@ Visible and callable **only** by authenticated student accounts, strictly scoped
 
 #### Opt-In Safe Self-Service Tools (Requires `mcp_student_self_service_enabled` + `mcp:student-action`)
 
-Hidden from `tools/list` and blocked on direct invocation unless both the school's `mcp_student_self_service_enabled` switch and the caller's `mcp:student-action` scope are active.
+Hidden from `tools/list` and blocked on direct invocation unless both the installation's persisted `mcp_student_self_service_enabled` switch and the caller's `mcp:student-action` scope are active. Read access is also required (`mcp:read` for Sanctum or `mcp:use` for OAuth).
 
 | Tool Name | Mode | Description & Safety Gates |
 | --- | --- | --- |

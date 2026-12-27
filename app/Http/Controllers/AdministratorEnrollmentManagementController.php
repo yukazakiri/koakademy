@@ -2294,6 +2294,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             ])
             ->all();
         $allowedMethods = array_values(array_unique([
+            ...app(\App\Services\PaymentMethodSettingsService::class)->enabledValues(),
             ...array_map(static fn (PaymentMethod $m): string => $m->value, PaymentMethod::cases()),
             'cash',
             'check',

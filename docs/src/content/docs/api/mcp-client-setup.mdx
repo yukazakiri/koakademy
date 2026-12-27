@@ -10,7 +10,7 @@ Connect an external AI client to your school instance using Model Context Protoc
 - Use a reachable HTTPS KoAkademy instance and a test account with the intended role.
 - Ask the operator to confirm API and MCP access are enabled. If using OAuth, the operator must configure Passport keys; see [OAuth and environment configuration](/koakademy/api/mcp/#oauth--environment-configuration).
 - Use browser OAuth when supported. For a personal access token, request only the necessary MCP abilities and store it outside source control. Never use a wildcard token.
-- Use the intended school's ID when explicitly selecting school context. The sample origin `school.example` and school ID `1` are placeholders throughout this guide.
+- Send the intended school's ID in `X-KoAkademy-School` for school-bound requests. Platform administrators without a primary school may otherwise read from the first active school, and must explicitly select a school for mutations. The sample origin `school.example` and school ID `1` are placeholders throughout this guide.
 
 ## Connect and verify access
 

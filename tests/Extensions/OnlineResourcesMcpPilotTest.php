@@ -361,7 +361,7 @@ it('enforces persona isolation across Admin, Faculty, and Student and records mc
         ->assertOk();
 
     expect($studentDeniedAdmin->json('result.isError'))->toBeTrue()
-        ->and(mcpTextContent($studentDeniedAdmin->json('result.content.0.text')))->toContain('restricted to administrators');
+        ->and(mcpTextContent($studentDeniedAdmin->json('result.content.0.text')))->toContain('You are not authorized to access this tool.');
 
     $auditAfterDeny = McpAuditLog::query()->latest('id')->first();
     expect($auditAfterDeny?->module_name)->toBe('OnlineResources')
@@ -383,7 +383,7 @@ it('enforces persona isolation across Admin, Faculty, and Student and records mc
         ->assertOk();
 
     expect($studentDeniedFaculty->json('result.isError'))->toBeTrue()
-        ->and(mcpTextContent($studentDeniedFaculty->json('result.content.0.text')))->toContain('restricted to faculty members');
+        ->and(mcpTextContent($studentDeniedFaculty->json('result.content.0.text')))->toContain('You are not authorized to access this tool.');
 
     // Admin without online-resources.manage / export-qr cannot mutate or export QR
     Auth::forgetGuards();

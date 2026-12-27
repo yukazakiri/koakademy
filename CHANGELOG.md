@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.38.1](https://github.com/yukazakiri/koakademy/compare/v1.38.0...v1.38.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** recover stable releases and patch Carbon ([#849](https://github.com/yukazakiri/koakademy/issues/849)) ([58bef84](https://github.com/yukazakiri/koakademy/commit/58bef84556e1e348439a1145b54357e61ffb34cf))
+
 ## [1.38.0](https://github.com/yukazakiri/koakademy/compare/v1.37.0...v1.38.0) (2026-12-26)
 
 

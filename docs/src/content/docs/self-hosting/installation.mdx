@@ -68,7 +68,7 @@ koakademy status
 
 #### 2. Upgrades & Release Updates
 
-Update within your installed channel, or explicitly select a stable release. The command automatically takes a PostgreSQL dump under `/opt/koakademy/backups/`, updates the immutable image digest, runs database migrations, and performs a health-gated rolling restart. This is not a zero-downtime guarantee: check release notes and the [upgrade runbook](/koakademy/self-hosting/deployment/) for maintenance-required migrations, and verify backups and worker health first:
+Update within your installed channel, or explicitly select a stable release. The command writes a private PostgreSQL dump under `/opt/koakademy/backups/` and checks that the archive is nonempty and readable before running database migrations. It uses the selected stable image reference (edge uses a moving alias) and rolls out the application. By default it waits for the web service and ingress; verify Horizon and the scheduler separately. An archive listing is not a restore rehearsal. This is not a zero-downtime guarantee: check release notes and the [upgrade runbook](/koakademy/self-hosting/deployment/) for maintenance-required migrations, and verify backups and worker health first:
 
 ```sh
 # Follow the installed release channel
@@ -86,14 +86,14 @@ koakademy update --edge
 
 #### 3. Image Rollback
 
-If a newly deployed image experiences issues, rollback to the previous container image:
+For a compatible schema, roll back to the previous exact stable application image:
 
 ```sh
 koakademy rollback
 ```
 
 :::caution[Database Migrations]
-`koakademy rollback` rolls back the application container image only. It never rolls back database schema migrations automatically. If schema changes are breaking, restore the database backup taken during the update step from `/opt/koakademy/backups/`.
+`koakademy rollback` rolls back the application container image only. It never rolls back database schema migrations automatically. If the previous release cannot use the migrated schema, keep traffic blocked and assess any writes accepted after the backup before deciding on recovery. Restoring an earlier archive can discard those writes. See [backup and recovery](/koakademy/self-hosting/backup-recovery/). Edge uses a mutable alias, so the operator's recorded previous edge reference is not a reliable point-in-time rollback target; retain exact image digests separately.
 :::
 
 #### 4. Configure Object Storage (S3 / Cloudflare R2)
@@ -172,7 +172,9 @@ curl -fsSLO https://github.com/yukazakiri/koakademy/releases/latest/download/com
 curl -fsSL https://github.com/yukazakiri/koakademy/releases/latest/download/default.env.production.example -o .env
 chmod 600 .env
 # Edit .env: set APP_URL, DB_PASSWORD, REDIS_PASSWORD and APP_KEY.
-# Set KOAKADEMY_IMAGE to the verified release image from version.json.
+# Set KOAKADEMY_IMAGE to the verified FrankenPHP image for the release.
+# If the published version.json records :sha-<commit>, use :sha-<commit>-franken,
+# or its verified digest. The base image runs PHP-FPM rather than FrankenPHP.
 # Use the manifest and environment template from the same release.
 docker compose --env-file .env -f compose.production.yaml pull app horizon scheduler
 docker compose --env-file .env -f compose.production.yaml config --quiet

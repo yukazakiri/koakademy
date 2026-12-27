@@ -106,7 +106,20 @@ case "$command_name" in
         printf 'postgres-test-container\n'
         ;;
     exec)
-        printf 'fixture-postgres-backup\n'
+        case "$*" in
+            *pg_dump*)
+                case "${KOAKADEMY_INSTALLER_TEST_BACKUP_FAILURE:-}" in
+                    partial) printf 'fixture-incomplete-backup\n'; exit 1 ;;
+                    empty) exit 0 ;;
+                    *) printf 'fixture-postgres-backup\n' ;;
+                esac
+                ;;
+            *'pg_restore --list'*)
+                [[ "${KOAKADEMY_INSTALLER_TEST_BACKUP_FAILURE:-}" != unreadable ]] || exit 1
+                [[ "$(cat)" == fixture-postgres-backup ]] || exit 1
+                ;;
+            *) exit 1 ;;
+        esac
         ;;
     service)
         action="${1:-}"

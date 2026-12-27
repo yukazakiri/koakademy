@@ -5,7 +5,7 @@ description: Test whether a student ID and email match an existing record.
 
 <span id="student-verification-api"></span>
 
-`POST /api/students/verify` checks whether one student ID and email address match the same record. It requires Laravel Sanctum authentication. It is not authentication for the student and must not be used as proof of identity by itself.
+`POST /api/students/verify` checks whether one student ID and email address match the same record. It requires Laravel Sanctum authentication, a `mobile:write` token ability (this endpoint uses `POST`), and an administrator or faculty account. The lookup uses the authorized school context. It is not authentication for the student and must not be used as proof of identity by itself.
 
 ## Request
 
@@ -66,6 +66,8 @@ The same not-found response is used when the ID exists but belongs to a differen
 ## Other responses
 
 - HTTP `401` when Sanctum authentication is missing or invalid
+- HTTP `403` when the caller lacks the required role, token ability, or school access
 - HTTP `422` with field errors when either input fails validation
+- HTTP `429` when the rate limit is exceeded (the endpoint is limited to 30 requests per minute)
 
 Because this endpoint handles personal data, integrations should minimize retention, avoid logging submitted identifiers, use HTTPS, protect tokens, and rate-limit callers at the operator-managed edge where appropriate.

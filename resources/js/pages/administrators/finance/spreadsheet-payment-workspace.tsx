@@ -294,6 +294,10 @@ export function SpreadsheetPaymentWorkspace({
     const validationMessage = (row: LedgerRow): string | null => {
         if (row.error) return row.error;
         if (!row.student) return "Type a student ID to resolve the account.";
+        const method = paymentMethods.find((option) => option.value === row.payment_method);
+        if (!method) return "Choose an available payment method.";
+        if (method.requires_reference && row.reference_number.trim() === "") return "Enter a payment reference.";
+        if (row.reference_number.trim().length > 255) return "Payment reference must not exceed 255 characters.";
 
         if (row.charge_type === "tuition") {
             const tuition = selectedTuition(row);

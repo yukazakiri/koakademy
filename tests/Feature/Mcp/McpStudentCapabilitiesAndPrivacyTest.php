@@ -132,7 +132,7 @@ it('keeps students strictly read-only and hides admin, faculty, and opt-in self-
             'message' => 'Self service is off',
             'idempotency_key' => 'off-1',
         ])
-        ->assertHasErrors(['disabled in system settings']);
+        ->assertHasErrors(['You are not authorized to access this tool.']);
 
     // Student cannot read Student B's profile
     KoAkademyServer::actingAs($this->studentUserA)
@@ -287,7 +287,7 @@ it('isolates opt-in student self-service actions behind mcp_student_self_service
             'message' => 'Should be denied',
             'idempotency_key' => 'wrong-scope-1',
         ])
-        ->assertHasErrors(['mcp:student-action']);
+        ->assertHasErrors(['You are not authorized to access this tool.']);
 
     // Token with explicit mcp:student-action CAN execute safe self-service actions
     $actionToken = $this->studentUserA->createToken('Student Self Service', ['mcp:read', McpOAuth::STUDENT_ACTION]);

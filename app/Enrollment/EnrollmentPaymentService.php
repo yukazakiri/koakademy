@@ -77,14 +77,19 @@ final readonly class EnrollmentPaymentService
             return ActionResult::failure('A verified actor is required to record an enrollment payment.');
         }
 
-        $invoiceNumber = mb_trim((string) ($payload['invoicenumber'] ?? ''));
+        $invoice = $payload['invoicenumber'] ?? null;
+        if ($invoice !== null && ! is_string($invoice) && ! is_int($invoice)) {
+            return ActionResult::failure('Invoice number must be text.');
+        }
+        $invoiceNumber = mb_trim((string) $invoice);
         if ($receiptMode === 'required' && $invoiceNumber === '') {
             return ActionResult::failure('Invoice number is required.');
         }
 
-        $validMethods = app(PaymentMethodSettingsService::class)->enabledValues();
-        $paymentMethod = (string) ($payload['payment_method'] ?? ($validMethods[0] ?? PaymentMethod::Cash->value));
-        if (! in_array($paymentMethod, $validMethods, true)) {
+        $methodSettings = app(PaymentMethodSettingsService::class);
+        $validMethods = $methodSettings->enabledValues();
+        $paymentMethod = $methodSettings->resolveEnabledValue((string) ($payload['payment_method'] ?? ($validMethods[0] ?? PaymentMethod::Cash->value)));
+        if ($paymentMethod === null) {
             return ActionResult::failure('The selected payment method is not supported.');
         }
         $allowedMethods = is_array($billing['allowed_payment_methods'] ?? null)
@@ -101,6 +106,9 @@ final readonly class EnrollmentPaymentService
             }
         }
         $existingPayment = $enrollment->enrollmentTransactions()->where('idempotency_key', $idempotencyKey)->exists();
+        if (! $existingPayment && ($referenceError = $methodSettings->referenceError($paymentMethod, $invoice)) !== null) {
+            return ActionResult::failure($referenceError);
+        }
         $gate = $this->minimumPayments->evaluate($enrollment, $minimumConfiguration,
             $existingPayment ? 0.0 : (float) ($settlements['tuition_fee'] ?? 0));
         if (! $gate->passed) {
@@ -123,6 +131,12 @@ final readonly class EnrollmentPaymentService
             $separateInvoiceNumbers[$fee->id] = mb_trim((string) $value);
             if ($receiptMode === 'required' && $separateInvoiceNumbers[$fee->id] === '') {
                 return ActionResult::failure("Transaction number is required for {$fee->fee_name}.");
+            }
+
+            $feeIdempotencyKey = hash('sha256', "{$idempotencyKey}:additional-fee:{$fee->id}");
+            $existingFeePayment = $enrollment->enrollmentTransactions()->where('idempotency_key', $feeIdempotencyKey)->exists();
+            if (! $existingFeePayment && ($referenceError = $methodSettings->referenceError($paymentMethod, $value)) !== null) {
+                return ActionResult::failure("{$fee->fee_name}: {$referenceError}");
             }
         }
 
@@ -152,7 +166,7 @@ final readonly class EnrollmentPaymentService
 
             $persistedInvoiceNumber = is_string($link->transaction->invoicenumber)
                 ? $link->transaction->invoicenumber
-                : ($invoiceNumberForFee === '' ? null : $invoiceNumberForFee);
+                : null;
             if ($fee->transaction_number !== $persistedInvoiceNumber) {
                 $fee->update(['transaction_number' => $persistedInvoiceNumber]);
             }

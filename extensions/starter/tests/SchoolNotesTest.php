@@ -113,7 +113,7 @@ it('lists only authorized active-school notes via SchoolNotesListTool and blocks
 
     KoAkademyServer::actingAs($user)
         ->tool(SchoolNotesListTool::class, [])
-        ->assertHasErrors(['You are not permitted to view school notes.']);
+        ->assertHasErrors(['You are not authorized to access this tool.']);
 
     $user->givePermissionTo('school-notes.view');
 

@@ -43,6 +43,15 @@ final class StoreFinancePaymentRequest extends FormRequest
     public function after(): array
     {
         return [function (Validator $validator): void {
+            $paymentMethod = $this->input('payment_method');
+            $methodSettings = app(PaymentMethodSettingsService::class);
+            if (is_string($paymentMethod) && $methodSettings->isEnabled($paymentMethod)) {
+                $referenceError = $methodSettings->referenceError($paymentMethod, $this->input('reference_number'));
+                if ($referenceError !== null) {
+                    $validator->errors()->add('reference_number', $referenceError);
+                }
+            }
+
             foreach ((array) $this->input('items', []) as $index => $item) {
                 if (! is_array($item)) {
                     continue;

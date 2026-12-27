@@ -212,7 +212,7 @@ it('searches students within the authorized school and enforces permissions', fu
     $unpermittedResponse = KoAkademyServer::actingAs($this->staff)
         ->tool(SearchStudentsTool::class, ['query' => 'Maria']);
 
-    $unpermittedResponse->assertHasErrors(['You are not permitted to search student records.']);
+    $unpermittedResponse->assertHasErrors(['You are not authorized to access this tool.']);
 
     $this->staff->givePermissionTo('ViewAny:Student');
 
@@ -429,7 +429,7 @@ it('gates statement of account behind finance permissions', function (): void {
     $denied = KoAkademyServer::actingAs($this->staff)
         ->tool(GetStatementOfAccountTool::class, ['enrollment_id' => $enrollment->id]);
 
-    $denied->assertHasErrors(['You are not permitted to view statements of account.']);
+    $denied->assertHasErrors(['You are not authorized to access this tool.']);
 
     $this->staff->givePermissionTo('View:Cashier');
 
@@ -669,7 +669,7 @@ it('restricts school metrics tool to administrators', function (): void {
     $denied = KoAkademyServer::actingAs($instructor)
         ->tool(GetSchoolMetricsTool::class, []);
 
-    $denied->assertHasErrors(['This tool is restricted to administrators.']);
+    $denied->assertHasErrors(['You are not authorized to access this tool.']);
 
     $this->admin->createToken('Admin Agent', ['mcp:read']);
 
@@ -722,7 +722,7 @@ it('searches faculty members with ViewAny:Faculty permission', function (): void
     $denied = KoAkademyServer::actingAs($this->staff)
         ->tool(SearchFacultyTool::class, ['query' => 'Cruz']);
 
-    $denied->assertHasErrors(['You are not permitted to search faculty records.']);
+    $denied->assertHasErrors(['You are not authorized to access this tool.']);
 
     $this->staff->givePermissionTo('ViewAny:Faculty');
 
@@ -2007,7 +2007,7 @@ it('gates the student financial summary behind a finance permission', function (
             'student' => '2026501',
         ]);
 
-    $unpermitted->assertHasErrors(['not permitted to view tuition']);
+    $unpermitted->assertHasErrors(['You are not authorized to access this tool.']);
 });
 
 it('resolves student and subject dynamically and supports batch subject enrollment in EnrollStudentSubjectTool', function (): void {

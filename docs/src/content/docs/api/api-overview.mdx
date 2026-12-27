@@ -12,8 +12,8 @@ Use the API on your own KoAkademy instance. Start by picking the operation you n
 | Laravel Sanctum | `GET /api/settings` and settings routes | Read and manage general settings |
 | Laravel Sanctum | `/api/v1/admin/enrollments/*` (see method-specific reference) | Admin enrollment intake, lifecycle, waitlists, batch cohorts, and PDF document streaming |
 | Laravel Sanctum | `GET/PUT /api/v1/admin/settings/document-templates` | Configure institutional PDF document template providers and inspect audit history |
-| Laravel Sanctum | `POST /api/students/verify` | Match a student ID and email |
-| OAuth (read or approved write) or Laravel Sanctum (`mcp:*`) | `POST /mcp/koakademy` | Model Context Protocol (MCP) server for AI agents |
+| Laravel Sanctum (`mobile:write`); administrator or faculty account | `POST /api/students/verify` | Match a student ID and email |
+| OAuth (read or approved write) or Laravel Sanctum (`mcp:read`, with optional `mcp:write` or `mcp:student-action`) | `POST /mcp/koakademy` | Model Context Protocol (MCP) server for AI agents |
 
 Routes that exist in the application but are not listed here are internal and may change without a public compatibility guarantee. In particular, KoAkademy does not publish a student CRUD API contract.
 
@@ -36,6 +36,8 @@ Authorization: Bearer YOUR_TOKEN
 Accept: application/json
 ```
 
+Protected REST routes enforce token abilities as well as account permissions: `mobile:read` for safe HTTP methods (such as `GET`) and `mobile:write` for other methods (such as `POST`, `PUT`, `PATCH`, and `DELETE`). Even a non-mutating `POST`, such as student verification or fee calculation, requires `mobile:write`. An insufficient token ability returns HTTP `403`. Use explicitly scoped tokens; REST abilities are distinct from MCP abilities.
+
 Sanctum API-key issuance and revocation are deployment responsibilities. First-party clients use the authenticated login flow described in the admin API reference. This is not an unrestricted token-minting endpoint or a general API-key issuance contract. Never put tokens in source code, browser logs, URLs, or public issue reports.
 
 MCP clients may instead use browser-based OAuth authorization, including optional write consent for eligible users. See the [MCP authentication guide](/koakademy/api/mcp/#authentication--token-abilities).
@@ -50,13 +52,13 @@ curl --fail-with-body https://school.example/api/settings \
   -H "Accept: application/json"
 ```
 
-Replace the sample origin with your instance. The request requires `View:SystemManagementSchool`; the [settings reference](/koakademy/api/developer-api/) describes the response and permissions. For a specific authorized school, add `-H "X-KoAkademy-School: 1"` using its actual ID. Without this header the API resolves the caller's primary organization, with explicit global access available to eligible platform administrators without a primary school.
+Replace the sample origin with your instance. The request requires the `mobile:read` token ability and `View:SystemManagementSchool` permission; the [settings reference](/koakademy/api/developer-api/) describes the response and permissions. For a specific authorized school, add `-H "X-KoAkademy-School: 1"` using its actual ID. Without this header the API resolves the caller's primary organization, with explicit global access available to eligible platform administrators without a primary school.
 
 To connect an AI client rather than a REST integration, start with [Connect an MCP client](/koakademy/api/mcp-client-setup/).
 
 ## Stability and errors
 
-Most REST requests and responses use JSON and normal HTTP status codes. Document endpoints can return PDF or ZIP streams; MCP uses JSON-RPC and its own error semantics. Callers must handle at least `401` for missing/invalid authentication, `403` for denied actions, `404` for missing or disabled resources, and `422` for validation errors.
+Most REST requests and responses use JSON and normal HTTP status codes. Document endpoints can return PDF or ZIP streams; MCP uses JSON-RPC and its own error semantics. Callers must handle at least `401` for missing/invalid authentication, `403` for denied actions, `404` for missing or disabled resources, `422` for validation errors, and `429` for rate limits.
 
 Field-level compatibility is limited to examples covered by endpoint tests. Pin the latest stable KoAkademy version and verify integrations in staging before upgrades.
 

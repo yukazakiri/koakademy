@@ -24,6 +24,7 @@ use App\Notifications\StudentEnrolledVerified;
 use App\Services\EnrollmentBillingService;
 use App\Services\EnrollmentPipelineService;
 use App\Services\FinancialDocumentService;
+use App\Services\PaymentMethodSettingsService;
 use Exception;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
@@ -296,11 +297,19 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             $generalSettings = GeneralSetting::query()->first();
             $signatureData = $actionData['signature'] ?? null;
             $settlements = $actionData['settlements'] ?? [];
-            $invoiceNumber = $actionData['invoicenumber'] ?? null;
-            $paymentMethod = (string) ($actionData['payment_method'] ?? 'Cash');
+            $methodSettings = app(PaymentMethodSettingsService::class);
+            $invoice = $actionData['invoicenumber'] ?? null;
+            $paymentMethod = $methodSettings->resolveEnabledValue((string) ($actionData['payment_method'] ?? 'Cash'));
             $transactionDate = now();
 
-            if (empty($invoiceNumber)) {
+            if ($paymentMethod === null) {
+                throw new Exception('The selected payment method is not supported.');
+            }
+            if (($referenceError = $methodSettings->referenceError($paymentMethod, $invoice)) !== null) {
+                throw new Exception($referenceError);
+            }
+            $invoiceNumber = mb_trim((string) $invoice);
+            if ($invoiceNumber === '') {
                 throw new Exception('Invoice number is required.');
             }
 
@@ -326,9 +335,13 @@ final readonly class LegacyEnrollmentWorkflowAdapter
 
             foreach ($separateTransactionFees as $separateTransactionFee) {
                 $transactionNumberKey = sprintf('separate_fee_%s_transaction', $separateTransactionFee->id);
-                $transactionNumber = $actionData[$transactionNumberKey] ?? null;
+                $reference = $actionData[$transactionNumberKey] ?? null;
+                if (($referenceError = $methodSettings->referenceError($paymentMethod, $reference)) !== null) {
+                    throw new Exception($separateTransactionFee->fee_name.': '.$referenceError);
+                }
+                $transactionNumber = mb_trim((string) $reference);
 
-                if (empty($transactionNumber)) {
+                if ($transactionNumber === '') {
                     throw new Exception('Transaction number is required for '.$separateTransactionFee->fee_name);
                 }
 

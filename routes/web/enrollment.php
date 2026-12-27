@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Http\Controllers\EnrollmentPolicyContextController;
 use App\Http\Controllers\EnrollmentRegistrationController;
 use App\Settings\SiteSettings;
+use App\Support\DocumentationCatalog;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
@@ -46,7 +47,7 @@ Route::post('/enrollment/continuing', [EnrollmentRegistrationController::class, 
     ->middleware('throttle:public-enrollment-submit')
     ->name('enrollment.continuing.store');
 
-Route::get('/api-docs', fn () => redirect('/docs/v1/introduction'))->name('api-docs');
+Route::get('/api-docs', fn () => redirect('/docs/v1/api-overview'))->name('api-docs');
 
 Route::get('/docs', fn () => redirect('/docs/v1'))->name('docs');
 
@@ -58,74 +59,39 @@ Route::get('/docs/v1/{slug?}', function (?string $slug = null) {
     $legacyGuideDirectory = base_path('docs/guide');
     $legacyApiDirectory = base_path('docs/api');
     $currentDocumentationDirectory = base_path('docs/src/content/docs');
-    $usesLegacyDocumentation = File::isDirectory($legacyGuideDirectory) && File::isDirectory($legacyApiDirectory);
+    $usesLegacyDocumentation = ! File::exists(base_path('docs/navigation.json'))
+        && File::isDirectory($legacyGuideDirectory) && File::isDirectory($legacyApiDirectory);
     $guideDirectory = $usesLegacyDocumentation ? $legacyGuideDirectory : $currentDocumentationDirectory;
     $apiDirectory = $usesLegacyDocumentation ? $legacyApiDirectory : "{$currentDocumentationDirectory}/api";
 
     abort_unless(File::isDirectory($guideDirectory) && File::isDirectory($apiDirectory), 404);
 
-    $operatorDocumentationPaths = [
-        'introduction' => 'user-guide/introduction',
-    ];
-    $developerDocumentationPaths = [
-        'developer-introduction' => 'start-here/introduction',
-        'installation' => 'self-hosting/installation',
-        'docker' => 'self-hosting/deployment',
-        'configuration' => 'self-hosting/configuration',
-        'troubleshooting' => 'self-hosting/troubleshooting',
-        'contributing' => 'start-here/contributing',
-        'development' => 'start-here/development',
-        'enrollment-policy-extensions' => 'development/enrollment-policy-extensions',
-    ];
-
-    $type = 'guide';
-    if (Str::startsWith($slug, 'api-') || File::exists("{$apiDirectory}/{$slug}.mdx")) {
-        $type = 'api';
-    } elseif (! $usesLegacyDocumentation && array_key_exists($slug, $developerDocumentationPaths)) {
-        $type = 'developer';
-    }
-
+    $catalog = null;
     $path = null;
 
-    if ($type !== 'api') {
-        $currentDocumentationPaths = [...$operatorDocumentationPaths, ...$developerDocumentationPaths];
-        $currentDocumentationPath = $currentDocumentationPaths[$slug] ?? null;
-
-        if (! $usesLegacyDocumentation && $currentDocumentationPath && File::exists("{$guideDirectory}/{$currentDocumentationPath}.mdx")) {
-            $path = "{$guideDirectory}/{$currentDocumentationPath}.mdx";
-        }
-
-        $files = File::allFiles($guideDirectory);
-        foreach ($files as $file) {
-            if ($path) {
-                break;
-            }
-
-            if (! $usesLegacyDocumentation) {
-                $allowedDirectories = $type === 'developer'
-                    ? ['start-here', 'system', 'maintainers', 'self-hosting', 'development']
-                    : ['user-guide', 'enrollment-policies'];
-                $allowedPrefixes = array_map(
-                    fn (string $directory): string => "{$guideDirectory}/{$directory}".DIRECTORY_SEPARATOR,
-                    $allowedDirectories,
-                );
-
-                if (! Str::startsWith($file->getPathname(), $allowedPrefixes)) {
-                    continue;
+    if (! $usesLegacyDocumentation) {
+        $catalog = new DocumentationCatalog;
+        $document = $catalog->resolve($slug);
+        abort_unless($document !== null || $slug === 'index', 404);
+        $path = $document['path'] ?? null;
+        $type = $document['area'] ?? 'guide';
+        $slug = $document['id'] ?? $slug;
+    } else {
+        $type = Str::startsWith($slug, 'api-') || File::exists("{$apiDirectory}/{$slug}.mdx") ? 'api' : 'guide';
+        if ($type === 'api') {
+            foreach (['mdx', 'md'] as $extension) {
+                if (File::exists("{$apiDirectory}/{$slug}.{$extension}")) {
+                    $path = "{$apiDirectory}/{$slug}.{$extension}";
+                    break;
                 }
             }
-
-            if ($file->getFilenameWithoutExtension() === $slug) {
-                $path = $file->getPathname();
-                break;
+        } else {
+            foreach (File::allFiles($guideDirectory) as $file) {
+                if ($file->getFilenameWithoutExtension() === $slug) {
+                    $path = $file->getPathname();
+                    break;
+                }
             }
-        }
-    } else {
-        $apiFile = "{$apiDirectory}/{$slug}.mdx";
-        if (File::exists($apiFile)) {
-            $path = $apiFile;
-        } elseif (File::exists("{$apiDirectory}/{$slug}.md")) {
-            $path = "{$apiDirectory}/{$slug}.md";
         }
     }
 
@@ -136,7 +102,7 @@ Route::get('/docs/v1/{slug?}', function (?string $slug = null) {
         abort(404);
     }
 
-    $rawContent = File::get($path);
+    $rawContent = str_replace(["\r\n", "\r"], "\n", File::get($path));
     $frontmatter = [];
     $body = $rawContent;
     $tableOfContents = [];
@@ -180,37 +146,17 @@ Route::get('/docs/v1/{slug?}', function (?string $slug = null) {
             ];
         }
     } else {
-        preg_match_all('/^(#{2,3})\s+(.+)$/m', $body, $headingMatches, PREG_SET_ORDER);
-        foreach ($headingMatches as $heading) {
-            $title = mb_trim($heading[2]);
-            $tableOfContents[] = [
-                'id' => Str::slug($title),
-                'title' => $title,
-                'level' => mb_strlen($heading[1]),
-            ];
-        }
+        $tableOfContents = DocumentationCatalog::headings($body);
     }
 
     $navigation = [];
 
-    if ($type !== 'api') {
-        $documentationSections = $usesLegacyDocumentation
-            ? collect(File::directories($guideDirectory))
-                ->mapWithKeys(fn (string $directory): array => [basename($directory) => Str::title(str_replace('-', ' ', basename($directory)))])
-                ->all()
-            : match ($type) {
-                'developer' => [
-                    'start-here' => 'Getting started',
-                    'system' => 'System internals',
-                    'maintainers' => 'Maintainers',
-                    'self-hosting' => 'Self-hosting',
-                    'development' => 'Development and extensions',
-                ],
-                default => [
-                    'user-guide' => 'Using KoAkademy',
-                    'enrollment-policies' => 'Enrollment Blueprints',
-                ],
-            };
+    if ($catalog !== null) {
+        $navigation = $catalog->navigation($type);
+    } elseif ($type !== 'api') {
+        $documentationSections = collect(File::directories($guideDirectory))
+            ->mapWithKeys(fn (string $directory): array => [basename($directory) => Str::title(str_replace('-', ' ', basename($directory)))])
+            ->all();
 
         foreach ($documentationSections as $directoryName => $title) {
             $dir = "{$guideDirectory}/{$directoryName}";
@@ -218,7 +164,7 @@ Route::get('/docs/v1/{slug?}', function (?string $slug = null) {
                 continue;
             }
 
-            $files = $usesLegacyDocumentation ? File::files($dir) : File::allFiles($dir);
+            $files = File::files($dir);
 
             $children = [];
 
@@ -356,6 +302,7 @@ Route::get('/docs/v1/{slug?}', function (?string $slug = null) {
             'tableOfContents' => $tableOfContents,
         ],
         'navigation' => $navigation,
+        'canonicalLinks' => $catalog?->canonicalLinks() ?? [],
         'seo' => $seo,
     ]);
 })->name('docs.v1.slug');

@@ -8,7 +8,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { slug as documentationPage } from "@/routes/docs/v1";
 import { Head, Link, router, usePage } from "@inertiajs/react";
-import { IconChevronRight, IconMenu, IconSchool, IconSearch, IconSparkles } from "@tabler/icons-react";
+import { IconChevronRight, IconMenu, IconSchool, IconSearch } from "@tabler/icons-react";
 import { useEffect, useRef, useState } from "react";
 
 interface Branding {
@@ -34,6 +34,7 @@ interface TocItem {
     id: string;
     title: string;
     level: number;
+    line?: number;
 }
 
 interface SEOData {
@@ -70,6 +71,7 @@ interface PageProps {
         tableOfContents: TocItem[];
     };
     navigation: DocSection[];
+    canonicalLinks: Record<string, string>;
     seo: SEOData;
     [key: string]: unknown;
 }
@@ -269,11 +271,6 @@ export default function DocsIndex() {
                                     </div>
                                 )}
                             </div>
-
-                            <Button variant="outline" size="sm" className="hidden h-9 gap-2 sm:flex">
-                                <IconSparkles className="size-4" />
-                                Ask AI
-                            </Button>
                         </div>
                     </div>
                 </header>
@@ -301,7 +298,7 @@ export default function DocsIndex() {
 
                                 <Separator />
 
-                                <MarkdownContent content={page.content} />
+                                <MarkdownContent content={page.content} headings={toc} canonicalLinks={props.canonicalLinks} />
                             </div>
                         </main>
 
@@ -508,11 +505,22 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
     );
 }
 
-function MarkdownContent({ content }: { content: string }) {
-    const lines = content.split("\n");
+function MarkdownContent({
+    content,
+    headings,
+    canonicalLinks,
+}: {
+    content: string;
+    headings: TocItem[];
+    canonicalLinks: Record<string, string>;
+}) {
+    const headingIds = new Map(headings.filter((item) => item.line !== undefined).map((item) => [item.line, item.id]));
+    const parseInlineStyles = (text: string) => renderInlineStyles(text, canonicalLinks);
+    const lines = [...content.split("\n"), ""];
     const elements: React.ReactNode[] = [];
 
     let inCodeBlock = false;
+    let fenceMarker = "";
     let codeBlockLines: string[] = [];
     let codeBlockLang = "";
     let inTable = false;
@@ -524,15 +532,19 @@ function MarkdownContent({ content }: { content: string }) {
             return;
         }
 
-        if (line.startsWith("```")) {
+        const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+        if (fence) {
             if (!inCodeBlock) {
                 inCodeBlock = true;
-                codeBlockLang = line.slice(3).trim();
+                fenceMarker = fence[1];
+                codeBlockLang = fence[2].trim();
                 codeBlockLines = [];
-            } else {
+            } else if (fence[1][0] === fenceMarker[0] && fence[1].length >= fenceMarker.length && fence[2].trim() === "") {
                 elements.push(<CodeBlock key={index} code={codeBlockLines.join("\n")} language={codeBlockLang} />);
                 inCodeBlock = false;
                 codeBlockLines = [];
+            } else {
+                codeBlockLines.push(line);
             }
             return;
         }
@@ -596,6 +608,12 @@ function MarkdownContent({ content }: { content: string }) {
             tableRows = [];
         }
 
+        const anchor = line.trim().match(/^<span id=["']([\w-]+)["']><\/span>$/);
+        if (anchor) {
+            elements.push(<span key={index} id={anchor[1]} className="scroll-m-20" />);
+            return;
+        }
+
         // Custom MDX components
         if (line.includes("<Warning>") || line.includes("<Note>")) {
             const warningMatch = line.match(/<Warning>(.*?)<\/Warning>/s);
@@ -645,10 +663,7 @@ function MarkdownContent({ content }: { content: string }) {
         }
         if (line.startsWith("## ")) {
             const text = line.replace("## ", "").trim();
-            const id = text
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, "-")
-                .replace(/(^-|-$)/g, "");
+            const id = headingIds.get(index) ?? text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
             elements.push(
                 <h2 key={index} id={id} className="mt-10 mb-4 scroll-m-20 border-b pb-2 text-2xl font-bold tracking-tight first:mt-0">
                     {text}
@@ -658,10 +673,7 @@ function MarkdownContent({ content }: { content: string }) {
         }
         if (line.startsWith("### ")) {
             const text = line.replace("### ", "").trim();
-            const id = text
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, "-")
-                .replace(/(^-|-$)/g, "");
+            const id = headingIds.get(index) ?? text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
             elements.push(
                 <h3 key={index} id={id} className="mt-8 mb-3 scroll-m-20 text-xl font-semibold tracking-tight">
                     {text}
@@ -713,7 +725,7 @@ function MarkdownContent({ content }: { content: string }) {
     return <div className="space-y-1">{elements}</div>;
 }
 
-function parseInlineStyles(text: string): React.ReactNode[] {
+function renderInlineStyles(text: string, canonicalLinks: Record<string, string>): React.ReactNode[] {
     const parts = text.split(/(\*\*.*?\*\*|`.*?`|\[.*?\]\(.*?\))/g);
     return parts.map((part, i) => {
         if (part.startsWith("**") && part.endsWith("**")) {
@@ -733,7 +745,9 @@ function parseInlineStyles(text: string): React.ReactNode[] {
         const linkMatch = part.match(/\[(.*?)\]\((.*?)\)/);
         if (linkMatch) {
             const [, linkText, url] = linkMatch;
-            const cleanUrl = url.replace(/\.mdx$/, "");
+            const [pathname, suffix = ""] = url.match(/^([^?#]*)(.*)$/)?.slice(1) ?? [url, ""];
+            const mapped = canonicalLinks[pathname.replace(/\/$/, "")];
+            const cleanUrl = mapped ? `${mapped}${suffix}` : url.replace(/\.mdx$/, "");
             return (
                 <a key={i} href={cleanUrl} className="text-primary underline-offset-4 hover:underline">
                     {linkText}

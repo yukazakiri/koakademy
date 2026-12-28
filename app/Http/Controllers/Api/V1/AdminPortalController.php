@@ -961,7 +961,7 @@ final class AdminPortalController extends Controller
             'decision' => ['required', 'string', 'in:approved,returned'],
             'note' => ['nullable', 'string', 'max:1000'],
             'approved_amount' => ['nullable', 'numeric', 'min:0.01', 'max:9999999.99'],
-            'payment_method' => ['nullable', 'string', 'max:50'],
+            'payment_method' => ['nullable', 'string', 'max:64'],
             'reference_number' => ['nullable', 'string', 'max:255'],
         ]);
 

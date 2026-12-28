@@ -259,6 +259,7 @@ it('blocks finance payment against cancelled enrollments and disallowed policy p
     expect(fn () => app(RecordFinancePayment::class)->record($actor, [
         'student_id' => $student->id,
         'payment_method' => PaymentMethod::GCash->value,
+        'reference_number' => 'GCASH-POLICY-GUARD',
         'items' => [[
             'type' => 'tuition',
             'tuition_id' => $activeTuition->id,

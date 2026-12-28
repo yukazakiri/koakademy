@@ -33,6 +33,7 @@ export function ClassworkGradebookPanel({
     const [searchQuery, setSearchQuery] = useState("");
     const [termFilter, setTermFilter] = useState<string>("all");
     const [categoryFilter, setCategoryFilter] = useState<string>("all");
+    const isSymbolic = gradingPolicy?.input_type === "symbol";
 
     const categories = useMemo(
         () => gradebook?.config?.categories ?? setup?.categories ?? [],
@@ -99,8 +100,11 @@ export function ClassworkGradebookPanel({
                 const avg = row.category_averages[c.key];
                 return avg == null ? "" : `${avg.toFixed(1)}%`;
             });
-            const proposed =
-                row.proposed_symbol ?? (row.proposed_grade != null ? formatPolicyGrade(row.proposed_grade, gradingPolicy) : "");
+            const proposed = isSymbolic
+                ? (row.proposed_symbol ?? "")
+                : row.proposed_grade != null
+                  ? formatPolicyGrade(row.proposed_grade, gradingPolicy)
+                  : "";
             const line = [
                 row.student_id,
                 row.student_name,
@@ -325,11 +329,11 @@ export function ClassworkGradebookPanel({
                                                       : "—"}
                                             </td>
                                             <td className="bg-primary/5 px-3 py-2.5 text-center font-mono font-semibold tabular-nums">
-                                                {row.proposed_symbol ? (
+                                                {isSymbolic && row.proposed_symbol ? (
                                                     <Badge variant={row.proposed_outcome === "fail" ? "destructive" : "default"}>
                                                         {row.proposed_symbol}
                                                     </Badge>
-                                                ) : row.proposed_grade != null ? (
+                                                ) : !isSymbolic && row.proposed_grade != null ? (
                                                     <span
                                                         className={
                                                             row.proposed_outcome === "fail"

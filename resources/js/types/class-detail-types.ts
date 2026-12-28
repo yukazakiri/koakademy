@@ -247,6 +247,8 @@ export interface StudentClassworkGradesSummary {
         average_percentage: number | null;
     }>;
     overall_percentage?: number | null;
+    transmuted_percentage?: number | null;
+    transmutation_enabled?: boolean;
     proposed_grade?: number | null;
     proposed_symbol?: string | null;
     proposed_outcome?: string | null;

@@ -155,6 +155,10 @@ export default function SystemManagementGradingPage({
     };
 
     const save = () => {
+        gradingForm.transform((data) => ({
+            ...data,
+            bands: data.input_type === "numeric" ? data.bands.map((band) => ({ ...band, symbol: null })) : data.bands,
+        }));
         submitSystemForm({
             form: gradingForm,
             routeName: "administrators.system-management.grading.update",
@@ -355,7 +359,14 @@ export default function SystemManagementGradingPage({
                 <CardContent className="space-y-6">
                     <RadioGroup
                         value={gradingForm.data.input_type}
-                        onValueChange={(value) => gradingForm.setData("input_type", value as GradingFormData["input_type"])}
+                        onValueChange={(value) => {
+                            const nextType = value as GradingFormData["input_type"];
+                            gradingForm.setData((prev) => ({
+                                ...prev,
+                                input_type: nextType,
+                                bands: nextType === "numeric" ? prev.bands.map((band) => ({ ...band, symbol: null })) : prev.bands,
+                            }));
+                        }}
                         className="grid gap-3 md:grid-cols-2"
                     >
                         <label className="hover:bg-muted/40 flex cursor-pointer gap-3 rounded-lg border p-4" htmlFor="numeric-scale">
@@ -377,8 +388,8 @@ export default function SystemManagementGradingPage({
                     </RadioGroup>
 
                     {gradingForm.data.input_type === "numeric" && (
-                        <div className="grid gap-4 md:grid-cols-4">
-                            <div className="space-y-2">
+                        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-12">
+                            <div className="space-y-2 lg:col-span-2">
                                 <Label htmlFor="numeric-min">Minimum value</Label>
                                 <Input
                                     id="numeric-min"
@@ -387,7 +398,7 @@ export default function SystemManagementGradingPage({
                                     onChange={(event) => gradingForm.setData("numeric_min", Number(event.target.value))}
                                 />
                             </div>
-                            <div className="space-y-2">
+                            <div className="space-y-2 lg:col-span-2">
                                 <Label htmlFor="numeric-max">Maximum value</Label>
                                 <Input
                                     id="numeric-max"
@@ -396,13 +407,13 @@ export default function SystemManagementGradingPage({
                                     onChange={(event) => gradingForm.setData("numeric_max", Number(event.target.value))}
                                 />
                             </div>
-                            <div className="space-y-2">
+                            <div className="space-y-2 lg:col-span-5">
                                 <Label>Grade direction</Label>
                                 <Select
                                     value={gradingForm.data.direction}
                                     onValueChange={(value) => gradingForm.setData("direction", value as GradingFormData["direction"])}
                                 >
-                                    <SelectTrigger>
+                                    <SelectTrigger className="w-full">
                                         <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -411,7 +422,7 @@ export default function SystemManagementGradingPage({
                                     </SelectContent>
                                 </Select>
                             </div>
-                            <div className="space-y-2">
+                            <div className="space-y-2 lg:col-span-3">
                                 <Label htmlFor="decimal-places">Display decimals</Label>
                                 <Input
                                     id="decimal-places"

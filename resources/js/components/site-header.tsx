@@ -98,16 +98,16 @@ export function SiteHeader({ user }: SiteHeaderProps) {
             <div className="flex w-full items-center gap-1 px-3 py-2 lg:gap-2 lg:px-6">
                 <SidebarTrigger className="-ml-1" />
                 <Separator orientation="vertical" className="mx-2 data-[orientation=vertical]:h-4" />
-                <h1 className="text-foreground min-w-0 truncate text-sm font-semibold sm:text-base">{headerTitle}</h1>
+                <h1 className="text-foreground min-w-0 truncate text-sm font-semibold sm:text-base md:shrink-0">{headerTitle}</h1>
 
                 <button
                     type="button"
                     onClick={() => triggerGlobalCommandPalette()}
-                    className="border-border/60 bg-card/70 text-muted-foreground hover:bg-accent hover:text-accent-foreground ml-2 hidden h-9 w-full max-w-sm items-center gap-2 rounded-lg border px-3 text-left text-sm shadow-sm transition-colors active:scale-[0.99] md:flex"
+                    className="border-border/60 bg-card/70 text-muted-foreground hover:bg-accent hover:text-accent-foreground ml-2 hidden h-9 w-full items-center gap-2 rounded-lg border px-3 text-left text-sm shadow-sm transition-colors active:scale-[0.99] md:flex md:max-w-[200px] xl:max-w-[220px] 2xl:max-w-sm"
                 >
-                    <IconSearch className="h-4 w-4" />
+                    <IconSearch className="h-4 w-4 shrink-0" />
                     <span className="flex-1 truncate">{searchPlaceholder}</span>
-                    <span className="text-muted-foreground font-mono text-xs">{shortcutHint}</span>
+                    <span className="text-muted-foreground shrink-0 font-mono text-xs">{shortcutHint}</span>
                 </button>
 
                 <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2">
@@ -143,7 +143,7 @@ export function SiteHeader({ user }: SiteHeaderProps) {
                         trigger={
                             <button
                                 type="button"
-                                className="border-border/60 bg-card/70 hover:bg-accent hover:text-accent-foreground text-foreground inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-xs transition-colors"
+                                className="border-border/60 bg-card/70 hover:bg-accent hover:text-accent-foreground text-foreground inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-xs transition-colors"
                                 title="Open AI Assistant"
                             >
                                 <Sparkles className="size-3.5 text-indigo-500" />
@@ -151,14 +151,14 @@ export function SiteHeader({ user }: SiteHeaderProps) {
                             </button>
                         }
                     />
-                    <AnimatedThemeToggler className="text-primary hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring inline-flex h-9 w-9 items-center justify-center gap-2 rounded-md px-0 text-sm font-medium whitespace-nowrap transition-all duration-200 focus-visible:ring-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0" />
+                    <AnimatedThemeToggler className="text-primary hover:bg-accent hover:text-accent-foreground focus-visible:ring-ring inline-flex h-9 w-9 shrink-0 items-center justify-center gap-2 rounded-md px-0 text-sm font-medium whitespace-nowrap transition-all duration-200 focus-visible:ring-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0" />
 
                     {/* Desktop Text Info */}
                     {user && (
-                        <div className="text-muted-foreground hidden items-center gap-2 text-sm lg:flex">
-                            <span className="text-foreground">{user.name}</span>
-                            <span className="text-foreground text-xs">•</span>
-                            <span className="text-foreground text-xs">{user.role}</span>
+                        <div className="text-muted-foreground hidden max-w-[320px] min-w-0 items-center gap-1.5 text-sm 2xl:flex">
+                            <span className="text-foreground truncate">{user.name}</span>
+                            <span className="text-foreground shrink-0 text-xs">•</span>
+                            <span className="text-foreground shrink-0 whitespace-nowrap text-xs">{user.role}</span>
                         </div>
                     )}
 

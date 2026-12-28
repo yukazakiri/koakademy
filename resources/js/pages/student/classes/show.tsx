@@ -145,7 +145,7 @@ export default function StudentClassShow({
                         </div>
                     </TabsContent>
                     <TabsContent value="classwork" className="mt-4">
-                        <ClassworkTab classId={classData.id} classPosts={posts} topics={topics} isStudentView />
+                        <ClassworkTab classId={classData.id} classPosts={posts} topics={topics} gradingPolicy={grading_policy} isStudentView />
                     </TabsContent>
                     {onlineResourcesEnabled && (
                         <TabsContent value="resources" className="mt-4">

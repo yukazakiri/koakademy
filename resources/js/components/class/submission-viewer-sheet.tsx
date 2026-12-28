@@ -4,7 +4,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -276,8 +275,8 @@ export function SubmissionViewerSheet({
     return (
         <Sheet open={open} onOpenChange={onOpenChange}>
             <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:w-[680px]">
-                <SheetHeader className="space-y-3 border-b px-6 pt-6 pb-4">
-                    <div className="flex items-start justify-between gap-4">
+                <SheetHeader className="shrink-0 space-y-3 border-b px-6 pt-6 pb-4">
+                    <div className="flex items-start justify-between gap-3 pr-8">
                         <div className="min-w-0 flex-1">
                             <SheetTitle className="text-lg font-semibold">{typeLabel} Submissions</SheetTitle>
                             <p className="text-muted-foreground mt-1 truncate text-sm">{post?.title}</p>
@@ -345,17 +344,21 @@ export function SubmissionViewerSheet({
                 <Tabs
                     value={activeSubTab}
                     onValueChange={(v) => setActiveSubTab(v as "submitted" | "missing")}
-                    className="flex min-h-0 flex-1 flex-col"
+                    className="flex min-h-0 flex-1 flex-col overflow-hidden"
                 >
-                    <div className="border-b px-6 py-2">
-                        <TabsList className="grid w-full grid-cols-2">
-                            <TabsTrigger value="submitted">Submitted ({submittedCount})</TabsTrigger>
-                            <TabsTrigger value="missing">Missing / Not Submitted ({missingCount})</TabsTrigger>
+                    <div className="shrink-0 border-b px-6 py-2.5">
+                        <TabsList className="flex w-full gap-1 p-1">
+                            <TabsTrigger value="submitted" className="px-3 text-xs sm:text-sm">
+                                Submitted ({submittedCount})
+                            </TabsTrigger>
+                            <TabsTrigger value="missing" className="px-3 text-xs sm:text-sm">
+                                Missing / Not Submitted ({missingCount})
+                            </TabsTrigger>
                         </TabsList>
                     </div>
 
-                    <ScrollArea className="min-h-0 flex-1">
-                        <TabsContent value="submitted" className="m-0 space-y-3 p-6">
+                    <div className="min-h-0 flex-1 overflow-y-auto">
+                        <TabsContent value="submitted" className="m-0 space-y-3 p-6 pb-10">
                             {loading ? (
                                 <div className="flex flex-col items-center justify-center gap-3 py-16">
                                     <div className="border-primary h-8 w-8 animate-spin rounded-full border-b-2" />
@@ -596,7 +599,7 @@ export function SubmissionViewerSheet({
                                                         />
                                                     </div>
 
-                                                    <div className="flex items-center gap-2">
+                                                    <div className="flex items-center gap-2 pt-1">
                                                         <Button
                                                             type="button"
                                                             size="sm"
@@ -646,7 +649,7 @@ export function SubmissionViewerSheet({
                             )}
                         </TabsContent>
 
-                        <TabsContent value="missing" className="m-0 space-y-3 p-6">
+                        <TabsContent value="missing" className="m-0 space-y-3 p-6 pb-10">
                             {loading ? (
                                 <div className="flex flex-col items-center justify-center gap-3 py-16">
                                     <div className="border-primary h-8 w-8 animate-spin rounded-full border-b-2" />
@@ -691,7 +694,7 @@ export function SubmissionViewerSheet({
                                 ))
                             )}
                         </TabsContent>
-                    </ScrollArea>
+                    </div>
                 </Tabs>
             </SheetContent>
         </Sheet>

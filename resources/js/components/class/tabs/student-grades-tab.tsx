@@ -144,9 +144,8 @@ export function StudentGradesTab({ grades, gradingPolicy, classworkGrades }: Stu
                         )}
                     </div>
 
-                    {(outcome || qualityPoints != null || (!isSymbolic && symbol)) && (
+                    {(outcome || qualityPoints != null) && (
                         <div className="mt-4 flex flex-wrap gap-1.5 border-t pt-3">
-                            {!isSymbolic && symbol && <Badge variant="secondary">Equivalent: {symbol}</Badge>}
                             {outcome && <Badge variant="outline">{gradeOutcomeStatusLabel(outcome, outcome)}</Badge>}
                             {qualityPoints != null && <Badge variant="outline">Quality pts: {qualityPoints}</Badge>}
                         </div>
@@ -219,13 +218,21 @@ export function StudentGradesTab({ grades, gradingPolicy, classworkGrades }: Stu
                         <div className="flex flex-wrap items-center gap-2">
                             {classworkGrades.overall_percentage != null && (
                                 <Badge variant="secondary" className="font-mono text-xs">
-                                    Classwork Avg: {classworkGrades.overall_percentage.toFixed(1)}%
+                                    {classworkGrades.transmutation_enabled ? "Classwork Avg (Raw):" : "Classwork Avg:"}{" "}
+                                    {classworkGrades.overall_percentage.toFixed(1)}%
                                 </Badge>
                             )}
-                            {(classworkGrades.proposed_symbol || classworkGrades.proposed_grade != null) && (
+                            {classworkGrades.transmutation_enabled && classworkGrades.transmuted_percentage != null && (
+                                <Badge variant="secondary" className="font-mono text-xs">
+                                    Transmuted: {classworkGrades.transmuted_percentage.toFixed(1)}%
+                                </Badge>
+                            )}
+                            {(isSymbolic ? classworkGrades.proposed_symbol : classworkGrades.proposed_grade != null) && (
                                 <Badge variant="outline" className="font-mono text-xs">
                                     Estimated standing:{" "}
-                                    {classworkGrades.proposed_symbol ?? formatPolicyGrade(classworkGrades.proposed_grade, policy)}
+                                    {isSymbolic
+                                        ? classworkGrades.proposed_symbol
+                                        : formatPolicyGrade(classworkGrades.proposed_grade, policy)}
                                 </Badge>
                             )}
                         </div>

@@ -479,7 +479,9 @@ final class StudentClassController extends Controller
         return [
             'items' => $items,
             'category_averages' => $categoryAverages,
+            'transmutation_enabled' => (bool) ($raw['transmutation_enabled'] ?? false),
             'overall_percentage' => $raw['overall_percentage'] ?? null,
+            'transmuted_percentage' => $raw['transmuted_percentage'] ?? null,
             'proposed_grade' => $raw['proposed_grade'] ?? null,
             'proposed_symbol' => $raw['proposed_symbol'] ?? null,
             'proposed_outcome' => $raw['proposed_outcome'] ?? null,

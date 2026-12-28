@@ -923,3 +923,72 @@ it('clears nullable post fields when empty strings are sent on web and mobile po
         ->and($post->due_date)->toBeNull()
         ->and($post->late_policy)->toBeNull();
 });
+
+it('keeps proposed_symbol null across buildGradebook, studentClassworkGrades, and previewSync when a numeric policy has leftover band symbols', function (): void {
+    $gradingSystem = app(GradingSystemService::class);
+    $gradingSystem->publishForSchool($this->school, [
+        ...$gradingSystem->defaults(),
+        'name' => 'Numeric With Leftover Band Symbols',
+        'input_type' => 'numeric',
+        'numeric_min' => 0.0,
+        'numeric_max' => 100.0,
+        'direction' => 'higher_is_better',
+        'decimal_places' => 2,
+        'bands' => [
+            ['id' => 'pass', 'label' => 'Passing', 'symbol' => 'A', 'min' => 75.0, 'max' => 100.0, 'outcome' => 'pass', 'quality_points' => 4.0, 'color' => 'success', 'sort_order' => 0],
+            ['id' => 'fail', 'label' => 'Failing', 'symbol' => 'F', 'min' => 0.0, 'max' => 74.999, 'outcome' => 'fail', 'quality_points' => 0.0, 'color' => 'destructive', 'sort_order' => 1],
+        ],
+    ], author: $this->facultyUser);
+
+    $service = app(ClassGradingService::class);
+    $service->updateSetup($this->collegeClass, [
+        'preset_key' => 'custom',
+        'score_entry_mode' => 'raw_points',
+        'categories' => [
+            ['key' => 'cw', 'label' => 'Coursework', 'weight' => 100],
+        ],
+    ], $this->facultyUser);
+
+    $category = ClassGradingCategory::query()->where('class_id', $this->collegeClass->id)->firstOrFail();
+
+    $post = ClassPost::query()->create([
+        'class_id' => $this->collegeClass->id,
+        'title' => 'Midterm Project',
+        'type' => ClassPostType::Assignment->value,
+        'publication_status' => ClassPostPublicationStatus::Published->value,
+        'total_points' => 100,
+        'grading_category_id' => $category->id,
+        'term_period_key' => 'midterm',
+    ]);
+
+    ClassPostSubmission::query()->create([
+        'class_post_id' => $post->id,
+        'student_id' => $this->student1->id,
+        'content' => 'Submitted project',
+        'status' => 'graded',
+        'points' => 92,
+        'submitted_at' => now(),
+        'graded_at' => now(),
+    ]);
+
+    $gradebook = $service->buildGradebook($this->collegeClass, 'midterm');
+    $studentRow = collect($gradebook['students'])->firstWhere('student_id', $this->student1->id);
+
+    expect($studentRow)->not->toBeNull()
+        ->and($studentRow['proposed_grade'])->toBe(92.0)
+        ->and($studentRow['proposed_symbol'])->toBeNull()
+        ->and($studentRow['proposed_outcome'])->toBe('pass');
+
+    $studentGrades = $service->studentClassworkGrades($this->collegeClass, $this->student1);
+    expect($studentGrades['proposed_grade'])->toBe(92.0)
+        ->and($studentGrades['proposed_symbol'])->toBeNull()
+        ->and($studentGrades['proposed_outcome'])->toBe('pass');
+
+    $preview = $service->previewSync($this->collegeClass, 'midterm');
+    $previewRow = collect($preview['rows'])->firstWhere('enrollment_id', $this->enrollment1->id);
+
+    expect($previewRow)->not->toBeNull()
+        ->and($previewRow['proposed_term_score'])->toBe(92.0)
+        ->and($previewRow['proposed_symbol'])->toBeNull()
+        ->and($previewRow['will_update'])->toBeTrue();
+});

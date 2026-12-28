@@ -283,18 +283,18 @@ export default function ClassDetail({
                     </TabsContent>
                     <TabsContent value="grades" className="mt-4 space-y-4">
                         <Tabs value={gradesSubTab} onValueChange={(v) => setGradesSubTab(v as "official" | "classwork" | "setup")}>
-                            <TabsList className="grid w-full max-w-xl grid-cols-3">
-                                <TabsTrigger value="official" className="gap-1.5">
+                            <TabsList className="no-scrollbar flex w-full max-w-full justify-start overflow-x-auto p-1 sm:w-fit">
+                                <TabsTrigger value="official" className="shrink-0 gap-1.5 px-3">
                                     <Calculator className="size-4" />
-                                    <span className="truncate">Official Term Grades</span>
+                                    <span>Official Term Grades</span>
                                 </TabsTrigger>
-                                <TabsTrigger value="classwork" className="gap-1.5">
+                                <TabsTrigger value="classwork" className="shrink-0 gap-1.5 px-3">
                                     <TableProperties className="size-4" />
-                                    <span className="truncate">Classwork Gradebook</span>
+                                    <span>Classwork Gradebook</span>
                                 </TabsTrigger>
-                                <TabsTrigger value="setup" className="gap-1.5">
+                                <TabsTrigger value="setup" className="shrink-0 gap-1.5 px-3">
                                     <Settings2 className="size-4" />
-                                    <span className="truncate">Grading Setup</span>
+                                    <span>Grading Setup</span>
                                 </TabsTrigger>
                             </TabsList>
 

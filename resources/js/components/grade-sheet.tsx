@@ -140,6 +140,22 @@ function parseCsvRows(text: string): string[][] {
     return rows.filter((row) => row.some((cell) => cell !== ""));
 }
 
+function formatSyncSkipReason(reason?: string | null): string {
+    switch (reason) {
+        case "no_classwork_scores":
+            return "No scores yet";
+        case "unchanged":
+            return "Up to date";
+        case "finalized":
+        case "verified":
+            return "Locked · Skipped";
+        case "shs_lis_managed":
+            return "LIS Managed";
+        default:
+            return reason ?? "Up to date";
+    }
+}
+
 export function GradeSheet({
     classId,
     students,
@@ -342,11 +358,14 @@ export function GradeSheet({
             });
             toast.success("Proposed classwork grades synced to official sheet.");
             setSyncOpen(false);
-            router.reload();
+            router.reload({
+                only: ["students", "gradesFinalized", "classwork_gradebook"],
+                preserveScroll: true,
+                onFinish: () => setApplyingSync(false),
+            });
         } catch (error: unknown) {
             const axiosErr = error as { response?: { data?: { message?: string } } };
             toast.error(axiosErr.response?.data?.message ?? "Unable to sync classwork grades.");
-        } finally {
             setApplyingSync(false);
         }
     };
@@ -435,7 +454,9 @@ export function GradeSheet({
             }
             if (!isSymbolic) {
                 const n = Number(target);
-                if (Number.isFinite(n)) numericValues.push(n);
+                if (Number.isFinite(n) && n >= numericRange.min && n <= numericRange.max) {
+                    numericValues.push(n);
+                }
             }
         }
 
@@ -709,7 +730,7 @@ export function GradeSheet({
             .filter((row) => !row.isFinalized && !row.isVerified)
             .map((row) => ({
                 enrollment_id: row.enrollmentId,
-                symbol: row.symbol || null,
+                symbol: isSymbolic ? row.symbol || null : null,
                 components: Object.fromEntries(Object.entries(row.components).map(([key, value]) => [key, value === "" ? null : Number(value)])),
                 average: row.average === "" ? null : Number(row.average),
             })),
@@ -896,7 +917,7 @@ export function GradeSheet({
                                 : `Numeric Scale: ${numericRange.min}–${numericRange.max} (${resolvedPolicy.direction === "lower_is_better" ? "lower is better" : "higher is better"})`}
                         </Badge>
                         <span className="text-muted-foreground">{getPassingThresholdDescription(resolvedPolicy)}</span>
-                        <span className="text-muted-foreground">· {decimalPlaces} decimal places</span>
+                        {!isSymbolic && <span className="text-muted-foreground">· {decimalPlaces} decimal places</span>}
                     </div>
                     <span className="text-muted-foreground hidden sm:inline">Tip: Use ArrowUp / ArrowDown / Enter to move vertically</span>
                 </div>
@@ -1036,10 +1057,11 @@ export function GradeSheet({
                                                         {row.current_term_score != null ? String(row.current_term_score) : "—"}
                                                     </td>
                                                     <td className="px-3 py-2 text-center font-mono font-semibold">
-                                                        {row.proposed_symbol ??
-                                                            (row.proposed_term_score != null
-                                                                ? formatPolicyGrade(row.proposed_term_score, resolvedPolicy)
-                                                                : "—")}
+                                                        {isSymbolic
+                                                            ? (row.proposed_symbol ?? "—")
+                                                            : row.proposed_term_score != null
+                                                              ? formatPolicyGrade(row.proposed_term_score, resolvedPolicy)
+                                                              : "—"}
                                                     </td>
                                                     <td className="px-3 py-2 text-center font-mono">
                                                         {row.delta != null ? `${row.delta >= 0 ? "+" : ""}${row.delta.toFixed(decimalPlaces)}` : "—"}
@@ -1052,7 +1074,7 @@ export function GradeSheet({
                                                         ) : row.will_update ? (
                                                             <Badge variant="default">Will update</Badge>
                                                         ) : (
-                                                            <Badge variant="secondary">{row.skip_reason ?? "Unchanged"}</Badge>
+                                                            <Badge variant="secondary">{formatSyncSkipReason(row.skip_reason)}</Badge>
                                                         )}
                                                     </td>
                                                 </tr>

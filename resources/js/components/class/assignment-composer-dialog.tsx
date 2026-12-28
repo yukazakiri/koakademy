@@ -7,7 +7,6 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogT
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
@@ -531,7 +530,7 @@ export function AssignmentComposerDialog({
                 )}
 
                 <DialogContent className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:h-auto sm:max-h-[90dvh] sm:w-full sm:max-w-4xl sm:rounded-lg sm:border">
-                    <DialogHeader className="space-y-2 px-4 pt-5 pb-4 text-left sm:px-8 sm:pt-6 sm:pb-5">
+                    <DialogHeader className="shrink-0 space-y-2 px-4 pt-5 pb-4 text-left sm:px-8 sm:pt-6 sm:pb-5">
                         <Badge variant="secondary" className="w-fit text-xs font-medium">
                             Classroom Composer
                         </Badge>
@@ -545,8 +544,8 @@ export function AssignmentComposerDialog({
 
                     <Separator />
 
-                    <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-                        <ScrollArea className="min-h-0 flex-1">
+                    <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        <div className="min-h-0 flex-1 overflow-y-auto pr-1">
                             <div className="space-y-5 px-4 py-5 sm:space-y-6 sm:px-8 sm:py-6">
                                 <section className="space-y-4 rounded-lg border p-4 sm:p-5">
                                     <p className="text-sm font-semibold">1. Details &amp; Topic</p>
@@ -958,22 +957,23 @@ export function AssignmentComposerDialog({
 
                                 {isSubmittableType && (
                                     <section className="space-y-3 rounded-lg border p-4 sm:p-5">
-                                        <div className="flex items-center justify-between">
-                                            <div className="flex items-center gap-2">
-                                                <p className="text-sm font-semibold">4. Grading rubric</p>
-                                                <Badge variant="outline" className="text-xs font-normal">
-                                                    Optional
-                                                </Badge>
-                                            </div>
-                                            <Collapsible open={rubricOpen} onOpenChange={setRubricOpen}>
+                                        <Collapsible open={rubricOpen} onOpenChange={setRubricOpen}>
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2">
+                                                    <p className="text-sm font-semibold">4. Grading rubric</p>
+                                                    <Badge variant="outline" className="text-xs font-normal">
+                                                        Optional
+                                                    </Badge>
+                                                </div>
                                                 <CollapsibleTrigger asChild>
                                                     <Button type="button" variant="ghost" size="sm" className="gap-1">
                                                         {form.data.rubric.length === 0 ? "Add rubric" : rubricOpen ? "Collapse" : "Expand"}
                                                         <IconChevronDown className={`size-4 transition-transform ${rubricOpen ? "rotate-180" : ""}`} />
                                                     </Button>
                                                 </CollapsibleTrigger>
+                                            </div>
 
-                                                <CollapsibleContent className="mt-3 space-y-4">
+                                            <CollapsibleContent className="mt-3 space-y-4">
                                                     {form.data.rubric.length === 0 && (
                                                         <button
                                                             type="button"
@@ -1102,9 +1102,8 @@ export function AssignmentComposerDialog({
                                                             Add another criterion
                                                         </Button>
                                                     )}
-                                                </CollapsibleContent>
-                                            </Collapsible>
-                                        </div>
+                                            </CollapsibleContent>
+                                        </Collapsible>
                                     </section>
                                 )}
 
@@ -1124,11 +1123,11 @@ export function AssignmentComposerDialog({
                                     </div>
                                 )}
                             </div>
-                        </ScrollArea>
+                        </div>
 
                         <Separator />
 
-                        <DialogFooter className="bg-background/95 border-border border-t px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:px-8 sm:py-4">
+                        <DialogFooter className="bg-background/95 border-border shrink-0 border-t px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))] backdrop-blur sm:px-8 sm:py-4">
                             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={isSubmitting}>
                                 Cancel
                             </Button>

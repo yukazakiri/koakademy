@@ -504,6 +504,7 @@ final class ClassGradingService
                 || isset($gradedPostIds[(int) $post->id]);
         }
 
+        $isSymbolic = ($policy['input_type'] ?? 'numeric') === 'symbol';
         $studentsPayload = [];
         foreach ($enrollments as $enrollment) {
             $student = $enrollment->student;
@@ -634,8 +635,8 @@ final class ClassGradingService
                 'category_averages' => $categoryAverages,
                 'overall_percentage' => $overallPct !== null ? round($overallPct, 2) : null,
                 'transmuted_percentage' => $transmutedPct !== null ? round($transmutedPct, 2) : null,
-                'proposed_grade' => $scaled['numeric_grade'],
-                'proposed_symbol' => $scaled['symbol'],
+                'proposed_grade' => $isSymbolic ? null : $scaled['numeric_grade'],
+                'proposed_symbol' => $isSymbolic ? $scaled['symbol'] : null,
                 'proposed_outcome' => $scaled['outcome'],
                 'proposed_quality_points' => $scaled['quality_points'],
             ];
@@ -698,12 +699,15 @@ final class ClassGradingService
             ];
         })->values()->all();
 
+        $isSymbolic = ($gradebook['grading_policy']['input_type'] ?? 'numeric') === 'symbol';
+
         return [
             'score_entry_mode' => $gradebook['setup']['score_entry_mode'],
+            'transmutation_enabled' => (bool) ($gradebook['setup']['transmutation_enabled'] ?? false),
             'overall_percentage' => $studentRow['overall_percentage'] ?? null,
             'transmuted_percentage' => $studentRow['transmuted_percentage'] ?? null,
-            'proposed_grade' => $studentRow['proposed_grade'] ?? null,
-            'proposed_symbol' => $studentRow['proposed_symbol'] ?? null,
+            'proposed_grade' => $isSymbolic ? null : ($studentRow['proposed_grade'] ?? null),
+            'proposed_symbol' => $isSymbolic ? ($studentRow['proposed_symbol'] ?? null) : null,
             'proposed_outcome' => $studentRow['proposed_outcome'] ?? null,
             'categories' => $categorySummary,
             'items' => $items,
@@ -751,7 +755,7 @@ final class ClassGradingService
 
             $currentScore = $this->resolveCurrentTermValue($enrollment, $termKey, $isSymbolic);
             $proposedScore = $isSymbolic ? null : $row['proposed_grade'];
-            $proposedSymbol = $row['proposed_symbol'];
+            $proposedSymbol = $isSymbolic ? $row['proposed_symbol'] : null;
             $proposedOutcome = $row['proposed_outcome'];
 
             $skipReason = null;

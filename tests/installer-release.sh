@@ -74,14 +74,14 @@ if [[ "$channel" == stable ]]; then
     [[ -n "$redis_healthcheck" ]]
     # Single-dollar expansion would happen at Compose parse time instead of
     # container runtime. Assert the original escape before emulating Compose.
-    if [[ "$redis_healthcheck" != *'$$REDIS_PASSWORD'* ]]; then
+    if [[ "$redis_healthcheck" != *"\$\$REDIS_PASSWORD"* ]]; then
         printf 'Redis healthcheck must escape the runtime password for Compose.\n' >&2
         exit 1
     fi
     # The healthcheck shell needs the password in the Redis container itself.
     # Restrict the check to the Redis service's environment mapping.
     redis_environment="$(awk '/^    environment:$/ { inside=1; next } inside && /^    [^ ]/ { exit } inside { print }' <<<"$redis_service")"
-    if ! grep -Fq 'REDIS_PASSWORD: ${REDIS_PASSWORD:?' <<<"$redis_environment"; then
+    if ! grep -Fq "REDIS_PASSWORD: \${REDIS_PASSWORD:?" <<<"$redis_environment"; then
         printf 'Redis service must inject REDIS_PASSWORD into the container environment.\n' >&2
         exit 1
     fi

@@ -993,3 +993,27 @@ it('keeps proposed_symbol null across buildGradebook, studentClassworkGrades, an
         ->and($previewRow['proposed_symbol'])->toBeNull()
         ->and($previewRow['will_update'])->toBeTrue();
 });
+
+it('does not reinterpret percentage entry as raw assignment points', function (): void {
+    $post = new ClassPost(['total_points' => 20]);
+    $service = app(ClassGradingService::class);
+
+    expect($service->normalizeSubmissionToPercentage(80.0, $post, 'percentage', []))->toBe(80.0)
+        ->and($service->normalizeSubmissionToPercentage(16.0, $post, 'raw_points', []))->toBe(80.0);
+});
+
+it('excludes individually assigned classwork from other students gradebooks', function (): void {
+    $post = ClassPost::query()->create([
+        'class_id' => $this->collegeClass->id,
+        'title' => 'Individual assignment',
+        'type' => ClassPostType::Assignment->value,
+        'publication_status' => ClassPostPublicationStatus::Published->value,
+        'total_points' => 20,
+        'audience_mode' => 'specific_students',
+        'assigned_student_ids' => [$this->enrollment1->id],
+    ]);
+    $service = app(ClassGradingService::class);
+
+    expect(collect($service->studentClassworkGrades($this->collegeClass, $this->student1)['items'])->pluck('post_id')->all())->toContain($post->id)
+        ->and(collect($service->studentClassworkGrades($this->collegeClass, $this->student2)['items'])->pluck('post_id')->all())->not->toContain($post->id);
+});

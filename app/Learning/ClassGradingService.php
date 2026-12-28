@@ -261,6 +261,12 @@ final class ClassGradingService
                     ?? $byKey->get($catData['key']);
 
                 if ($target instanceof ClassGradingCategory) {
+                    if (in_array((int) $target->id, $retainedIds, true)) {
+                        throw ValidationException::withMessages([
+                            'categories' => 'Each grading category may only be configured once.',
+                        ]);
+                    }
+
                     $target->update([
                         'key' => $catData['key'],
                         'label' => $catData['label'],
@@ -313,12 +319,6 @@ final class ClassGradingService
         if ($scoreEntryMode === ClassGradingScoreMode::Percentage->value) {
             if ($post->total_points !== null && (float) $post->total_points <= 0.0) {
                 return null;
-            }
-
-            if ($post->total_points !== null && abs((float) $post->total_points - 100.0) > 0.0001) {
-                $pct = ($points / (float) $post->total_points) * 100.0;
-
-                return max(0.0, min(100.0, $pct));
             }
 
             return max(0.0, min(100.0, $points));
@@ -516,6 +516,10 @@ final class ClassGradingService
             $weightedCatSum = 0.0;
 
             foreach ($posts as $post) {
+                if (! $this->isEnrollmentInPostAudience($post, $enrollment)) {
+                    continue;
+                }
+
                 $sub = $submissionsByPostAndStudent[(int) $post->id][$studentId] ?? null;
                 $isPastOrGraded = $postDueStatus[(int) $post->id] ?? false;
 
@@ -669,25 +673,26 @@ final class ClassGradingService
         $studentRow = collect($gradebook['students'])->firstWhere('student_id', (int) $student->id);
         $categoriesById = collect($gradebook['setup']['categories'])->keyBy('id');
 
-        $items = collect($gradebook['posts'])->map(static function (array $post) use ($studentRow, $categoriesById): array {
-            $cell = $studentRow['cells'][(string) $post['id']] ?? null;
-            $category = $post['grading_category_id'] !== null ? $categoriesById->get((int) $post['grading_category_id']) : null;
+        $items = collect($gradebook['posts'])->filter(static fn (array $post): bool => isset($studentRow['cells'][(string) $post['id']]))
+            ->map(static function (array $post) use ($studentRow, $categoriesById): array {
+                $cell = $studentRow['cells'][(string) $post['id']] ?? null;
+                $category = $post['grading_category_id'] !== null ? $categoriesById->get((int) $post['grading_category_id']) : null;
 
-            return [
-                'post_id' => $post['id'],
-                'title' => $post['title'],
-                'type' => $post['type'],
-                'total_points' => $post['total_points'],
-                'grading_category_id' => $post['grading_category_id'],
-                'grading_category_label' => $category['label'] ?? null,
-                'term_period_key' => $post['term_period_key'],
-                'status' => $cell['status'] ?? 'assigned',
-                'points' => $cell['points'] ?? null,
-                'percentage' => $cell['percentage'] ?? null,
-                'is_late' => (bool) ($cell['is_late'] ?? false),
-                'is_excused' => (bool) ($cell['is_excused'] ?? false),
-            ];
-        })->values()->all();
+                return [
+                    'post_id' => $post['id'],
+                    'title' => $post['title'],
+                    'type' => $post['type'],
+                    'total_points' => $post['total_points'],
+                    'grading_category_id' => $post['grading_category_id'],
+                    'grading_category_label' => $category['label'] ?? null,
+                    'term_period_key' => $post['term_period_key'],
+                    'status' => $cell['status'] ?? 'assigned',
+                    'points' => $cell['points'] ?? null,
+                    'percentage' => $cell['percentage'] ?? null,
+                    'is_late' => (bool) ($cell['is_late'] ?? false),
+                    'is_excused' => (bool) ($cell['is_excused'] ?? false),
+                ];
+            })->values()->all();
 
         $categorySummary = collect($gradebook['setup']['categories'])->map(static function (array $cat) use ($studentRow): array {
             return [

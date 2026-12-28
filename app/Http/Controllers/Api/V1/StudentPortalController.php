@@ -421,7 +421,7 @@ final class StudentPortalController extends Controller
             if ($published !== []) {
                 $rawComponents = is_array($published['grading_components'] ?? null)
                     ? $published['grading_components']
-                    : (is_array($enrollment->grading_components) ? $enrollment->grading_components : []);
+                    : [];
 
                 foreach ($rawComponents as $compKey => $compVal) {
                     if ($compVal !== null && $compVal !== '') {
@@ -430,11 +430,11 @@ final class StudentPortalController extends Controller
                 }
 
                 if ($componentsPayload === []) {
-                    if ($enrollment->prelim_grade !== null) {
-                        $componentsPayload['prelim'] = $this->formatGrade($enrollment->prelim_grade, $decimalPlaces);
+                    if (($published['prelim_grade'] ?? null) !== null) {
+                        $componentsPayload['prelim'] = $this->formatGrade($published['prelim_grade'], $decimalPlaces);
                     }
-                    if ($enrollment->midterm_grade !== null) {
-                        $componentsPayload['midterm'] = $this->formatGrade($enrollment->midterm_grade, $decimalPlaces);
+                    if (($published['midterm_grade'] ?? null) !== null) {
+                        $componentsPayload['midterm'] = $this->formatGrade($published['midterm_grade'], $decimalPlaces);
                     }
                     if (($published['finals_grade'] ?? null) !== null) {
                         $componentsPayload['final'] = $this->formatGrade($published['finals_grade'], $decimalPlaces);

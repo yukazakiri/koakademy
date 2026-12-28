@@ -1324,6 +1324,12 @@ final class FacultyController extends Controller
                             $mergedScores[$key] = $data['finals_grade'] ?? null;
                         } elseif (array_key_exists($key, $existingComponents)) {
                             $mergedScores[$key] = $existingComponents[$key];
+                        } elseif ($key === 'final' && array_key_exists('finals', $existingComponents)) {
+                            $mergedScores[$key] = $existingComponents['finals'];
+                        } elseif ($key === 'finals' && array_key_exists('final', $existingComponents)) {
+                            $mergedScores[$key] = $existingComponents['final'];
+                        } elseif (in_array($key, ['final', 'finals'], true)) {
+                            $mergedScores[$key] = $lockedEnrollment->finals_grade;
                         } else {
                             $mergedScores[$key] = null;
                         }

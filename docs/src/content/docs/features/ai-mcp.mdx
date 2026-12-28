@@ -40,7 +40,7 @@ Model Context Protocol (MCP) allows an external client to connect to KoAkademy's
 
 Administrators may also use four interactive dashboards in clients that support MCP UI Apps: executive analytics, finance analytics, scheduling utilization, and the approval queue.
 
-Students have read-only access by default. Optional self-service actions (continuing enrollment submission, credential requests, help tickets and campus event RSVPs) require both `MCP_STUDENT_SELF_SERVICE_ENABLED` and the dedicated `mcp:student-action` scope. Administrators and faculty require appropriate write scope and enabled write settings for mutations.
+Students have read-only access by default. Optional self-service actions (continuing enrollment submission, credential requests, help tickets and campus event RSVPs) require both the installation's persisted `mcp_student_self_service_enabled` setting and the dedicated `mcp:student-action` scope, in addition to read access. The environment variable `MCP_STUDENT_SELF_SERVICE_ENABLED` supplies the default, not a separate mandatory gate. Administrators and faculty require appropriate write scope and enabled write settings for mutations.
 
 The [MCP reference](/koakademy/api/mcp/) documents individual tools, permissions, module capabilities, resource URIs, and limits (including up to 100 rows per supported student or curriculum-subject batch).
 

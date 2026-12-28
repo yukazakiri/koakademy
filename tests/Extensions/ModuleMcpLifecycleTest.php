@@ -437,6 +437,82 @@ it('hides disabled or mcp-disabled or excluded module tools and rejects direct a
         ->assertHasErrors(['excluded from MCP']);
 });
 
+it('does not invoke hidden tool handlers or allow side effects through direct and batched calls', function (): void {
+    $fixture = createTempMcpExtension();
+    $this->tempScanDirs[] = $fixture['scan_dir'];
+
+    $toolPath = $fixture['module_dir'].'/app/Mcp/Tools/HiddenWriteTool.php';
+    $name = $fixture['prefix'].'-hidden-write-tool';
+    File::put($toolPath, <<<PHP
+<?php
+declare(strict_types=1);
+namespace {$fixture['namespace']}\\Mcp\\Tools;
+use Laravel\\Mcp\\Request;
+use Laravel\\Mcp\\Response;
+use Laravel\\Mcp\\ResponseFactory;
+use Laravel\\Mcp\\Server\\Attributes\\Name;
+use Laravel\\Mcp\\Server\\Tool;
+#[Name('{$name}')]
+final class HiddenWriteTool extends Tool
+{
+    public static int \$handleCalls = 0;
+    public function shouldRegister(): bool { return false; }
+    public function handle(Request \$request): ResponseFactory
+    {
+        self::\$handleCalls++;
+        cache()->put('{$name}', 'unexpected-write', 60);
+
+        return Response::structured(['ok' => true]);
+    }
+}
+PHP);
+    require_once $toolPath;
+    resetMcpDiscoveryContainers($fixture['scan_dir']);
+
+    $toolClass = $fixture['namespace'].'\\Mcp\\Tools\\HiddenWriteTool';
+    expect(app(ModuleMcpRegistry::class)->tools())->toContain($toolClass);
+    cache()->forget($name);
+
+    $school = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $token = $admin->createToken('Hidden Handler Regression', ['mcp:read', 'mcp:write'])->plainTextToken;
+
+    $direct = $this->withToken($token)
+        ->withHeader('X-KoAkademy-School', (string) $school->id)
+        ->postJson('/mcp/koakademy', [
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/call',
+            'params' => ['name' => $name, 'arguments' => []],
+        ])
+        ->assertOk();
+
+    expect($direct->json('result.isError'))->toBeTrue()
+        ->and((string) $direct->json('result.content.0.text'))->toContain('You are not authorized')
+        ->and($toolClass::$handleCalls)->toBe(0)
+        ->and(cache()->has($name))->toBeFalse()
+        ->and(McpAuditLog::query()->latest('id')->first()?->module_name)->toBe($fixture['module_name'])
+        ->and(McpAuditLog::query()->latest('id')->first()?->status)->toBe('denied');
+
+    $batch = $this->withToken($token)
+        ->withHeader('X-KoAkademy-School', (string) $school->id)
+        ->postJson('/mcp/koakademy', [
+            'jsonrpc' => '2.0',
+            'id' => 2,
+            'method' => 'tools/call',
+            'params' => [
+                'name' => 'execute_tools',
+                'arguments' => ['calls' => [['name' => $name, 'arguments' => []]]],
+            ],
+        ])
+        ->assertOk();
+
+    expect($batch->json('result.isError'))->toBeTrue()
+        ->and((string) $batch->json('result.content.0.text'))->toContain('You are not authorized')
+        ->and($toolClass::$handleCalls)->toBe(0)
+        ->and(cache()->has($name))->toBeFalse();
+});
+
 it('defaults third-party community modules off for MCP even when enabled_by_default is true until explicitly opted in', function (): void {
     $fixture = createTempMcpExtension([
         'composer_package' => 'community/notes-addon',
@@ -684,8 +760,15 @@ use Laravel\\Mcp\\Server\\Resource;
 final class HiddenSecretResource extends Resource
 {
     use AuthorizesModuleMcpRequests;
+    public static int \$handleCalls = 0;
     public function shouldRegister(): bool { return false; }
-    public function handle(Request \$request): Response { return Response::text('MUST-NOT-LEAK'); }
+    public function handle(Request \$request): Response
+    {
+        self::\$handleCalls++;
+        cache()->put('{$fixture['prefix']}-hidden-resource', 'unexpected-write', 60);
+
+        return Response::text('MUST-NOT-LEAK');
+    }
 }
 PHP);
 
@@ -786,7 +869,7 @@ PHP);
             'params' => ['uri' => 'module://'.$fixture['alias'].'/items/42'],
         ])
         ->assertStatus(400);
-    expect((string) $studentRead->json('error.message'))->toContain('restricted to administrators')
+    expect((string) $studentRead->json('error.message'))->toContain('You are not authorized')
         ->and(McpAuditLog::query()->latest('id')->first()?->status)->toBe('denied');
 
     // Hidden resource without handle guard still fails closed
@@ -800,7 +883,10 @@ PHP);
             'params' => ['uri' => 'module://'.$fixture['alias'].'/secret'],
         ])
         ->assertStatus(400);
-    expect((string) $hiddenRead->json('error.message'))->toContain('not authorized');
+    $hiddenResourceClass = $fixture['namespace'].'\\Mcp\\Resources\\HiddenSecretResource';
+    expect((string) $hiddenRead->json('error.message'))->toContain('not authorized')
+        ->and($hiddenResourceClass::$handleCalls)->toBe(0)
+        ->and(cache()->has($fixture['prefix'].'-hidden-resource'))->toBeFalse();
 
     // Admin invokes allowed prompt; hidden prompt fails closed
     $allowedPrompt = $this->withToken($token)

@@ -473,7 +473,7 @@ it('keeps the global write switch and per-tool permissions in force for oauth', 
     $this->withToken($tokens['access_token'])->postJson('/mcp/koakademy', [
         'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
         'params' => ['name' => 'manage-room-tool', 'arguments' => ['action' => 'create', 'name' => 'Not permitted']],
-    ])->assertOk()->assertJsonPath('result.isError', true)->assertSee('not permitted to create rooms');
+    ])->assertOk()->assertJsonPath('result.isError', true)->assertSee('You are not authorized to access this tool.');
     expect(Room::query()->where('name', 'Not permitted')->exists())->toBeFalse();
 
     Permission::firstOrCreate(['name' => 'Create:Room', 'guard_name' => 'web']);
@@ -600,7 +600,7 @@ it('authenticates through pkce and keeps oauth tokens read only', function (): v
     $this->withToken($token)->postJson('/mcp/koakademy', [
         'jsonrpc' => '2.0', 'id' => 11, 'method' => 'tools/call',
         'params' => ['name' => 'get-school-metrics-tool', 'arguments' => []],
-    ])->assertOk()->assertJsonPath('result.isError', true)->assertSee('restricted to administrators');
+    ])->assertOk()->assertJsonPath('result.isError', true)->assertSee('You are not authorized to access this tool.');
 
     Feature::for($user)->deactivate(McpServerAccess::class);
     $this->withToken($token)->postJson('/mcp/koakademy', [
@@ -612,7 +612,7 @@ it('authenticates through pkce and keeps oauth tokens read only', function (): v
         'jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/call',
         'params' => ['name' => 'update-enrollment-remarks-tool', 'arguments' => ['enrollment_id' => 1, 'remarks' => 'No']],
     ]);
-    $write->assertOk()->assertJsonPath('result.isError', true)->assertSee('mcp:write');
+    $write->assertOk()->assertJsonPath('result.isError', true)->assertSee('You are not authorized to access this tool.');
 
     $user->forceFill(['suspended_at' => now()])->save();
     Auth::forgetGuards();

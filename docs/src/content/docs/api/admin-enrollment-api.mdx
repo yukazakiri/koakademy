@@ -9,7 +9,7 @@ These endpoints power KoAkademy administrative clients (including the KoAkademy 
 
 ## Authentication & Tenancy Headers
 
-Every route under `/api/v1/admin/*` requires a valid **Laravel Sanctum** bearer token issued to an administrative account (`canAccessAdminPortal()`):
+The admin routes documented here require a valid **Laravel Sanctum** bearer token issued to an administrative account (`canAccessAdminPortal()`). Use `mobile:read` for safe HTTP methods (such as `GET`) and `mobile:write` for other methods (including fee calculation and other non-mutating `POST` requests). Tokens with insufficient abilities receive HTTP `403`; endpoint permissions and tenant restrictions apply in addition:
 
 ```http
 Authorization: Bearer YOUR_SANCTUM_TOKEN

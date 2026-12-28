@@ -5,7 +5,7 @@ description: Tested Laravel Sanctum routes for KoAkademy general settings.
 
 <span id="authenticated-settings-api"></span>
 
-These routes are served from the installation's application origin and require Laravel Sanctum authentication.
+These routes are served from the installation's application origin and require Laravel Sanctum authentication. Tokens need `mobile:read` for `GET` requests and `mobile:write` for `POST`, `PUT`, `PATCH`, and `DELETE` requests; account permissions apply in addition.
 
 ## Tested routes
 
@@ -25,7 +25,7 @@ The application also contains operator-oriented settings routes. They are not do
 
 ## Authorization
 
-Reading the school configuration requires the `View:SystemManagementSchool` permission; creating, updating, deleting, restoring and permanently removing it requires `Update:SystemManagementSchool`. Super administrators and developers hold both. A token without them receives HTTP `403`, and the per-user preference routes under `/api/settings/user` stay available to every authenticated account.
+Reading the school configuration requires the `View:SystemManagementSchool` permission; creating, updating, deleting, restoring and permanently removing it requires `Update:SystemManagementSchool`. Super administrators and developers hold both. Missing token abilities or account permissions return HTTP `403`. Per-user preference routes under `/api/settings/user` do not require these school-management permissions, but still require authentication and the appropriate REST token ability.
 
 ## Read settings
 

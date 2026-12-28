@@ -8,6 +8,7 @@ use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
+use App\Services\ClassPostPayloadService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Mcp\Request;
@@ -54,13 +55,14 @@ final class GetClassPostsAndSubmissionsTool extends Tool
 
             return Response::structured([
                 'class_id' => $class->id,
-                'post' => $this->serializePost($post),
+                'post' => $this->serializePost($post, $class),
                 'submissions' => $post->submissions->map(fn (ClassPostSubmission $s): array => [
                     'submission_id' => $s->id,
                     'student_id' => $s->student_id,
                     'student_number' => $s->student?->student_id !== null ? (string) $s->student->student_id : null,
                     'student_name' => $s->student?->full_name ?? "Student #{$s->student_id}",
                     'status' => $s->status,
+                    'is_late' => (bool) $s->is_late,
                     'points' => $s->points,
                     'feedback' => $s->feedback,
                     'submitted_at' => $s->submitted_at?->toIso8601String(),
@@ -79,7 +81,7 @@ final class GetClassPostsAndSubmissionsTool extends Tool
             ->limit((int) ($validated['limit'] ?? 20))
             ->get()
             ->map(fn (ClassPost $p): array => [
-                ...$this->serializePost($p),
+                ...$this->serializePost($p, $class),
                 'submissions_count' => (int) ($p->submissions_count ?? 0),
                 'graded_submissions_count' => (int) ($p->graded_submissions_count ?? 0),
             ])
@@ -104,16 +106,22 @@ final class GetClassPostsAndSubmissionsTool extends Tool
     }
 
     /** @return array<string, mixed> */
-    private function serializePost(ClassPost $post): array
+    private function serializePost(ClassPost $post, Classes $class): array
     {
+        $serialized = app(ClassPostPayloadService::class)->serialize($post, true, $class);
+
         return [
-            'id' => $post->id,
-            'title' => $post->title,
-            'type' => $post->type?->value ?? (string) $post->type,
-            'status' => $post->status,
-            'priority' => $post->priority,
-            'due_date' => $post->due_date?->toDateString(),
-            'total_points' => $post->total_points,
+            'id' => $serialized['id'],
+            'title' => $serialized['title'],
+            'type' => $serialized['type'],
+            'publication_status' => $serialized['publication_status'],
+            'published_at' => $serialized['published_at'],
+            'status' => $serialized['status'],
+            'priority' => $serialized['priority'],
+            'due_date' => $serialized['due_date'],
+            'due_at' => $serialized['due_at'],
+            'late_policy' => $serialized['effective_late_policy'],
+            'total_points' => $serialized['total_points'],
             'audience_mode' => $post->audience_mode,
             'created_at' => $post->created_at?->toIso8601String(),
         ];

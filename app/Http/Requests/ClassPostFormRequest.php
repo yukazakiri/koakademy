@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
+use App\Enums\LatePolicy;
 use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\User;
@@ -86,7 +88,7 @@ final class ClassPostFormRequest extends FormRequest
                 $classExistsRule,
             ],
             'title' => [
-                'required',
+                $this->isMethod('patch') ? 'sometimes' : 'required',
                 'string',
                 'max:255',
             ],
@@ -94,9 +96,82 @@ final class ClassPostFormRequest extends FormRequest
                 'nullable',
                 'string',
             ],
+            'instruction' => [
+                'nullable',
+                'string',
+            ],
             'type' => [
                 $isUpdate ? 'sometimes' : 'required',
                 new Enum(ClassPostType::class),
+            ],
+            'publication_status' => [
+                'nullable',
+                'string',
+                Rule::in(ClassPostPublicationStatus::values()),
+            ],
+            'published_at' => [
+                'required_if:publication_status,scheduled',
+                'nullable',
+                'date',
+            ],
+            'status' => [
+                'nullable',
+                'string',
+                Rule::in(['backlog', 'in_progress', 'review', 'done', 'blocked', 'draft', 'published']),
+            ],
+            'priority' => [
+                'nullable',
+                'string',
+                Rule::in(['low', 'medium', 'high']),
+            ],
+            'start_date' => [
+                'nullable',
+                'date',
+            ],
+            'due_date' => [
+                'nullable',
+                'date',
+                'after_or_equal:start_date',
+            ],
+            'due_at' => [
+                'nullable',
+                'date',
+            ],
+            'late_policy' => [
+                'nullable',
+                'string',
+                Rule::in(LatePolicy::values()),
+            ],
+            'progress_percent' => [
+                'nullable',
+                'integer',
+                'min:0',
+                'max:100',
+            ],
+            'total_points' => [
+                'nullable',
+                'integer',
+                'min:0',
+            ],
+            'audience_mode' => [
+                'nullable',
+                'string',
+                Rule::in(['all_students', 'specific_students']),
+            ],
+            'assigned_student_ids' => [
+                'required_if:audience_mode,specific_students',
+                'nullable',
+                'array',
+                'min:1',
+            ],
+            'assigned_student_ids.*' => [
+                'integer',
+                'distinct',
+                'exists:class_enrollments,id',
+            ],
+            'rubric' => [
+                'nullable',
+                'array',
             ],
             'attachments' => [
                 'nullable',

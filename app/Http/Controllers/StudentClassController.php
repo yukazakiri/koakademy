@@ -5,38 +5,40 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\AttendanceStatus;
-use App\Enums\ClassPostType;
+use App\Learning\SubmissionService;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
 use App\Models\Student;
+use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use App\Services\ClassPostPayloadService;
 use App\Services\GradeReleaseService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
 final class StudentClassController extends Controller
 {
-    public function show(Classes $class): Response
-    {
-        /** @var \App\Models\User $user */
+    public function show(
+        Classes $class,
+        ClassPostPolicy $policy,
+        ClassPostPayloadService $payloads,
+        SubmissionService $submissionService,
+    ): Response {
+        /** @var User|null $user */
         $user = Auth::user();
+        abort_unless($user instanceof User, 401);
+        abort_unless($policy->canAccessClass($user, $class), 403);
 
-        // Find the student record associated with the user
-        $student = Student::where('email', $user->email)
-            ->orWhere('user_id', $user->id)
-            ->firstOrFail();
+        $student = $policy->resolveAuthenticatedStudent($user);
+        abort_if(! $student instanceof Student, 404);
 
-        // Check if student is enrolled in this class
-        $enrollment = ClassEnrollment::where('class_id', $class->id)
-            ->where('student_id', $student->id)
-            ->firstOrFail();
+        $enrollment = $policy->resolveStudentEnrollment($user, (int) $class->id);
+        abort_if(! $enrollment instanceof ClassEnrollment, 403);
 
         $class->loadMissing([
             'subject',
@@ -93,17 +95,12 @@ final class StudentClassController extends Controller
             'photo_url' => $class->Faculty?->getFilamentAvatarUrl(),
         ];
 
-        $payloads = app(ClassPostPayloadService::class);
-
-        $classPosts = ClassPost::where('class_id', $class->id)
-            ->where(function ($status): void {
-                $status->whereNull('status')
-                    ->orWhere('status', '!=', 'draft');
-            })
+        $visiblePosts = ClassPost::query()
+            ->where('class_id', $class->id)
+            ->tap(static fn ($query) => $policy->scopeVisibleToStudent($query, $student))
             ->latest()
             ->get()
-            ->filter(fn (ClassPost $post): bool => $this->studentCanAccessPost($post, $enrollment))
-            ->map(fn (ClassPost $post): array => $payloads->serialize($post, includeAudienceIds: false))
+            ->filter(fn (ClassPost $post): bool => $policy->isVisibleToEnrollment($post, $enrollment))
             ->values();
 
         // Student's own grades
@@ -124,7 +121,6 @@ final class StudentClassController extends Controller
         ];
 
         // Student's own attendance
-        // We need to fetch attendance records for this student in this class
         $attendanceRecords = \App\Models\ClassAttendanceRecord::where('class_enrollment_id', $enrollment->id)
             ->with('session')
             ->get();
@@ -146,13 +142,14 @@ final class StudentClassController extends Controller
 
         // Classmates (People tab) - minimal info
         $classmates = $class->class_enrollments
-            ->map(function ($enr): array {
+            ->filter(static fn (ClassEnrollment $enr): bool => $enr->student !== null)
+            ->map(function (ClassEnrollment $enr): array {
                 $s = $enr->student;
 
                 return [
                     'id' => $s->id,
                     'name' => $s->full_name,
-                    'avatar' => $s->profile_url, // Assuming accessing url works or is null
+                    'avatar' => $s->profile_url,
                 ];
             })
             ->sortBy('name')
@@ -160,41 +157,24 @@ final class StudentClassController extends Controller
 
         $submissionsByPost = ClassPostSubmission::query()
             ->where('student_id', $student->id)
-            ->whereIn('class_post_id', $classPosts->pluck('id'))
+            ->whereIn('class_post_id', $visiblePosts->pluck('id'))
             ->get()
             ->keyBy('class_post_id');
 
-        // Add this student's submission state without querying once per assignment.
-        $classPosts = $classPosts->map(function (array $post) use ($submissionsByPost, $class): array {
-            if ($post['type'] === 'assignment') {
-                $submission = $submissionsByPost->get($post['id']);
+        $classPosts = $visiblePosts
+            ->map(function (ClassPost $post) use ($payloads, $submissionService, $submissionsByPost, $class): array {
+                $serialized = $payloads->serialize($post, includeAudienceIds: false, class: $class);
 
-                $post['my_submission'] = $submission ? [
-                    'id' => $submission->id,
-                    'points' => $submission->points,
-                    'status' => $submission->status,
-                    'submitted_at' => $submission->submitted_at?->toDateTimeString(),
-                    'graded_at' => $submission->graded_at?->toDateTimeString(),
-                    'attachments' => collect($submission->attachments ?? [])
-                        ->map(function ($attachment) use ($class, $post): array {
-                            $filename = basename((string) ($attachment['path'] ?? parse_url($attachment['url'] ?? '', PHP_URL_PATH) ?? ''));
-                            if ($filename !== '') {
-                                $attachment['url'] = route('classes.posts.submissions.attachments.download', [
-                                    'class' => $class->id,
-                                    'post' => $post['id'],
-                                    'file' => $filename,
-                                ]);
-                            }
+                if ($submissionService->isSubmittable($post)) {
+                    $submission = $submissionsByPost->get($post->id);
+                    $serialized['my_submission'] = $submission instanceof ClassPostSubmission
+                        ? $payloads->serializeSubmission($submission, (int) $class->id)
+                        : null;
+                }
 
-                            return $attachment;
-                        })
-                        ->values()
-                        ->all(),
-                ] : null;
-            }
-
-            return $post;
-        });
+                return $serialized;
+            })
+            ->values();
 
         $onlineResourcesModuleEnabled = class_exists(\Modules\OnlineResources\Services\OnlineResourceService::class)
             && app(\App\Modules\ModuleAccessService::class)->isAvailable('OnlineResources');
@@ -231,88 +211,59 @@ final class StudentClassController extends Controller
         ]);
     }
 
-    public function storeSubmission(Request $request, Classes $class, ClassPost $post): RedirectResponse
-    {
-        /** @var \App\Models\User $user */
+    public function storeSubmission(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassPostPolicy $policy,
+        SubmissionService $submissionService,
+    ): RedirectResponse {
+        /** @var User|null $user */
         $user = Auth::user();
+        abort_unless($user instanceof User, 401);
+        abort_unless($policy->canAccessClass($user, $class), 403);
 
-        $student = Student::where('email', $user->email)
-            ->orWhere('user_id', $user->id)
-            ->firstOrFail();
+        $student = $policy->resolveAuthenticatedStudent($user);
+        abort_if(! $student instanceof Student, 404);
 
-        $enrollment = ClassEnrollment::where('class_id', $class->id)
-            ->where('student_id', $student->id)
-            ->firstOrFail();
+        $enrollment = $policy->resolveStudentEnrollment($user, (int) $class->id);
+        abort_if(! $enrollment instanceof ClassEnrollment, 403);
 
-        if ($post->class_id !== $class->id) {
+        if ((int) $post->class_id !== (int) $class->id || ! $policy->isVisibleToEnrollment($post, $enrollment)) {
             abort(404);
         }
 
-        if (! $this->studentCanAccessPost($post, $enrollment)) {
-            abort(404);
-        }
-
-        if ($post->type !== ClassPostType::Assignment) {
-            throw ValidationException::withMessages([
-                'post' => 'This post is not an assignment.',
-            ]);
-        }
+        $fileRules = [
+            'file',
+            'max:51200',
+            'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,rtf,jpg,jpeg,png,gif,zip,rar',
+        ];
 
         $validated = $request->validate([
-            'content' => ['nullable', 'string'],
-            'files' => ['nullable', 'array'],
-            'files.*' => [
-                'file',
-                'max:51200',
-                'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,rtf,jpg,jpeg,png,gif,zip,rar',
-            ],
+            'content' => ['nullable', 'string', 'max:50000'],
+            'files' => ['nullable', 'array', 'max:10'],
+            'files.*' => $fileRules,
+            'attachments' => ['nullable', 'array', 'max:10'],
+            'attachments.*' => $fileRules,
         ]);
 
-        // Check if already submitted
-        $existingSubmission = ClassPostSubmission::where('class_post_id', $post->id)
-            ->where('student_id', $student->id)
-            ->first();
+        $uploadedFiles = array_merge(
+            $request->file('files', []),
+            $request->file('attachments', []),
+        );
 
-        if ($existingSubmission) {
-            return redirect()
-                ->back()
-                ->withErrors(['error' => 'You have already submitted this assignment.']);
-        }
-
-        $attachments = [];
-        foreach ($request->file('files', []) as $file) {
-            $path = $file->store('class-post-submissions', 'private');
-            $filename = basename($path);
-            $attachments[] = [
-                'name' => $file->getClientOriginalName() ?: $file->hashName(),
-                'path' => $path,
-                'url' => route('classes.posts.submissions.attachments.download', [
-                    'class' => $class->id,
-                    'post' => $post->id,
-                    'file' => $filename,
-                ]),
-                'kind' => 'file',
-            ];
-        }
-
-        ClassPostSubmission::create([
-            'class_post_id' => $post->id,
-            'student_id' => $student->id,
-            'content' => $validated['content'] ?? null,
-            'attachments' => $attachments,
-            'status' => 'submitted',
-            'submitted_at' => now(),
-        ]);
+        $submissionService->submit(
+            class: $class,
+            post: $post,
+            student: $student,
+            content: $validated['content'] ?? null,
+            uploadedFiles: $uploadedFiles,
+        );
 
         return redirect()
             ->back()
             ->with('flash', [
                 'success' => 'Assignment submitted successfully.',
             ]);
-    }
-
-    private function studentCanAccessPost(ClassPost $post, ClassEnrollment $enrollment): bool
-    {
-        return app(ClassPostPolicy::class)->isVisibleToEnrollment($post, $enrollment);
     }
 }

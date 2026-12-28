@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Resources;
 
+use App\Services\ClassPostPayloadService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -16,6 +17,12 @@ final class ClassPostResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        $payloads = app(ClassPostPayloadService::class);
+        $serialized = $payloads->serialize(
+            $this->resource,
+            ! $request->user()?->isStudentRole(),
+        );
+
         return [
             'id' => $this->id,
             'class_id' => $this->class_id,
@@ -23,7 +30,14 @@ final class ClassPostResource extends JsonResource
             'content' => $this->content,
             'type' => $this->type,
             'type_name' => $this->type?->name,
-            'attachments' => $this->attachments ?? [],
+            'publication_status' => $serialized['publication_status'],
+            'published_at' => $serialized['published_at'],
+            'status' => $serialized['status'],
+            'due_date' => $serialized['due_date'],
+            'due_at' => $serialized['due_at'],
+            'late_policy' => $serialized['late_policy'],
+            'total_points' => $serialized['total_points'],
+            'attachments' => $serialized['attachments'],
 
             // Relationships
             'class' => $this->when(

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\AttendanceStatus;
-use App\Enums\ClassPostType;
 use App\Http\Requests\StoreAttendanceSessionRequest;
 use App\Http\Requests\StoreClassPostRequest;
 use App\Http\Requests\UpdateAttendanceRecordsRequest;
@@ -13,6 +12,8 @@ use App\Http\Requests\UpdateAttendanceSessionRequest;
 use App\Http\Requests\UpdateClassSchedulesRequest;
 use App\Jobs\GenerateAttendancePdfJob;
 use App\Jobs\GenerateStudentListPdfJob;
+use App\Learning\ClassPostService;
+use App\Learning\SubmissionGradingService;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassAttendanceSession;
 use App\Models\ClassEnrollment;
@@ -33,7 +34,6 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -239,7 +239,7 @@ final class FacultyClassController extends Controller
             ->latest()
             ->get()
             ->map(fn (ClassPost $post): array => [
-                ...$payloads->serialize($post),
+                ...$payloads->serialize($post, class: $class),
                 'submission_count' => (int) ($post->submission_count ?? 0),
                 'graded_count' => (int) ($post->graded_count ?? 0),
             ]);
@@ -447,84 +447,25 @@ final class FacultyClassController extends Controller
         ]);
     }
 
-    public function storePost(StoreClassPostRequest $request, Classes $class): RedirectResponse
+    public function storePost(StoreClassPostRequest $request, Classes $class, ClassPostService $classPostService): RedirectResponse
     {
-        $user = Auth::user();
-
-        if (! $user instanceof User || ! $user->isFaculty()) {
-            abort(403);
-        }
-
-        /** @var Faculty|null $faculty */
-        $faculty = Faculty::where('email', $user->email)->first();
-
-        if (! $faculty || $class->faculty_id !== $faculty->id) {
-            abort(403);
-        }
+        $faculty = $this->assertFacultyOwnsClass($class);
 
         try {
-            $data = $request->validated();
-
-            $linkAttachments = collect($data['attachments'] ?? [])
-                ->map(fn (array $attachment): array => [
-                    'name' => $attachment['name'],
-                    'url' => $attachment['url'],
-                    'kind' => 'link',
-                ]);
-
-            $fileAttachments = [];
-
-            foreach ($request->file('files', []) as $file) {
-                $path = $file->store('class-post-attachments', 'private');
-                $filename = basename($path);
-                $fileAttachments[] = [
-                    'name' => $file->getClientOriginalName() ?: $file->hashName(),
-                    'path' => $path,
-                    'url' => route('classes.posts.attachments.download', [
-                        'class' => $class->id,
-                        'file' => $filename,
-                    ]),
-                    'kind' => 'file',
-                ];
-            }
-
-            $status = $data['status'] ?? 'backlog';
-            $priority = $data['priority'] ?? 'medium';
-            $progressPercent = (int) ($data['progress_percent'] ?? 0);
-            $assignedFacultyId = array_key_exists('assigned_faculty_id', $data)
-                ? $data['assigned_faculty_id']
-                : $faculty->id;
-
-            if ($status === 'done') {
-                $progressPercent = 100;
-            }
-
-            $assignmentPayload = $this->extractAssignmentPayload($class, $data);
-
-            ClassPost::create([
-                'class_id' => $class->id,
-                'title' => $data['title'],
-                'content' => $data['content'] ?? null,
-                'instruction' => $assignmentPayload['instruction'],
-                'type' => $data['type'],
-                'status' => $status,
-                'priority' => $priority,
-                'start_date' => $data['start_date'] ?? null,
-                'due_date' => $data['due_date'] ?? null,
-                'progress_percent' => $progressPercent,
-                'total_points' => $data['total_points'] ?? null,
-                'audience_mode' => $assignmentPayload['audience_mode'],
-                'assigned_student_ids' => $assignmentPayload['assigned_student_ids'],
-                'rubric' => $assignmentPayload['rubric'],
-                'assigned_faculty_id' => $assignedFacultyId,
-                'attachments' => array_values($linkAttachments->merge($fileAttachments)->all()),
-            ]);
+            $classPostService->createPost(
+                class: $class,
+                data: $request->validated(),
+                uploadedFiles: $request->file('files', []),
+                defaultFaculty: $faculty,
+            );
 
             return redirect()
                 ->back()
                 ->with('flash', [
                     'success' => 'Post shared with the class.',
                 ]);
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (Exception $e) {
             \Illuminate\Support\Facades\Log::error('Failed to create class post', [
                 'class_id' => $class->id,
@@ -671,7 +612,7 @@ final class FacultyClassController extends Controller
         ]);
     }
 
-    public function updatePost(StoreClassPostRequest $request, Classes $class, ClassPost $post): RedirectResponse
+    public function updatePost(StoreClassPostRequest $request, Classes $class, ClassPost $post, ClassPostService $classPostService): RedirectResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -680,80 +621,22 @@ final class FacultyClassController extends Controller
         }
 
         try {
-            $data = $request->validated();
-
-            $incomingLinks = collect($data['attachments'] ?? [])
-                ->map(fn (array $attachment): array => [
-                    'name' => $attachment['name'],
-                    'url' => $attachment['url'],
-                    'kind' => $attachment['kind'] ?? 'link',
-                ]);
-
-            $fileAttachments = [];
-            foreach ($request->file('files', []) as $file) {
-                $path = $file->store('class-post-attachments', 'private');
-                $filename = basename($path);
-                $fileAttachments[] = [
-                    'name' => $file->getClientOriginalName() ?: $file->hashName(),
-                    'path' => $path,
-                    'url' => route('classes.posts.attachments.download', [
-                        'class' => $class->id,
-                        'file' => $filename,
-                    ]),
-                    'kind' => 'file',
-                ];
-            }
-
-            // Clean up removed file attachments from storage
-            $incomingUrls = $incomingLinks
-                ->filter(fn (array $attachment): bool => $attachment['kind'] === 'file')
-                ->pluck('url')
-                ->all();
-
-            foreach ($post->attachments ?? [] as $attachment) {
-                if (($attachment['kind'] ?? '') === 'file' && isset($attachment['url']) && ! in_array($attachment['url'], $incomingUrls, true)) {
-                    $this->deleteAttachmentFromStorage($attachment['url']);
-                }
-            }
-
-            $status = $data['status'] ?? $post->status ?? 'backlog';
-            $priority = $data['priority'] ?? $post->priority ?? 'medium';
-            $progressPercent = array_key_exists('progress_percent', $data)
-                ? (int) $data['progress_percent']
-                : (int) ($post->progress_percent ?? 0);
-            $assignedFacultyId = array_key_exists('assigned_faculty_id', $data)
-                ? $data['assigned_faculty_id']
-                : $post->assigned_faculty_id;
-
-            if ($status === 'done') {
-                $progressPercent = 100;
-            }
-
-            $assignmentPayload = $this->extractAssignmentPayload($class, $data);
-
-            $post->update([
-                'title' => $data['title'],
-                'content' => $data['content'] ?? null,
-                'instruction' => $assignmentPayload['instruction'],
-                'type' => $data['type'],
-                'status' => $status,
-                'priority' => $priority,
-                'start_date' => $data['start_date'] ?? $post->start_date,
-                'due_date' => $data['due_date'] ?? $post->due_date,
-                'progress_percent' => $progressPercent,
-                'total_points' => $data['total_points'] ?? null,
-                'audience_mode' => $assignmentPayload['audience_mode'],
-                'assigned_student_ids' => $assignmentPayload['assigned_student_ids'],
-                'rubric' => $assignmentPayload['rubric'],
-                'assigned_faculty_id' => $assignedFacultyId,
-                'attachments' => array_values($incomingLinks->merge($fileAttachments)->all()),
-            ]);
+            $classPostService->updatePost(
+                class: $class,
+                post: $post,
+                data: $request->validated(),
+                uploadedFiles: $request->file('files', []),
+                replaceFileAttachments: false,
+                attachmentsProvided: $request->exists('attachments'),
+            );
 
             return redirect()
                 ->back()
                 ->with('flash', [
                     'success' => 'Post updated.',
                 ]);
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (Exception $e) {
             \Illuminate\Support\Facades\Log::error('Failed to update class post', [
                 'post_id' => $post->id,
@@ -766,7 +649,7 @@ final class FacultyClassController extends Controller
         }
     }
 
-    public function destroyPost(Classes $class, ClassPost $post): RedirectResponse
+    public function destroyPost(Classes $class, ClassPost $post, ClassPostService $classPostService): RedirectResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -775,13 +658,7 @@ final class FacultyClassController extends Controller
         }
 
         try {
-            foreach ($post->attachments ?? [] as $attachment) {
-                if (($attachment['kind'] ?? '') === 'file' && isset($attachment['url'])) {
-                    $this->deleteAttachmentFromStorage($attachment['url']);
-                }
-            }
-
-            $post->delete();
+            $classPostService->deletePost($post);
 
             return redirect()
                 ->back()
@@ -800,7 +677,7 @@ final class FacultyClassController extends Controller
         }
     }
 
-    public function getSubmissions(Classes $class, ClassPost $post): \Illuminate\Http\JsonResponse
+    public function getSubmissions(Classes $class, ClassPost $post, ClassPostPayloadService $payloads): \Illuminate\Http\JsonResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -811,32 +688,18 @@ final class FacultyClassController extends Controller
         $submissions = $post->submissions()
             ->with(['student'])
             ->get()
-            ->map(function (ClassPostSubmission $submission) use ($class, $post): array {
+            ->map(function (ClassPostSubmission $submission) use ($class, $payloads): array {
                 $student = $submission->student;
-
-                $attachments = collect($submission->attachments ?? [])
-                    ->map(function ($attachment) use ($class, $post): array {
-                        $filename = basename((string) ($attachment['path'] ?? parse_url($attachment['url'] ?? '', PHP_URL_PATH) ?? ''));
-                        if ($filename !== '') {
-                            $attachment['url'] = route('classes.posts.submissions.attachments.download', [
-                                'class' => $class->id,
-                                'post' => $post->id,
-                                'file' => $filename,
-                            ]);
-                        }
-
-                        return $attachment;
-                    })
-                    ->values()
-                    ->all();
 
                 return [
                     'id' => $submission->id,
                     'student_name' => $student?->full_name ?? 'Unknown',
                     'student_id' => $student?->student_id ?? 'N/A',
                     'content' => $submission->content,
-                    'attachments' => $attachments,
+                    'attachments' => $payloads->normalizeSubmissionAttachments($submission, (int) $class->id),
                     'points' => $submission->points,
+                    'feedback' => $submission->feedback,
+                    'is_late' => (bool) $submission->is_late,
                     'status' => $submission->status,
                     'submitted_at' => $submission->submitted_at?->toDateTimeString(),
                     'graded_at' => $submission->graded_at?->toDateTimeString(),
@@ -850,7 +713,7 @@ final class FacultyClassController extends Controller
         ]);
     }
 
-    public function updatePostStatus(Request $request, Classes $class, ClassPost $post): RedirectResponse
+    public function updatePostStatus(Request $request, Classes $class, ClassPost $post, ClassPostService $classPostService): RedirectResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -862,10 +725,7 @@ final class FacultyClassController extends Controller
             'status' => ['required', 'string', 'in:backlog,in_progress,review,done,blocked'],
         ]);
 
-        $post->update([
-            'status' => $validated['status'],
-            'progress_percent' => $validated['status'] === 'done' ? 100 : $post->progress_percent,
-        ]);
+        $classPostService->updateWorkflowStatus($post, (string) $validated['status']);
 
         return redirect()
             ->back()
@@ -874,8 +734,13 @@ final class FacultyClassController extends Controller
             ]);
     }
 
-    public function gradeSubmission(Request $request, Classes $class, ClassPost $post, ClassPostSubmission $submission): RedirectResponse
-    {
+    public function gradeSubmission(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassPostSubmission $submission,
+        SubmissionGradingService $gradingService,
+    ): RedirectResponse {
         $this->assertFacultyOwnsClass($class);
 
         if ($post->class_id !== $class->id || $submission->class_post_id !== $post->id) {
@@ -883,14 +748,16 @@ final class FacultyClassController extends Controller
         }
 
         $validated = $request->validate([
-            'points' => ['required', 'integer', 'min:0', 'max:'.$post->total_points],
+            'points' => ['required', 'integer', 'min:0'],
+            'feedback' => ['nullable', 'string', 'max:5000'],
         ]);
 
-        $submission->update([
-            'points' => $validated['points'],
-            'status' => 'graded',
-            'graded_at' => now(),
-        ]);
+        $gradingService->grade(
+            submission: $submission,
+            points: (int) $validated['points'],
+            feedback: $validated['feedback'] ?? null,
+            updateFeedback: array_key_exists('feedback', $validated),
+        );
 
         return redirect()
             ->back()
@@ -2056,106 +1923,6 @@ final class FacultyClassController extends Controller
         }
 
         return $faculty;
-    }
-
-    private function deleteAttachmentFromStorage(string $url): void
-    {
-        $filename = basename(parse_url($url, PHP_URL_PATH) ?? '');
-        if ($filename !== '' && ! str_contains($filename, '..')) {
-            $path = "class-post-attachments/{$filename}";
-            Storage::disk('private')->delete($path);
-            Storage::disk('public')->delete($path);
-            Storage::delete($path);
-        }
-    }
-
-    /**
-     * @param  array<string, mixed>  $data
-     * @return array{instruction: ?string, audience_mode: string, assigned_student_ids: array<int>, rubric: array<int, array<string, mixed>>}
-     */
-    private function extractAssignmentPayload(Classes $class, array $data): array
-    {
-        if (($data['type'] ?? null) !== ClassPostType::Assignment->value) {
-            return [
-                'instruction' => null,
-                'audience_mode' => 'all_students',
-                'assigned_student_ids' => [],
-                'rubric' => [],
-            ];
-        }
-
-        $audienceMode = (string) ($data['audience_mode'] ?? 'all_students');
-        $requestedEnrollmentIds = is_array($data['assigned_student_ids'] ?? null)
-            ? $data['assigned_student_ids']
-            : [];
-
-        $assignedStudentIds = $this->resolveClassEnrollmentIds($class, $requestedEnrollmentIds);
-
-        if ($audienceMode === 'specific_students' && $assignedStudentIds === []) {
-            throw ValidationException::withMessages([
-                'assigned_student_ids' => 'Select at least one enrolled student for this assignment.',
-            ]);
-        }
-
-        return [
-            'instruction' => isset($data['instruction']) ? (string) $data['instruction'] : null,
-            'audience_mode' => $audienceMode,
-            'assigned_student_ids' => $audienceMode === 'specific_students' ? $assignedStudentIds : [],
-            'rubric' => $this->normalizeRubric($data['rubric'] ?? []),
-        ];
-    }
-
-    /**
-     * @param  array<int, mixed>  $rubric
-     * @return array<int, array<string, mixed>>
-     */
-    private function normalizeRubric(array $rubric): array
-    {
-        return collect($rubric)
-            ->map(function (array $criterion): array {
-                $levels = collect($criterion['levels'] ?? [])
-                    ->map(fn ($level): array => [
-                        'title' => (string) ($level['title'] ?? ''),
-                        'description' => isset($level['description']) ? (string) $level['description'] : null,
-                    ])
-                    ->values()
-                    ->all();
-
-                return [
-                    'title' => (string) ($criterion['title'] ?? ''),
-                    'description' => isset($criterion['description']) ? (string) $criterion['description'] : null,
-                    'points' => (int) ($criterion['points'] ?? 0),
-                    'levels' => $levels,
-                ];
-            })
-            ->values()
-            ->all();
-    }
-
-    /**
-     * @param  array<int, mixed>  $requestedEnrollmentIds
-     * @return array<int>
-     */
-    private function resolveClassEnrollmentIds(Classes $class, array $requestedEnrollmentIds): array
-    {
-        $normalizedIds = collect($requestedEnrollmentIds)
-            ->map(fn ($id): int => (int) $id)
-            ->filter(fn (int $id): bool => $id > 0)
-            ->unique()
-            ->values()
-            ->all();
-
-        if ($normalizedIds === []) {
-            return [];
-        }
-
-        return ClassEnrollment::query()
-            ->where('class_id', $class->id)
-            ->whereIn('id', $normalizedIds)
-            ->pluck('id')
-            ->map(fn ($id): int => (int) $id)
-            ->values()
-            ->all();
     }
 
     /**

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
+use App\Enums\LatePolicy;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -26,17 +28,16 @@ final class StoreClassPostRequest extends FormRequest
                 'string',
             ],
             'type' => ['required', Rule::enum(ClassPostType::class)],
+            'publication_status' => ['nullable', 'string', Rule::in(ClassPostPublicationStatus::values())],
+            'published_at' => ['required_if:publication_status,scheduled', 'nullable', 'date'],
             'status' => ['nullable', 'string', Rule::in(['backlog', 'in_progress', 'review', 'done', 'blocked'])],
             'priority' => ['nullable', 'string', Rule::in(['low', 'medium', 'high'])],
             'start_date' => ['nullable', 'date'],
             'due_date' => ['nullable', 'date', 'after_or_equal:start_date'],
+            'due_at' => ['nullable', 'date'],
+            'late_policy' => ['nullable', 'string', Rule::in(LatePolicy::values())],
             'progress_percent' => ['nullable', 'integer', 'min:0', 'max:100'],
-            'total_points' => [
-                Rule::requiredIf(in_array($this->input('type'), ['quiz', 'assignment', 'activity'], true)),
-                'nullable',
-                'integer',
-                'min:0',
-            ],
+            'total_points' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'assigned_faculty_id' => ['nullable', 'string', 'exists:faculty,id'],
             'audience_mode' => [
                 Rule::requiredIf($this->input('type') === 'assignment'),
@@ -60,6 +61,8 @@ final class StoreClassPostRequest extends FormRequest
             'attachments' => ['nullable', 'array'],
             'attachments.*.name' => ['required_with:attachments', 'string', 'max:255'],
             'attachments.*.url' => ['required_with:attachments', 'url'],
+            'attachments.*.kind' => ['nullable', 'string', Rule::in(['file', 'link'])],
+            'attachments.*.path' => ['nullable', 'string', 'max:500'],
             'files' => ['nullable', 'array'],
             'files.*' => [
                 'file',

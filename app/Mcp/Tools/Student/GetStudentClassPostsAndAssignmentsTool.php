@@ -9,6 +9,7 @@ use App\Models\ClassEnrollment;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
 use App\Policies\ClassPostPolicy;
+use App\Services\ClassPostPayloadService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -57,7 +58,7 @@ final class GetStudentClassPostsAndAssignmentsTool extends Tool
             ->where('status', true)
             ->whereHas('class', fn ($q) => $q->withoutSchoolScope()->where('school_id', $school->id))
             ->when(isset($validated['class_id']), fn ($q) => $q->where('class_id', (int) $validated['class_id']))
-            ->with('class:id,subject_code,section')
+            ->with('class:id,subject_code,section,settings')
             ->get()
             ->keyBy('class_id');
 
@@ -65,11 +66,13 @@ final class GetStudentClassPostsAndAssignmentsTool extends Tool
             return Response::structured(['count' => 0, 'posts' => []]);
         }
 
+        $payloads = app(ClassPostPayloadService::class);
+
         $posts = ClassPost::query()
             ->whereIn('class_id', $enrollments->keys())
             ->when(filled($validated['type'] ?? null), fn ($q) => $q->where('type', (string) $validated['type']))
             ->with([
-                'class:id,subject_code,section',
+                'class:id,subject_code,section,settings',
                 'submissions' => fn ($q) => $q->where('student_id', $student->id),
             ])
             ->latest('id')
@@ -81,7 +84,9 @@ final class GetStudentClassPostsAndAssignmentsTool extends Tool
                 return $enrollment instanceof ClassEnrollment && $this->policy->isVisibleToEnrollment($post, $enrollment);
             })
             ->take((int) ($validated['limit'] ?? 25))
-            ->map(function (ClassPost $post): array {
+            ->map(function (ClassPost $post) use ($payloads): array {
+                $serialized = $payloads->serialize($post, includeAudienceIds: false, class: $post->class);
+
                 /** @var ClassPostSubmission|null $mySub */
                 $mySub = $post->submissions->first();
 
@@ -91,15 +96,24 @@ final class GetStudentClassPostsAndAssignmentsTool extends Tool
                     'subject_code' => $post->class?->subject_code,
                     'section' => $post->class?->section,
                     'title' => $post->title,
-                    'type' => $post->type?->value ?? (string) $post->type,
+                    'type' => $serialized['type'],
+                    'publication_status' => $serialized['publication_status'],
+                    'published_at' => $serialized['published_at'],
                     'content' => $post->content,
                     'instruction' => $post->instruction,
                     'priority' => $post->priority,
-                    'due_date' => $post->due_date?->toDateString(),
+                    'due_date' => $serialized['due_date'],
+                    'due_at' => $serialized['due_at'],
+                    'late_policy' => $serialized['late_policy'],
+                    'effective_late_policy' => $serialized['effective_late_policy'],
+                    'is_overdue' => $serialized['is_overdue'],
+                    'can_submit' => $serialized['can_submit'],
                     'total_points' => $post->total_points,
                     'my_submission' => $mySub instanceof ClassPostSubmission ? [
                         'id' => $mySub->id,
+                        'content' => $mySub->content,
                         'status' => $mySub->status,
+                        'is_late' => (bool) $mySub->is_late,
                         'points' => $mySub->points,
                         'feedback' => $mySub->feedback,
                         'submitted_at' => $mySub->submitted_at?->toIso8601String(),

@@ -13,6 +13,12 @@ final class ClassPostResource extends JsonResource
     /** @return array<string, mixed> */
     public function toArray(Request $request): array
     {
-        return app(ClassPostPayloadService::class)->serialize($this->resource, ! $request->user()?->isStudentRole());
+        $resolvedClass = $this->resource->relationLoaded('class') ? $this->resource->class : null;
+
+        return app(ClassPostPayloadService::class)->serialize(
+            $this->resource,
+            ! $request->user()?->isStudentRole(),
+            $resolvedClass,
+        );
     }
 }

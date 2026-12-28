@@ -6,7 +6,6 @@ namespace App\Http\Controllers;
 
 use App\Models\Classes;
 use App\Models\ClassPost;
-use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\User;
 use App\Policies\ClassPostPolicy;
@@ -20,9 +19,9 @@ final class ClassPostAttachmentController extends Controller
     public function downloadPostAttachment(Request $request, Classes $class, string $file): StreamedResponse
     {
         /** @var User|null $user */
-        $user = Auth::user();
+        $user = $request->user() ?? Auth::user();
 
-        if (! $user) {
+        if (! $user instanceof User) {
             abort(401);
         }
 
@@ -34,7 +33,7 @@ final class ClassPostAttachmentController extends Controller
 
         $matchedAttachment = null;
         $policy = app(ClassPostPolicy::class);
-        $posts = ClassPost::where('class_id', $class->id);
+        $posts = ClassPost::query()->where('class_id', $class->id);
         if ($user->isStudentRole()) {
             $student = $policy->resolveAuthenticatedStudent($user);
             if ($student instanceof Student) {
@@ -46,8 +45,21 @@ final class ClassPostAttachmentController extends Controller
 
         foreach ($posts->get() as $post) {
             foreach ($post->attachments ?? [] as $att) {
+                if (is_string($att)) {
+                    $attFilename = basename($att);
+                    if ($attFilename === $file) {
+                        $matchedAttachment = [
+                            'path' => $att,
+                            'name' => $attFilename,
+                        ];
+                        break 2;
+                    }
+
+                    continue;
+                }
+
                 if (is_array($att)) {
-                    $attFilename = basename((string) ($att['path'] ?? parse_url($att['url'] ?? '', PHP_URL_PATH) ?? ''));
+                    $attFilename = basename((string) ($att['path'] ?? parse_url((string) ($att['url'] ?? ''), PHP_URL_PATH) ?? ''));
                     if ($attFilename === $file) {
                         $matchedAttachment = $att;
                         break 2;
@@ -86,13 +98,13 @@ final class ClassPostAttachmentController extends Controller
     public function downloadSubmissionAttachment(Request $request, Classes $class, ClassPost $post, string $file): StreamedResponse
     {
         /** @var User|null $user */
-        $user = Auth::user();
+        $user = $request->user() ?? Auth::user();
 
-        if (! $user) {
+        if (! $user instanceof User) {
             abort(401);
         }
 
-        if ($post->class_id !== $class->id) {
+        if ((int) $post->class_id !== (int) $class->id) {
             abort(404);
         }
 
@@ -108,11 +120,28 @@ final class ClassPostAttachmentController extends Controller
 
         foreach ($submissions as $submission) {
             foreach ($submission->attachments ?? [] as $att) {
-                if (is_array($att)) {
-                    $attFilename = basename((string) ($att['path'] ?? parse_url($att['url'] ?? '', PHP_URL_PATH) ?? ''));
+                if (is_string($att)) {
+                    $attFilename = basename($att);
                     if ($attFilename === $file) {
                         $targetSubmission = $submission;
-                        $originalName = $att['name'] ?? $file;
+                        $path = $att;
+                        $originalName = $attFilename;
+                        break 2;
+                    }
+
+                    continue;
+                }
+
+                if (is_array($att)) {
+                    $attFilename = basename((string) ($att['path'] ?? parse_url((string) ($att['url'] ?? ''), PHP_URL_PATH) ?? ''));
+                    if ($attFilename === $file) {
+                        $targetSubmission = $submission;
+                        $path = is_string($att['path'] ?? null) && $att['path'] !== ''
+                            ? $att['path']
+                            : "class-post-submissions/{$file}";
+                        $originalName = is_string($att['name'] ?? null) && $att['name'] !== ''
+                            ? $att['name']
+                            : $file;
                         break 2;
                     }
                 }
@@ -123,20 +152,20 @@ final class ClassPostAttachmentController extends Controller
             abort(404, 'Submission attachment not found.');
         }
 
+        $policy = app(ClassPostPolicy::class);
         $isAuthorized = false;
 
-        if ($user->canAccessAdminPortal()) {
+        if ($policy->hasSchoolScopedAdminAccess($user, $class)) {
             $isAuthorized = true;
-        } elseif ($user->isFaculty()) {
-            $faculty = Faculty::where('email', $user->email)->first();
-            if ($faculty && $class->faculty_id === $faculty->id) {
-                $isAuthorized = true;
-            }
-        } elseif ($user->isStudentRole()) {
-            $student = Student::where('email', $user->email)
-                ->orWhere('user_id', $user->id)
-                ->first();
-            if ($student && (int) $targetSubmission->student_id === (int) $student->id) {
+        } elseif ($user->isFaculty() && $policy->ownsClass($user, $class)) {
+            $isAuthorized = true;
+        } elseif ($user->isStudentRole() && $policy->canAccessClass($user, $class)) {
+            $student = $policy->resolveAuthenticatedStudent($user);
+            if (
+                $student instanceof Student
+                && (int) $targetSubmission->student_id === (int) $student->id
+                && $policy->isPostVisibleToStudent($user, $post)
+            ) {
                 $isAuthorized = true;
             }
         }
@@ -165,7 +194,7 @@ final class ClassPostAttachmentController extends Controller
     {
         $policy = app(ClassPostPolicy::class);
 
-        if (! $user->isStudentRole() && $user->canAccessAdminPortal()) {
+        if ($policy->hasSchoolScopedAdminAccess($user, $class)) {
             return;
         }
 
@@ -173,7 +202,7 @@ final class ClassPostAttachmentController extends Controller
             return;
         }
 
-        if ($user->isStudentRole() && $policy->isEnrolledInClass($user, (int) $class->id)) {
+        if ($user->isStudentRole() && $policy->canAccessClass($user, $class) && $policy->isEnrolledInClass($user, (int) $class->id)) {
             return;
         }
 

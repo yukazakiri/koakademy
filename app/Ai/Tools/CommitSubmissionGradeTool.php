@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Ai\Tools;
 
 use App\Ai\Concerns\ResolvesFacultyScope;
+use App\Learning\SubmissionGradingService;
 use App\Models\ClassPostSubmission;
 use App\Models\Faculty;
 use App\Models\User;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\ValidationException;
 use Laravel\Ai\Approvals\Approval;
 use Laravel\Ai\Concerns\InteractsWithApprovals;
 use Laravel\Ai\Contracts\Approvable;
@@ -42,7 +44,7 @@ final class CommitSubmissionGradeTool implements Approvable, Tool
         $validated = $request->validate([
             'submission_id' => 'required|integer',
             'points' => 'required|integer|min:0',
-            'feedback' => 'required|string',
+            'feedback' => 'nullable|string|max:5000',
         ]);
 
         $submission = ClassPostSubmission::query()
@@ -61,18 +63,28 @@ final class CommitSubmissionGradeTool implements Approvable, Tool
             ], JSON_PRETTY_PRINT);
         }
 
-        $submission->update([
-            'points' => $validated['points'],
-            'feedback' => $validated['feedback'],
-            'status' => 'graded',
-            'graded_at' => now(),
-        ]);
+        try {
+            $graded = app(SubmissionGradingService::class)->grade(
+                submission: $submission,
+                points: (int) $validated['points'],
+                feedback: $validated['feedback'] ?? null,
+                updateFeedback: array_key_exists('feedback', $validated),
+            );
+        } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return json_encode([
+                'error' => true,
+                'message' => (string) $message,
+            ], JSON_PRETTY_PRINT);
+        }
 
         return json_encode([
             'success' => true,
-            'submission_id' => $submission->id,
-            'points' => $submission->points,
-            'status' => 'graded',
+            'submission_id' => $graded->id,
+            'points' => $graded->points,
+            'feedback' => $graded->feedback,
+            'status' => $graded->status,
             'message' => 'Grade and feedback successfully committed.',
         ], JSON_PRETTY_PRINT);
     }
@@ -82,7 +94,7 @@ final class CommitSubmissionGradeTool implements Approvable, Tool
         return [
             'submission_id' => $schema->integer()->required(),
             'points' => $schema->integer()->required(),
-            'feedback' => $schema->string()->required(),
+            'feedback' => $schema->string(),
         ];
     }
 

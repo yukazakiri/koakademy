@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Mcp\Tools\Faculty;
 
+use App\Learning\SubmissionGradingService;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\Classes;
 use App\Models\ClassPostSubmission;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Validation\ValidationException;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
@@ -35,8 +37,8 @@ final class GradeAssignmentSubmissionTool extends Tool
 
         $validated = $request->validate([
             'submission_id' => ['required', 'integer', 'min:1'],
-            'points' => ['required', 'integer', 'min:0', 'max:1000'],
-            'feedback' => ['nullable', 'string', 'max:3000'],
+            'points' => ['required', 'integer', 'min:0'],
+            'feedback' => ['nullable', 'string', 'max:5000'],
             'confirm' => ['nullable', 'boolean'],
             'idempotency_key' => ['required', 'string', 'min:1', 'max:96'],
         ]);
@@ -79,22 +81,31 @@ final class GradeAssignmentSubmissionTool extends Tool
             return Response::structured([...$cached, 'replayed' => true]);
         }
 
-        $submission->forceFill([
-            'points' => (int) $validated['points'],
-            'feedback' => isset($validated['feedback']) ? mb_trim((string) $validated['feedback']) : $submission->feedback,
-            'status' => 'graded',
-            'graded_at' => now(),
-        ])->save();
+        try {
+            $graded = app(SubmissionGradingService::class)->grade(
+                submission: $submission,
+                points: (int) $validated['points'],
+                feedback: $validated['feedback'] ?? null,
+                updateFeedback: array_key_exists('feedback', $validated),
+            );
+        } catch (ValidationException $e) {
+            $message = collect($e->errors())->flatten()->first() ?? $e->getMessage();
+
+            return Response::structured([
+                'error' => true,
+                'message' => (string) $message,
+            ]);
+        }
 
         $payload = [
             'success' => true,
             'replayed' => false,
-            'submission_id' => $submission->id,
-            'student_id' => $submission->student_id,
-            'points' => $submission->points,
-            'feedback' => $submission->feedback,
-            'status' => $submission->status,
-            'graded_at' => $submission->graded_at?->toIso8601String(),
+            'submission_id' => $graded->id,
+            'student_id' => $graded->student_id,
+            'points' => $graded->points,
+            'feedback' => $graded->feedback,
+            'status' => $graded->status,
+            'graded_at' => $graded->graded_at?->toIso8601String(),
         ];
         Cache::put($cacheKey, $payload, now()->addHours(24));
 
@@ -106,8 +117,8 @@ final class GradeAssignmentSubmissionTool extends Tool
     {
         return [
             'submission_id' => $schema->integer()->min(1)->required()->description('Student submission ID.'),
-            'points' => $schema->integer()->min(0)->max(1000)->required()->description('Score awarded (must not exceed post total_points).'),
-            'feedback' => $schema->string()->max(3000)->description('Constructive instructor feedback.'),
+            'points' => $schema->integer()->min(0)->required()->description('Score awarded (must not exceed post total_points).'),
+            'feedback' => $schema->string()->max(5000)->description('Constructive instructor feedback.'),
             'confirm' => $schema->boolean()->description('Must be true to save the grade.'),
             'idempotency_key' => $schema->string()->min(1)->max(96)->required()->description('Unique key for safe replay.'),
         ];

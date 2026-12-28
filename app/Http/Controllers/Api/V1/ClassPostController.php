@@ -7,19 +7,22 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\ClassPostFormRequest;
 use App\Http\Resources\ClassPostResource;
+use App\Learning\ClassPostService;
 use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use Exception;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
  * Class Post API Controller
@@ -96,7 +99,7 @@ final class ClassPostController extends Controller
      *
      * @throws ValidationException
      */
-    public function store(ClassPostFormRequest $request): JsonResponse
+    public function store(ClassPostFormRequest $request, ClassPostService $classPostService): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
@@ -107,30 +110,25 @@ final class ClassPostController extends Controller
 
         try {
             $validated = $request->validated();
-
-            // Handle validated multipart file uploads only (never persist raw base64 data URIs)
-            $attachments = [];
-            if ($request->hasFile('attachments')) {
-                foreach ($request->file('attachments') as $file) {
-                    $path = $file->store('class-post-attachments', 'private');
-                    $attachments[] = $path;
-                }
-            }
-
+            $uploadedFiles = $request->file('attachments', []);
             unset($validated['attachments']);
 
-            $postData = array_merge($validated, [
-                'attachments' => $attachments,
-            ]);
+            $faculty = app(ClassPostPolicy::class)->resolveAuthenticatedFaculty($user);
 
-            $post = ClassPost::create($postData);
+            $post = $classPostService->createPost(
+                class: $class,
+                data: $validated,
+                uploadedFiles: is_array($uploadedFiles) ? $uploadedFiles : [],
+                defaultFaculty: $faculty,
+            );
             $post->load(['class']);
 
             return response()->json([
                 'message' => 'Class post created successfully',
                 'data' => new ClassPostResource($post),
             ], 201);
-
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to create class post',
@@ -176,7 +174,7 @@ final class ClassPostController extends Controller
      *
      * @throws ValidationException
      */
-    public function update(ClassPostFormRequest $request, int $id): JsonResponse
+    public function update(ClassPostFormRequest $request, int $id, ClassPostService $classPostService): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
@@ -186,39 +184,34 @@ final class ClassPostController extends Controller
 
         try {
             $validated = $request->validated();
+            $targetClass = $post->class;
 
             if (isset($validated['class_id']) && (int) $validated['class_id'] !== (int) $post->class_id) {
                 $destClass = Classes::findOrFail((int) $validated['class_id']);
                 $this->authorize('create', [ClassPost::class, $destClass]);
+                $targetClass = $destClass;
             }
 
-            // Handle new file uploads
-            if ($request->hasFile('attachments')) {
-                // Remove old attachments
-                if ($post->attachments) {
-                    foreach ($post->attachments as $attachment) {
-                        Storage::disk('private')->delete($attachment);
-                        Storage::disk('public')->delete($attachment);
-                    }
-                }
+            $hasFiles = $request->hasFile('attachments');
+            $uploadedFiles = $hasFiles ? $request->file('attachments', []) : [];
+            unset($validated['attachments']);
 
-                // Upload new attachments
-                $attachments = [];
-                foreach ($request->file('attachments') as $file) {
-                    $path = $file->store('class-post-attachments', 'private');
-                    $attachments[] = $path;
-                }
-                $validated['attachments'] = $attachments;
-            }
-
-            $post->update($validated);
-            $post->load(['class']);
+            $updated = $classPostService->updatePost(
+                class: $targetClass,
+                post: $post,
+                data: $validated,
+                uploadedFiles: is_array($uploadedFiles) ? $uploadedFiles : [],
+                replaceFileAttachments: $hasFiles,
+                attachmentsProvided: false,
+            );
+            $updated->load(['class']);
 
             return response()->json([
                 'message' => 'Class post updated successfully',
-                'data' => new ClassPostResource($post->fresh()),
+                'data' => new ClassPostResource($updated),
             ], 200);
-
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to update class post',
@@ -230,7 +223,7 @@ final class ClassPostController extends Controller
     /**
      * Remove the specified class post.
      */
-    public function destroy(Request $request, int $id): JsonResponse
+    public function destroy(Request $request, int $id, ClassPostService $classPostService): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
@@ -239,12 +232,13 @@ final class ClassPostController extends Controller
         $this->authorize('delete', $post);
 
         try {
-            $post->delete();
+            $classPostService->deletePost($post);
 
             return response()->json([
                 'message' => 'Class post deleted successfully',
             ], 200);
-
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to delete class post',
@@ -276,7 +270,8 @@ final class ClassPostController extends Controller
                 'message' => 'Class post restored successfully',
                 'data' => new ClassPostResource($post->fresh()),
             ], 200);
-
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to restore class post',
@@ -288,7 +283,7 @@ final class ClassPostController extends Controller
     /**
      * Force delete a class post permanently.
      */
-    public function forceDestroy(Request $request, int $id): JsonResponse
+    public function forceDestroy(Request $request, int $id, ClassPostService $classPostService): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
@@ -297,20 +292,13 @@ final class ClassPostController extends Controller
         $this->authorize('forceDelete', $post);
 
         try {
-            // Delete associated attachment files
-            if ($post->attachments) {
-                foreach ($post->attachments as $attachment) {
-                    Storage::disk('private')->delete($attachment);
-                    Storage::disk('public')->delete($attachment);
-                }
-            }
-
-            $post->forceDelete();
+            $classPostService->deletePost($post, force: true);
 
             return response()->json([
                 'message' => 'Class post permanently deleted',
             ], 200);
-
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to permanently delete class post',
@@ -369,7 +357,7 @@ final class ClassPostController extends Controller
     /**
      * Upload attachment for a specific post.
      */
-    public function uploadAttachment(Request $request, int $id): JsonResponse
+    public function uploadAttachment(Request $request, int $id, ClassPostService $classPostService): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
@@ -383,25 +371,23 @@ final class ClassPostController extends Controller
         ]);
 
         try {
-            $existingAttachments = $post->attachments ?? [];
+            $newAttachments = $classPostService->appendAttachments(
+                $post,
+                $request->file('attachments', []),
+            );
 
-            $newAttachments = [];
-            foreach ($request->file('attachments') as $file) {
-                $path = $file->store('class-post-attachments', 'private');
-                $newAttachments[] = $path;
-            }
-
-            $post->attachments = array_merge($existingAttachments, $newAttachments);
-            $post->save();
+            $fresh = $post->fresh();
+            $fresh?->load(['class']);
 
             return response()->json([
                 'message' => 'Attachment(s) uploaded successfully',
                 'data' => [
-                    'post' => new ClassPostResource($post->fresh()),
-                    'new_attachments' => $newAttachments,
+                    'post' => new ClassPostResource($fresh),
+                    'new_attachments' => array_column($newAttachments, 'path'),
                 ],
             ], 200);
-
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to upload attachment',
@@ -413,7 +399,7 @@ final class ClassPostController extends Controller
     /**
      * Delete a specific attachment from a post.
      */
-    public function deleteAttachment(Request $request, int $id, int $attachmentIndex): JsonResponse
+    public function deleteAttachment(Request $request, int $id, int $attachmentIndex, ClassPostService $classPostService): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
@@ -422,34 +408,20 @@ final class ClassPostController extends Controller
         $this->authorize('update', $post);
 
         try {
-            $attachments = is_array($post->attachments) ? array_values($post->attachments) : [];
-            if (! array_key_exists($attachmentIndex, $attachments)) {
-                return response()->json([
-                    'message' => 'Attachment not found',
-                    'data' => null,
-                ], 404);
-            }
-
-            $removed = $attachments[$attachmentIndex];
-            $removedPath = is_array($removed) ? (string) ($removed['path'] ?? $removed['url'] ?? '') : (string) $removed;
-
-            array_splice($attachments, $attachmentIndex, 1);
-
-            DB::transaction(function () use ($post, $attachments): void {
-                $post->attachments = array_values($attachments);
-                $post->save();
-            });
-
-            if ($removedPath !== '') {
-                Storage::disk('private')->delete($removedPath);
-                Storage::disk('public')->delete($removedPath);
-            }
+            $updated = $classPostService->deleteAttachmentByIndex($post, $attachmentIndex);
+            $updated->load(['class']);
 
             return response()->json([
                 'message' => 'Attachment deleted successfully',
-                'data' => new ClassPostResource($post->fresh()),
+                'data' => new ClassPostResource($updated),
             ], 200);
-
+        } catch (NotFoundHttpException) {
+            return response()->json([
+                'message' => 'Attachment not found',
+                'data' => null,
+            ], 404);
+        } catch (ValidationException|AuthorizationException|HttpExceptionInterface $e) {
+            throw $e;
         } catch (Exception $e) {
             return response()->json([
                 'message' => 'Failed to delete attachment',

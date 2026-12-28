@@ -41,7 +41,7 @@ final class MobilePasskeySettingsService
             return null;
         }
 
-        return implode(':', str_split(mb_strtoupper($hex), 2));
+        return implode(':', mb_str_split(mb_strtoupper($hex), 2));
     }
 
     /**
@@ -63,7 +63,7 @@ final class MobilePasskeySettingsService
 
         $normalized = [];
         foreach ($items as $item) {
-            if (! is_string($item)) {
+            if (is_string($item) === false) {
                 continue;
             }
             $fp = self::normalizeSha256($item);
@@ -181,7 +181,7 @@ final class MobilePasskeySettingsService
         $mergeApp = static function (string $label, string $package, array $fingerprints, string $source) use (&$byPackage): void {
             $cleanPkg = mb_trim($package);
             $cleanFps = self::parseSha256List($fingerprints);
-            if ($cleanPkg === '' || ! self::isValidPackageName($cleanPkg) || $cleanFps === []) {
+            if ($cleanPkg === '' || self::isValidPackageName($cleanPkg) === false || $cleanFps === []) {
                 return;
             }
 
@@ -219,7 +219,7 @@ final class MobilePasskeySettingsService
 
         // 3. Admin-configured white-label apps persisted in database
         foreach ($stored['white_label_apps'] as $app) {
-            if (! $app['enabled']) {
+            if ($app['enabled'] === false) {
                 continue;
             }
             $mergeApp($app['label'], $app['package_name'], $app['sha256_fingerprints'], 'white_label');
@@ -323,14 +323,14 @@ final class MobilePasskeySettingsService
      */
     public function isAndroidAppTrusted(?string $packageName, ?string $sha256): ?bool
     {
-        if (! is_string($packageName) || ! is_string($sha256)) {
+        if (is_string($packageName) === false || is_string($sha256) === false) {
             return null;
         }
 
         $cleanPkg = mb_trim($packageName);
         $normalizedSha = self::normalizeSha256($sha256);
 
-        if ($cleanPkg === '' || ! self::isValidPackageName($cleanPkg) || $normalizedSha === null) {
+        if ($cleanPkg === '' || self::isValidPackageName($cleanPkg) === false || $normalizedSha === null) {
             return null;
         }
 
@@ -378,7 +378,7 @@ final class MobilePasskeySettingsService
         $statements = $this->assetLinksStatements();
 
         $warnings = [];
-        if (! $isHttps) {
+        if ($isHttps === false) {
             $warnings[] = 'APP_URL is not using HTTPS. Android Credential Manager strictly requires an HTTPS domain with a valid TLS certificate to verify /.well-known/assetlinks.json.';
         }
         if ($isLocalHost) {
@@ -449,7 +449,7 @@ final class MobilePasskeySettingsService
         $whiteLabelApps = [];
         $rawApps = is_array($raw['white_label_apps'] ?? null) ? $raw['white_label_apps'] : [];
         foreach (array_slice($rawApps, 0, 25) as $entry) {
-            if (! is_array($entry)) {
+            if (is_array($entry) === false) {
                 continue;
             }
             $packageName = is_string($entry['package_name'] ?? null) ? mb_trim($entry['package_name']) : '';
@@ -458,7 +458,7 @@ final class MobilePasskeySettingsService
                     ? $entry['sha256_fingerprints']
                     : [],
             );
-            if ($packageName === '' || ! self::isValidPackageName($packageName) || $fingerprints === []) {
+            if ($packageName === '' || self::isValidPackageName($packageName) === false || $fingerprints === []) {
                 continue;
             }
 

@@ -40,12 +40,12 @@ function realCborInt(int $v): string
 
 function realCborBytes(string $b): string
 {
-    return realCborUint(2, strlen($b)).$b;
+    return realCborUint(2, mb_strlen($b, '8bit')).$b;
 }
 
 function realCborText(string $s): string
 {
-    return realCborUint(3, strlen($s)).$s;
+    return realCborUint(3, mb_strlen($s, '8bit')).$s;
 }
 
 /**
@@ -74,8 +74,8 @@ function createEs256PasskeyFixture(): array
     $details = openssl_pkey_get_details($ecKey);
     assert(is_array($details));
 
-    $x = str_pad($details['ec']['x'], 32, "\x00", STR_PAD_LEFT);
-    $y = str_pad($details['ec']['y'], 32, "\x00", STR_PAD_LEFT);
+    $x = mb_str_pad($details['ec']['x'], 32, "\x00", STR_PAD_LEFT, '8bit');
+    $y = mb_str_pad($details['ec']['y'], 32, "\x00", STR_PAD_LEFT, '8bit');
 
     $cosePubKey = realCborMap([
         [realCborInt(1), realCborInt(2)],   // kty: EC2
@@ -115,7 +115,7 @@ function buildRealAttestationCredential(
         .chr($flags)
         .pack('N', $signCount)
         .str_repeat("\x00", 16)
-        .pack('n', strlen($fixture['credId']))
+        .pack('n', mb_strlen($fixture['credId'], '8bit'))
         .$fixture['credId']
         .$fixture['cosePubKey'];
 
@@ -314,7 +314,7 @@ it('completes real ES256 web-registered passkey sign-in and 2FA challenge on a w
                 'label' => 'DCCP Hub',
                 'package_name' => 'edu.dccp.hub',
                 // Supply lowercase without colons to prove normalization into Android AA:BB:... format
-                'sha256_fingerprints' => [strtolower(str_replace(':', '', REAL_DCCP_WHITELABEL_SHA256))],
+                'sha256_fingerprints' => [mb_strtolower(str_replace(':', '', REAL_DCCP_WHITELABEL_SHA256))],
                 'enabled' => true,
             ],
         ],

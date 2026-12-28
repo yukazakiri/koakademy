@@ -8,32 +8,32 @@ Recording a final grade, verifying it, and making it visible to students are sep
 ## From gradebook to student portal
 
 1. The teacher enters grades for the class and period and submits them for verification. See the [teacher guide](/koakademy/user-guide/faculty-portal/#submit-grades-for-verification).
-2. Authorized staff review the class, term, roster, and grades.
-3. If publication is required, use the student's **Checklist** to review the available final grades and select **Publish grades**.
+2. Authorized staff review the class, term, roster, and grades, then record the final subject grade on the student's enrollment checklist. Teacher-entered class results alone are not sufficient for release.
+3. If publication is required, use the student's **Checklist** to review the administrator-entered subject grades and select **Publish grades**.
 4. Check the student's visibility using **Student View Preview** where available. A published grade can still be hidden by a clearance requirement or active blocking hold.
 
 ## Final Grade Release and Clearance
 
-The school can configure whether final grades require explicit publication, term clearance, or the absence of active blocking grade-release holds.
+An authorized administrator can configure **Final grade release & student visibility** in **System Management → Grading Policy** and select **Save release settings**. These release switches are global to the installation, distinct from the school-scoped grading policy.
 
 | Release setting | What it means |
 | --- | --- |
-| Require publication | Students see the published snapshot. Staff edits remain private until published again. |
+| Require manual publish | Students see the published snapshot. Staff edits remain private until published again. |
 | Publication not required | Administrator-entered grades can become visible without a separate publication, subject to clearance and applicable holds. |
 | Require grade-release clearance | Final grades for the current or a future semester are visible only while that semester is cleared. |
-| Allow partial publication | An authorized staff member can force-publish available final grades. Subjects without grades remain in progress. |
-| Enforce grade holds | Active holds that block grade release prevent visibility while enforcement is enabled. |
+| Allow force publish with missing grades | An authorized staff member can force-publish available final grades. Subjects without grades remain in progress. |
+| Enforce grade-release holds | Active holds that block grade release prevent visibility while enforcement is enabled. |
 
 Prelim and midterm scores are not hidden by the final-grade clearance gate. Prior semesters bypass the clearance requirement; the calculation uses the installation's global academic year and semester, not a viewer's personal semester selection. Publication and applicable grade holds are separate checks.
 
 ### Publish or correct a grade
 
 1. Open the student's **Checklist** for the correct school year and semester.
-2. Review all grades and the list of pending changes. If a final grade is still missing, complete it first, unless school policy explicitly permits partial publication.
+2. Review the administrator-entered subject grades and pending changes. If a subject grade is missing, record it first unless the release settings permit partial publication. A saved or finalized class grade cannot substitute for a missing subject grade.
 3. Select **Publish grades** or **Publish changes** as appropriate. Enter the correction reason when updating already published grades.
 4. Review the result in **Student View Preview**. If publication is disabled, check the live records and visibility instead.
 
-When partial publication is enabled, **Force publish** is available for a term with at least one entered grade. This does not invent grades for incomplete subjects.
+When partial publication is enabled, **Force publish** is available for a term with at least one administrator-entered subject grade. This does not invent grades for incomplete subjects.
 
 If release must be withdrawn, use the authorized retraction action and record the reason. Do not delete the grade merely to remove it from student view.
 
@@ -48,14 +48,26 @@ Notifications for published grades can be deferred until grades become visible; 
 
 ### Troubleshoot a missing final grade
 
-- Confirm that a final grade was entered and verified.
+- Confirm that an administrator entered the final subject grade on the checklist. A teacher's gradebook result alone does not make the grade eligible for release.
 - If explicit publication is required, check the term's published snapshot and whether edits are pending.
 - Check term clearance and active blocking grade-release holds.
 - Confirm the correct school and term. Do not change global policy just to resolve one student's missing grade.
 
 ## How to read a weighted average
 
-A general weighted average (GWA) gives more weight to subjects with more units. Multiply each included grade by its units, add those products, and divide by the total included units. For example, grades of 90 in a 3-unit subject and 80 in a 1-unit subject give **87.50**: (90 × 3 + 80 × 1) ÷ 4. Check the school's grading scale and which subjects belong in the calculation before comparing results.
+The school's grading policy determines how the General Weighted Average (GWA) is calculated. Under **Grading Policy → GWA Rules and Exemptions**, the available calculation formulas are:
+
+| Calculation Formula | Numerator | Divisor |
+| --- | --- | --- |
+| Standard Weighted (Units) (default) | Sum of included scores × their subject units | Included graded units |
+| Weighted by Units / Subjects | Sum of included scores × their subject units | Configured subject count |
+| Unweighted Mean | Sum of included scores | Configured subject count |
+
+For the default units-weighted calculation, grades of 90 in a 3-unit subject and 80 in a 1-unit subject give **87.50**: (90 × 3 + 80 × 1) ÷ 4.
+
+The two subject-count formulas use **Subject Divisor Basis**: enrolled subjects, graded subjects only, or eligible curriculum subjects in the semester block. Pending subjects can therefore affect the divisor without contributing a grade. If enrolled-subject counting finds no enrolled entries, the calculator falls back to graded-subject count. No result is shown when there are no graded entries or the divisor is zero.
+
+**Grade Metric for GWA** determines whether the score uses raw numeric grades or band quality points (GPA equivalents). Symbol-based policies also use quality points when available. Exemptions, failed and credited grade inclusion, incomplete and dropped grades, and retake rules can change which entries are counted. Check the active grading policy and calculation breakdown before comparing results between students or institutions.
 
 ## Request an official transcript
 

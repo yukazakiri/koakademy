@@ -213,3 +213,30 @@ test("computeGwaBreakdown exposes exact weighted contributions and explains conf
     assert.strictEqual(breakdown.pendingRows.length, 1);
     assert.strictEqual(breakdown.pendingRows[0].code, "IT-102");
 });
+
+test("applies the documented subject-count divisor options independently of grade weighting", () => {
+    const entries = [
+        { subject_id: 1, code: "CS101", title: "Programming", units: 3, grade: 90, is_enrolled: true },
+        { subject_id: 2, code: "IT102", title: "Databases", units: 1, grade: 80, is_enrolled: true },
+        { subject_id: 3, code: "IT103", title: "Pending", units: 2, grade: null, is_enrolled: true },
+        { subject_id: 4, code: "IT104", title: "Curriculum subject", units: 3, grade: null, is_enrolled: false },
+    ];
+
+    for (const [basis, divisor] of [
+        ["graded_subjects", 2],
+        ["enrolled_subjects", 3],
+        ["curriculum_subjects", 4],
+    ]) {
+        const weighted = computeGwa(entries, { config: { ...DEFAULT_GRADING_CONFIG, gwa_formula: "weighted_subjects", gwa_subject_divisor_basis: basis } });
+        const unweighted = computeGwa(entries, { config: { ...DEFAULT_GRADING_CONFIG, gwa_formula: "unweighted", gwa_subject_divisor_basis: basis } });
+
+        assert.strictEqual(weighted.divisor, divisor);
+        assert.strictEqual(weighted.gwa, 350 / divisor);
+        assert.strictEqual(unweighted.divisor, divisor);
+        assert.strictEqual(unweighted.gwa, 170 / divisor);
+    }
+
+    const standard = computeGwa(entries, { config: { ...DEFAULT_GRADING_CONFIG, gwa_formula: "weighted_units", gwa_subject_divisor_basis: "curriculum_subjects" } });
+    assert.strictEqual(standard.divisor, 4);
+    assert.strictEqual(standard.gwa, 87.5);
+});

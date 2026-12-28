@@ -340,13 +340,7 @@ export function VerifyCashierDialog({
 
     const [printAfterVerify, setPrintAfterVerify] = useState(false);
 
-    const paymentMethods = useMemo(
-        () =>
-            allowedPaymentMethods.length > 0
-                ? allowedPaymentMethods
-                : ["Cash", "Check", "Bank Transfer", "Credit Card", "Debit Card", "Online Payment"],
-        [allowedPaymentMethods],
-    );
+    const paymentMethods = allowedPaymentMethods;
 
     const outstandingBalance = Number(tuition?.balance_due ?? tuition?.total_balance ?? 0);
     const requiredPayment = Number(tuition?.required_downpayment ?? tuition?.downpayment ?? 0);
@@ -376,7 +370,7 @@ export function VerifyCashierDialog({
         return {
             transition_key: transitionKey ?? null,
             invoicenumber: "",
-            payment_method: paymentMethods[0] ?? "Cash",
+            payment_method: paymentMethods[0] ?? (receiptMode === "none" ? "Cash" : ""),
             reason: "",
             settlements: {
                 registration_fee: 0,
@@ -572,6 +566,9 @@ export function VerifyCashierDialog({
                                 ))}
                             </SelectContent>
                         </Select>
+                        {receiptMode !== "none" && paymentMethods.length === 0 && (
+                            <p className="text-destructive text-xs">No configured payment methods are available for this enrollment.</p>
+                        )}
                         {errors.payment_method && (
                             <p className="text-destructive text-xs">{errors.payment_method}</p>
                         )}
@@ -700,7 +697,7 @@ export function VerifyCashierDialog({
                         </Button>
                         <Button
                             type="submit"
-                            disabled={processing}
+                            disabled={processing || (receiptMode !== "none" && paymentMethods.length === 0)}
                             className="bg-emerald-600 text-white hover:bg-emerald-700"
                         >
                             {processing ? "Verifying…" : "Confirm Verification"}

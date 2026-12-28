@@ -297,7 +297,7 @@ export function SpreadsheetPaymentWorkspace({
         const method = paymentMethods.find((option) => option.value === row.payment_method);
         if (!method) return "Choose an available payment method.";
         if (method.requires_reference && row.reference_number.trim() === "") return "Enter a payment reference.";
-        if (row.reference_number.trim().length > 255) return "Payment reference must not exceed 255 characters.";
+        if (Array.from(row.reference_number.trim()).length > 255) return "Payment reference must not exceed 255 characters.";
 
         if (row.charge_type === "tuition") {
             const tuition = selectedTuition(row);
@@ -644,7 +644,7 @@ export function SpreadsheetPaymentWorkspace({
                                     <Input
                                         value={row.reference_number}
                                         onChange={(event) => updateRow(row.client_row_id, { reference_number: event.target.value, error: null })}
-                                        placeholder="Optional"
+                                        placeholder={paymentMethods.find((method) => method.value === row.payment_method)?.requires_reference ? "Required" : "Optional"}
                                         className="mt-2 h-9"
                                     />
                                 </div>
@@ -719,7 +719,7 @@ export function SpreadsheetPaymentWorkspace({
                                             aria-label={`Reference row ${index + 1}`}
                                             value={row.reference_number}
                                             onChange={(event) => updateRow(row.client_row_id, { reference_number: event.target.value, error: null })}
-                                            placeholder="Optional"
+                                            placeholder={paymentMethods.find((method) => method.value === row.payment_method)?.requires_reference ? "Required" : "Optional"}
                                             className="h-9"
                                         />
                                     </td>

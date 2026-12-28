@@ -23,7 +23,7 @@ final class UpdateGradingPolicyRequest extends FormRequest
             'numeric_min' => ['nullable', 'numeric', 'min:0', 'max:999.99'],
             'numeric_max' => ['nullable', 'numeric', 'min:0', 'max:999.99', 'gt:numeric_min'],
             'direction' => ['required', 'in:higher_is_better,lower_is_better'],
-            'decimal_places' => ['required', 'integer', 'min:0', 'max:2'],
+            'decimal_places' => ['required', 'integer', 'min:0', 'max:4'],
             'include_failed_in_gwa' => ['required', 'boolean'],
             'gwa_formula' => ['nullable', 'string', 'in:weighted_units,weighted_subjects,unweighted'],
             'gwa_subject_divisor_basis' => ['nullable', 'string', 'in:enrolled_subjects,graded_subjects,curriculum_subjects'],

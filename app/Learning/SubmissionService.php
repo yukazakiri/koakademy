@@ -9,6 +9,7 @@ use App\Enums\LatePolicy;
 use App\Models\Classes;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
+use App\Models\ClassPostSubmissionAttempt;
 use App\Models\Student;
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
@@ -84,17 +85,6 @@ final class SubmissionService
             ]);
         }
 
-        $alreadySubmitted = ClassPostSubmission::query()
-            ->where('class_post_id', $post->id)
-            ->where('student_id', $student->id)
-            ->exists();
-
-        if ($alreadySubmitted) {
-            throw ValidationException::withMessages([
-                'submission' => 'You have already submitted this assignment.',
-            ]);
-        }
-
         $trimmed = $content !== null ? mb_trim($content) : null;
         $normalizedContent = ($trimmed !== null && $trimmed !== '') ? $trimmed : null;
 
@@ -149,15 +139,91 @@ final class SubmissionService
                 ];
             }
 
-            return DB::transaction(fn (): ClassPostSubmission => ClassPostSubmission::query()->create([
-                'class_post_id' => $post->id,
-                'student_id' => $student->id,
-                'content' => $normalizedContent,
-                'attachments' => $attachments,
-                'status' => 'submitted',
-                'is_late' => $isLate,
-                'submitted_at' => now(),
-            ]));
+            return DB::transaction(function () use ($post, $student, $normalizedContent, $attachments, $isLate): ClassPostSubmission {
+                $existing = ClassPostSubmission::query()
+                    ->where('class_post_id', $post->id)
+                    ->where('student_id', $student->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existing instanceof ClassPostSubmission && ! in_array($existing->status, ['unsubmitted', 'draft'], true)) {
+                    throw ValidationException::withMessages([
+                        'submission' => 'You have already submitted this assignment.',
+                    ]);
+                }
+
+                $now = now();
+
+                if ($existing instanceof ClassPostSubmission) {
+                    $maxRecordedAttempt = (int) ClassPostSubmissionAttempt::query()
+                        ->where('submission_id', $existing->id)
+                        ->max('attempt_number');
+
+                    $nextAttempt = $existing->status === 'unsubmitted'
+                        ? max((int) ($existing->attempt_number ?? 1), $maxRecordedAttempt) + 1
+                        : max(1, (int) ($existing->attempt_number ?? 1));
+
+                    $existing->forceFill([
+                        'content' => $normalizedContent,
+                        'attachments' => $attachments,
+                        'status' => 'submitted',
+                        'attempt_number' => $nextAttempt,
+                        'is_late' => $isLate,
+                        'is_excused' => false,
+                        'points' => null,
+                        'feedback' => null,
+                        'rubric_scores' => null,
+                        'submitted_at' => $now,
+                        'unsubmitted_at' => null,
+                        'graded_at' => null,
+                    ])->save();
+
+                    ClassPostSubmissionAttempt::query()->updateOrCreate(
+                        [
+                            'submission_id' => $existing->id,
+                            'attempt_number' => $nextAttempt,
+                        ],
+                        [
+                            'content' => $normalizedContent,
+                            'attachments' => $attachments,
+                            'status' => 'submitted',
+                            'is_late' => $isLate,
+                            'points' => null,
+                            'feedback' => null,
+                            'rubric_scores' => null,
+                            'submitted_at' => $now,
+                            'unsubmitted_at' => null,
+                            'graded_at' => null,
+                        ],
+                    );
+
+                    return $existing->fresh('attempts') ?? $existing;
+                }
+
+                $submission = ClassPostSubmission::query()->create([
+                    'class_post_id' => $post->id,
+                    'student_id' => $student->id,
+                    'content' => $normalizedContent,
+                    'attachments' => $attachments,
+                    'status' => 'submitted',
+                    'attempt_number' => 1,
+                    'is_late' => $isLate,
+                    'is_excused' => false,
+                    'submitted_at' => $now,
+                ]);
+
+                ClassPostSubmissionAttempt::query()->create([
+                    'submission_id' => $submission->id,
+                    'attempt_number' => 1,
+                    'content' => $normalizedContent,
+                    'attachments' => $attachments,
+                    'status' => 'submitted',
+                    'is_late' => $isLate,
+                    'submitted_at' => $now,
+                ]);
+
+                return $submission->fresh('attempts') ?? $submission;
+            });
         } catch (UniqueConstraintViolationException) {
             $this->deleteStoredPaths($storedPaths);
 
@@ -179,6 +245,71 @@ final class SubmissionService
 
             throw $e;
         }
+    }
+
+    public function unsubmit(
+        Classes $class,
+        ClassPost $post,
+        Student $student,
+    ): ClassPostSubmission {
+        if ((int) $post->class_id !== (int) $class->id) {
+            abort(404);
+        }
+
+        if (! (bool) ($post->allow_unsubmit ?? true)) {
+            throw ValidationException::withMessages([
+                'submission' => 'Unsubmitting is disabled for this assignment.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($class, $post, $student): ClassPostSubmission {
+            $submission = ClassPostSubmission::query()
+                ->where('class_post_id', $post->id)
+                ->where('student_id', $student->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (! $submission instanceof ClassPostSubmission || $submission->status !== 'submitted') {
+                throw ValidationException::withMessages([
+                    'submission' => 'Only ungraded submitted work can be unsubmitted.',
+                ]);
+            }
+
+            $dueAt = $this->resolveEffectiveDueAt($post);
+            $isPastDue = $dueAt !== null && now()->greaterThan($dueAt);
+            $effectiveLatePolicy = $this->resolveEffectiveLatePolicy($post, $class);
+
+            if ($isPastDue && $effectiveLatePolicy === LatePolicy::Block->value) {
+                throw ValidationException::withMessages([
+                    'due_at' => 'The due date has passed and late changes are blocked.',
+                ]);
+            }
+
+            $now = now();
+            $attemptNumber = max(1, (int) ($submission->attempt_number ?? 1));
+
+            $submission->forceFill([
+                'status' => 'unsubmitted',
+                'unsubmitted_at' => $now,
+            ])->save();
+
+            ClassPostSubmissionAttempt::query()->updateOrCreate(
+                [
+                    'submission_id' => $submission->id,
+                    'attempt_number' => $attemptNumber,
+                ],
+                [
+                    'content' => $submission->content,
+                    'attachments' => $submission->attachments ?? [],
+                    'status' => 'unsubmitted',
+                    'is_late' => (bool) $submission->is_late,
+                    'submitted_at' => $submission->submitted_at,
+                    'unsubmitted_at' => $now,
+                ],
+            );
+
+            return $submission->fresh('attempts') ?? $submission;
+        });
     }
 
     private function isUniqueConstraintViolation(QueryException $exception): bool

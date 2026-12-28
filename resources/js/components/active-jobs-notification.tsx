@@ -4,7 +4,7 @@ import {
     dismiss as dismissActiveJob,
     retry as retryActiveJob,
     show as showActiveJob,
-} from "@/actions/App/Http/Controllers/Api/ActiveJobsController";
+} from "@/routes/api/v1/active-jobs";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { User } from "@/types/user";

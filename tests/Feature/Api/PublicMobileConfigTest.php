@@ -30,6 +30,7 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
         'app.version' => '1.29.0',
         'mobile.min_version' => '1.0.0',
         'mobile.email_otp_enabled' => true,
+        'mobile.passkeys_enabled' => false,
         'passkeys.relying_party_id' => 'portal.stjude.edu.ph',
     ]);
 
@@ -70,6 +71,14 @@ it('returns the public mobile bootstrap manifest with branding and capabilities'
             'module.qr',
         )
         ->not->toContain('auth.passkeys');
+});
+
+it('advertises native passkeys when the mobile passkey setting is enabled', function (): void {
+    config(['mobile.passkeys_enabled' => true]);
+
+    $response = $this->getJson('/api/v1/public/mobile-config')->assertOk();
+
+    expect($response->json('capabilities'))->toContain('auth.passkeys');
 });
 
 it('omits disabled and incompatible modules from the mobile capabilities list', function (): void {

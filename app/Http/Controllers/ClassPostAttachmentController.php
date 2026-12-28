@@ -114,12 +114,17 @@ final class ClassPostAttachmentController extends Controller
 
         $path = "class-post-submissions/{$file}";
 
-        $submissions = $post->submissions()->get();
+        $submissions = $post->submissions()->with('attempts')->get();
         $targetSubmission = null;
         $originalName = $file;
 
         foreach ($submissions as $submission) {
-            foreach ($submission->attachments ?? [] as $att) {
+            $attachments = $submission->attachments ?? [];
+            foreach ($submission->attempts as $attempt) {
+                $attachments = array_merge($attachments, $attempt->attachments ?? []);
+            }
+
+            foreach ($attachments as $att) {
                 if (is_string($att)) {
                     $attFilename = basename($att);
                     if ($attFilename === $file) {

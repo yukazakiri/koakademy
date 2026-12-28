@@ -20,11 +20,17 @@ interface StudentRow {
     id: number;
     name: string;
     student_id: string;
+    is_grades_finalized?: boolean;
+    is_grades_verified?: boolean;
     grades: {
         prelim: number | null;
         midterm: number | null;
         final: number | null;
         average: number | null;
+        symbol?: string | null;
+        outcome?: string | null;
+        quality_points?: number | null;
+        components?: Record<string, number | null>;
     };
 }
 
@@ -32,7 +38,16 @@ interface QuickActionStudent {
     id: number;
     name: string;
     student_id: string;
+    is_grades_finalized?: boolean;
+    is_grades_verified?: boolean;
     grades?: StudentRow["grades"];
+}
+
+interface GradesFinalizedSummary {
+    total: number;
+    finalized: number;
+    all_finalized: boolean;
+    any_finalized?: boolean;
 }
 
 interface GradeStudentsModalProps {
@@ -48,6 +63,7 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
     const [isLoading, setIsLoading] = useState(false);
     const [selectedClass, setSelectedClass] = useState<ClassOption | null>(null);
     const [gradingPolicy, setGradingPolicy] = useState<GradingConfigPayload | null>(null);
+    const [gradesFinalized, setGradesFinalized] = useState<GradesFinalizedSummary | undefined>(undefined);
 
     const handleClassChange = async (classId: string) => {
         setSelectedClassId(classId);
@@ -61,16 +77,20 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
             const response = await axios.get(`/faculty/classes/${classId}/quick-action-data`);
             const data = response.data;
 
-            // Transform students data for GradeSheet
             const transformedStudents: StudentRow[] = (data.students || []).map((student: QuickActionStudent) => ({
                 id: student.id,
                 name: student.name,
                 student_id: student.student_id,
+                is_grades_finalized: Boolean(student.is_grades_finalized),
+                is_grades_verified: Boolean(student.is_grades_verified),
                 grades: {
                     prelim: student.grades?.prelim ?? null,
                     midterm: student.grades?.midterm ?? null,
                     final: student.grades?.final ?? null,
                     average: student.grades?.average ?? null,
+                    symbol: student.grades?.symbol ?? null,
+                    outcome: student.grades?.outcome ?? null,
+                    quality_points: student.grades?.quality_points ?? null,
                     components: student.grades?.components ?? {},
                 },
             }));
@@ -78,6 +98,7 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
             setStudents(transformedStudents);
             setAutoAverage(data.auto_average ?? true);
             setGradingPolicy(data.grading_policy ?? null);
+            setGradesFinalized(data.gradesFinalized ?? undefined);
         } catch (error) {
             console.error("Failed to fetch class data:", error);
             toast.error("Failed to load class data");
@@ -91,10 +112,11 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
         setStudents([]);
         setSelectedClass(null);
         setGradingPolicy(null);
+        setGradesFinalized(undefined);
         onOpenChange(false);
     };
 
-    // Filter out SHS classes (grades managed in LIS)
+    // Filter out SHS classes (official grades managed in LIS)
     const gradeableClasses = classes.filter((c) => c.classification !== "shs");
 
     return (
@@ -113,7 +135,6 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
                 </DialogHeader>
 
                 <div className="space-y-6 py-4">
-                    {/* Class Selector */}
                     <div className="space-y-2">
                         <label className="text-sm font-medium">Select Class</label>
                         <Select value={selectedClassId} onValueChange={handleClassChange}>
@@ -134,7 +155,6 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
                         </Select>
                     </div>
 
-                    {/* Loading State */}
                     {isLoading && (
                         <div className="space-y-4">
                             <Skeleton className="h-10 w-full" />
@@ -142,29 +162,29 @@ export function GradeStudentsModal({ open, onOpenChange, classes }: GradeStudent
                         </div>
                     )}
 
-                    {/* Grade Sheet */}
                     {!isLoading && selectedClassId && students.length > 0 && (
                         <GradeSheet
-                            classId={parseInt(selectedClassId)}
+                            classId={parseInt(selectedClassId, 10)}
                             students={students.map((s) => ({
                                 id: s.id,
                                 name: s.name,
                                 studentId: s.student_id,
+                                is_grades_finalized: s.is_grades_finalized,
+                                is_grades_verified: s.is_grades_verified,
                                 grades: s.grades,
                             }))}
                             autoAverageDefault={autoAverage}
                             gradingPolicy={gradingPolicy ?? undefined}
+                            gradesFinalized={gradesFinalized}
                         />
                     )}
 
-                    {/* Empty State */}
                     {!isLoading && selectedClassId && students.length === 0 && (
                         <div className="rounded-lg border border-dashed p-8 text-center">
                             <p className="text-muted-foreground">No students enrolled in this class yet.</p>
                         </div>
                     )}
 
-                    {/* Initial State */}
                     {!selectedClassId && (
                         <div className="rounded-lg border border-dashed p-8 text-center">
                             <p className="text-muted-foreground">Select a class above to start grading students.</p>

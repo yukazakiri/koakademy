@@ -7,6 +7,7 @@ namespace App\Http\Requests\Api\V1;
 use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
 use App\Enums\LatePolicy;
+use App\Models\Classes;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Enum;
@@ -22,8 +23,29 @@ final class StoreMobileClassPostRequest extends FormRequest
     public function rules(): array
     {
         $isUpdate = $this->route('post') !== null;
+        $routeClass = $this->route('class');
+        $classId = $routeClass instanceof Classes
+            ? (int) $routeClass->id
+            : (is_numeric($routeClass) ? (int) $routeClass : null);
+
+        $topicExistsRule = Rule::exists('class_topics', 'id')->whereNull('deleted_at');
+        $categoryExistsRule = Rule::exists('class_grading_categories', 'id');
+
+        if ($classId !== null) {
+            $topicExistsRule->where('class_id', $classId);
+            $categoryExistsRule->where('class_id', $classId);
+        } else {
+            $topicExistsRule->where(static fn ($query) => $query->whereRaw('0 = 1'));
+            $categoryExistsRule->where(static fn ($query) => $query->whereRaw('0 = 1'));
+        }
+
+        $dueDateRules = ['nullable', 'date'];
+        if ($this->filled('start_date')) {
+            $dueDateRules[] = 'after_or_equal:start_date';
+        }
 
         return [
+            'topic_id' => ['nullable', 'integer', $topicExistsRule],
             'title' => [$isUpdate ? 'sometimes' : 'required', 'string', 'max:255'],
             'content' => ['nullable', 'string'],
             'instruction' => ['nullable', 'string'],
@@ -33,11 +55,14 @@ final class StoreMobileClassPostRequest extends FormRequest
             'status' => ['nullable', 'string', Rule::in(['backlog', 'in_progress', 'review', 'done', 'blocked'])],
             'priority' => ['nullable', 'string', Rule::in(['low', 'medium', 'high'])],
             'start_date' => ['nullable', 'date'],
-            'due_date' => ['nullable', 'date', 'after_or_equal:start_date'],
+            'due_date' => $dueDateRules,
             'due_at' => ['nullable', 'date'],
             'late_policy' => ['nullable', 'string', Rule::in(LatePolicy::values())],
+            'allow_unsubmit' => ['nullable', 'boolean'],
             'progress_percent' => ['nullable', 'integer', 'min:0', 'max:100'],
             'total_points' => ['nullable', 'integer', 'min:0'],
+            'grading_category_id' => ['nullable', 'integer', $categoryExistsRule],
+            'term_period_key' => ['nullable', 'string', 'max:40'],
             'audience_mode' => ['nullable', 'string', Rule::in(['all_students', 'specific_students'])],
             'assigned_student_ids' => ['required_if:audience_mode,specific_students', 'nullable', 'array', 'min:1'],
             'assigned_student_ids.*' => ['integer', 'distinct', 'exists:class_enrollments,id'],

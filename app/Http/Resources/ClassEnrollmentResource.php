@@ -43,6 +43,7 @@ final class ClassEnrollmentResource extends JsonResource
             'total_average' => $isStudent ? ($published['total_average'] ?? null) : $this->total_average,
             'is_grades_finalized' => $isStudent ? null : $this->is_grades_finalized,
             'is_grades_verified' => $isStudent ? null : $this->is_grades_verified,
+            'is_locked' => $isStudent ? null : $this->resource->isGradeLocked(),
             'verified_by' => $isStudent ? null : $this->verified_by,
             'verified_at' => $isStudent ? null : $this->verified_at,
             'verification_notes' => $isStudent ? null : $this->verification_notes,

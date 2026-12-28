@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Casts\GradeDecimalCast;
 use App\Contracts\RecordsActivity;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\HasAcademicPeriodScope;
@@ -565,13 +566,13 @@ final class ClassEnrollment extends Model implements RecordsActivity
             'student_id' => 'int',
             'completion_date' => 'datetime',
             'status' => 'bool',
-            'prelim_grade' => 'decimal:2',
-            'midterm_grade' => 'decimal:2',
-            'finals_grade' => 'decimal:2',
-            'total_average' => 'decimal:2',
+            'prelim_grade' => GradeDecimalCast::class,
+            'midterm_grade' => GradeDecimalCast::class,
+            'finals_grade' => GradeDecimalCast::class,
+            'total_average' => GradeDecimalCast::class,
             'grading_policy_version_id' => 'integer',
             'grading_components' => 'array',
-            'grade_quality_points' => 'decimal:2',
+            'grade_quality_points' => GradeDecimalCast::class,
             'is_grades_finalized' => 'boolean',
             'is_grades_verified' => 'boolean',
             'verified_by' => 'integer',

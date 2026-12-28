@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Casts\GradeDecimalCast;
 use App\Models\Concerns\BelongsToSchool;
 use App\Models\Concerns\HasAcademicPeriodScope;
 use Exception;
@@ -180,9 +181,9 @@ final class SubjectEnrollment extends Model
         return [
             'subject_id' => 'int',
             'class_id' => 'int',
-            'grade' => 'decimal:2',
+            'grade' => GradeDecimalCast::class,
             'grading_policy_version_id' => 'int',
-            'grade_quality_points' => 'decimal:2',
+            'grade_quality_points' => GradeDecimalCast::class,
             'student_id' => 'int',
             'semester' => 'int',
             'enrollment_id' => 'int',

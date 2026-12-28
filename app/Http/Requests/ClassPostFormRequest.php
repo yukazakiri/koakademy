@@ -82,10 +82,38 @@ final class ClassPostFormRequest extends FormRequest
             }
         }
 
+        $classId = is_numeric($this->input('class_id')) ? (int) $this->input('class_id') : null;
+        if ($classId === null && $isUpdate) {
+            $postId = $this->route('id');
+            $resolvedClassId = $postId !== null ? ClassPost::query()->whereKey($postId)->value('class_id') : null;
+            $classId = $resolvedClassId !== null ? (int) $resolvedClassId : null;
+        }
+
+        $topicExistsRule = Rule::exists('class_topics', 'id')->whereNull('deleted_at');
+        $categoryExistsRule = Rule::exists('class_grading_categories', 'id');
+
+        if ($classId !== null) {
+            $topicExistsRule->where('class_id', $classId);
+            $categoryExistsRule->where('class_id', $classId);
+        } else {
+            $topicExistsRule->where(static fn ($query) => $query->whereRaw('0 = 1'));
+            $categoryExistsRule->where(static fn ($query) => $query->whereRaw('0 = 1'));
+        }
+
+        $dueDateRules = ['nullable', 'date'];
+        if ($this->filled('start_date')) {
+            $dueDateRules[] = 'after_or_equal:start_date';
+        }
+
         return [
             'class_id' => [
                 $isUpdate ? 'sometimes' : 'required',
                 $classExistsRule,
+            ],
+            'topic_id' => [
+                'nullable',
+                'integer',
+                $topicExistsRule,
             ],
             'title' => [
                 $this->isMethod('patch') ? 'sometimes' : 'required',
@@ -128,11 +156,7 @@ final class ClassPostFormRequest extends FormRequest
                 'nullable',
                 'date',
             ],
-            'due_date' => [
-                'nullable',
-                'date',
-                'after_or_equal:start_date',
-            ],
+            'due_date' => $dueDateRules,
             'due_at' => [
                 'nullable',
                 'date',
@@ -141,6 +165,10 @@ final class ClassPostFormRequest extends FormRequest
                 'nullable',
                 'string',
                 Rule::in(LatePolicy::values()),
+            ],
+            'allow_unsubmit' => [
+                'nullable',
+                'boolean',
             ],
             'progress_percent' => [
                 'nullable',
@@ -152,6 +180,16 @@ final class ClassPostFormRequest extends FormRequest
                 'nullable',
                 'integer',
                 'min:0',
+            ],
+            'grading_category_id' => [
+                'nullable',
+                'integer',
+                $categoryExistsRule,
+            ],
+            'term_period_key' => [
+                'nullable',
+                'string',
+                'max:40',
             ],
             'audience_mode' => [
                 'nullable',

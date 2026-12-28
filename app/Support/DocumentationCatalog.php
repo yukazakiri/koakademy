@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Support;
 
 use Illuminate\Support\Facades\File;
+use LogicException;
 
 final class DocumentationCatalog
 {
@@ -34,41 +35,42 @@ final class DocumentationCatalog
         $this->collectPages($navigation);
     }
 
-    private function collectPages(array $items): void
+    public static function headings(string $body): array
     {
-        foreach ($items as $item) {
-            if (isset($item['items'])) {
-                $this->collectPages($item['items']);
+        $headings = [];
+        $used = [];
+        $fence = null;
+        foreach (explode("\n", $body) as $lineNumber => $line) {
+            if (preg_match('/^ {0,3}(\x60{3,}|~{3,})(.*)$/', $line, $marker)) {
+                if ($fence === null) {
+                    $fence = $marker[1];
+                } elseif ($marker[1][0] === $fence[0] && mb_strlen($marker[1]) >= mb_strlen($fence) && mb_trim($marker[2]) === '') {
+                    $fence = null;
+                }
 
                 continue;
             }
-
-            $canonical = $item['slug'];
-            $section = explode('/', $canonical)[0];
-            $area = match ($section) {
-                'api' => 'api',
-                'user-guide', 'enrollment-policies', 'features' => 'guide',
-                default => 'developer',
-            };
-            $slug = match ($canonical) {
-                'start-here/introduction' => 'developer-introduction',
-                'features' => 'features',
-                default => basename($canonical),
-            };
-            $path = base_path('docs/src/content/docs/'.($canonical === 'features' ? 'features/index' : $canonical).'.mdx');
-            if (isset($this->pages[$slug])) {
-                throw new \LogicException("Duplicate built-in documentation slug: {$slug}");
+            if ($fence !== null || ! preg_match('/^(#{2,3})\s+(.+)$/', $line, $heading)) {
+                continue;
             }
 
-            $this->pages[$slug] = [
-                'id' => $slug,
-                'canonical' => $canonical,
-                'title' => $item['label'],
-                'path' => $path,
-                'area' => $area,
-                'section' => $section,
+            $title = mb_trim($heading[2]);
+            $plainTitle = preg_replace('/[^\p{L}\p{N}\p{M}_\-\s]/u', '', mb_strtolower($title)) ?? '';
+            $base = str_replace(' ', '-', $plainTitle);
+            $id = $base;
+            for ($suffix = 1; isset($used[$id]); $suffix++) {
+                $id = "{$base}-{$suffix}";
+            }
+            $used[$id] = true;
+            $headings[] = [
+                'id' => $id,
+                'title' => $title,
+                'level' => mb_strlen($heading[1]),
+                'line' => $lineNumber,
             ];
         }
+
+        return $headings;
     }
 
     public function resolve(string $slug): ?array
@@ -113,41 +115,40 @@ final class DocumentationCatalog
         return $links;
     }
 
-    public static function headings(string $body): array
+    private function collectPages(array $items): void
     {
-        $headings = [];
-        $used = [];
-        $fence = null;
-        foreach (explode("\n", $body) as $lineNumber => $line) {
-            if (preg_match('/^ {0,3}(\x60{3,}|~{3,})(.*)$/', $line, $marker)) {
-                if ($fence === null) {
-                    $fence = $marker[1];
-                } elseif ($marker[1][0] === $fence[0] && strlen($marker[1]) >= strlen($fence) && trim($marker[2]) === '') {
-                    $fence = null;
-                }
+        foreach ($items as $item) {
+            if (isset($item['items'])) {
+                $this->collectPages($item['items']);
 
                 continue;
             }
-            if ($fence !== null || ! preg_match('/^(#{2,3})\s+(.+)$/', $line, $heading)) {
-                continue;
+
+            $canonical = $item['slug'];
+            $section = explode('/', $canonical)[0];
+            $area = match ($section) {
+                'api' => 'api',
+                'user-guide', 'enrollment-policies', 'features' => 'guide',
+                default => 'developer',
+            };
+            $slug = match ($canonical) {
+                'start-here/introduction' => 'developer-introduction',
+                'features' => 'features',
+                default => basename($canonical),
+            };
+            $path = base_path('docs/src/content/docs/'.($canonical === 'features' ? 'features/index' : $canonical).'.mdx');
+            if (isset($this->pages[$slug])) {
+                throw new LogicException("Duplicate built-in documentation slug: {$slug}");
             }
 
-            $title = trim($heading[2]);
-            $plainTitle = preg_replace('/[^\p{L}\p{N}\p{M}_\-\s]/u', '', mb_strtolower($title)) ?? '';
-            $base = str_replace(' ', '-', $plainTitle);
-            $id = $base;
-            for ($suffix = 1; isset($used[$id]); $suffix++) {
-                $id = "{$base}-{$suffix}";
-            }
-            $used[$id] = true;
-            $headings[] = [
-                'id' => $id,
-                'title' => $title,
-                'level' => strlen($heading[1]),
-                'line' => $lineNumber,
+            $this->pages[$slug] = [
+                'id' => $slug,
+                'canonical' => $canonical,
+                'title' => $item['label'],
+                'path' => $path,
+                'area' => $area,
+                'section' => $section,
             ];
         }
-
-        return $headings;
     }
 }

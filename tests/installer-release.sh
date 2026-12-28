@@ -69,8 +69,22 @@ if [[ "$channel" == stable ]]; then
     # Compose escapes $$ before executing a CMD-SHELL healthcheck. Check the
     # actual manifest command with a stand-in redis-cli, so quoting regressions
     # are caught even on runners without a Redis daemon.
-    redis_healthcheck="$(sed -n 's/^ *test: \["CMD-SHELL", "\(REDISCLI_AUTH=.*redis-cli ping.*\)"\]$/\1/p' "$repository_root/compose.production.yaml")"
+    redis_service="$(awk '/^  redis:$/ { inside=1; next } inside && /^  [^ ]/ { exit } inside { print }' "$repository_root/compose.production.yaml")"
+    redis_healthcheck="$(sed -n 's/^ *test: \["CMD-SHELL", "\(REDISCLI_AUTH=.*redis-cli ping.*\)"\]$/\1/p' <<<"$redis_service")"
     [[ -n "$redis_healthcheck" ]]
+    # Single-dollar expansion would happen at Compose parse time instead of
+    # container runtime. Assert the original escape before emulating Compose.
+    if [[ "$redis_healthcheck" != *'$$REDIS_PASSWORD'* ]]; then
+        printf 'Redis healthcheck must escape the runtime password for Compose.\n' >&2
+        exit 1
+    fi
+    # The healthcheck shell needs the password in the Redis container itself.
+    # Restrict the check to the Redis service's environment mapping.
+    redis_environment="$(awk '/^    environment:$/ { inside=1; next } inside && /^    [^ ]/ { exit } inside { print }' <<<"$redis_service")"
+    if ! grep -Fq 'REDIS_PASSWORD: ${REDIS_PASSWORD:?' <<<"$redis_environment"; then
+        printf 'Redis service must inject REDIS_PASSWORD into the container environment.\n' >&2
+        exit 1
+    fi
     redis_healthcheck="$(printf '%s' "$redis_healthcheck" | sed 's/\\"/"/g;s/[$][$]/$/g')"
     cat >"$fixture_bin/redis-cli" <<'REDIS_FIXTURE'
 #!/usr/bin/env bash

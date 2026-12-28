@@ -469,7 +469,23 @@ it('validates Layer 2 weights, modes, treat_missing_as_zero before drop_lowest, 
     expect($s1Row['overall_percentage'])->toBe(100.0)
         ->and($s2Row['overall_percentage'])->toBe(80.0);
 
-    // Switch to percentage mode and verify direct % score works even with nullable total_points
+    // Existing scores must never be reinterpreted when changing score entry mode.
+    $this->actingAs($this->facultyUser)
+        ->putJson(route('faculty.classes.grading-setup.update', $this->collegeClass), [
+            'preset_key' => 'custom',
+            'score_entry_mode' => 'percentage',
+            'categories' => [
+                ['id' => $cat->id, 'key' => 'quizzes', 'label' => 'Quizzes', 'weight' => 100],
+            ],
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['score_entry_mode']);
+
+    expect($service->getSetup($this->collegeClass)['score_entry_mode'])->toBe('raw_points');
+
+    ClassPostSubmission::query()->whereIn('class_post_id', [$q1->id, $q2->id, $q3->id, $ungraded->id])->delete();
+
+    // Switch to percentage mode on unscored work.
     $this->actingAs($this->facultyUser)
         ->putJson(route('faculty.classes.grading-setup.update', $this->collegeClass), [
             'preset_key' => 'custom',
@@ -494,7 +510,9 @@ it('validates Layer 2 weights, modes, treat_missing_as_zero before drop_lowest, 
     $pctBook = $service->buildGradebook($this->collegeClass, 'prelim');
     expect(collect($pctBook['students'])->firstWhere('student_id', $this->student1->id)['overall_percentage'])->toBe(92.5);
 
-    // Switch school to 1.00-5.00 and school_scale entry mode
+    ClassPostSubmission::query()->where('class_post_id', $pctPost->id)->delete();
+
+    // Switch school to 1.00-5.00 and school_scale entry mode.
     $gradingSystem = app(GradingSystemService::class);
     $gradingSystem->publishForSchool($this->school, [
         ...$gradingSystem->defaults(),
@@ -517,16 +535,23 @@ it('validates Layer 2 weights, modes, treat_missing_as_zero before drop_lowest, 
         ])
         ->assertOk();
 
-    // Update student1's submission to 2.0 on 1..5 lower_is_better -> (5 - 2) / 4 * 100 = 75% -> 3.00 on 1..5 scale
-    ClassPostSubmission::query()
-        ->where('class_post_id', $pctPost->id)
-        ->where('student_id', $this->student1->id)
-        ->update(['points' => 2.0]);
+    // Direct school-scale entry must round-trip unchanged.
+    ClassPostSubmission::query()->create(['class_post_id' => $pctPost->id, 'student_id' => $this->student1->id, 'content' => 'ok', 'status' => 'graded', 'points' => 2.0, 'submitted_at' => now(), 'graded_at' => now()]);
 
     $scaleBook = $service->buildGradebook($this->collegeClass, 'prelim');
     $s1Scale = collect($scaleBook['students'])->firstWhere('student_id', $this->student1->id);
-    expect($s1Scale['overall_percentage'])->toBe(75.0)
-        ->and($s1Scale['proposed_grade'])->toBe(3.0);
+    expect($s1Scale['overall_percentage'])->toBe(87.5)
+        ->and($s1Scale['proposed_grade'])->toBe(2.0);
+
+    foreach ([1.0, 2.0, 3.0] as $grade) {
+        $percentage = $service->normalizeSubmissionToPercentage($grade, $pctPost, 'school_scale', $scaleBook['grading_policy']);
+        $evaluation = $service->percentageToPolicyScale($percentage, $scaleBook['grading_policy']);
+
+        expect($evaluation['numeric_grade'])->toBe($grade)
+            ->and($evaluation['outcome'])->toBe('pass');
+    }
+
+    ClassPostSubmission::query()->where('class_post_id', $pctPost->id)->delete();
 
     // Switch school to symbolic policy & verify symbolic sync-from-classwork
     $gradingSystem->publishForSchool($this->school, [
@@ -555,10 +580,7 @@ it('validates Layer 2 weights, modes, treat_missing_as_zero before drop_lowest, 
         ->delete();
     ClassPost::query()->whereIn('id', [$q1->id, $q2->id, $q3->id, $ungraded->id])->delete();
 
-    ClassPostSubmission::query()
-        ->where('class_post_id', $pctPost->id)
-        ->where('student_id', $this->student1->id)
-        ->update(['points' => 96.0]);
+    ClassPostSubmission::query()->create(['class_post_id' => $pctPost->id, 'student_id' => $this->student1->id, 'content' => 'ok', 'status' => 'graded', 'points' => 96.0, 'submitted_at' => now(), 'graded_at' => now()]);
 
     $this->actingAs($this->facultyUser)
         ->postJson(route('faculty.classes.grades.sync-from-classwork', $this->collegeClass), [
@@ -1043,4 +1065,99 @@ it('rejects invalid missing scores without creating a submission and enforces th
     ])->assertUnprocessable();
 
     expect(ClassPostSubmission::query()->where('class_post_id', $post->id)->doesntExist())->toBeTrue();
+});
+
+it('does not count ungraded future assignments as zero when another student is graded early', function (): void {
+    $service = app(ClassGradingService::class);
+    $setup = $service->updateSetup($this->collegeClass, [
+        'preset_key' => 'custom',
+        'score_entry_mode' => 'raw_points',
+        'treat_missing_as_zero' => true,
+        'categories' => [
+            ['key' => 'activities', 'label' => 'Activities', 'weight' => 100],
+        ],
+    ]);
+
+    $post = ClassPost::query()->create([
+        'class_id' => $this->collegeClass->id,
+        'title' => 'Future assignment',
+        'type' => ClassPostType::Assignment->value,
+        'publication_status' => ClassPostPublicationStatus::Published->value,
+        'total_points' => 20,
+        'due_at' => now()->addDay(),
+        'grading_category_id' => $setup['categories'][0]['id'],
+    ]);
+
+    ClassPostSubmission::query()->create([
+        'class_post_id' => $post->id,
+        'student_id' => $this->student1->id,
+        'status' => 'graded',
+        'points' => 20,
+        'submitted_at' => now(),
+        'graded_at' => now(),
+    ]);
+
+    $book = $service->buildGradebook($this->collegeClass);
+    expect(collect($book['students'])->firstWhere('student_id', $this->student2->id)['overall_percentage'])->toBeNull();
+
+    $post->update(['due_at' => now()->subDay()]);
+    $book = $service->buildGradebook($this->collegeClass);
+    expect(collect($book['students'])->firstWhere('student_id', $this->student2->id)['overall_percentage'])->toBe(0.0);
+});
+
+it('syncs a historical final term key to the configured finals component without losing grades', function (): void {
+    $gradingSystem = app(GradingSystemService::class);
+    $gradingSystem->publishForSchool($this->school, [
+        ...$gradingSystem->defaults(),
+        'components' => [
+            ['key' => 'prelim', 'label' => 'Prelim', 'weight' => 30, 'required' => true],
+            ['key' => 'midterm', 'label' => 'Midterm', 'weight' => 30, 'required' => true],
+            ['key' => 'finals', 'label' => 'Finals', 'weight' => 40, 'required' => true],
+        ],
+    ], author: $this->facultyUser);
+
+    $service = app(ClassGradingService::class);
+    $setup = $service->updateSetup($this->collegeClass, [
+        'preset_key' => 'custom',
+        'score_entry_mode' => 'raw_points',
+        'categories' => [
+            ['key' => 'activities', 'label' => 'Activities', 'weight' => 100],
+        ],
+    ]);
+
+    $this->enrollment1->update([
+        'prelim_grade' => 80,
+        'midterm_grade' => 90,
+        'finals_grade' => 75,
+        'grading_components' => ['prelim' => 80, 'midterm' => 90, 'final' => 75],
+    ]);
+
+    $post = ClassPost::query()->create([
+        'class_id' => $this->collegeClass->id,
+        'title' => 'Legacy final exam',
+        'type' => ClassPostType::Quiz->value,
+        'publication_status' => ClassPostPublicationStatus::Published->value,
+        'total_points' => 100,
+        'term_period_key' => 'final',
+        'grading_category_id' => $setup['categories'][0]['id'],
+    ]);
+    ClassPostSubmission::query()->create([
+        'class_post_id' => $post->id,
+        'student_id' => $this->student1->id,
+        'status' => 'graded',
+        'points' => 90,
+        'submitted_at' => now(),
+        'graded_at' => now(),
+    ]);
+
+    $preview = $service->previewSync($this->collegeClass, 'finals');
+    $row = collect($preview['rows'])->firstWhere('enrollment_id', $this->enrollment1->id);
+    expect($row['current_term_score'])->toBe(75.0)
+        ->and($row['proposed_term_score'])->toBe(90.0);
+
+    $service->syncToOfficial($this->collegeClass, 'final', [$this->enrollment1->id], $this->facultyUser);
+    $fresh = $this->enrollment1->fresh();
+    expect((float) $fresh->finals_grade)->toBe(90.0)
+        ->and((float) $fresh->total_average)->toBe(87.0)
+        ->and((float) $fresh->grading_components['finals'])->toBe(90.0);
 });

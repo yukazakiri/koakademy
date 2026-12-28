@@ -163,10 +163,10 @@ export function ClassworkTab({
         if (!editingPost) return null;
         return {
             ...editingPost,
-            instruction: editingPost.assignment?.instruction ?? editingPost.content,
-            audience_mode: editingPost.assignment?.audience_mode,
-            assigned_student_ids: editingPost.assignment?.assigned_student_ids?.map(Number),
-            rubric: editingPost.assignment?.rubric,
+            instruction: editingPost.instruction ?? editingPost.assignment?.instruction ?? editingPost.content,
+            audience_mode: editingPost.audience_mode ?? editingPost.assignment?.audience_mode,
+            assigned_student_ids: (editingPost.assigned_student_ids ?? editingPost.assignment?.assigned_student_ids)?.map(Number),
+            rubric: editingPost.rubric ?? editingPost.assignment?.rubric,
         };
     }, [editingPost]);
 
@@ -326,9 +326,9 @@ export function ClassworkTab({
                                                         )}
                                                     </div>
                                                     <h2 className="mt-2 text-base leading-snug font-semibold">{post.title}</h2>
-                                                    {(post.assignment?.instruction || post.content) && (
+                                                    {(post.instruction || post.assignment?.instruction || post.content) && (
                                                         <p className="text-muted-foreground mt-1 line-clamp-2 text-sm leading-5">
-                                                            {post.assignment?.instruction || post.content}
+                                                            {post.instruction || post.assignment?.instruction || post.content}
                                                         </p>
                                                     )}
 

@@ -67,13 +67,8 @@ export function isClassPostOverdue(post: ClassPostEntry, nowMs = Date.now()): bo
     const isActivelySubmitted = Boolean(sub && sub.status !== "unsubmitted" && sub.status !== "draft");
     if (isActivelySubmitted) return false;
 
-    if (post.is_overdue !== undefined) {
-        return Boolean(post.is_overdue);
-    }
-
     const dueMs = getEffectiveDueTimestamp(post);
-    if (dueMs === null) return false;
-    return dueMs < nowMs;
+    return dueMs === null ? Boolean(post.is_overdue) : dueMs < nowMs;
 }
 
 export type StudentWorkStatus = "Assigned" | "Turned in" | "Graded" | "Missing" | "Late" | "Excused";

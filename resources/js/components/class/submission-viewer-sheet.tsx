@@ -109,7 +109,7 @@ export function SubmissionViewerSheet({
         }
     }, [open, post, loadSubmissions]);
 
-    const rubricCriteria = useMemo(() => post?.assignment?.rubric ?? [], [post?.assignment?.rubric]);
+    const rubricCriteria = useMemo(() => post?.rubric ?? post?.assignment?.rubric ?? [], [post?.rubric, post?.assignment?.rubric]);
 
     const handleStartGrading = useCallback(
         (submission: ClassPostSubmissionEntry) => {
@@ -164,7 +164,32 @@ export function SubmissionViewerSheet({
                 next.push(entry);
             }
             const summed = next.reduce((acc, item) => acc + (Number(item.points) || 0), 0);
-            setGradePoints(String(summed));
+            const maxPoints = rubricCriteria.reduce((acc, item) => acc + item.points, 0);
+            const percentage = maxPoints > 0 ? (summed / maxPoints) * 100 : 0;
+            let score = scoreEntryMode === "raw_points" ? summed : percentage;
+            if (scoreEntryMode === "school_scale" && gradingPolicy?.input_type === "numeric") {
+                const { numeric_min: min, numeric_max: max, direction, decimal_places: precision } = gradingPolicy;
+                const lowerBetter = direction === "lower_is_better";
+                const passingBounds = gradingPolicy.bands
+                    .filter((band) => band.outcome === "pass" && band.min != null && band.max != null)
+                    .map((band) => Number(lowerBetter ? band.max : band.min));
+                const passing = passingBounds.length > 0
+                    ? lowerBetter ? Math.max(...passingBounds) : Math.min(...passingBounds)
+                    : lowerBetter ? max - 0.5 * (max - min) : min + 0.75 * (max - min);
+                if (lowerBetter) {
+                    score = percentage >= 75
+                        ? passing - ((percentage - 75) / 25) * (passing - min)
+                        : passing + ((75 - percentage) / 75) * (max - passing);
+                } else {
+                    score = percentage >= 75
+                        ? passing + ((percentage - 75) / 25) * (max - passing)
+                        : passing - ((75 - percentage) / 75) * (passing - min);
+                }
+                score = Number(score.toFixed(Math.max(0, Math.min(4, precision))));
+            } else {
+                score = Number(score.toFixed(4));
+            }
+            setGradePoints(String(score));
             setGradeExcused(false);
             return next;
         });
@@ -181,7 +206,7 @@ export function SubmissionViewerSheet({
                     toast.error("Enter a valid numeric score.");
                     return;
                 }
-                if (scoreEntryMode === "percentage") {
+                if (scoreEntryMode === "percentage" || (scoreEntryMode === "school_scale" && gradingPolicy?.input_type === "symbol")) {
                     if (parsed > 100) {
                         toast.error("Percentage score cannot exceed 100.");
                         return;
@@ -208,6 +233,7 @@ export function SubmissionViewerSheet({
             points: pointsToSend,
             feedback: gradeFeedback.trim() || null,
             is_excused: gradeExcused,
+            attempt_number: submissions.find((submission) => submission.id === submissionId)?.attempt_number ?? 1,
         };
         if (rubricCriteria.length > 0 && !gradeExcused) {
             payload.rubric_scores = rubricScores;

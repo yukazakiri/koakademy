@@ -521,7 +521,8 @@ it('exposes grading_policy, due_soon, 3-4 decimal formatting, topics, classwork_
         ->assertJsonPath('data.courses.0.midterm_rating', '3.5125')
         ->assertJsonPath('data.courses.0.final_rating', '3.5258')
         ->assertJsonPath('data.courses.0.final_grade', '3.5258')
-        ->assertJsonPath('data.courses.0.components.prelim', '3.2550')
+        // Official publication contains subject results, not live faculty component scores.
+        ->assertJsonCount(0, 'data.courses.0.components')
         ->assertJsonPath('data.due_soon.0.post_id', $duePost->id);
 
     // Submit -> Unsubmit -> Resubmit -> Comments -> Class Show

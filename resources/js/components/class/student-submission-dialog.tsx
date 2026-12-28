@@ -110,6 +110,7 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
     };
 
     const isOverdue = post ? isClassPostOverdue(post) : false;
+    const willBeLate = isOverdue && (post?.effective_late_policy ?? post?.late_policy) === "mark_late";
     const isResubmit = post?.my_submission?.status === "unsubmitted";
     const typeLabel = post ? (classPostTypeMeta[post.type]?.label ?? "Work") : "Work";
 
@@ -138,14 +139,14 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
                                         <IconCalendar className="size-3.5" />
                                         <span>
                                             Due {formatClassDate(post.due_at ?? post.due_date, Boolean(post.due_at))}
-                                            {isOverdue && " (Late)"}
+                                            {willBeLate && " (Late)"}
                                         </span>
                                     </div>
                                 )}
                             </div>
                         </div>
 
-                        {isOverdue && (
+                        {willBeLate && (
                             <Alert>
                                 <IconAlertTriangle className="size-4" />
                                 <AlertDescription className="text-xs">

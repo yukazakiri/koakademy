@@ -235,11 +235,15 @@ export function StreamTab({
         data.append("publication_status", form.data.publication_status);
         if (form.data.publication_status === "scheduled" && form.data.published_at) {
             data.append("published_at", new Date(form.data.published_at).toISOString());
+        } else if (editingPostId !== null) {
+            data.append("published_at", "");
         }
         data.append("assigned_faculty_id", currentFaculty.id ?? "");
 
         if (form.data.topic_id && form.data.topic_id !== "none") {
             data.append("topic_id", form.data.topic_id);
+        } else if (editingPostId !== null) {
+            data.append("topic_id", "");
         }
 
         if (form.data.type !== "announcement") {
@@ -249,15 +253,24 @@ export function StreamTab({
                     data.append("due_at", dueDateObj.toISOString());
                     data.append("due_date", form.data.due_at.slice(0, 10));
                 }
+            } else if (editingPostId !== null) {
+                data.append("due_at", "");
+                data.append("due_date", "");
             }
             if (!form.data.is_ungraded) {
                 data.append("total_points", String(form.data.total_points));
+            } else if (editingPostId !== null) {
+                data.append("total_points", "");
             }
             if (form.data.grading_category_id && form.data.grading_category_id !== "none") {
                 data.append("grading_category_id", form.data.grading_category_id);
+            } else if (editingPostId !== null) {
+                data.append("grading_category_id", "");
             }
             if (form.data.term_period_key && form.data.term_period_key !== "none") {
                 data.append("term_period_key", form.data.term_period_key);
+            } else if (editingPostId !== null) {
+                data.append("term_period_key", "");
             }
             data.append("late_policy", form.data.late_policy);
             data.append("allow_unsubmit", form.data.allow_unsubmit ? "1" : "0");
@@ -294,10 +307,10 @@ export function StreamTab({
         if (!editingAssignment) return null;
         return {
             ...editingAssignment,
-            instruction: editingAssignment.assignment?.instruction,
-            audience_mode: editingAssignment.assignment?.audience_mode,
-            assigned_student_ids: editingAssignment.assignment?.assigned_student_ids?.map(Number),
-            rubric: editingAssignment.assignment?.rubric,
+            instruction: editingAssignment.instruction ?? editingAssignment.assignment?.instruction,
+            audience_mode: editingAssignment.audience_mode ?? editingAssignment.assignment?.audience_mode,
+            assigned_student_ids: (editingAssignment.assigned_student_ids ?? editingAssignment.assignment?.assigned_student_ids)?.map(Number),
+            rubric: editingAssignment.rubric ?? editingAssignment.assignment?.rubric,
         };
     }, [editingAssignment]);
 

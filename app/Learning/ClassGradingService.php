@@ -225,18 +225,37 @@ final class ClassGradingService
 
         $scoreEntryMode = in_array($data['score_entry_mode'] ?? null, ClassGradingScoreMode::values(), true)
             ? (string) $data['score_entry_mode']
-            : ClassGradingScoreMode::RawPoints->value;
+            : null;
 
         $presetKey = in_array($data['preset_key'] ?? null, ['deped_shs', 'college_standard', 'custom'], true)
             ? (string) $data['preset_key']
             : 'custom';
 
         DB::transaction(function () use ($class, $data, $actor, $normalizedCategories, $scoreEntryMode, $presetKey): void {
+            Classes::query()->whereKey($class->id)->lockForUpdate()->firstOrFail();
+            $currentConfig = ClassGradingConfig::query()->where('class_id', $class->id)->lockForUpdate()->first();
+            $previousMode = $currentConfig?->score_entry_mode?->value ?? ClassGradingScoreMode::RawPoints->value;
+            $effectiveMode = $scoreEntryMode ?? $previousMode;
+
+            if ($effectiveMode !== $previousMode) {
+                $scoredPosts = ClassPost::query()
+                    ->where('class_id', $class->id)
+                    ->whereHas('submissions', static fn ($query) => $query->whereNotNull('points'))
+                    ->limit(5)
+                    ->pluck('title');
+
+                if ($scoredPosts->isNotEmpty()) {
+                    throw ValidationException::withMessages([
+                        'score_entry_mode' => 'Score entry mode cannot be changed while scored classwork exists: '.$scoredPosts->implode(', ').'.',
+                    ]);
+                }
+            }
+
             ClassGradingConfig::query()->updateOrCreate(
                 ['class_id' => $class->id],
                 [
                     'preset_key' => $presetKey,
-                    'score_entry_mode' => $scoreEntryMode,
+                    'score_entry_mode' => $effectiveMode,
                     'transmutation_enabled' => (bool) ($data['transmutation_enabled'] ?? false),
                     'transmutation_table' => is_array($data['transmutation_table'] ?? null)
                         ? $data['transmutation_table']
@@ -333,14 +352,16 @@ final class ClassGradingService
                 return max(0.0, min(100.0, $points));
             }
 
-            $min = (float) ($policy['numeric_min'] ?? 0.0);
-            $max = (float) ($policy['numeric_max'] ?? 100.0);
-            $span = max(0.0001, $max - $min);
-            $isLowerBetter = ($policy['direction'] ?? 'higher_is_better') === 'lower_is_better';
-
-            $pct = $isLowerBetter
-                ? (($max - $points) / $span) * 100.0
-                : (($points - $min) / $span) * 100.0;
+            [$min, $max, $passing, $direction] = $this->numericScaleBounds($policy);
+            if ($direction === 'lower_is_better') {
+                $pct = $points <= $passing
+                    ? 75.0 + (($passing - $points) / max(0.0001, $passing - $min)) * 25.0
+                    : 75.0 - (($points - $passing) / max(0.0001, $max - $passing)) * 75.0;
+            } else {
+                $pct = $points >= $passing
+                    ? 75.0 + (($points - $passing) / max(0.0001, $max - $passing)) * 25.0
+                    : 75.0 - (($passing - $points) / max(0.0001, $passing - $min)) * 75.0;
+            }
 
             return max(0.0, min(100.0, $pct));
         }
@@ -411,12 +432,35 @@ final class ClassGradingService
             return $this->gradeEvaluation->evaluate($symbol, $policy);
         }
 
+        [$numericMin, $numericMax, $targetPassing, $direction] = $this->numericScaleBounds($policy);
+
+        $isPass = $clampedPct >= $sourcePctPassing;
+        if ($direction === 'higher_is_better') {
+            $val = $isPass
+                ? $targetPassing + (($clampedPct - $sourcePctPassing) / 25.0) * ($numericMax - $targetPassing)
+                : $targetPassing - (($sourcePctPassing - $clampedPct) / 75.0) * ($targetPassing - $numericMin);
+        } else {
+            $val = $isPass
+                ? $targetPassing - (($clampedPct - $sourcePctPassing) / 25.0) * ($targetPassing - $numericMin)
+                : $targetPassing + (($sourcePctPassing - $clampedPct) / 75.0) * ($numericMax - $targetPassing);
+        }
+
+        $clampedVal = max(min($numericMin, $numericMax), min(max($numericMin, $numericMax), $val));
+
+        return $this->gradeEvaluation->evaluate($clampedVal, $policy);
+    }
+
+    /**
+     * @param  array<string, mixed>  $policy
+     * @return array{float, float, float, string}
+     */
+    private function numericScaleBounds(array $policy): array
+    {
         $numericMin = (float) ($policy['numeric_min'] ?? 0.0);
         $numericMax = (float) ($policy['numeric_max'] ?? 100.0);
         $direction = (string) ($policy['direction'] ?? 'higher_is_better');
-        $decimalPlaces = max(0, min(4, (int) ($policy['decimal_places'] ?? 2)));
 
-        $passBands = $bands->filter(
+        $passBands = collect($policy['bands'] ?? [])->filter(
             static fn (array $b): bool => ($b['outcome'] ?? null) === 'pass'
                 && is_numeric($b['min'] ?? null)
                 && is_numeric($b['max'] ?? null)
@@ -432,21 +476,7 @@ final class ClassGradingService
                 : $numericMin + 0.75 * ($numericMax - $numericMin);
         }
 
-        $isPass = $clampedPct >= $sourcePctPassing;
-        if ($direction === 'higher_is_better') {
-            $val = $isPass
-                ? $targetPassing + (($clampedPct - $sourcePctPassing) / 25.0) * ($numericMax - $targetPassing)
-                : $targetPassing - (($sourcePctPassing - $clampedPct) / 75.0) * ($targetPassing - $numericMin);
-        } else {
-            $val = $isPass
-                ? $targetPassing - (($clampedPct - $sourcePctPassing) / 25.0) * ($targetPassing - $numericMin)
-                : $targetPassing + (($sourcePctPassing - $clampedPct) / 75.0) * ($numericMax - $targetPassing);
-        }
-
-        $clampedVal = max(min($numericMin, $numericMax), min(max($numericMin, $numericMax), $val));
-        $roundedVal = round($clampedVal, $decimalPlaces);
-
-        return $this->gradeEvaluation->evaluate($roundedVal, $policy);
+        return [$numericMin, $numericMax, $targetPassing, $direction];
     }
 
     /**
@@ -500,8 +530,7 @@ final class ClassGradingService
         $postDueStatus = [];
         foreach ($posts as $post) {
             $effectiveDueAt = $this->submissionService->resolveEffectiveDueAt($post);
-            $postDueStatus[(int) $post->id] = ($effectiveDueAt !== null && now()->greaterThan($effectiveDueAt))
-                || isset($gradedPostIds[(int) $post->id]);
+            $postDueStatus[(int) $post->id] = $effectiveDueAt !== null && now()->greaterThan($effectiveDueAt);
         }
 
         $isSymbolic = ($policy['input_type'] ?? 'numeric') === 'symbol';
@@ -521,7 +550,7 @@ final class ClassGradingService
                 }
 
                 $sub = $submissionsByPostAndStudent[(int) $post->id][$studentId] ?? null;
-                $isPastOrGraded = $postDueStatus[(int) $post->id] ?? false;
+                $isPastOrGraded = ($postDueStatus[(int) $post->id] ?? false) || isset($gradedPostIds[(int) $post->id]);
 
                 $status = 'assigned';
                 if ($sub instanceof ClassPostSubmission) {
@@ -952,19 +981,24 @@ final class ClassGradingService
                 $numericScore = (float) $proposedScore;
                 $existingComponents = is_array($enrollment->grading_components) ? $enrollment->grading_components : [];
 
-                if ($existingComponents === [] && $componentKeys !== []) {
-                    if ($enrollment->prelim_grade !== null && in_array('prelim', $componentKeys, true)) {
+                // A policy may rename the same finals component without migrating saved JSON.
+                if (in_array('final', $componentKeys, true) && ! array_key_exists('final', $existingComponents)) {
+                    $existingComponents['final'] = array_key_exists('finals', $existingComponents)
+                        ? $existingComponents['finals']
+                        : $enrollment->finals_grade;
+                }
+                if (in_array('finals', $componentKeys, true) && ! array_key_exists('finals', $existingComponents)) {
+                    $existingComponents['finals'] = array_key_exists('final', $existingComponents)
+                        ? $existingComponents['final']
+                        : $enrollment->finals_grade;
+                }
+
+                if ($componentKeys !== []) {
+                    if (! array_key_exists('prelim', $existingComponents) && $enrollment->prelim_grade !== null && in_array('prelim', $componentKeys, true)) {
                         $existingComponents['prelim'] = (float) $enrollment->prelim_grade;
                     }
-                    if ($enrollment->midterm_grade !== null && in_array('midterm', $componentKeys, true)) {
+                    if (! array_key_exists('midterm', $existingComponents) && $enrollment->midterm_grade !== null && in_array('midterm', $componentKeys, true)) {
                         $existingComponents['midterm'] = (float) $enrollment->midterm_grade;
-                    }
-                    if ($enrollment->finals_grade !== null) {
-                        if (in_array('final', $componentKeys, true)) {
-                            $existingComponents['final'] = (float) $enrollment->finals_grade;
-                        } elseif (in_array('finals', $componentKeys, true)) {
-                            $existingComponents['finals'] = (float) $enrollment->finals_grade;
-                        }
                     }
                 }
 
@@ -979,9 +1013,14 @@ final class ClassGradingService
                     $updates['grade_outcome'] = $evaluation['outcome'];
                     $updates['grade_quality_points'] = $evaluation['quality_points'];
                 } else {
-                    $canonicalComponentKey = $termKey === 'finals' && in_array('final', $componentKeys, true)
-                        ? 'final'
-                        : $termKey;
+                    $canonicalComponentKey = $termKey;
+                    if (! in_array($termKey, $componentKeys, true)) {
+                        if ($termKey === 'finals' && in_array('final', $componentKeys, true)) {
+                            $canonicalComponentKey = 'final';
+                        } elseif ($termKey === 'final' && in_array('finals', $componentKeys, true)) {
+                            $canonicalComponentKey = 'finals';
+                        }
+                    }
                     $existingComponents[$canonicalComponentKey] = $numericScore;
 
                     $columnName = self::TERM_COLUMN_MAP[$termKey] ?? null;
@@ -1033,7 +1072,9 @@ final class ClassGradingService
             })
             ->when(
                 $termPeriodKey !== null,
-                static fn ($q) => $q->where('term_period_key', $termPeriodKey)
+                static fn ($q) => in_array($termPeriodKey, ['final', 'finals'], true)
+                    ? $q->whereIn('term_period_key', ['final', 'finals'])
+                    : $q->where('term_period_key', $termPeriodKey)
             )
             ->orderBy('id')
             ->get();
@@ -1078,12 +1119,18 @@ final class ClassGradingService
         }
 
         $components = is_array($enrollment->grading_components) ? $enrollment->grading_components : [];
-        if (array_key_exists($termKey, $components) && is_numeric($components[$termKey])) {
-            return (float) $components[$termKey];
+        if (array_key_exists($termKey, $components)) {
+            return is_numeric($components[$termKey]) ? (float) $components[$termKey] : null;
         }
 
-        if ($termKey === 'finals' && array_key_exists('final', $components) && is_numeric($components['final'])) {
-            return (float) $components['final'];
+        $alias = match ($termKey) {
+            'final' => 'finals',
+            'finals' => 'final',
+            default => null,
+        };
+
+        if ($alias !== null && array_key_exists($alias, $components)) {
+            return is_numeric($components[$alias]) ? (float) $components[$alias] : null;
         }
 
         $column = self::TERM_COLUMN_MAP[$termKey] ?? null;

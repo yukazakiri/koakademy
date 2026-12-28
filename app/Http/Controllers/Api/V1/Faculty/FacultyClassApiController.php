@@ -365,6 +365,7 @@ final class FacultyClassApiController extends Controller
 
         $validated = $request->validate([
             'points' => ['nullable', 'numeric', 'min:0'],
+            'attempt_number' => ['nullable', 'integer', 'min:1'],
             'feedback' => ['nullable', 'string', 'max:5000'],
             'is_excused' => ['nullable', 'boolean'],
             'rubric_scores' => ['nullable', 'array'],
@@ -390,6 +391,7 @@ final class FacultyClassApiController extends Controller
             isExcused: $isExcused,
             rubricScores: $validated['rubric_scores'] ?? null,
             scoreEntryMode: $scoreEntryMode,
+            expectedAttemptNumber: isset($validated['attempt_number']) ? (int) $validated['attempt_number'] : null,
             gradingPolicy: $gradingSystem->getConfig($school),
         );
 
@@ -463,6 +465,8 @@ final class FacultyClassApiController extends Controller
         $feedback = $validated['feedback'] ?? null;
 
         $graded = DB::transaction(function () use ($isExcused, $gradingService, $class, $post, $student, $feedback, $validated, $gradingSystem): ClassPostSubmission {
+            Classes::query()->whereKey($class->id)->lockForUpdate()->firstOrFail();
+
             if ($isExcused) {
                 $graded = $gradingService->excuseMissingStudent($class, $post, $student, $feedback);
             } else {
@@ -498,6 +502,7 @@ final class FacultyClassApiController extends Controller
                     isExcused: false,
                     scoreEntryMode: $scoreEntryMode,
                     gradingPolicy: $gradingSystem->getConfig($school),
+                    allowUnsubmitted: true,
                 );
             }
 

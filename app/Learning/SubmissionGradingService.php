@@ -6,6 +6,7 @@ namespace App\Learning;
 
 use App\Enums\ClassGradingScoreMode;
 use App\Models\Classes;
+use App\Models\ClassGradingConfig;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
 use App\Models\ClassPostSubmissionAttempt;
@@ -28,86 +29,107 @@ final class SubmissionGradingService
         ?array $rubricScores = null,
         ?string $scoreEntryMode = null,
         ?array $gradingPolicy = null,
+        ?int $expectedAttemptNumber = null,
+        bool $allowUnsubmitted = false,
     ): ClassPostSubmission {
-        $submission->loadMissing('classPost');
-        $post = $submission->classPost;
+        $expectedAttemptNumber ??= max(1, (int) ($submission->attempt_number ?? 1));
 
-        if (! $post instanceof ClassPost) {
-            throw ValidationException::withMessages([
-                'submission' => 'Class post could not be resolved for this submission.',
-            ]);
-        }
-
-        $normalizedRubricScores = $rubricScores !== null ? $this->normalizeRubricScores($rubricScores) : null;
-        $now = now();
-
-        $attributes = [
-            'status' => 'graded',
-            'graded_at' => $now,
-        ];
-
-        if ($isExcused) {
-            $attributes['points'] = null;
-            $attributes['is_excused'] = true;
-        } else {
-            if ($points === null && $normalizedRubricScores !== null && $normalizedRubricScores !== []) {
-                $points = collect($normalizedRubricScores)->sum(
-                    static fn (array $item): float => (float) ($item['points'] ?? 0)
-                );
-            }
-
-            if ($points === null) {
+        return DB::transaction(function () use ($submission, $points, $feedback, $updateFeedback, $isExcused, $rubricScores, $scoreEntryMode, $gradingPolicy, $expectedAttemptNumber, $allowUnsubmitted): ClassPostSubmission {
+            $classId = ClassPost::query()->whereKey($submission->class_post_id)->value('class_id');
+            if ($classId === null) {
                 throw ValidationException::withMessages([
-                    'points' => 'Points are required unless the submission is marked excused.',
+                    'submission' => 'Class post could not be resolved for this submission.',
+                ]);
+            }
+            Classes::query()->whereKey($classId)->lockForUpdate()->firstOrFail();
+            $config = ClassGradingConfig::query()->where('class_id', $classId)->first();
+            $scoreEntryMode = $config?->score_entry_mode?->value ?? $scoreEntryMode;
+            $submission = ClassPostSubmission::query()->whereKey($submission->id)->lockForUpdate()->firstOrFail();
+
+            if ((int) ($submission->attempt_number ?? 1) !== $expectedAttemptNumber || (! $allowUnsubmitted && in_array($submission->status, ['draft', 'unsubmitted'], true))) {
+                throw ValidationException::withMessages([
+                    'submission' => 'This submission changed or was withdrawn. Refresh before grading.',
                 ]);
             }
 
-            $numericPoints = round((float) $points, 4);
+            $submission->loadMissing('classPost');
+            $post = $submission->classPost;
 
-            if ($numericPoints < 0) {
+            if (! $post instanceof ClassPost) {
                 throw ValidationException::withMessages([
-                    'points' => 'Points must be at least 0.',
+                    'submission' => 'Class post could not be resolved for this submission.',
                 ]);
             }
 
-            $effectiveMode = $scoreEntryMode ?? ClassGradingScoreMode::RawPoints->value;
+            $normalizedRubricScores = $rubricScores !== null ? $this->normalizeRubricScores($rubricScores) : null;
+            $now = now();
 
-            if ($effectiveMode === ClassGradingScoreMode::Percentage->value) {
-                if ($numericPoints > 100.0) {
+            $attributes = [
+                'status' => 'graded',
+                'graded_at' => $now,
+            ];
+
+            if ($isExcused) {
+                $attributes['points'] = null;
+                $attributes['is_excused'] = true;
+            } else {
+                if ($points === null && $normalizedRubricScores !== null && $normalizedRubricScores !== []) {
+                    $points = collect($normalizedRubricScores)->sum(
+                        static fn (array $item): float => (float) ($item['points'] ?? 0)
+                    );
+                }
+
+                if ($points === null) {
                     throw ValidationException::withMessages([
-                        'points' => 'Percentage score cannot exceed 100.',
+                        'points' => 'Points are required unless the submission is marked excused.',
                     ]);
                 }
-            } elseif ($effectiveMode === ClassGradingScoreMode::SchoolScale->value && is_array($gradingPolicy)) {
-                if (($gradingPolicy['input_type'] ?? 'numeric') === 'numeric') {
-                    $min = (float) ($gradingPolicy['numeric_min'] ?? 0);
-                    $max = (float) ($gradingPolicy['numeric_max'] ?? 100);
-                    if ($numericPoints < $min || $numericPoints > $max) {
+
+                $numericPoints = round((float) $points, 4);
+
+                if ($numericPoints < 0) {
+                    throw ValidationException::withMessages([
+                        'points' => 'Points must be at least 0.',
+                    ]);
+                }
+
+                $effectiveMode = $scoreEntryMode ?? ClassGradingScoreMode::RawPoints->value;
+
+                if ($effectiveMode === ClassGradingScoreMode::Percentage->value) {
+                    if ($numericPoints > 100.0) {
                         throw ValidationException::withMessages([
-                            'points' => "Score must be between {$min} and {$max}.",
+                            'points' => 'Percentage score cannot exceed 100.',
                         ]);
                     }
+                } elseif ($effectiveMode === ClassGradingScoreMode::SchoolScale->value && is_array($gradingPolicy)) {
+                    if (($gradingPolicy['input_type'] ?? 'numeric') === 'numeric') {
+                        $min = (float) ($gradingPolicy['numeric_min'] ?? 0);
+                        $max = (float) ($gradingPolicy['numeric_max'] ?? 100);
+                        if ($numericPoints < $min || $numericPoints > $max) {
+                            throw ValidationException::withMessages([
+                                'points' => "Score must be between {$min} and {$max}.",
+                            ]);
+                        }
+                    }
+                } elseif ($post->total_points !== null && $numericPoints > (float) $post->total_points) {
+                    throw ValidationException::withMessages([
+                        'points' => "Points ({$numericPoints}) cannot exceed total points ({$post->total_points}).",
+                    ]);
                 }
-            } elseif ($post->total_points !== null && $numericPoints > (float) $post->total_points) {
-                throw ValidationException::withMessages([
-                    'points' => "Points ({$numericPoints}) cannot exceed total points ({$post->total_points}).",
-                ]);
+
+                $attributes['points'] = $numericPoints;
+                $attributes['is_excused'] = false;
             }
 
-            $attributes['points'] = $numericPoints;
-            $attributes['is_excused'] = false;
-        }
+            if ($updateFeedback) {
+                $trimmed = $feedback !== null ? mb_trim($feedback) : null;
+                $attributes['feedback'] = ($trimmed !== null && $trimmed !== '') ? $trimmed : null;
+            }
 
-        if ($updateFeedback) {
-            $trimmed = $feedback !== null ? mb_trim($feedback) : null;
-            $attributes['feedback'] = ($trimmed !== null && $trimmed !== '') ? $trimmed : null;
-        }
+            if ($normalizedRubricScores !== null) {
+                $attributes['rubric_scores'] = $normalizedRubricScores;
+            }
 
-        if ($normalizedRubricScores !== null) {
-            $attributes['rubric_scores'] = $normalizedRubricScores;
-        }
-
-        return DB::transaction(function () use ($submission, $attributes, $now): ClassPostSubmission {
             $submission->forceFill($attributes)->save();
 
             $attemptNumber = max(1, (int) ($submission->attempt_number ?? 1));
@@ -167,6 +189,7 @@ final class SubmissionGradingService
             feedback: $feedback,
             updateFeedback: $feedback !== null,
             isExcused: true,
+            allowUnsubmitted: true,
         );
     }
 

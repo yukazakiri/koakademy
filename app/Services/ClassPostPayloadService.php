@@ -81,6 +81,8 @@ final class ClassPostPayloadService
             'assigned_faculty_id' => $post->assigned_faculty_id,
             'attachments' => $this->normalizeAttachments($post, null, $attachmentDownloadRoute),
             'rubric' => $this->normalizeRubric($post->rubric ?? []),
+            'audience_mode' => $post->audience_mode ?? 'all_students',
+            'assigned_student_ids' => $includeAudienceIds ? ($post->assigned_student_ids ?? []) : [],
             'assignment' => $postType === ClassPostType::Assignment->value ? [
                 'instruction' => $post->instruction,
                 'audience_mode' => $post->audience_mode ?? 'all_students',

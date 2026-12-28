@@ -329,8 +329,7 @@ final class GradeEvaluationService
             return [...$this->evaluate(null, $policy), 'components' => $normalized];
         }
 
-        $decimalPlaces = max(0, min(4, (int) ($policy['decimal_places'] ?? 2)));
-        $weightedTotal = round($weightedSum / ($enteredWeightSum / 100.0), $decimalPlaces);
+        $weightedTotal = $weightedSum / ($enteredWeightSum / 100.0);
 
         return [...$this->evaluate($weightedTotal, $policy), 'components' => $normalized];
     }

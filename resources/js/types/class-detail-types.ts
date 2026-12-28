@@ -288,6 +288,10 @@ export interface ClassPostEntry {
     class_id?: number;
     title: string;
     content?: string | null;
+    instruction?: string | null;
+    rubric?: AssignmentRubricCriterion[];
+    audience_mode?: AssignmentAudienceMode;
+    assigned_student_ids?: Array<number | string>;
     type: string;
     publication_status?: "draft" | "scheduled" | "published" | "archived" | string;
     published_at?: string | null;

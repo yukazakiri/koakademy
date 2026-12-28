@@ -281,6 +281,8 @@ export function GradeSheet({
         [components, pageFinalizedById, students],
     );
 
+    const initialRowsSnapshot = JSON.stringify([classId, initialRows]);
+    const previousRowsSnapshot = useRef(initialRowsSnapshot);
     const [gradeRows, setGradeRows] = useState(initialRows);
     const [isDirty, setIsDirty] = useState(false);
     const [showSubmitDialog, setShowSubmitDialog] = useState(false);
@@ -311,6 +313,7 @@ export function GradeSheet({
     const [syncPreview, setSyncPreview] = useState<SyncPreviewResponse | null>(null);
     const [loadingSyncPreview, setLoadingSyncPreview] = useState(false);
     const [applyingSync, setApplyingSync] = useState(false);
+    const syncRequest = useRef(0);
 
     useEffect(() => {
         if (initialSyncTermKey) {
@@ -320,18 +323,23 @@ export function GradeSheet({
 
     const fetchSyncPreview = useCallback(
         async (termKey: string) => {
+            const request = ++syncRequest.current;
+            setSyncPreview(null);
             setLoadingSyncPreview(true);
             try {
                 const response = await axios.get(`/faculty/classes/${classId}/grades/sync-preview`, {
                     params: { term_period_key: termKey },
                 });
-                setSyncPreview((response.data?.data ?? response.data) as SyncPreviewResponse);
+                if (request === syncRequest.current) {
+                    setSyncPreview((response.data?.data ?? response.data) as SyncPreviewResponse);
+                }
             } catch (error: unknown) {
+                if (request !== syncRequest.current) return;
                 const axiosErr = error as { response?: { data?: { message?: string } } };
                 toast.error(axiosErr.response?.data?.message ?? "Unable to preview classwork grades.");
                 setSyncPreview(null);
             } finally {
-                setLoadingSyncPreview(false);
+                if (request === syncRequest.current) setLoadingSyncPreview(false);
             }
         },
         [classId],
@@ -347,10 +355,13 @@ export function GradeSheet({
             }
             void fetchSyncPreview(effectiveKey);
         }
+        return () => {
+            syncRequest.current++;
+        };
     }, [fetchSyncPreview, isShs, syncOpen, syncTermKey, syncTermOptions]);
 
     const handleApplySync = async () => {
-        if (isShs || applyingSync) return;
+        if (isShs || applyingSync || isDirty || loadingSyncPreview || !syncPreview || syncPreview.term_period_key !== syncTermKey) return;
         setApplyingSync(true);
         try {
             await axios.post(`/faculty/classes/${classId}/grades/sync-from-classwork`, {
@@ -371,9 +382,11 @@ export function GradeSheet({
     };
 
     useEffect(() => {
+        if (previousRowsSnapshot.current === initialRowsSnapshot) return;
+        previousRowsSnapshot.current = initialRowsSnapshot;
         setGradeRows(initialRows);
         setIsDirty(false);
-    }, [initialRows]);
+    }, [initialRows, initialRowsSnapshot]);
 
     const resolvedFinalizedSummary = useMemo<GradesFinalizedSummary>(() => {
         const direct = gradesFinalized ?? pageProps.gradesFinalized;
@@ -504,7 +517,9 @@ export function GradeSheet({
 
             if (enteredWeightSum <= 0) return "";
             const renormalized = weightedSum / (enteredWeightSum / 100);
-            return renormalized.toFixed(decimalPlaces);
+            const scale = 10 ** decimalPlaces;
+            const rounded = Math.round((renormalized + Number.EPSILON * Math.abs(renormalized)) * scale) / scale;
+            return rounded.toFixed(decimalPlaces);
         },
         [components, decimalPlaces],
     );
@@ -554,7 +569,7 @@ export function GradeSheet({
                 previous.map((row) => {
                     if (row.isFinalized || row.isVerified) return row;
                     const recomputed = calculateAverage(row.components);
-                    return recomputed !== "" ? { ...row, average: recomputed } : row;
+                    return { ...row, average: recomputed };
                 }),
             );
         }
@@ -709,7 +724,7 @@ export function GradeSheet({
                 }
 
                 targetRow.components = nextComponents;
-                targetRow.average = autoAverageEnabled ? calculateAverage(nextComponents) || importedAvg || "" : (importedAvg ?? targetRow.average);
+                targetRow.average = autoAverageEnabled ? calculateAverage(nextComponents) : (importedAvg ?? targetRow.average);
                 imported++;
             }
 
@@ -1000,10 +1015,23 @@ export function GradeSheet({
                         </DialogHeader>
 
                         <div className="space-y-4 py-2">
+                            {isDirty && (
+                                <Alert>
+                                    <AlertDescription>Save your grade changes before applying a classwork sync.</AlertDescription>
+                                </Alert>
+                            )}
                             <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div className="space-y-1">
                                     <Label>Target Official Term Column</Label>
-                                    <Select value={syncTermKey} onValueChange={setSyncTermKey}>
+                                    <Select
+                                        value={syncTermKey}
+                                        onValueChange={(key) => {
+                                            syncRequest.current++;
+                                            setSyncPreview(null);
+                                            setSyncTermKey(key);
+                                        }}
+                                        disabled={applyingSync}
+                                    >
                                         <SelectTrigger className="w-60">
                                             <SelectValue />
                                         </SelectTrigger>
@@ -1095,7 +1123,9 @@ export function GradeSheet({
                                 disabled={
                                     applyingSync ||
                                     loadingSyncPreview ||
+                                    isDirty ||
                                     !syncPreview ||
+                                    syncPreview.term_period_key !== syncTermKey ||
                                     !syncPreview.can_sync ||
                                     syncPreview.summary.will_update === 0
                                 }

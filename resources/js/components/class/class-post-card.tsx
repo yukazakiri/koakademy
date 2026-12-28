@@ -215,15 +215,17 @@ export function ClassPostCard({
                     <h2 className="text-base leading-snug font-semibold">{post.title}</h2>
                     {post.content && <p className="text-muted-foreground mt-2 text-sm leading-6 whitespace-pre-wrap">{post.content}</p>}
 
-                    {post.assignment?.instruction && (
+                    {(post.instruction || post.assignment?.instruction) && (
                         <div className="border-border/70 bg-muted/25 mt-3 rounded-md border px-3 py-3">
-                            <p className="text-sm leading-6 whitespace-pre-wrap">{post.assignment.instruction}</p>
+                            <p className="text-sm leading-6 whitespace-pre-wrap">{post.instruction || post.assignment?.instruction}</p>
                             {isFaculty && (
                                 <p className="text-muted-foreground mt-2 text-xs">
-                                    {post.assignment.audience_mode === "all_students"
+                                    {(post.audience_mode ?? post.assignment?.audience_mode ?? "all_students") === "all_students"
                                         ? "Assigned to all students"
-                                        : `Assigned to ${post.assignment.assigned_student_ids.length} selected students`}
-                                    {post.assignment.rubric.length > 0 ? ` | ${post.assignment.rubric.length} rubric criteria` : ""}
+                                        : `Assigned to ${(post.assigned_student_ids ?? post.assignment?.assigned_student_ids ?? []).length} selected students`}
+                                    {(post.rubric ?? post.assignment?.rubric ?? []).length > 0
+                                        ? ` | ${(post.rubric ?? post.assignment?.rubric ?? []).length} rubric criteria`
+                                        : ""}
                                 </p>
                             )}
                         </div>

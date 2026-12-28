@@ -398,6 +398,7 @@ export function AssignmentComposerDialog({
             return;
         }
 
+        form.clearErrors();
         const formData = new FormData();
         formData.append("title", form.data.title);
         formData.append("content", form.data.content);
@@ -451,6 +452,10 @@ export function AssignmentComposerDialog({
                 formData.append(`assigned_student_ids[${index}]`, String(id));
             });
 
+            if (mode === "edit" && form.data.rubric.length === 0) {
+                formData.append("rubric", "");
+            }
+
             form.data.rubric.forEach((criterion, criterionIndex) => {
                 formData.append(`rubric[${criterionIndex}][title]`, criterion.title);
                 formData.append(`rubric[${criterionIndex}][description]`, criterion.description ?? "");
@@ -485,7 +490,8 @@ export function AssignmentComposerDialog({
                     toast.success("Post updated.");
                     setOpen(false);
                 },
-                onError: () => {
+                onError: (errors) => {
+                    form.setError(errors);
                     toast.error("Please review the form and try again.");
                 },
                 onFinish: () => setIsSubmitting(false),
@@ -505,7 +511,8 @@ export function AssignmentComposerDialog({
                     );
                     setOpen(false);
                 },
-                onError: () => {
+                onError: (errors) => {
+                    form.setError(errors);
                     toast.error("Please review the form and try again.");
                 },
                 onFinish: () => setIsSubmitting(false),
@@ -520,10 +527,12 @@ export function AssignmentComposerDialog({
                     trigger ? (
                         <DialogTrigger asChild>{trigger}</DialogTrigger>
                     ) : (
-                        <Button className="rounded-full">
-                            <IconPlus className="mr-2 size-4" />
-                            Create classwork
-                        </Button>
+                        <DialogTrigger asChild>
+                            <Button className="rounded-full">
+                                <IconPlus className="mr-2 size-4" />
+                                Create classwork
+                            </Button>
+                        </DialogTrigger>
                     )
                 ) : (
                     trigger && <DialogTrigger asChild>{trigger}</DialogTrigger>

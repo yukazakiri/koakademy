@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatPolicyGrade } from "@/lib/gwa";
+import { escapeCsvCell } from "@/lib/csv";
 import type { GradingConfigPayload } from "@/pages/administrators/system-management/types";
 import type { ClassGradingSetup, ClassworkGradebookData } from "@/types/class-detail-types";
 import { ArrowRightLeft, BookOpenCheck, Download, Info, Lock, Search, Settings2 } from "lucide-react";
@@ -86,7 +87,7 @@ export function ClassworkGradebookPanel({
             "overall_pct",
             "proposed_grade",
         ];
-        const csvLines = [headers.map((h) => `"${String(h).replace(/"/g, '""')}"`).join(",")];
+        const csvLines = [headers.map(escapeCsvCell).join(",")];
 
         for (const row of rows) {
             const postCols = posts.map((p) => {
@@ -112,7 +113,7 @@ export function ClassworkGradebookPanel({
                 ...catCols,
                 row.overall_percentage != null ? `${row.overall_percentage.toFixed(1)}%` : "",
                 proposed,
-            ].map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`);
+            ].map(escapeCsvCell);
             csvLines.push(line.join(","));
         }
 

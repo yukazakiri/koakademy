@@ -88,7 +88,7 @@ return new class extends Migration
         });
 
         Schema::table('class_post_submissions', function (Blueprint $table): void {
-            $table->decimal('points', 8, 4)->nullable()->change();
+            $table->decimal('points', 9, 4)->nullable()->change();
 
             if (! Schema::hasColumn('class_post_submissions', 'attempt_number')) {
                 $table->unsignedInteger('attempt_number')->default(1)->after('status');
@@ -118,7 +118,7 @@ return new class extends Migration
                 $table->json('attachments')->nullable();
                 $table->string('status', 20);
                 $table->boolean('is_late')->default(false);
-                $table->decimal('points', 8, 4)->nullable();
+                $table->decimal('points', 9, 4)->nullable();
                 $table->text('feedback')->nullable();
                 $table->json('rubric_scores')->nullable();
                 $table->timestamp('submitted_at')->nullable();

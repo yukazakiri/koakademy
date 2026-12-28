@@ -85,17 +85,6 @@ final class SubmissionService
             ]);
         }
 
-        $existing = ClassPostSubmission::query()
-            ->where('class_post_id', $post->id)
-            ->where('student_id', $student->id)
-            ->first();
-
-        if ($existing instanceof ClassPostSubmission && ! in_array($existing->status, ['unsubmitted', 'draft'], true)) {
-            throw ValidationException::withMessages([
-                'submission' => 'You have already submitted this assignment.',
-            ]);
-        }
-
         $trimmed = $content !== null ? mb_trim($content) : null;
         $normalizedContent = ($trimmed !== null && $trimmed !== '') ? $trimmed : null;
 
@@ -150,7 +139,19 @@ final class SubmissionService
                 ];
             }
 
-            return DB::transaction(function () use ($existing, $post, $student, $normalizedContent, $attachments, $isLate): ClassPostSubmission {
+            return DB::transaction(function () use ($post, $student, $normalizedContent, $attachments, $isLate): ClassPostSubmission {
+                $existing = ClassPostSubmission::query()
+                    ->where('class_post_id', $post->id)
+                    ->where('student_id', $student->id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existing instanceof ClassPostSubmission && ! in_array($existing->status, ['unsubmitted', 'draft'], true)) {
+                    throw ValidationException::withMessages([
+                        'submission' => 'You have already submitted this assignment.',
+                    ]);
+                }
+
                 $now = now();
 
                 if ($existing instanceof ClassPostSubmission) {
@@ -261,28 +262,29 @@ final class SubmissionService
             ]);
         }
 
-        $submission = ClassPostSubmission::query()
-            ->where('class_post_id', $post->id)
-            ->where('student_id', $student->id)
-            ->first();
+        return DB::transaction(function () use ($class, $post, $student): ClassPostSubmission {
+            $submission = ClassPostSubmission::query()
+                ->where('class_post_id', $post->id)
+                ->where('student_id', $student->id)
+                ->lockForUpdate()
+                ->first();
 
-        if (! $submission instanceof ClassPostSubmission || $submission->status !== 'submitted') {
-            throw ValidationException::withMessages([
-                'submission' => 'Only ungraded submitted work can be unsubmitted.',
-            ]);
-        }
+            if (! $submission instanceof ClassPostSubmission || $submission->status !== 'submitted') {
+                throw ValidationException::withMessages([
+                    'submission' => 'Only ungraded submitted work can be unsubmitted.',
+                ]);
+            }
 
-        $dueAt = $this->resolveEffectiveDueAt($post);
-        $isPastDue = $dueAt !== null && now()->greaterThan($dueAt);
-        $effectiveLatePolicy = $this->resolveEffectiveLatePolicy($post, $class);
+            $dueAt = $this->resolveEffectiveDueAt($post);
+            $isPastDue = $dueAt !== null && now()->greaterThan($dueAt);
+            $effectiveLatePolicy = $this->resolveEffectiveLatePolicy($post, $class);
 
-        if ($isPastDue && $effectiveLatePolicy === LatePolicy::Block->value) {
-            throw ValidationException::withMessages([
-                'due_at' => 'The due date has passed and late changes are blocked.',
-            ]);
-        }
+            if ($isPastDue && $effectiveLatePolicy === LatePolicy::Block->value) {
+                throw ValidationException::withMessages([
+                    'due_at' => 'The due date has passed and late changes are blocked.',
+                ]);
+            }
 
-        return DB::transaction(function () use ($submission): ClassPostSubmission {
             $now = now();
             $attemptNumber = max(1, (int) ($submission->attempt_number ?? 1));
 

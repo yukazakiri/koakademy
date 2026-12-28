@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Enrollment;
 
+use App\Enrollment\Exceptions\EnrollmentTransitionException;
 use App\Enums\StudentStatus;
 use App\Jobs\SendAssessmentNotificationJob;
 use App\Models\Account;
@@ -303,10 +304,10 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             $transactionDate = now();
 
             if ($paymentMethod === null) {
-                throw new Exception('The selected payment method is not supported.');
+                throw new EnrollmentTransitionException('The selected payment method is not supported.');
             }
             if (($referenceError = $methodSettings->referenceError($paymentMethod, $invoice)) !== null) {
-                throw new Exception($referenceError);
+                throw new EnrollmentTransitionException($referenceError);
             }
             $invoiceNumber = mb_trim((string) $invoice);
             if ($invoiceNumber === '') {
@@ -337,7 +338,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $transactionNumberKey = sprintf('separate_fee_%s_transaction', $separateTransactionFee->id);
                 $reference = $actionData[$transactionNumberKey] ?? null;
                 if (($referenceError = $methodSettings->referenceError($paymentMethod, $reference)) !== null) {
-                    throw new Exception($separateTransactionFee->fee_name.': '.$referenceError);
+                    throw new EnrollmentTransitionException($separateTransactionFee->fee_name.': '.$referenceError);
                 }
                 $transactionNumber = mb_trim((string) $reference);
 
@@ -587,6 +588,10 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             );
 
             return true;
+        } catch (EnrollmentTransitionException $exception) {
+            DB::rollBack();
+
+            throw $exception;
         } catch (Exception $exception) {
             DB::rollBack();
             Log::error('Error verifying by Cashier: '.$exception->getMessage(), [

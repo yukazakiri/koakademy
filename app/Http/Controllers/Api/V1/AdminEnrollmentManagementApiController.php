@@ -299,13 +299,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             ->values()
             ->all();
 
-        $paymentMethods = array_map(
-            static fn (PaymentMethod $m): array => [
-                'value' => $m->value,
-                'label' => Str::headline($m->value),
-            ],
-            PaymentMethod::cases()
-        );
+        $paymentMethods = app(\App\Services\PaymentMethodSettingsService::class)->options();
 
         $discounts = Schema::hasTable('enrollment_discounts')
             ? EnrollmentDiscount::query()

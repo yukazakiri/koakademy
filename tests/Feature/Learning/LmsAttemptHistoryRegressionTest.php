@@ -203,4 +203,3 @@ it('preserves authorized access to historical attachment downloads and rejects s
     ])->assertOk();
     expect($submission->fresh()->status)->toBe('graded');
 });
-

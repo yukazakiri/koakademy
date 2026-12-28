@@ -451,35 +451,6 @@ final class ClassGradingService
     }
 
     /**
-     * @param  array<string, mixed>  $policy
-     * @return array{float, float, float, string}
-     */
-    private function numericScaleBounds(array $policy): array
-    {
-        $numericMin = (float) ($policy['numeric_min'] ?? 0.0);
-        $numericMax = (float) ($policy['numeric_max'] ?? 100.0);
-        $direction = (string) ($policy['direction'] ?? 'higher_is_better');
-
-        $passBands = collect($policy['bands'] ?? [])->filter(
-            static fn (array $b): bool => ($b['outcome'] ?? null) === 'pass'
-                && is_numeric($b['min'] ?? null)
-                && is_numeric($b['max'] ?? null)
-        );
-
-        if ($passBands->isNotEmpty()) {
-            $targetPassing = $direction === 'lower_is_better'
-                ? (float) $passBands->max('max')
-                : (float) $passBands->min('min');
-        } else {
-            $targetPassing = $direction === 'lower_is_better'
-                ? $numericMax - 0.50 * ($numericMax - $numericMin)
-                : $numericMin + 0.75 * ($numericMax - $numericMin);
-        }
-
-        return [$numericMin, $numericMax, $targetPassing, $direction];
-    }
-
-    /**
      * @return array<string, mixed>
      */
     public function buildGradebook(Classes $class, ?string $termPeriodKey = null): array
@@ -982,22 +953,22 @@ final class ClassGradingService
                 $existingComponents = is_array($enrollment->grading_components) ? $enrollment->grading_components : [];
 
                 // A policy may rename the same finals component without migrating saved JSON.
-                if (in_array('final', $componentKeys, true) && ! array_key_exists('final', $existingComponents)) {
+                if (in_array('final', $componentKeys, true) && array_key_exists('final', $existingComponents) === false) {
                     $existingComponents['final'] = array_key_exists('finals', $existingComponents)
                         ? $existingComponents['finals']
                         : $enrollment->finals_grade;
                 }
-                if (in_array('finals', $componentKeys, true) && ! array_key_exists('finals', $existingComponents)) {
+                if (in_array('finals', $componentKeys, true) && array_key_exists('finals', $existingComponents) === false) {
                     $existingComponents['finals'] = array_key_exists('final', $existingComponents)
                         ? $existingComponents['final']
                         : $enrollment->finals_grade;
                 }
 
                 if ($componentKeys !== []) {
-                    if (! array_key_exists('prelim', $existingComponents) && $enrollment->prelim_grade !== null && in_array('prelim', $componentKeys, true)) {
+                    if (array_key_exists('prelim', $existingComponents) === false && $enrollment->prelim_grade !== null && in_array('prelim', $componentKeys, true)) {
                         $existingComponents['prelim'] = (float) $enrollment->prelim_grade;
                     }
-                    if (! array_key_exists('midterm', $existingComponents) && $enrollment->midterm_grade !== null && in_array('midterm', $componentKeys, true)) {
+                    if (array_key_exists('midterm', $existingComponents) === false && $enrollment->midterm_grade !== null && in_array('midterm', $componentKeys, true)) {
                         $existingComponents['midterm'] = (float) $enrollment->midterm_grade;
                     }
                 }
@@ -1014,7 +985,7 @@ final class ClassGradingService
                     $updates['grade_quality_points'] = $evaluation['quality_points'];
                 } else {
                     $canonicalComponentKey = $termKey;
-                    if (! in_array($termKey, $componentKeys, true)) {
+                    if (in_array($termKey, $componentKeys, true) === false) {
                         if ($termKey === 'finals' && in_array('final', $componentKeys, true)) {
                             $canonicalComponentKey = 'final';
                         } elseif ($termKey === 'final' && in_array('finals', $componentKeys, true)) {
@@ -1047,6 +1018,35 @@ final class ClassGradingService
             'skipped_locked_count' => $skippedLockedCount,
             'unchanged_count' => $unchangedCount,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $policy
+     * @return array{float, float, float, string}
+     */
+    private function numericScaleBounds(array $policy): array
+    {
+        $numericMin = (float) ($policy['numeric_min'] ?? 0.0);
+        $numericMax = (float) ($policy['numeric_max'] ?? 100.0);
+        $direction = (string) ($policy['direction'] ?? 'higher_is_better');
+
+        $passBands = collect($policy['bands'] ?? [])->filter(
+            static fn (array $b): bool => ($b['outcome'] ?? null) === 'pass'
+                && is_numeric($b['min'] ?? null)
+                && is_numeric($b['max'] ?? null)
+        );
+
+        if ($passBands->isNotEmpty()) {
+            $targetPassing = $direction === 'lower_is_better'
+                ? (float) $passBands->max('max')
+                : (float) $passBands->min('min');
+        } else {
+            $targetPassing = $direction === 'lower_is_better'
+                ? $numericMax - 0.50 * ($numericMax - $numericMin)
+                : $numericMin + 0.75 * ($numericMax - $numericMin);
+        }
+
+        return [$numericMin, $numericMax, $targetPassing, $direction];
     }
 
     /**

@@ -419,8 +419,12 @@ it('rejects html in class post API uploads, stores on private disk, and serves s
         ->assertOk();
 
     $post->refresh();
-    expect($post->attachments)->toHaveCount(1);
-    $path = $post->attachments[0];
+    expect($post->attachments)->toHaveCount(1)
+        ->and($post->attachments[0])->toBeArray()
+        ->toHaveKeys(['name', 'path', 'url', 'kind'])
+        ->and($post->attachments[0]['name'])->toBe('syllabus.pdf')
+        ->and($post->attachments[0]['kind'])->toBe('file');
+    $path = $post->attachments[0]['path'];
 
     Storage::disk('private')->assertExists($path);
     Storage::disk('public')->assertMissing($path);

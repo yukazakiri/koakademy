@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Api\V1;
 
+use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
+use App\Enums\LatePolicy;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Enum;
 
 final class StoreMobileClassPostRequest extends FormRequest
@@ -18,22 +21,32 @@ final class StoreMobileClassPostRequest extends FormRequest
     /** @return array<string, array<int, mixed>> */
     public function rules(): array
     {
+        $isUpdate = $this->route('post') !== null;
+
         return [
-            'title' => ['required', 'string', 'max:255'],
+            'title' => [$isUpdate ? 'sometimes' : 'required', 'string', 'max:255'],
             'content' => ['nullable', 'string'],
             'instruction' => ['nullable', 'string'],
-            'type' => ['required', new Enum(ClassPostType::class)],
-            'status' => ['nullable', 'string', 'max:50'],
-            'priority' => ['nullable', 'string', 'max:50'],
+            'type' => [$isUpdate ? 'sometimes' : 'required', new Enum(ClassPostType::class)],
+            'publication_status' => ['nullable', 'string', Rule::in(ClassPostPublicationStatus::values())],
+            'published_at' => ['required_if:publication_status,scheduled', 'nullable', 'date'],
+            'status' => ['nullable', 'string', Rule::in(['backlog', 'in_progress', 'review', 'done', 'blocked'])],
+            'priority' => ['nullable', 'string', Rule::in(['low', 'medium', 'high'])],
             'start_date' => ['nullable', 'date'],
             'due_date' => ['nullable', 'date', 'after_or_equal:start_date'],
+            'due_at' => ['nullable', 'date'],
+            'late_policy' => ['nullable', 'string', Rule::in(LatePolicy::values())],
+            'progress_percent' => ['nullable', 'integer', 'min:0', 'max:100'],
             'total_points' => ['nullable', 'integer', 'min:0'],
-            'audience_mode' => ['nullable', 'string', 'max:50'],
-            'assigned_student_ids' => ['nullable', 'array'],
-            'assigned_student_ids.*' => ['integer'],
+            'audience_mode' => ['nullable', 'string', Rule::in(['all_students', 'specific_students'])],
+            'assigned_student_ids' => ['required_if:audience_mode,specific_students', 'nullable', 'array', 'min:1'],
+            'assigned_student_ids.*' => ['integer', 'distinct', 'exists:class_enrollments,id'],
             'rubric' => ['nullable', 'array'],
             'attachments' => ['nullable', 'array', 'max:10'],
             'attachments.*' => ['file', 'max:'.(int) config('api.max_upload_kb', 51200), 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,rtf,jpg,jpeg,png,gif,zip,rar'],
+            'links' => ['nullable', 'array', 'max:10'],
+            'links.*.name' => ['required_with:links', 'string', 'max:255'],
+            'links.*.url' => ['required_with:links', 'url'],
         ];
     }
 }

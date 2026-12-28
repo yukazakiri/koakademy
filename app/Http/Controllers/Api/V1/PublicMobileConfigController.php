@@ -103,6 +103,10 @@ final class PublicMobileConfigController extends Controller
             $capabilities[] = 'module.qr';
         }
 
+        if ((bool) config('mobile.lms_classroom_enabled', true)) {
+            $capabilities[] = 'lms.classroom';
+        }
+
         return response()->json([
             'api_version' => 1,
             'server_version' => (string) config('app.version', '1.0.0'),

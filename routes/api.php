@@ -35,6 +35,7 @@ use App\Http\Controllers\Api\V1\Auth\SignupController;
 use App\Http\Controllers\Api\V1\ClassEnrollmentController;
 use App\Http\Controllers\Api\V1\ClassPostController;
 use App\Http\Controllers\Api\V1\DesktopBootstrapController;
+use App\Http\Controllers\Api\V1\Faculty\FacultyClassApiController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
 use App\Http\Controllers\Api\V1\HelpTicketApiController;
@@ -43,6 +44,7 @@ use App\Http\Controllers\Api\V1\ProfileController;
 use App\Http\Controllers\Api\V1\PublicMobileConfigController;
 use App\Http\Controllers\Api\V1\PublicWebsiteController;
 use App\Http\Controllers\Api\V1\StudentAlumniController;
+use App\Http\Controllers\Api\V1\StudentClassApiController;
 use App\Http\Controllers\Api\V1\StudentCredentialRequestApiController;
 use App\Http\Controllers\Api\V1\StudentDocumentApiController;
 use App\Http\Controllers\Api\V1\StudentEnrollmentApiController;
@@ -100,6 +102,24 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/assessment/download', [StudentFinanceDocumentApiController::class, 'downloadAssessment'])->middleware('throttle:30,1')->name('assessment.download');
             Route::get('/receipts/{transaction}/download', [StudentFinanceDocumentApiController::class, 'downloadReceipt'])->whereNumber('transaction')->middleware('throttle:30,1')->name('receipts.download');
         });
+        Route::prefix('classes')->name('classes.')->group(function (): void {
+            Route::get('/', [StudentClassApiController::class, 'index'])->name('index');
+            Route::get('/{class}', [StudentClassApiController::class, 'show'])->whereNumber('class')->name('show');
+            Route::post('/{class}/posts/{post}/submit', [StudentClassApiController::class, 'submit'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submit');
+            Route::get('/{class}/posts/attachments/{file}', [StudentClassApiController::class, 'downloadPostAttachment'])->whereNumber('class')->middleware('throttle:30,1')->name('posts.attachments.download');
+            Route::get('/{class}/posts/{post}/submissions/attachments/{file}', [StudentClassApiController::class, 'downloadSubmissionAttachment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submissions.attachments.download');
+        });
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('faculty/classes')->name('faculty.classes.')->group(function (): void {
+        Route::get('/{class}/posts', [FacultyClassApiController::class, 'posts'])->whereNumber('class')->name('posts.index');
+        Route::post('/{class}/posts', [FacultyClassApiController::class, 'storePost'])->whereNumber('class')->name('posts.store');
+        Route::match(['put', 'patch'], '/{class}/posts/{post}', [FacultyClassApiController::class, 'updatePost'])->whereNumber(['class', 'post'])->name('posts.update');
+        Route::delete('/{class}/posts/{post}', [FacultyClassApiController::class, 'destroyPost'])->whereNumber(['class', 'post'])->name('posts.destroy');
+        Route::get('/{class}/posts/{post}/submissions', [FacultyClassApiController::class, 'submissions'])->whereNumber(['class', 'post'])->name('posts.submissions.index');
+        Route::post('/{class}/posts/{post}/submissions/{submission}/grade', [FacultyClassApiController::class, 'gradeSubmission'])->whereNumber(['class', 'post', 'submission'])->name('posts.submissions.grade');
+        Route::get('/{class}/posts/attachments/{file}', [FacultyClassApiController::class, 'downloadPostAttachment'])->whereNumber('class')->middleware('throttle:30,1')->name('posts.attachments.download');
+        Route::get('/{class}/posts/{post}/submissions/attachments/{file}', [FacultyClassApiController::class, 'downloadSubmissionAttachment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submissions.attachments.download');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('help')->name('help.')->group(function (): void {

@@ -16,10 +16,15 @@ final class StoreAssignmentSubmissionRequest extends FormRequest
     /** @return array<string, array<int, mixed>> */
     public function rules(): array
     {
+        $maxKb = (int) config('api.max_upload_kb', 51200);
+        $fileRules = ['file', 'max:'.$maxKb, 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,rtf,jpg,jpeg,png,gif,zip,rar'];
+
         return [
             'content' => ['nullable', 'string', 'max:50000'],
             'attachments' => ['nullable', 'array', 'max:10'],
-            'attachments.*' => ['file', 'max:'.(int) config('api.max_upload_kb', 51200), 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,rtf,jpg,jpeg,png,gif,zip,rar'],
+            'attachments.*' => $fileRules,
+            'files' => ['nullable', 'array', 'max:10'],
+            'files.*' => $fileRules,
         ];
     }
 }

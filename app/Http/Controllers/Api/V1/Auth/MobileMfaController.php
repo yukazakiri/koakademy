@@ -8,6 +8,7 @@ use App\Filament\Auth\MultiFactor\SecurityAwareAppAuthentication;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Notifications\SecurityActivityNotification;
+use App\Services\MobilePasskeySettingsService;
 use App\Services\UserSecurityActivityService;
 use App\Support\ConfiguresPasskeysForRequest;
 use Endroid\QrCode\Builder\Builder;
@@ -41,7 +42,7 @@ final class MobileMfaController extends Controller
      *
      * @return array<string, mixed>
      */
-    public static function buildMfaPayload(User $user): array
+    public static function buildMfaPayload(User $user, ?Request $request = null): array
     {
         $appEnabled = filled($user->getAppAuthenticationSecret());
         $recoveryCodes = $user->getAppAuthenticationRecoveryCodes();
@@ -49,6 +50,13 @@ final class MobileMfaController extends Controller
         $emailEnabled = $user->hasEmailAuthentication();
         $passkeyCount = $user->passkeys()->count();
         $passkeysSupported = ConfiguresPasskeysForRequest::isMobilePasskeysEnabled();
+        $mobilePasskeys = app(MobilePasskeySettingsService::class);
+        $androidPackage = $request?->query('android_package') ?? $request?->header('X-KoAkademy-App-Package');
+        $androidSha256 = $request?->query('android_sha256') ?? $request?->header('X-KoAkademy-App-Sha256');
+        $appVerified = $mobilePasskeys->isAndroidAppTrusted(
+            is_string($androidPackage) ? $androidPackage : null,
+            is_string($androidSha256) ? $androidSha256 : null,
+        );
 
         $configuredMethodsCount = ($appEnabled ? 1 : 0)
             + ($emailEnabled ? 1 : 0)
@@ -69,6 +77,8 @@ final class MobileMfaController extends Controller
             'passkeys' => [
                 'supported' => $passkeysSupported,
                 'count' => $passkeyCount,
+                'rp_id' => $mobilePasskeys->relyingPartyId($request),
+                'app_verified' => $appVerified,
             ],
             'configured_methods_count' => $configuredMethodsCount,
         ];
@@ -84,7 +94,7 @@ final class MobileMfaController extends Controller
         abort_unless($user instanceof User, 401);
 
         return $this->noStoreJson([
-            'data' => self::buildMfaPayload($user),
+            'data' => self::buildMfaPayload($user, $request),
         ]);
     }
 
@@ -138,7 +148,7 @@ final class MobileMfaController extends Controller
             'message' => $enabled
                 ? 'Two-factor login protection is now on.'
                 : 'Two-factor login protection has been paused.',
-            'data' => self::buildMfaPayload($fresh),
+            'data' => self::buildMfaPayload($fresh, $request),
         ]);
     }
 
@@ -192,7 +202,7 @@ final class MobileMfaController extends Controller
             'message' => $enabled
                 ? 'Email verification codes enabled.'
                 : 'Email verification codes disabled.',
-            'data' => self::buildMfaPayload($fresh),
+            'data' => self::buildMfaPayload($fresh, $request),
         ]);
     }
 
@@ -351,7 +361,7 @@ final class MobileMfaController extends Controller
         return $this->noStoreJson([
             'message' => 'Authenticator app enabled. Save your recovery codes now.',
             'recovery_codes' => array_values($recoveryCodes),
-            'data' => self::buildMfaPayload($fresh),
+            'data' => self::buildMfaPayload($fresh, $request),
         ]);
     }
 
@@ -401,7 +411,7 @@ final class MobileMfaController extends Controller
         return $this->noStoreJson([
             'message' => 'Recovery codes have been regenerated.',
             'recovery_codes' => array_values($recoveryCodes),
-            'data' => self::buildMfaPayload($fresh),
+            'data' => self::buildMfaPayload($fresh, $request),
         ]);
     }
 
@@ -443,7 +453,7 @@ final class MobileMfaController extends Controller
 
         return $this->noStoreJson([
             'message' => 'Authenticator app has been removed.',
-            'data' => self::buildMfaPayload($fresh),
+            'data' => self::buildMfaPayload($fresh, $request),
         ]);
     }
 

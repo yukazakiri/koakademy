@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\ConnectedAccount;
 use App\Models\User;
 use App\Services\Auth\MobileTokenAuthService;
+use App\Services\MobilePasskeySettingsService;
 use App\Services\SocialiteProviderService;
 use App\Services\StudentOrganizationAssignmentService;
 use App\Support\ConfiguresPasskeysForRequest;
@@ -41,7 +42,7 @@ final class MobileSocialAuthController extends Controller
     /**
      * Advertise available mobile authentication methods and enabled Socialite providers.
      */
-    public function methods(): JsonResponse
+    public function methods(Request $request, MobilePasskeySettingsService $mobilePasskeys): JsonResponse
     {
         $enabledProviders = collect($this->socialiteProviders->enabledProviders())
             ->map(fn (array $provider): array => [
@@ -69,12 +70,21 @@ final class MobileSocialAuthController extends Controller
             );
         }
 
+        $androidPackage = $request->query('android_package') ?? $request->header('X-KoAkademy-App-Package');
+        $androidSha256 = $request->query('android_sha256') ?? $request->header('X-KoAkademy-App-Sha256');
+        $appVerified = $mobilePasskeys->isAndroidAppTrusted(
+            is_string($androidPackage) ? $androidPackage : null,
+            is_string($androidSha256) ? $androidSha256 : null,
+        );
+
         return response()->json([
             'data' => [
                 'password_reset' => true,
                 'magic_link' => false,
                 'email_otp' => false,
                 'passkeys' => ConfiguresPasskeysForRequest::isMobilePasskeysEnabled(),
+                'passkey_rp_id' => $mobilePasskeys->relyingPartyId($request),
+                'passkey_app_verified' => $appVerified,
                 'social' => [
                     'google' => $googleClientId !== null ? [
                         'client_id' => $googleClientId,

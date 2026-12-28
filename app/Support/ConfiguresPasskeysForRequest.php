@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Support;
 
 use App\Http\Middleware\UseConfiguredAdminPasskeyOrigin;
+use App\Services\MobilePasskeySettingsService;
 use Illuminate\Http\Request;
-use ParagonIE\ConstantTime\Base64UrlSafe;
 
 trait ConfiguresPasskeysForRequest
 {
@@ -18,27 +18,7 @@ trait ConfiguresPasskeysForRequest
      */
     public static function mobileAndroidPasskeyOrigins(): array
     {
-        $rawSources = [
-            (string) config('mobile.android.official_sha256', ''),
-            (string) config('mobile.android.white_label_sha256', ''),
-        ];
-
-        $origins = [];
-        foreach ($rawSources as $source) {
-            foreach (explode(',', $source) as $entry) {
-                $hex = preg_replace('/[^0-9a-fA-F]/', '', mb_trim($entry)) ?? '';
-                if (mb_strlen($hex) !== 64) {
-                    continue;
-                }
-                $binary = hex2bin($hex);
-                if ($binary === false) {
-                    continue;
-                }
-                $origins[] = 'android:apk-key-hash:'.Base64UrlSafe::encodeUnpadded($binary);
-            }
-        }
-
-        return array_values(array_unique($origins));
+        return app(MobilePasskeySettingsService::class)->androidPasskeyOrigins();
     }
 
     /**
@@ -46,12 +26,7 @@ trait ConfiguresPasskeysForRequest
      */
     public static function isMobilePasskeysEnabled(): bool
     {
-        $explicit = config('mobile.passkeys_enabled');
-        if (is_bool($explicit)) {
-            return $explicit;
-        }
-
-        return self::mobileAndroidPasskeyOrigins() !== [];
+        return app(MobilePasskeySettingsService::class)->isMobilePasskeysEnabled();
     }
 
     private function configurePasskeysForRequest(Request $request, bool $includeMobileOrigins = false): void

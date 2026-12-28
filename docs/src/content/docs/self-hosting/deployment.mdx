@@ -53,11 +53,9 @@ koakademy configure search enable
 published release or `--edge` to select the current unreleased `master` build.
 Stable updates download and verify the release bundle; edge updates download
 the matching files from the master commit and use `edge-frankenphp`. Both
-create a custom-format PostgreSQL dump under `/opt/koakademy/backups`, run
-release migrations, perform a start-first app rollout, and check the HTTPS
-health endpoint.
+create a private custom-format PostgreSQL dump under `/opt/koakademy/backups` and abort before migration if it is empty or unreadable. A readable archive is not proof of restoration. They run release migrations, perform a start-first app rollout, and by default check the web service and ingress health endpoint (HTTPS or direct HTTP). Independently verify Horizon and scheduler health and the deployed image identities.
 
-The command retains the preceding image:
+For stable immutable images, the command retains the preceding image reference. Edge uses a moving alias, which cannot reliably identify a previous build. Keep verified image digests and service definitions for recovery:
 
 ```sh
 koakademy rollback
@@ -181,7 +179,7 @@ If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_int
 
 These mechanisms reduce interruption for compatible releases when the ingress, shared storage, retention settings, and overlapping capacity are configured correctly. They do not guarantee zero downtime, successful requests, protection of unsaved browser input, or safe rollback after a schema change:
 
-1. **Start-first health-gated rollouts & decoupled Horizon**: The Swarm stack (`scripts/swarm-stack.yml`) and production Compose stack (`compose.production.yaml`) run Horizon in its own `horizon` service (`HORIZON_IN_HTTP_CONTAINER=false`, `stop_grace_period: 30m`) while the web `app` service uses `order: start-first`, `failure_action: rollback`, `stop_grace_period: 30s`, and shared cache-backed maintenance state (`APP_MAINTENANCE_DRIVER=cache`, `APP_MAINTENANCE_STORE=redis`).
+1. **Start-first health-gated rollouts & decoupled Horizon**: The Swarm stack (`scripts/swarm-stack.yml`) and production Compose stack (`compose.production.yaml`) run Horizon in its own `horizon` service (`HORIZON_IN_HTTP_CONTAINER=false`, `stop_grace_period: 30m`). In Swarm, the web `app` service uses `order: start-first`, `failure_action: rollback`, `stop_grace_period: 30s`, and shared cache-backed maintenance state (`APP_MAINTENANCE_DRIVER=cache`, `APP_MAINTENANCE_STORE=redis`). Manual Compose does not use Swarm rolling orchestration.
 2. **Retained Vite build assets**: On HTTP container startup (`RETAIN_PREVIOUS_BUILD_ASSETS=true`), hashed files from `/app/public/build/assets` are copied additively into `/app/storage/app/build-assets` and symlinked back while keeping each container's `/app/public/build/manifest.json` local. Open browser tabs and overlapping replicas during `start-first` rollouts continue resolving previous JS/CSS chunks for `BUILD_ASSETS_RETENTION_DAYS` (default `7` days) while those files remain accessible to all web replicas; this does not cover API compatibility.
 3. **Soft Inertia version updates**: Instead of immediately forcing a `409 Conflict` full-page reload on the next click (`INERTIA_SOFT_VERSION_UPDATES=true`), the server returns the normal Inertia page response alongside updated `appBuild` metadata. Active tabs display a non-blocking *"Update ready"* notification and can transition to the new build on the next clean cross-page navigation once no forms are dirty or dialogs are open.
 4. **Breaking-release escape hatch**: If a deployment introduces a breaking frontend/API contract that requires every open tab to hard-reload immediately, increment `INERTIA_FORCE_RELOAD_VERSION` (for example, `INERTIA_FORCE_RELOAD_VERSION=2`).

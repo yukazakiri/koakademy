@@ -66,6 +66,41 @@ export PATH="$fixture_bin:$PATH"
 base_path="$PATH"
 
 if [[ "$channel" == stable ]]; then
+    # Compose escapes $$ before executing a CMD-SHELL healthcheck. Check the
+    # actual manifest command with a stand-in redis-cli, so quoting regressions
+    # are caught even on runners without a Redis daemon.
+    redis_service="$(awk '/^  redis:$/ { inside=1; next } inside && /^  [^ ]/ { exit } inside { print }' "$repository_root/compose.production.yaml")"
+    redis_healthcheck="$(sed -n 's/^ *test: \["CMD-SHELL", "\(REDISCLI_AUTH=.*redis-cli ping.*\)"\]$/\1/p' <<<"$redis_service")"
+    [[ -n "$redis_healthcheck" ]]
+    # Single-dollar expansion would happen at Compose parse time instead of
+    # container runtime. Assert the original escape before emulating Compose.
+    if [[ "$redis_healthcheck" != *"\$\$REDIS_PASSWORD"* ]]; then
+        printf 'Redis healthcheck must escape the runtime password for Compose.\n' >&2
+        exit 1
+    fi
+    # The healthcheck shell needs the password in the Redis container itself.
+    # Restrict the check to the Redis service's environment mapping.
+    redis_environment="$(awk '/^    environment:$/ { inside=1; next } inside && /^    [^ ]/ { exit } inside { print }' <<<"$redis_service")"
+    if ! grep -Fq "REDIS_PASSWORD: \${REDIS_PASSWORD:?" <<<"$redis_environment"; then
+        printf 'Redis service must inject REDIS_PASSWORD into the container environment.\n' >&2
+        exit 1
+    fi
+    redis_healthcheck="$(printf '%s' "$redis_healthcheck" | sed 's/\\"/"/g;s/[$][$]/$/g')"
+    cat >"$fixture_bin/redis-cli" <<'REDIS_FIXTURE'
+#!/usr/bin/env bash
+[[ "${REDISCLI_AUTH:-}" == 'fixture password' && "$*" == ping ]] || {
+    printf 'NOAUTH Authentication required.\n'
+    exit 1
+}
+printf 'PONG\n'
+REDIS_FIXTURE
+    chmod +x "$fixture_bin/redis-cli"
+    REDIS_PASSWORD='fixture password' sh -c "$redis_healthcheck"
+    if REDIS_PASSWORD='wrong password' sh -c "$redis_healthcheck"; then
+        printf 'Redis healthcheck accepted incorrect authentication.\n' >&2
+        exit 1
+    fi
+
     export KOAKADEMY_DOMAIN=school.example
     bash "$bootstrap_directory/install.sh"
 
@@ -161,8 +196,30 @@ if [[ "$channel" == stable ]]; then
     sed -i 's/^MODULE_REGISTRY_PUBLIC_KEY=.*/MODULE_REGISTRY_PUBLIC_KEY=gnGm74yPDu7umv6sF0lzepJnEVEx7b9_HYDrAxjxYYs/' \
         "$state_directory/runtime/runtime.env"
     export KOAKADEMY_INSTALLER_TEST_IMAGE="ghcr.io/yukazakiri/koakademy:sha-1111111111111111111111111111111111111111"
+    # A failed, empty, or unreadable database backup must block migrations and
+    # must not publish a completed archive or leave a partial backup behind.
+    for failure in partial empty unreadable; do
+        before_migrations="$(grep -c 'artisan migrate --force' "$state_directory/docker.log")"
+        before_rollouts="$(grep -c 'stack deploy' "$state_directory/docker.log")"
+        if KOAKADEMY_INSTALLER_TEST_BACKUP_FAILURE="$failure" \
+            bash "$state_directory/runtime/bin/koakademy" update --stable; then
+            printf 'Expected the %s backup failure to abort the update.\n' "$failure" >&2
+            exit 1
+        fi
+        [[ "$(grep -c 'artisan migrate --force' "$state_directory/docker.log")" == "$before_migrations" ]]
+        [[ "$(grep -c 'stack deploy' "$state_directory/docker.log")" == "$before_rollouts" ]]
+        [[ -z "$(find "$state_directory/runtime/backups" -type f -print)" ]]
+    done
+
     bash "$state_directory/runtime/bin/koakademy" update --stable
     unset KOAKADEMY_INSTALLER_TEST_IMAGE
+    # The validated backup must be private from its creation and published
+    # only under a completed archive name.
+    backup_path="$(find "$state_directory/runtime/backups" -type f -name '*.dump' -print)"
+    [[ -s "$backup_path" ]]
+    [[ "$(stat -c '%a' "$backup_path")" == 600 ]]
+    [[ -z "$(find "$state_directory/runtime/backups" -type f -name '*.partial' -print)" ]]
+    grep -Fq 'pg_restore --list' "$state_directory/docker.log"
     grep -Fq 'MODULE_REGISTRY_PUBLIC_KEY=iM9NHKLtskyFT6idp3RWkAUoBOmFKyTBcAq7lHkgKCc' \
         "$state_directory/runtime/runtime.env"
     grep -Fq 'modules:sync-statuses --acknowledge-restart' "$state_directory/docker.log"

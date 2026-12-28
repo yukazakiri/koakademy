@@ -968,13 +968,29 @@ install_operator_command() {
 }
 
 backup_database() {
-    local container backup_file
-    container="$(docker ps --filter "label=com.docker.swarm.service.name=${STACK_NAME}_postgres" --format '{{.ID}}' | head -n 1)"
+    local container temporary backup_file
+    container="$(docker ps --filter "label=com.docker.swarm.service.name=${STACK_NAME}_postgres" --format '{{.ID}}' | head -n 1)" ||
+        fail "Could not locate the PostgreSQL container for backup."
     [[ -n "$container" ]] || fail "Could not find the PostgreSQL container for backup."
-    backup_file="$root/backups/$(date -u +%Y%m%dT%H%M%SZ)-before-$release_tag.dump"
+    # This function is called inside command substitution, where Bash does not
+    # inherit errexit by default. Check every operation explicitly.
+    umask 077
+    temporary="$(mktemp "$root/backups/$(date -u +%Y%m%dT%H%M%SZ)-before-$release_tag.XXXXXX.partial")" ||
+        fail "Could not create a private temporary PostgreSQL backup."
+    backup_file="${temporary%.partial}.dump"
     printf '==> Creating PostgreSQL backup at %s\n' "$backup_file" >&2
-    docker exec -i "$container" sh -ec 'PGPASSWORD="$(cat /run/secrets/postgres_password)" exec pg_dump --format=custom --username=koakademy koakademy' >"$backup_file"
-    chmod 600 "$backup_file"
+    if ! docker exec -i "$container" sh -ec 'PGPASSWORD="$(cat /run/secrets/postgres_password)" exec pg_dump --format=custom --username=koakademy koakademy' >"$temporary" ||
+        [[ ! -s "$temporary" ]] ||
+        ! docker exec -i "$container" pg_restore --list <"$temporary" >/dev/null; then
+        rm -f -- "$temporary"
+        fail "PostgreSQL backup failed or archive could not be read; refusing to migrate."
+    fi
+    # A readable archive is not a restore rehearsal. Publish only the completed
+    # archive, using a same-directory rename to avoid exposing partial dumps.
+    if ! mv -- "$temporary" "$backup_file"; then
+        rm -f -- "$temporary"
+        fail "Could not publish the PostgreSQL backup; refusing to migrate."
+    fi
     printf '%s\n' "$backup_file"
 }
 
@@ -1147,8 +1163,8 @@ perform_update() {
     previous="$KOAKADEMY_IMAGE"
     # Persist the known-good application image before any migration runs so an
     # interrupted update still leaves an explicit application rollback target.
+    backup="$(backup_database)" || fail "Update aborted before migration because the database backup failed."
     set_runtime PREVIOUS_KOAKADEMY_IMAGE "$previous"
-    backup="$(backup_database)"
     info "Running migrations for $release_tag before replacing the application."
     run_app_job "koakademy-migrate-$(date +%s)" "$image" php artisan migrate --force --no-interaction
     ensure_release_configs
@@ -1177,7 +1193,7 @@ perform_update() {
     install_operator_command "$release_directory/koakademy"
     info "Updated to $release_tag in $(format_duration $((SECONDS - started))). Database backup: $backup"
     [[ "$wait_ready" == true ]] || info "Services are restarting in the background; the app warms up shortly."
-    warn "Rollback is application-only; restore that backup when schema compatibility is uncertain."
+    warn "Rollback is application-only. If the prior image is incompatible, block writes and assess newer records before restoring any backup."
 }
 
 apply_configuration() {

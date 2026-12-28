@@ -40,6 +40,16 @@ Eligibility answers **whether this student is allowed to enroll**. Common checks
 
 Use a check only when its required data is reliable. Rules fail closed: if a required fact cannot be obtained, the student is blocked with an actionable message instead of being silently allowed through.
 
+### Verified prerequisite records
+
+**Completed prerequisites (verified records)** checks saved assigned subjects at enrollment completion, not initial application entry. It does not check every subject in the program, and it does not trust a submitted yes/no claim.
+
+For each assigned subject with prerequisite curriculum IDs, the rule requires a passing attempt in another completed enrollment belonging to the same student and school in an earlier academic period. Same-period, future-period, unlinked or incomplete enrollments do not qualify. A stored passing outcome or an evaluable grade under its published grading-policy version determines whether the attempt passes. An unevaluated legacy grade does not pass solely because it has a numeric value.
+
+Enable **Accept recorded credited prerequisite rows** only if the institution accepts recorded credit mappings as evidence. This option can satisfy a prerequisite from an earlier completed enrollment without a grade when its credited row maps to the required subject; it trusts the recorded credit flag, not a separate approval process.
+
+Missing, malformed, self-referencing or cross-school prerequisite curriculum data blocks completion. Verify the assigned subjects, prerequisite IDs and previous enrollment records before retrying. Use a saved representative enrollment in simulation; hypothetical samples defer checks that require stored records.
+
 ### Sentence-style editing
 
 Each card states the behavior in plain language. Turn it on, choose accepted values, and use **What this does** for impact and examples. Technical identifiers are hidden from the normal workflow.

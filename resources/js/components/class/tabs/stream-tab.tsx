@@ -1,4 +1,4 @@
-import { AssignmentComposerDialog } from "@/components/class/assignment-composer-dialog";
+import { AssignmentComposerDialog, type ComposerPostInput } from "@/components/class/assignment-composer-dialog";
 import { ClassPostCard } from "@/components/class/class-post-card";
 import { SubmissionViewerSheet } from "@/components/class/submission-viewer-sheet";
 import {
@@ -11,17 +11,25 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { classPostTypeMeta } from "@/lib/classroom";
 import { cn } from "@/lib/utils";
-import { ClassPostAttachment, ClassPostEntry, StudentEntry } from "@/types/class-detail-types";
+import type { GradingConfigPayload } from "@/pages/administrators/system-management/types";
+import {
+    ClassGradingSetup,
+    ClassPostAttachment,
+    ClassPostEntry,
+    ClassTopicEntry,
+    StudentEntry,
+} from "@/types/class-detail-types";
 import { router, useForm } from "@inertiajs/react";
 import { BookOpenCheck, ClipboardPen, FileQuestion, Link2, Megaphone, Paperclip, Plus, Send, Trash2, X } from "lucide-react";
 import { ChangeEvent, FormEvent, useMemo, useRef, useState } from "react";
@@ -40,33 +48,57 @@ interface StreamTabProps {
     };
     students: StudentEntry[];
     classPosts: ClassPostEntry[];
+    topics?: ClassTopicEntry[];
+    gradingSetup?: ClassGradingSetup | null;
+    gradingPolicy?: GradingConfigPayload;
 }
 
 type QuickPostType = "announcement" | "activity" | "quiz";
+type PublicationMode = "published" | "scheduled" | "draft";
+type LatePolicyOption = "allow" | "mark_late" | "block";
 
 interface QuickPostForm {
     title: string;
     content: string;
     type: QuickPostType;
-    status: "backlog" | "in_progress" | "review" | "done" | "blocked";
-    priority: "low" | "medium" | "high";
-    start_date: string;
-    due_date: string;
+    publication_status: PublicationMode;
+    published_at: string;
+    due_at: string;
+    is_ungraded: boolean;
     total_points: number;
+    topic_id: string;
+    grading_category_id: string;
+    term_period_key: string;
+    late_policy: LatePolicyOption;
+    allow_unsubmit: boolean;
     attachments: ClassPostAttachment[];
     files: File[];
 }
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
-function localDateInputValue(date = new Date()): string {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
+function toDateTimeLocalValue(isoOrDate?: string | null): string {
+    if (!isoOrDate) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(isoOrDate)) return `${isoOrDate}T23:59`;
+    const d = new Date(isoOrDate);
+    if (Number.isNaN(d.getTime())) return "";
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const min = String(d.getMinutes()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
 }
 
-export function StreamTab({ classData, currentFaculty, students, classPosts }: StreamTabProps) {
+export function StreamTab({
+    classData,
+    currentFaculty,
+    students,
+    classPosts,
+    topics = [],
+    gradingSetup,
+    gradingPolicy,
+}: StreamTabProps) {
     const isMobile = useIsMobile();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [composerOpen, setComposerOpen] = useState(false);
@@ -79,15 +111,34 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
     const [linkName, setLinkName] = useState("");
     const [linkUrl, setLinkUrl] = useState("");
 
+    const termComponents = useMemo(
+        () =>
+            gradingPolicy?.components?.length
+                ? [...gradingPolicy.components].sort((a, b) => a.sort_order - b.sort_order)
+                : [
+                      { id: "prelim", key: "prelim", label: "Prelim", weight: 30, required: true, sort_order: 0 },
+                      { id: "midterm", key: "midterm", label: "Midterm", weight: 30, required: true, sort_order: 1 },
+                      { id: "final", key: "final", label: "Final", weight: 40, required: true, sort_order: 2 },
+                  ],
+        [gradingPolicy?.components],
+    );
+
+    const categories = useMemo(() => gradingSetup?.categories ?? [], [gradingSetup?.categories]);
+
     const form = useForm<QuickPostForm>({
         title: "",
         content: "",
         type: "announcement",
-        status: "backlog",
-        priority: "medium",
-        start_date: localDateInputValue(),
-        due_date: "",
+        publication_status: "published",
+        published_at: "",
+        due_at: "",
+        is_ungraded: false,
         total_points: 100,
+        topic_id: "none",
+        grading_category_id: "none",
+        term_period_key: "none",
+        late_policy: "allow",
+        allow_unsubmit: true,
         attachments: [],
         files: [],
     });
@@ -118,16 +169,25 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
             return;
         }
 
+        const isUngraded = post.total_points === null || post.total_points === undefined;
         setEditingPostId(post.id);
         form.setData({
             title: post.title,
             content: post.content || "",
             type: post.type as QuickPostType,
-            status: (post.status as QuickPostForm["status"]) || "backlog",
-            priority: (post.priority as QuickPostForm["priority"]) || "medium",
-            start_date: post.start_date || localDateInputValue(),
-            due_date: post.due_date || "",
-            total_points: post.total_points ?? 100,
+            publication_status:
+                post.publication_status === "draft" || post.publication_status === "scheduled"
+                    ? post.publication_status
+                    : "published",
+            published_at: toDateTimeLocalValue(post.published_at),
+            due_at: toDateTimeLocalValue(post.due_at ?? post.due_date),
+            is_ungraded: isUngraded,
+            total_points: isUngraded ? 100 : Number(post.total_points ?? 100),
+            topic_id: post.topic_id != null ? String(post.topic_id) : "none",
+            grading_category_id: post.grading_category_id != null ? String(post.grading_category_id) : "none",
+            term_period_key: post.term_period_key ?? "none",
+            late_policy: (post.late_policy as LatePolicyOption) || "allow",
+            allow_unsubmit: post.allow_unsubmit ?? true,
             attachments: post.attachments || [],
             files: [],
         });
@@ -163,8 +223,8 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
             toast.error("Add a title before sharing this post.");
             return;
         }
-        if (form.data.type !== "announcement" && form.data.total_points <= 0) {
-            toast.error("Activities and quizzes need a point value.");
+        if (form.data.type !== "announcement" && !form.data.is_ungraded && form.data.total_points <= 0) {
+            toast.error("Points must be greater than zero, or mark as Ungraded.");
             return;
         }
 
@@ -172,15 +232,38 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
         data.append("title", form.data.title);
         data.append("content", form.data.content);
         data.append("type", form.data.type);
-        data.append("status", form.data.status);
-        data.append("priority", form.data.priority);
-        data.append("start_date", form.data.start_date);
-        data.append("progress_percent", form.data.status === "done" ? "100" : "0");
-        data.append("assigned_faculty_id", currentFaculty.id ?? "");
-        if (form.data.type !== "announcement") {
-            data.append("due_date", form.data.due_date);
-            data.append("total_points", String(form.data.total_points));
+        data.append("publication_status", form.data.publication_status);
+        if (form.data.publication_status === "scheduled" && form.data.published_at) {
+            data.append("published_at", new Date(form.data.published_at).toISOString());
         }
+        data.append("assigned_faculty_id", currentFaculty.id ?? "");
+
+        if (form.data.topic_id && form.data.topic_id !== "none") {
+            data.append("topic_id", form.data.topic_id);
+        }
+
+        if (form.data.type !== "announcement") {
+            if (form.data.due_at) {
+                const dueDateObj = new Date(form.data.due_at);
+                if (!Number.isNaN(dueDateObj.getTime())) {
+                    data.append("due_at", dueDateObj.toISOString());
+                    data.append("due_date", form.data.due_at.slice(0, 10));
+                }
+            }
+            if (!form.data.is_ungraded) {
+                data.append("total_points", String(form.data.total_points));
+            }
+            if (form.data.grading_category_id && form.data.grading_category_id !== "none") {
+                data.append("grading_category_id", form.data.grading_category_id);
+            }
+            if (form.data.term_period_key && form.data.term_period_key !== "none") {
+                data.append("term_period_key", form.data.term_period_key);
+            }
+            data.append("late_policy", form.data.late_policy);
+            data.append("allow_unsubmit", form.data.allow_unsubmit ? "1" : "0");
+        }
+
+        data.append("attachments_present", "1");
         form.data.attachments.forEach((attachment, index) => {
             data.append(`attachments[${index}][name]`, attachment.name);
             data.append(`attachments[${index}][url]`, attachment.url);
@@ -207,7 +290,7 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
         );
     };
 
-    const assignmentPost = useMemo(() => {
+    const assignmentPost = useMemo<ComposerPostInput | null>(() => {
         if (!editingAssignment) return null;
         return {
             ...editingAssignment,
@@ -226,7 +309,7 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                     className="hover:bg-muted/60 min-h-11 min-w-0 flex-1 rounded-md px-3 text-left text-sm"
                     onClick={() => openNewComposer()}
                 >
-                    <span className="text-muted-foreground">Share an announcement or activity...</span>
+                    <span className="text-muted-foreground">Share an announcement, activity, quiz, or assignment...</span>
                 </button>
                 <Button type="button" size="icon" className="size-11 shrink-0" onClick={() => openNewComposer()}>
                     <Plus className="size-5" />
@@ -239,8 +322,10 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                     <ClassPostCard
                         key={post.id}
                         post={post}
+                        classId={classData.id}
                         authorName={currentFaculty.name}
                         viewer="faculty"
+                        students={students}
                         onEdit={openPostEditor}
                         onDelete={setDeletePost}
                         onViewSubmissions={setSubmissionPost}
@@ -323,65 +408,163 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                                     value={form.data.content}
                                     onChange={(event) => form.setData("content", event.target.value)}
                                     placeholder="Share context, instructions, or next steps..."
-                                    rows={6}
-                                    className="min-h-36 resize-y"
+                                    rows={5}
+                                    className="min-h-32 resize-y"
                                 />
                             </div>
 
+                            <div className="grid gap-4 sm:grid-cols-2">
+                                <div className="space-y-2">
+                                    <Label>Topic / Module</Label>
+                                    <Select value={form.data.topic_id} onValueChange={(value) => form.setData("topic_id", value)}>
+                                        <SelectTrigger className="w-full">
+                                            <SelectValue placeholder="No topic" />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="none">No topic</SelectItem>
+                                            {topics.map((topic) => (
+                                                <SelectItem key={topic.id} value={String(topic.id)}>
+                                                    {topic.title}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+
+                                <div className="space-y-2">
+                                    <Label>Publishing</Label>
+                                    <Select
+                                        value={form.data.publication_status}
+                                        onValueChange={(value) => form.setData("publication_status", value as PublicationMode)}
+                                    >
+                                        <SelectTrigger className="w-full">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="published">Publish Now</SelectItem>
+                                            <SelectItem value="scheduled">Schedule</SelectItem>
+                                            <SelectItem value="draft">Save as Draft</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                            </div>
+
+                            {form.data.publication_status === "scheduled" && (
+                                <div className="space-y-2">
+                                    <Label htmlFor="quick-post-publish-at">Scheduled Publish Date &amp; Time</Label>
+                                    <Input
+                                        id="quick-post-publish-at"
+                                        type="datetime-local"
+                                        value={form.data.published_at}
+                                        onChange={(e) => form.setData("published_at", e.target.value)}
+                                        required
+                                    />
+                                </div>
+                            )}
+
                             {form.data.type !== "announcement" && (
-                                <div className="grid gap-4 sm:grid-cols-2">
-                                    <div className="space-y-2">
-                                        <Label htmlFor="quick-post-due">Due date</Label>
-                                        <Input
-                                            id="quick-post-due"
-                                            type="date"
-                                            value={form.data.due_date}
-                                            onChange={(event) => form.setData("due_date", event.target.value)}
+                                <div className="space-y-4">
+                                    <div className="grid gap-4 sm:grid-cols-2">
+                                        <div className="space-y-2">
+                                            <Label htmlFor="quick-post-due">Due date &amp; time</Label>
+                                            <Input
+                                                id="quick-post-due"
+                                                type="datetime-local"
+                                                value={form.data.due_at}
+                                                onChange={(event) => form.setData("due_at", event.target.value)}
+                                            />
+                                        </div>
+                                        <div className="space-y-2">
+                                            <div className="flex items-center justify-between">
+                                                <Label htmlFor="quick-post-points">Points</Label>
+                                                <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                                                    <Checkbox
+                                                        checked={form.data.is_ungraded}
+                                                        onCheckedChange={(checked) => form.setData("is_ungraded", Boolean(checked))}
+                                                    />
+                                                    Ungraded
+                                                </label>
+                                            </div>
+                                            <Input
+                                                id="quick-post-points"
+                                                type="number"
+                                                min={1}
+                                                disabled={form.data.is_ungraded}
+                                                placeholder={form.data.is_ungraded ? "Ungraded" : "100"}
+                                                value={form.data.is_ungraded ? "" : form.data.total_points}
+                                                onChange={(event) => form.setData("total_points", Number(event.target.value) || 0)}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="grid gap-4 sm:grid-cols-3">
+                                        <div className="space-y-2">
+                                            <Label>Category</Label>
+                                            <Select
+                                                value={form.data.grading_category_id}
+                                                onValueChange={(value) => form.setData("grading_category_id", value)}
+                                            >
+                                                <SelectTrigger className="w-full">
+                                                    <SelectValue placeholder="Uncategorized" />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="none">Uncategorized</SelectItem>
+                                                    {categories
+                                                        .filter((c) => c.id != null)
+                                                        .map((c) => (
+                                                            <SelectItem key={c.key} value={String(c.id)}>
+                                                                {c.label}
+                                                            </SelectItem>
+                                                        ))}
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                        <div className="space-y-2">
+                                            <Label>Term</Label>
+                                            <Select
+                                                value={form.data.term_period_key}
+                                                onValueChange={(value) => form.setData("term_period_key", value)}
+                                            >
+                                                <SelectTrigger className="w-full">
+                                                    <SelectValue placeholder="Any term" />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="none">Any term</SelectItem>
+                                                    {termComponents.map((comp) => (
+                                                        <SelectItem key={comp.key} value={comp.key}>
+                                                            {comp.label}
+                                                        </SelectItem>
+                                                    ))}
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                        <div className="space-y-2">
+                                            <Label>Late Policy</Label>
+                                            <Select
+                                                value={form.data.late_policy}
+                                                onValueChange={(value) => form.setData("late_policy", value as LatePolicyOption)}
+                                            >
+                                                <SelectTrigger className="w-full">
+                                                    <SelectValue />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="allow">Allow</SelectItem>
+                                                    <SelectItem value="mark_late">Mark Late</SelectItem>
+                                                    <SelectItem value="block">Close after due</SelectItem>
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex items-center justify-between rounded-md border px-3 py-2.5">
+                                        <Label htmlFor="quick-allow-unsubmit" className="text-xs font-medium">
+                                            Allow students to unsubmit &amp; resubmit
+                                        </Label>
+                                        <Switch
+                                            id="quick-allow-unsubmit"
+                                            checked={form.data.allow_unsubmit}
+                                            onCheckedChange={(checked) => form.setData("allow_unsubmit", checked)}
                                         />
-                                    </div>
-                                    <div className="space-y-2">
-                                        <Label htmlFor="quick-post-points">Points</Label>
-                                        <Input
-                                            id="quick-post-points"
-                                            type="number"
-                                            min={1}
-                                            value={form.data.total_points}
-                                            onChange={(event) => form.setData("total_points", Number(event.target.value) || 0)}
-                                        />
-                                    </div>
-                                    <div className="space-y-2">
-                                        <Label>Stage</Label>
-                                        <Select
-                                            value={form.data.status}
-                                            onValueChange={(value) => form.setData("status", value as QuickPostForm["status"])}
-                                        >
-                                            <SelectTrigger className="w-full">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="backlog">Planned</SelectItem>
-                                                <SelectItem value="in_progress">In progress</SelectItem>
-                                                <SelectItem value="review">Needs review</SelectItem>
-                                                <SelectItem value="done">Completed</SelectItem>
-                                                <SelectItem value="blocked">Needs help</SelectItem>
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-2">
-                                        <Label>Priority</Label>
-                                        <Select
-                                            value={form.data.priority}
-                                            onValueChange={(value) => form.setData("priority", value as QuickPostForm["priority"])}
-                                        >
-                                            <SelectTrigger className="w-full">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="low">Low</SelectItem>
-                                                <SelectItem value="medium">Medium</SelectItem>
-                                                <SelectItem value="high">High</SelectItem>
-                                            </SelectContent>
-                                        </Select>
                                     </div>
                                 </div>
                             )}
@@ -410,7 +593,7 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                                                     }
                                                 >
                                                     <X className="size-4" />
-                                                    <span className="sr-only">Remove link</span>
+                                                    <span className="sr-only">Remove attachment</span>
                                                 </Button>
                                             </div>
                                         ))}
@@ -468,7 +651,15 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                             </Button>
                             <Button type="submit" disabled={isSaving}>
                                 <Send className="size-4" />
-                                {isSaving ? "Saving..." : editingPostId === null ? "Share with class" : "Save changes"}
+                                {isSaving
+                                    ? "Saving..."
+                                    : editingPostId === null
+                                      ? form.data.publication_status === "draft"
+                                          ? "Save draft"
+                                          : form.data.publication_status === "scheduled"
+                                            ? "Schedule"
+                                            : "Share with class"
+                                      : "Save changes"}
                             </Button>
                         </SheetFooter>
                     </form>
@@ -481,6 +672,9 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                 classSection={classData.section}
                 currentFacultyId={currentFaculty.id}
                 students={students}
+                topics={topics}
+                gradingSetup={gradingSetup}
+                gradingPolicy={gradingPolicy}
                 mode={editingAssignment ? "edit" : "create"}
                 post={assignmentPost}
                 open={assignmentOpen}
@@ -495,6 +689,9 @@ export function StreamTab({ classData, currentFaculty, students, classPosts }: S
                 onOpenChange={(open) => !open && setSubmissionPost(null)}
                 classId={classData.id}
                 post={submissionPost}
+                students={students}
+                scoreEntryMode={gradingSetup?.score_entry_mode}
+                gradingPolicy={gradingPolicy}
             />
 
             <AlertDialog open={deletePost !== null} onOpenChange={(open) => !open && setDeletePost(null)}>

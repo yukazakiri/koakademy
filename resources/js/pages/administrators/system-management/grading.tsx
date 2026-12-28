@@ -417,10 +417,13 @@ export default function SystemManagementGradingPage({
                                     id="decimal-places"
                                     type="number"
                                     min="0"
-                                    max="2"
+                                    max="4"
                                     value={gradingForm.data.decimal_places}
-                                    onChange={(event) => gradingForm.setData("decimal_places", Number(event.target.value))}
+                                    onChange={(event) =>
+                                        gradingForm.setData("decimal_places", Math.max(0, Math.min(4, Number(event.target.value) || 0)))
+                                    }
                                 />
+                                <p className="text-muted-foreground text-[11px]">Supports 0 to 4 decimal places (e.g. 2 or 4 for GPA).</p>
                             </div>
                         </div>
                     )}
@@ -572,6 +575,7 @@ export default function SystemManagementGradingPage({
                                         <Label>Min</Label>
                                         <Input
                                             type="number"
+                                            step="0.0001"
                                             value={band.min ?? ""}
                                             onChange={(event) => updateBand(index, { min: Number(event.target.value) })}
                                         />
@@ -580,6 +584,7 @@ export default function SystemManagementGradingPage({
                                         <Label>Max</Label>
                                         <Input
                                             type="number"
+                                            step="0.0001"
                                             value={band.max ?? ""}
                                             onChange={(event) => updateBand(index, { max: Number(event.target.value) })}
                                         />
@@ -608,7 +613,7 @@ export default function SystemManagementGradingPage({
                                 <Label>Quality pts.</Label>
                                 <Input
                                     type="number"
-                                    step="0.01"
+                                    step="0.0001"
                                     value={band.quality_points ?? ""}
                                     placeholder="Optional"
                                     onChange={(event) =>

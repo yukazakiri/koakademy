@@ -32,6 +32,7 @@ export function StudentStreamTab({ classData, teacher, classPosts }: StudentStre
                 <ClassPostCard
                     key={post.id}
                     post={post}
+                    classId={classData.id}
                     authorName={teacher.name}
                     authorAvatar={teacher.photo_url}
                     viewer="student"

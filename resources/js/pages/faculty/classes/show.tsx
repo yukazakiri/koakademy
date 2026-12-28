@@ -1,7 +1,9 @@
 import { ActivityLogSheet } from "@/components/class/activity-log-sheet";
+import { ClassGradingSetupPanel } from "@/components/class/class-grading-setup-dialog";
 import { ClassSettingsDialog } from "@/components/class/class-settings-sheet";
 import { ClassroomNavigation, ClassroomTab } from "@/components/class/classroom-navigation";
 import { ClassroomUpcoming } from "@/components/class/classroom-upcoming";
+import { ClassworkGradebookPanel } from "@/components/class/classwork-gradebook-panel";
 import { EnhancedClassHeader } from "@/components/class/enhanced-class-header";
 import { StudentProfileSheet } from "@/components/class/student-profile-sheet";
 import { AttendanceTab } from "@/components/class/tabs/attendance-tab";
@@ -12,13 +14,23 @@ import { StreamTab } from "@/components/class/tabs/stream-tab";
 import FacultyLayout from "@/components/faculty/faculty-layout";
 import { GradeSheet } from "@/components/grade-sheet";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { GradingConfigPayload } from "@/pages/administrators/system-management/types";
-import { AttendanceOverview, ClassPostEntry, ClassSettings, ScheduleEntry, StudentEntry, TeacherEntry } from "@/types/class-detail-types";
+import {
+    AttendanceOverview,
+    ClassGradingSetup,
+    ClassPostEntry,
+    ClassSettings,
+    ClassTopicEntry,
+    ClassworkGradebookData,
+    ScheduleEntry,
+    StudentEntry,
+    TeacherEntry,
+} from "@/types/class-detail-types";
 import { User } from "@/types/user";
 import { Head, Link } from "@inertiajs/react";
 import axios from "axios";
-import { ArrowLeft, BookOpenCheck, GraduationCap, Link2, Radio, UserCheck, UsersRound } from "lucide-react";
+import { ArrowLeft, BookOpenCheck, Calculator, GraduationCap, Link2, Radio, Settings2, TableProperties, UserCheck, UsersRound } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -30,13 +42,20 @@ interface ScheduleOption {
     raw: ScheduleEntry;
 }
 
+interface GradesFinalizedSummary {
+    total: number;
+    finalized: number;
+    all_finalized: boolean;
+    any_finalized?: boolean;
+}
+
 interface ClassDetailProps {
     user: User;
     classData: {
         id: number;
         subject_code: string;
         subject_title: string;
-        course_title: string;
+        course_title?: string;
         section: string;
         classification: string;
         maximum_slots?: number | null;
@@ -47,10 +66,14 @@ interface ClassDetailProps {
     teacher: TeacherEntry;
     students: StudentEntry[];
     posts: ClassPostEntry[];
+    topics?: ClassTopicEntry[];
     schedule: ScheduleEntry[];
     attendance: AttendanceOverview;
     auto_average: boolean;
     grading_policy: GradingConfigPayload;
+    gradesFinalized?: GradesFinalizedSummary;
+    class_grading_setup?: ClassGradingSetup | null;
+    classwork_gradebook?: ClassworkGradebookData | null;
     rooms?: { id: number; name: string }[];
     online_resources_module_enabled?: boolean;
     online_resources?: OnlineResourceCategoryPayload[];
@@ -72,10 +95,14 @@ export default function ClassDetail({
     teacher,
     students = [],
     posts = [],
+    topics = [],
     schedule = [],
     attendance,
     auto_average,
     grading_policy,
+    gradesFinalized,
+    class_grading_setup = null,
+    classwork_gradebook = null,
     rooms = [],
     online_resources_module_enabled = true,
     online_resources = [],
@@ -84,6 +111,8 @@ export default function ClassDetail({
     online_resources_header_meta = null,
     copyable_classes = [],
 }: ClassDetailProps) {
+    const isShs = classData.classification === "shs";
+
     const tabs = useMemo<ClassroomTab[]>(
         () => [
             { value: "stream", label: "Stream", icon: Radio },
@@ -97,13 +126,16 @@ export default function ClassDetail({
                 value: "grades",
                 label: "Grades",
                 icon: GraduationCap,
-                description: classData.classification === "shs" ? "Managed through LIS for SHS classes" : "Record and submit term grades",
-                disabled: classData.classification === "shs",
+                description: isShs ? "Classwork gradebook & LIS overview" : "Record and submit term grades",
             },
         ],
-        [classData.classification, online_resources_module_enabled],
+        [isShs, online_resources_module_enabled],
     );
+
     const [activeTab, setActiveTab] = useState("stream");
+    const [gradesSubTab, setGradesSubTab] = useState<"official" | "classwork" | "setup">(isShs ? "classwork" : "official");
+    const [syncModalOpen, setSyncModalOpen] = useState(false);
+    const [syncTermKey, setSyncTermKey] = useState<string | undefined>(undefined);
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
     const [studentInfoOpen, setStudentInfoOpen] = useState(false);
@@ -113,8 +145,15 @@ export default function ClassDetail({
     const [focusedAttendanceStudentId, setFocusedAttendanceStudentId] = useState<number | null>(null);
 
     useEffect(() => {
-        const requested = new URLSearchParams(window.location.search).get("tab");
-        if (requested && tabs.some((tab) => tab.value === requested && !tab.disabled)) setActiveTab(requested);
+        const params = new URLSearchParams(window.location.search);
+        const requested = params.get("tab");
+        if (requested && tabs.some((tab) => tab.value === requested && !tab.disabled)) {
+            setActiveTab(requested);
+        }
+        const requestedSubTab = params.get("grades_view");
+        if (requestedSubTab === "official" || requestedSubTab === "classwork" || requestedSubTab === "setup") {
+            setGradesSubTab(requestedSubTab);
+        }
     }, [tabs]);
 
     const handleTabChange = (value: string) => {
@@ -163,11 +202,9 @@ export default function ClassDetail({
         <FacultyLayout user={{ name: user.name, email: user.email, avatar: user.avatar, role: user.role }}>
             <Head title={`${classData.subject_code} - ${classData.section}`} />
             <main className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 pb-20 sm:px-5 md:gap-5 md:px-6 md:py-6">
-                <Button asChild variant="ghost" size="sm" className="w-fit gap-2 px-1">
-                    <Link href="/faculty/classes">
-                        <ArrowLeft className="size-4" />
-                        My classes
-                    </Link>
+                <Button variant="ghost" size="sm" className="w-fit gap-2 px-1" render={<Link href="/faculty/classes" />} nativeButton={false}>
+                    <ArrowLeft className="size-4" />
+                    My classes
                 </Button>
                 <EnhancedClassHeader
                     classData={classData}
@@ -183,7 +220,15 @@ export default function ClassDetail({
                     <TabsContent value="stream" className="mt-4">
                         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
                             <div className="min-w-0">
-                                <StreamTab classData={classData} currentFaculty={current_faculty} students={students} classPosts={posts} />
+                                <StreamTab
+                                    classData={classData}
+                                    currentFaculty={current_faculty}
+                                    students={students}
+                                    classPosts={posts}
+                                    topics={topics}
+                                    gradingSetup={class_grading_setup}
+                                    gradingPolicy={grading_policy}
+                                />
                             </div>
                             <ClassroomUpcoming posts={posts} onViewClasswork={() => handleTabChange("classwork")} />
                         </div>
@@ -196,6 +241,9 @@ export default function ClassDetail({
                             currentFacultyId={current_faculty.id}
                             classPosts={posts}
                             students={students}
+                            topics={topics}
+                            gradingSetup={class_grading_setup}
+                            gradingPolicy={grading_policy}
                         />
                     </TabsContent>
                     <TabsContent value="resources" className="mt-4">
@@ -230,34 +278,91 @@ export default function ClassDetail({
                             students={students}
                             onViewProfile={handleViewStudentInfo}
                             onTrackAttendance={(id) => handleTrackAttendance(id as number)}
-                            onManageGrades={classData.classification !== "shs" ? () => handleTabChange("grades") : undefined}
+                            onManageGrades={() => handleTabChange("grades")}
                         />
                     </TabsContent>
-                    {classData.classification !== "shs" && (
-                        <TabsContent value="grades" className="mt-4">
-                            <GradeSheet
-                                classId={classData.id}
-                                students={students.map((student) => ({
-                                    id: student.id,
-                                    name: student.name,
-                                    studentId: student.student_id,
-                                    grades: {
-                                        prelim: student.grades.prelim,
-                                        midterm: student.grades.midterm,
-                                        final: student.grades.final,
-                                        average: student.grades.average,
-                                        components: student.grades.components,
-                                    },
-                                }))}
-                                autoAverageDefault={auto_average}
-                                gradingPolicy={grading_policy}
-                            />
-                        </TabsContent>
-                    )}
+                    <TabsContent value="grades" className="mt-4 space-y-4">
+                        <Tabs value={gradesSubTab} onValueChange={(v) => setGradesSubTab(v as "official" | "classwork" | "setup")}>
+                            <TabsList className="grid w-full max-w-xl grid-cols-3">
+                                <TabsTrigger value="official" className="gap-1.5">
+                                    <Calculator className="size-4" />
+                                    <span className="truncate">Official Term Grades</span>
+                                </TabsTrigger>
+                                <TabsTrigger value="classwork" className="gap-1.5">
+                                    <TableProperties className="size-4" />
+                                    <span className="truncate">Classwork Gradebook</span>
+                                </TabsTrigger>
+                                <TabsTrigger value="setup" className="gap-1.5">
+                                    <Settings2 className="size-4" />
+                                    <span className="truncate">Grading Setup</span>
+                                </TabsTrigger>
+                            </TabsList>
+
+                            <TabsContent value="official" className="mt-4">
+                                <GradeSheet
+                                    classId={classData.id}
+                                    students={students.map((student) => ({
+                                        id: student.id,
+                                        name: student.name,
+                                        studentId: student.student_id,
+                                        is_grades_finalized: student.is_grades_finalized,
+                                        is_grades_verified: student.is_grades_verified,
+                                        grades: {
+                                            prelim: student.grades.prelim,
+                                            midterm: student.grades.midterm,
+                                            final: student.grades.final,
+                                            average: student.grades.average,
+                                            symbol: student.grades.symbol,
+                                            outcome: student.grades.outcome,
+                                            quality_points: student.grades.quality_points,
+                                            components: student.grades.components,
+                                        },
+                                    }))}
+                                    autoAverageDefault={auto_average}
+                                    gradingPolicy={grading_policy}
+                                    gradesFinalized={gradesFinalized}
+                                    isShs={isShs}
+                                    syncModalOpenExternal={syncModalOpen}
+                                    onSyncModalOpenChange={setSyncModalOpen}
+                                    initialSyncTermKey={syncTermKey}
+                                />
+                            </TabsContent>
+
+                            <TabsContent value="classwork" className="mt-4">
+                                <ClassworkGradebookPanel
+                                    classId={classData.id}
+                                    isShs={isShs}
+                                    gradingPolicy={grading_policy}
+                                    setup={class_grading_setup}
+                                    gradebook={classwork_gradebook}
+                                    onOpenSetup={() => setGradesSubTab("setup")}
+                                    onOpenSyncModal={(termKey) => {
+                                        setSyncTermKey(termKey);
+                                        setGradesSubTab("official");
+                                        setSyncModalOpen(true);
+                                    }}
+                                />
+                            </TabsContent>
+
+                            <TabsContent value="setup" className="mt-4">
+                                <ClassGradingSetupPanel
+                                    classId={classData.id}
+                                    isShs={isShs}
+                                    initialSetup={class_grading_setup}
+                                    gradingPolicy={grading_policy}
+                                />
+                            </TabsContent>
+                        </Tabs>
+                    </TabsContent>
                 </Tabs>
             </main>
 
-            <ClassSettingsDialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen} classData={classData} rooms={rooms} />
+            <ClassSettingsDialog
+                open={isSettingsOpen}
+                onOpenChange={setIsSettingsOpen}
+                classData={{ ...classData, maximum_slots: classData.maximum_slots ?? undefined }}
+                rooms={rooms}
+            />
             <StudentProfileSheet
                 open={studentInfoOpen}
                 onOpenChange={setStudentInfoOpen}

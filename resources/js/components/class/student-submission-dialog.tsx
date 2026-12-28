@@ -1,13 +1,14 @@
 import { FilePreview } from "@/components/class/file-preview";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
-import { formatClassDate, isClassPostOverdue } from "@/lib/classroom";
+import { classPostTypeMeta, formatClassDate, isClassPostOverdue } from "@/lib/classroom";
 import { ClassPostEntry } from "@/types/class-detail-types";
 import { router, useForm } from "@inertiajs/react";
-import { IconCalendar, IconFileUpload, IconPaperclip, IconStar } from "@tabler/icons-react";
-import { ChangeEvent, FormEvent, useRef, useState } from "react";
+import { IconAlertTriangle, IconCalendar, IconFileUpload, IconPaperclip, IconStar } from "@tabler/icons-react";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 interface StudentSubmissionDialogProps {
@@ -29,10 +30,16 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
         content: "",
     });
 
-    const handleFilesSelected = (event: ChangeEvent<HTMLInputElement>) => {
-        if (!event.target.files) {
-            return;
+    useEffect(() => {
+        if (open && post) {
+            form.setData("content", post.my_submission?.status === "unsubmitted" ? (post.my_submission.content ?? "") : "");
+            setFiles([]);
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, post?.id]);
+
+    const handleFilesSelected = (event: ChangeEvent<HTMLInputElement>) => {
+        if (!event.target.files) return;
 
         const incomingFiles = Array.from(event.target.files);
         const oversizedFiles = incomingFiles.filter((file) => file.size > MAX_FILE_SIZE);
@@ -56,11 +63,7 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
-        if (isSubmitting) return;
-
-        if (!post) {
-            return;
-        }
+        if (isSubmitting || !post) return;
 
         const totalUploadSize = files.reduce((size, file) => size + file.size, 0);
         if (totalUploadSize > MAX_FILE_SIZE) {
@@ -75,12 +78,13 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
             formData.append(`files[${index}]`, file);
         });
 
+        const typeLabel = classPostTypeMeta[post.type]?.label ?? "Work";
         router.post(`/student/classes/${classId}/posts/${post.id}/submit`, formData, {
             forceFormData: true,
             preserveScroll: true,
             onStart: () => setIsSubmitting(true),
             onSuccess: () => {
-                toast.success("Assignment submitted successfully.");
+                toast.success(`${typeLabel} turned in successfully.`);
                 form.reset();
                 setFiles([]);
                 onOpenChange(false);
@@ -89,7 +93,7 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
                 if (errors.error) {
                     toast.error(errors.error);
                 } else {
-                    toast.error("Failed to submit assignment. Please try again.");
+                    toast.error("Failed to submit work. Please try again.");
                 }
             },
             onFinish: () => setIsSubmitting(false),
@@ -106,43 +110,56 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
     };
 
     const isOverdue = post ? isClassPostOverdue(post) : false;
+    const isResubmit = post?.my_submission?.status === "unsubmitted";
+    const typeLabel = post ? (classPostTypeMeta[post.type]?.label ?? "Work") : "Work";
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
             <DialogContent className="flex h-[100dvh] max-h-[100dvh] w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:h-auto sm:max-h-[90dvh] sm:w-full sm:max-w-lg sm:rounded-lg sm:border">
                 <DialogHeader className="border-border border-b px-4 py-5 text-left sm:px-6">
-                    <DialogTitle className="text-lg font-semibold">Submit Assignment</DialogTitle>
+                    <DialogTitle className="text-lg font-semibold">
+                        {isResubmit ? `Resubmit ${typeLabel}` : `Submit ${typeLabel}`}
+                    </DialogTitle>
                     <DialogDescription className="text-muted-foreground">{post?.title}</DialogDescription>
                 </DialogHeader>
 
                 <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
                     <div className="flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
                         <div className="bg-muted/50 rounded-lg border p-3">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                                {post?.total_points && (
-                                    <div className="flex items-center gap-1">
-                                        <IconStar className="text-primary size-3.5" />
-                                        <span className="font-medium">{post.total_points} points</span>
-                                    </div>
-                                )}
-                                {post?.due_date && (
+                            <div className="flex flex-wrap items-center gap-3 text-xs">
+                                <div className="flex items-center gap-1">
+                                    <IconStar className="text-primary size-3.5" />
+                                    <span className="font-medium">
+                                        {post?.total_points != null ? `${post.total_points} points` : "Ungraded (no point cap)"}
+                                    </span>
+                                </div>
+                                {(post?.due_at || post?.due_date) && (
                                     <div className={`flex items-center gap-1 ${isOverdue ? "text-destructive" : ""}`}>
                                         <IconCalendar className="size-3.5" />
                                         <span>
-                                            Due {formatClassDate(post.due_date)}
-                                            {isOverdue && " (Overdue)"}
+                                            Due {formatClassDate(post.due_at ?? post.due_date, Boolean(post.due_at))}
+                                            {isOverdue && " (Late)"}
                                         </span>
                                     </div>
                                 )}
                             </div>
                         </div>
 
+                        {isOverdue && (
+                            <Alert>
+                                <IconAlertTriangle className="size-4" />
+                                <AlertDescription className="text-xs">
+                                    This deadline has passed. Your submission will be marked as late.
+                                </AlertDescription>
+                            </Alert>
+                        )}
+
                         <div className="space-y-2">
                             <label className="text-sm font-medium">Your Response</label>
                             <Textarea
                                 value={form.data.content}
                                 onChange={(e) => form.setData("content", e.target.value)}
-                                placeholder="Write your answer or comments here..."
+                                placeholder="Write your answer or notes here..."
                                 rows={4}
                                 className="resize-none"
                             />
@@ -181,7 +198,7 @@ export function StudentSubmissionDialog({ open, onOpenChange, classId, post }: S
                         </Button>
                         <Button type="submit" disabled={isSubmitting}>
                             <IconFileUpload className="mr-2 size-4" />
-                            {isSubmitting ? "Submitting..." : "Submit Assignment"}
+                            {isSubmitting ? "Turning in..." : isResubmit ? "Resubmit work" : "Turn in"}
                         </Button>
                     </DialogFooter>
                 </form>

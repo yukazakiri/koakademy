@@ -44,12 +44,17 @@ const PERIODS = [
     { key: "finals" as const, label: "Final" },
 ];
 
-function formatGradeValue(grade: number | null | undefined, config: GradingConfig): string {
-    if (grade === null || grade === undefined) {
+function formatGradeValue(grade: number | string | null | undefined, config: GradingConfig): string {
+    if (grade === null || grade === undefined || grade === "") {
         return "—";
     }
+    const num = typeof grade === "number" ? grade : Number(grade);
+    if (!Number.isFinite(num)) {
+        return String(grade);
+    }
 
-    return grade.toFixed(Math.min(config.decimal_places, 2));
+    const places = Math.max(0, Math.min(4, config.decimal_places ?? 2));
+    return num.toFixed(places);
 }
 
 function getSubjectStatus(grades: GradeInfo): SubjectStatus {
@@ -483,11 +488,9 @@ export function GradesPanel({ classes, gwaResult }: { classes: GradesPanelClass[
                     <p className="text-muted-foreground mt-1 max-w-sm text-sm leading-relaxed">
                         Once enrollment is finalized, your grades will appear here by subject and period.
                     </p>
-                    <Button asChild variant="secondary" size="sm" className="mt-5 active:scale-[0.96]">
-                        <Link href="/student/classes">
-                            View academic record
-                            <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                        </Link>
+                    <Button variant="secondary" size="sm" className="mt-5 active:scale-[0.96]" render={<Link href="/student/classes" />} nativeButton={false}>
+                        View academic record
+                        <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
                     </Button>
                 </CardContent>
             </Card>
@@ -503,11 +506,15 @@ export function GradesPanel({ classes, gwaResult }: { classes: GradesPanelClass[
                     <p className="text-muted-foreground text-[10px] font-semibold tracking-wide uppercase">Your subjects</p>
                     <h2 className="mt-0.5 text-lg font-semibold">Period breakdown</h2>
                 </div>
-                <Button asChild variant="ghost" size="sm" className="text-muted-foreground h-8 gap-1 px-2 active:scale-[0.96]">
-                    <Link href="/student/classes">
-                        Full record
-                        <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
+                <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground h-8 gap-1 px-2 active:scale-[0.96]"
+                    render={<Link href="/student/classes" />}
+                    nativeButton={false}
+                >
+                    Full record
+                    <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
             </div>
 

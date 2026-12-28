@@ -49,5 +49,6 @@ First block writes and preserve logs, the new database state, and job informatio
 - If compatible, an application-image rollback may be sufficient. `koakademy rollback` changes the application image; it does not restore data.
 - If incompatible, assess the impact of reverting the database before deciding between repair, forward migration, or restoring a matching recovery point with the old release. Newer records and uploaded files may need reconciliation.
 - If the upgrade includes the [FIFO waitlist migration](/koakademy/self-hosting/deployment/#waitlist-fifo-maintenance-window), follow that runbook's specific compatibility and recovery requirements.
+- If the upgrade includes the [LMS publication migration](/koakademy/self-hosting/deployment/#lms-publication-maintenance-window), do not start older app replicas against the migrated database. Restore the verified pre-migration snapshot only if no later writes need to be preserved; otherwise stop writers and reconcile new data or use a reviewed forward fix.
 
 Verify all application roles, storage, queues, and critical workflows before reopening access. Never delete persistent volumes as a troubleshooting shortcut.

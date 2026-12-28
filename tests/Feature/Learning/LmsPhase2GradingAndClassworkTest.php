@@ -1017,3 +1017,30 @@ it('excludes individually assigned classwork from other students gradebooks', fu
     expect(collect($service->studentClassworkGrades($this->collegeClass, $this->student1)['items'])->pluck('post_id')->all())->toContain($post->id)
         ->and(collect($service->studentClassworkGrades($this->collegeClass, $this->student2)['items'])->pluck('post_id')->all())->not->toContain($post->id);
 });
+
+it('rejects invalid missing scores without creating a submission and enforces the assignment audience', function (): void {
+    $post = ClassPost::query()->create([
+        'class_id' => $this->collegeClass->id,
+        'title' => 'Individual activity score',
+        'type' => ClassPostType::Assignment->value,
+        'publication_status' => ClassPostPublicationStatus::Published->value,
+        'total_points' => 20,
+        'audience_mode' => 'specific_students',
+        'assigned_student_ids' => [$this->enrollment1->id],
+    ]);
+
+    $this->actingAs($this->facultyUser)
+        ->postJson(route('faculty.classes.posts.submissions.excuse', [$this->collegeClass, $post]), [
+            'student_id' => $this->student1->id,
+            'is_excused' => false,
+            'points' => 21,
+        ])
+        ->assertUnprocessable();
+
+    $this->postJson(route('faculty.classes.posts.submissions.excuse', [$this->collegeClass, $post]), [
+        'student_id' => $this->student2->id,
+        'is_excused' => true,
+    ])->assertUnprocessable();
+
+    expect(ClassPostSubmission::query()->where('class_post_id', $post->id)->doesntExist())->toBeTrue();
+});

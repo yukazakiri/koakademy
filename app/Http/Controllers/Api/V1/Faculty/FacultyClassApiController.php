@@ -28,6 +28,7 @@ use App\Services\GradingSystemService;
 use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -439,15 +440,21 @@ final class FacultyClassApiController extends Controller
         ]);
 
         $studentId = (int) $validated['student_id'];
-        $isEnrolled = ClassEnrollment::query()
+        $enrollment = ClassEnrollment::query()
             ->where('class_id', $class->id)
             ->where('student_id', $studentId)
             ->tap(static fn ($q) => ClassEnrollment::applyActiveSeatFilter($q))
-            ->exists();
+            ->first();
 
-        if (! $isEnrolled) {
+        if (! $enrollment instanceof ClassEnrollment) {
             throw ValidationException::withMessages([
                 'student_id' => 'Student is not actively enrolled in this class.',
+            ]);
+        }
+
+        if (! $policy->isVisibleToEnrollment($post, $enrollment)) {
+            throw ValidationException::withMessages([
+                'student_id' => 'This classwork is not assigned to the selected student.',
             ]);
         }
 
@@ -455,43 +462,47 @@ final class FacultyClassApiController extends Controller
         $isExcused = array_key_exists('is_excused', $validated) ? (bool) $validated['is_excused'] : true;
         $feedback = $validated['feedback'] ?? null;
 
-        if ($isExcused) {
-            $graded = $gradingService->excuseMissingStudent($class, $post, $student, $feedback);
-        } else {
-            $points = isset($validated['points']) ? (float) $validated['points'] : 0.0;
-            $submission = ClassPostSubmission::query()->firstOrCreate(
-                [
-                    'class_post_id' => $post->id,
-                    'student_id' => $student->id,
-                ],
-                [
-                    'content' => null,
-                    'attachments' => [],
-                    'status' => 'graded',
-                    'attempt_number' => 1,
-                    'is_late' => true,
-                    'is_excused' => false,
-                    'submitted_at' => now(),
-                    'graded_at' => now(),
-                ],
-            );
+        $graded = DB::transaction(function () use ($isExcused, $gradingService, $class, $post, $student, $feedback, $validated, $gradingSystem): ClassPostSubmission {
+            if ($isExcused) {
+                $graded = $gradingService->excuseMissingStudent($class, $post, $student, $feedback);
+            } else {
+                $points = isset($validated['points']) ? (float) $validated['points'] : 0.0;
+                $submission = ClassPostSubmission::query()->firstOrCreate(
+                    [
+                        'class_post_id' => $post->id,
+                        'student_id' => $student->id,
+                    ],
+                    [
+                        'content' => null,
+                        'attachments' => [],
+                        'status' => 'graded',
+                        'attempt_number' => 1,
+                        'is_late' => true,
+                        'is_excused' => false,
+                        'submitted_at' => now(),
+                        'graded_at' => now(),
+                    ],
+                );
 
-            $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
-            $scoreEntryMode = $config?->score_entry_mode instanceof BackedEnum
-                ? (string) $config->score_entry_mode->value
-                : ($config?->score_entry_mode ?? null);
-            $school = $class->school_id ? School::query()->find($class->school_id) : null;
+                $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
+                $scoreEntryMode = $config?->score_entry_mode instanceof BackedEnum
+                    ? (string) $config->score_entry_mode->value
+                    : ($config?->score_entry_mode ?? null);
+                $school = $class->school_id ? School::query()->find($class->school_id) : null;
 
-            $graded = $gradingService->grade(
-                submission: $submission,
-                points: $points,
-                feedback: $feedback,
-                updateFeedback: $feedback !== null,
-                isExcused: false,
-                scoreEntryMode: $scoreEntryMode,
-                gradingPolicy: $gradingSystem->getConfig($school),
-            );
-        }
+                $graded = $gradingService->grade(
+                    submission: $submission,
+                    points: $points,
+                    feedback: $feedback,
+                    updateFeedback: $feedback !== null,
+                    isExcused: false,
+                    scoreEntryMode: $scoreEntryMode,
+                    gradingPolicy: $gradingSystem->getConfig($school),
+                );
+            }
+
+            return $graded;
+        });
 
         return response()->json([
             'message' => $isExcused ? 'Student marked excused.' : 'Score recorded successfully.',

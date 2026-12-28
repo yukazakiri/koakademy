@@ -177,7 +177,7 @@ final class ClassGradingService
             $key = $rawKey !== ''
                 ? mb_strtolower(preg_replace('/[^a-zA-Z0-9_]+/', '_', $rawKey) ?: '')
                 : mb_strtolower(preg_replace('/[^a-zA-Z0-9_]+/', '_', $label) ?: "category_{$index}");
-            $key = trim($key, '_');
+            $key = mb_trim($key, '_');
             if ($key === '') {
                 $key = "category_{$index}";
             }
@@ -907,7 +907,7 @@ final class ClassGradingService
                     continue;
                 }
 
-                if (! ($row['will_update'] ?? false)) {
+                if (empty($row['will_update'])) {
                     if (($row['skip_reason'] ?? null) === 'unchanged') {
                         $unchangedCount++;
                     }

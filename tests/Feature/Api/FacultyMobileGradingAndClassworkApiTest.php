@@ -6,6 +6,7 @@ use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
 use App\Enums\LatePolicy;
 use App\Enums\StudentStatus;
+use App\Enums\SubjectEnrolledEnum;
 use App\Enums\UserRole;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
@@ -489,7 +490,7 @@ it('exposes grading_policy, due_soon, 3-4 decimal formatting, topics, classwork_
         'academic_year' => 1,
         'school_year' => $this->collegeClass->school_year,
         'semester' => 1,
-        'classification' => \App\Enums\SubjectEnrolledEnum::INTERNAL->value,
+        'classification' => SubjectEnrolledEnum::INTERNAL->value,
     ]);
 
     app(GradeReleaseService::class)->publish($this->student1, $this->collegeClass->school_year, 1, $this->facultyUser, 'Initial publish', true);

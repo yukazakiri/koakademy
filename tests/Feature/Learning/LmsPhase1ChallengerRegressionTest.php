@@ -26,7 +26,6 @@ use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use App\Services\GeneralSettingsService;
 use App\Services\TenantContext;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -63,7 +62,7 @@ function setupLmsChallengerFixture(): array
     $schoolYear = $settings->getCurrentSchoolYearString();
     $semester = $settings->getCurrentSemester();
 
-    if (! GeneralSetting::query()->exists()) {
+    if (GeneralSetting::query()->doesntExist()) {
         GeneralSetting::factory()->create([
             'school_id' => $schoolA->id,
             'school_starting_date' => now()->startOfYear(),
@@ -1039,7 +1038,7 @@ it('converts concurrent double-submit unique constraint races into ValidationExc
         'due_at' => now()->addDay(),
     ]);
     ClassPostSubmission::creating(function () use ($racePost, $fx): void {
-        if (! ClassPostSubmission::query()->where('class_post_id', $racePost->id)->where('student_id', $fx['studentA']->id)->exists()) {
+        if (ClassPostSubmission::query()->where('class_post_id', $racePost->id)->where('student_id', $fx['studentA']->id)->doesntExist()) {
             ClassPostSubmission::withoutEvents(fn () => ClassPostSubmission::query()->create([
                 'class_post_id' => $racePost->id,
                 'student_id' => $fx['studentA']->id,

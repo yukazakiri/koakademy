@@ -6,9 +6,12 @@ use App\Ai\Tools\CommitSubmissionGradeTool;
 use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
 use App\Enums\UserRole;
+use App\Features\Toggles\StudentClasses;
+use App\Http\Controllers\ClassPostAttachmentController;
 use App\Mcp\Servers\KoAkademyServer;
 use App\Mcp\Tools\Faculty\GradeAssignmentSubmissionTool;
 use App\Mcp\Tools\Faculty\ManageClassPostTool;
+use App\Mcp\Tools\Student\GetStudentClassPostsAndAssignmentsTool;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\ClassPost;
@@ -20,19 +23,23 @@ use App\Models\School;
 use App\Models\Student;
 use App\Models\Subject;
 use App\Models\User;
+use App\Policies\ClassPostPolicy;
 use App\Services\GeneralSettingsService;
 use App\Services\TenantContext;
+use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 use Laravel\Ai\Tools\Request as AiToolRequest;
+use Laravel\Pennant\Feature;
 use Laravel\Sanctum\Sanctum;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 beforeEach(function (): void {
     Storage::fake('private');
     Storage::fake('public');
 
-    \Laravel\Pennant\Feature::activateForEveryone(\App\Features\Toggles\StudentClasses::class);
+    Feature::activateForEveryone(StudentClasses::class);
 
     config([
         'activitylog.enabled' => false,
@@ -390,7 +397,7 @@ it('unifies grade validation and feedback across Web, API, MCP, and AI including
     $studentMcpToken = $this->studentUserA->createToken('mcp-student', ['mcp:read']);
     $this->studentUserA->withAccessToken($studentMcpToken->accessToken);
     KoAkademyServer::actingAs($this->studentUserA)
-        ->tool(App\Mcp\Tools\Student\GetStudentClassPostsAndAssignmentsTool::class, [
+        ->tool(GetStudentClassPostsAndAssignmentsTool::class, [
             'class_id' => $this->classA->id,
         ])
         ->assertOk()
@@ -449,14 +456,14 @@ it('fixes P0 cross-school admin attachment access, student resolution integrity,
         ->assertNotFound();
 
     // Even if $classA is passed directly (bypassing SchoolScope), policy + ClassPostAttachmentController reject with 403
-    $policy = app(\App\Policies\ClassPostPolicy::class);
+    $policy = app(ClassPostPolicy::class);
     expect($policy->hasSchoolScopedAdminAccess($registrarSchoolB, $this->classA))->toBeFalse();
-    $reqAsSchoolB = \Illuminate\Http\Request::create("/classes/{$this->classA->id}/posts/attachments/p0-post.pdf", 'GET');
+    $reqAsSchoolB = Request::create("/classes/{$this->classA->id}/posts/attachments/p0-post.pdf", 'GET');
     $reqAsSchoolB->setUserResolver(static fn () => $registrarSchoolB);
-    expect(fn () => app(\App\Http\Controllers\ClassPostAttachmentController::class)->downloadPostAttachment($reqAsSchoolB, $this->classA, 'p0-post.pdf'))
-        ->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
-    expect(fn () => app(\App\Http\Controllers\ClassPostAttachmentController::class)->downloadSubmissionAttachment($reqAsSchoolB, $this->classA, $post, 'p0-sub.pdf'))
-        ->toThrow(\Symfony\Component\HttpKernel\Exception\HttpException::class);
+    expect(fn () => app(ClassPostAttachmentController::class)->downloadPostAttachment($reqAsSchoolB, $this->classA, 'p0-post.pdf'))
+        ->toThrow(HttpException::class);
+    expect(fn () => app(ClassPostAttachmentController::class)->downloadSubmissionAttachment($reqAsSchoolB, $this->classA, $post, 'p0-sub.pdf'))
+        ->toThrow(HttpException::class);
 
     // Same-school admin/registrar is allowed
     $adminSchoolA = User::factory()->create([

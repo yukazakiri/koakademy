@@ -33,6 +33,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Testing\AssertableInertia as Assert;
 use Laravel\Pennant\Feature;
+use Laravel\Sanctum\Sanctum;
 
 beforeEach(function (): void {
     Storage::fake('private');
@@ -890,7 +891,7 @@ it('clears nullable post fields when empty strings are sent on web and mobile po
         'due_at' => now()->addDays(5),
     ]);
 
-    \Laravel\Sanctum\Sanctum::actingAs($this->facultyUser, ['mobile:read', 'mobile:write']);
+    Sanctum::actingAs($this->facultyUser, ['mobile:read', 'mobile:write']);
 
     $this->post("/api/v1/faculty/classes/{$this->collegeClass->id}/posts/{$post->id}", [
         '_method' => 'PUT',

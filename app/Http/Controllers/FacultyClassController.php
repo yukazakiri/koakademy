@@ -36,6 +36,7 @@ use App\Services\ClassPostPayloadService;
 use App\Services\GradeEvaluationService;
 use App\Services\GradingSystemService;
 use App\Services\TenantContext;
+use BackedEnum;
 use Carbon\Carbon;
 use Exception;
 use Filament\Actions\Action;
@@ -941,7 +942,7 @@ final class FacultyClassController extends Controller
 
         $isExcused = (bool) ($validated['is_excused'] ?? false);
         $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
-        $scoreEntryMode = $config?->score_entry_mode instanceof \BackedEnum
+        $scoreEntryMode = $config?->score_entry_mode instanceof BackedEnum
             ? (string) $config->score_entry_mode->value
             : ($config?->score_entry_mode ?? null);
         $school = $class->school_id ? School::query()->find($class->school_id) : null;
@@ -1031,7 +1032,7 @@ final class FacultyClassController extends Controller
             );
 
             $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
-            $scoreEntryMode = $config?->score_entry_mode instanceof \BackedEnum
+            $scoreEntryMode = $config?->score_entry_mode instanceof BackedEnum
                 ? (string) $config->score_entry_mode->value
                 : ($config?->score_entry_mode ?? null);
             $school = $class->school_id ? School::query()->find($class->school_id) : null;
@@ -1596,7 +1597,7 @@ final class FacultyClassController extends Controller
             ]);
     }
 
-    public function searchStudents(Request $request, Classes $class): \Illuminate\Http\JsonResponse
+    public function searchStudents(Request $request, Classes $class): JsonResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -1614,7 +1615,7 @@ final class FacultyClassController extends Controller
 
         $targetType = $classificationMap[$class->classification] ?? null;
 
-        $students = \App\Models\Student::query()
+        $students = Student::query()
             ->where(function ($q) use ($query): void {
                 $q->where('first_name', 'like', "%{$query}%")
                     ->orWhere('last_name', 'like', "%{$query}%")
@@ -1702,7 +1703,7 @@ final class FacultyClassController extends Controller
             'student_id' => ['required', 'exists:students,id'],
         ]);
 
-        $student = \App\Models\Student::findOrFail($validated['student_id']);
+        $student = Student::findOrFail($validated['student_id']);
 
         // Prevent duplicates in THIS class
         $exists = $class->class_enrollments()
@@ -1729,7 +1730,7 @@ final class FacultyClassController extends Controller
     /**
      * Get available SHS strands for dropdown selection.
      */
-    public function getShsStrands(Classes $class): \Illuminate\Http\JsonResponse
+    public function getShsStrands(Classes $class): JsonResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -1800,7 +1801,7 @@ final class FacultyClassController extends Controller
             ]);
 
             // Also create a record in the main students table for class enrollment compatibility
-            $student = \App\Models\Student::create([
+            $student = Student::create([
                 'student_id' => $studentId,
                 'lrn' => $validated['lrn'],
                 'student_type' => \App\Enums\StudentType::SeniorHighSchool->value,
@@ -1853,7 +1854,7 @@ final class FacultyClassController extends Controller
         }
     }
 
-    public function removeStudent(Classes $class, \App\Models\Student $student): RedirectResponse
+    public function removeStudent(Classes $class, Student $student): RedirectResponse
     {
         $this->assertFacultyOwnsClass($class);
 
@@ -1874,7 +1875,7 @@ final class FacultyClassController extends Controller
         ]);
     }
 
-    public function requestMove(Request $request, Classes $class, \App\Models\Student $student): RedirectResponse
+    public function requestMove(Request $request, Classes $class, Student $student): RedirectResponse
     {
         $this->assertFacultyOwnsClass($class);
         // Logic to request move (Notifications)
@@ -1951,7 +1952,7 @@ final class FacultyClassController extends Controller
         ]);
     }
 
-    public function acceptMove(Request $request, Classes $class, \App\Models\Student $student, Classes $targetClass): RedirectResponse
+    public function acceptMove(Request $request, Classes $class, Student $student, Classes $targetClass): RedirectResponse
     {
         // Verified Faculty Logic: Ensure the CURRENT user is the TARGET faculty
         $currentFaculty = $this->resolveFacultyOrAbort();
@@ -2545,7 +2546,7 @@ final class FacultyClassController extends Controller
                 'title' => $post['title'],
                 'type' => $post['type'],
                 'total_points' => $post['total_points'],
-                'due_date' => isset($post['due_at']) && is_string($post['due_at']) ? substr($post['due_at'], 0, 10) : null,
+                'due_date' => isset($post['due_at']) && is_string($post['due_at']) ? mb_substr($post['due_at'], 0, 10) : null,
                 'due_at' => $post['due_at'] ?? null,
                 'grading_category_id' => $post['grading_category_id'],
                 'grading_category_key' => $category['key'] ?? null,

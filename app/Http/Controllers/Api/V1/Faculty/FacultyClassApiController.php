@@ -25,6 +25,7 @@ use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use App\Services\ClassPostPayloadService;
 use App\Services\GradingSystemService;
+use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
@@ -375,7 +376,7 @@ final class FacultyClassApiController extends Controller
 
         $isExcused = (bool) ($validated['is_excused'] ?? false);
         $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
-        $scoreEntryMode = $config?->score_entry_mode instanceof \BackedEnum
+        $scoreEntryMode = $config?->score_entry_mode instanceof BackedEnum
             ? (string) $config->score_entry_mode->value
             : ($config?->score_entry_mode ?? null);
         $school = $class->school_id ? School::query()->find($class->school_id) : null;
@@ -476,7 +477,7 @@ final class FacultyClassApiController extends Controller
             );
 
             $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
-            $scoreEntryMode = $config?->score_entry_mode instanceof \BackedEnum
+            $scoreEntryMode = $config?->score_entry_mode instanceof BackedEnum
                 ? (string) $config->score_entry_mode->value
                 : ($config?->score_entry_mode ?? null);
             $school = $class->school_id ? School::query()->find($class->school_id) : null;

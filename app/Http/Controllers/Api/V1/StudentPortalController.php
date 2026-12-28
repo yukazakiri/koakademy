@@ -1707,7 +1707,7 @@ final class StudentPortalController extends Controller
         $numericMax = (float) ($gradingConfig['numeric_max'] ?? 100);
         $scaleLabel = $direction === 'lower_is_better'
             ? number_format($numericMin, $decimalPlaces).'–'.number_format($numericMax, $decimalPlaces)
-            : ($decimalPlaces > 0 && ($numericMax <= 10.0 || $numericMin != (float) (int) $numericMin || $numericMax != (float) (int) $numericMax)
+            : ($decimalPlaces > 0 && ($numericMax <= 10.0 || $numericMin !== (float) (int) $numericMin || $numericMax !== (float) (int) $numericMax)
                 ? number_format($numericMin, $decimalPlaces).'–'.number_format($numericMax, $decimalPlaces)
                 : (int) $numericMin.'–'.(int) $numericMax);
 

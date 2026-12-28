@@ -81,7 +81,8 @@ final class MobilePasskeyAuthController extends Controller
     {
         $validated = $request->validate([
             'challenge_id' => ['required', 'string', 'max:128'],
-            'credential' => ['required', 'array'],
+            'credential' => ['required_without:passkey', 'nullable', 'array'],
+            'passkey' => ['required_without:credential', 'nullable', 'string', 'max:16384'],
             'device_name' => ['nullable', 'string', 'max:120'],
         ]);
 
@@ -98,7 +99,8 @@ final class MobilePasskeyAuthController extends Controller
 
         $this->configurePasskeysForRequest($request, includeMobileOrigins: true);
 
-        $credential = $this->parseCredential($validated['credential']);
+        $rawCredential = $this->extractCredentialArray($validated);
+        $credential = $this->parseCredential($rawCredential);
 
         try {
             $passkey = $verify(
@@ -107,6 +109,12 @@ final class MobilePasskeyAuthController extends Controller
             );
         } catch (InvalidPasskeyException $exception) {
             $this->recordFailedSignIn($credential);
+            Log::warning('Mobile passkey verification rejected.', [
+                'exception' => $exception->getMessage(),
+                'received_origin' => $this->extractClientDataOrigin($rawCredential),
+                'rp_id' => config('passkeys.relying_party_id'),
+                'allowed_origins_count' => count((array) config('passkeys.allowed_origins', [])),
+            ]);
 
             return response()->json([
                 'error' => true,
@@ -117,6 +125,9 @@ final class MobilePasskeyAuthController extends Controller
             $this->recordFailedSignIn($credential);
             Log::warning('Mobile passkey verification failed.', [
                 'exception' => $exception->getMessage(),
+                'received_origin' => $this->extractClientDataOrigin($rawCredential),
+                'rp_id' => config('passkeys.relying_party_id'),
+                'allowed_origins_count' => count((array) config('passkeys.allowed_origins', [])),
             ]);
 
             return response()->json([
@@ -218,7 +229,8 @@ final class MobilePasskeyAuthController extends Controller
         $validated = $request->validate([
             'challenge_id' => ['required', 'string', 'max:128'],
             'name' => ['required', 'string', 'max:255'],
-            'credential' => ['required', 'array'],
+            'credential' => ['required_without:passkey', 'nullable', 'array'],
+            'passkey' => ['required_without:credential', 'nullable', 'string', 'max:16384'],
         ]);
 
         $payload = Cache::pull(self::REGISTER_CHALLENGE_PREFIX.(string) $validated['challenge_id']);
@@ -231,13 +243,14 @@ final class MobilePasskeyAuthController extends Controller
         }
 
         $this->configurePasskeysForRequest($request, includeMobileOrigins: true);
+        $rawCredential = $this->extractCredentialArray($validated);
 
         try {
             $name = mb_trim((string) $validated['name']);
             $passkey = $storePasskey(
                 $user,
                 $name,
-                $this->parseCredential($validated['credential']),
+                $this->parseCredential($rawCredential),
                 WebAuthn::fromJson($payload['options'], PublicKeyCredentialCreationOptions::class),
             );
         } catch (ValidationException $exception) {
@@ -246,6 +259,9 @@ final class MobilePasskeyAuthController extends Controller
             Log::warning('Mobile passkey registration failed.', [
                 'user_id' => $user->id,
                 'exception' => $exception->getMessage(),
+                'received_origin' => $this->extractClientDataOrigin($rawCredential),
+                'rp_id' => config('passkeys.relying_party_id'),
+                'allowed_origins_count' => count((array) config('passkeys.allowed_origins', [])),
             ]);
 
             return response()->json([
@@ -318,6 +334,48 @@ final class MobilePasskeyAuthController extends Controller
         return response()->json([
             'message' => 'Passkey removed.',
         ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $validated
+     * @return array<string, mixed>
+     */
+    private function extractCredentialArray(array $validated): array
+    {
+        $credential = $validated['credential'] ?? null;
+
+        if (! is_array($credential) && is_string($validated['passkey'] ?? null)) {
+            $decoded = json_decode($validated['passkey'], true);
+            $credential = is_array($decoded) ? $decoded : null;
+        }
+
+        if (! is_array($credential)) {
+            throw ValidationException::withMessages([
+                'credential' => __('Invalid credential format.'),
+            ]);
+        }
+
+        return $credential;
+    }
+
+    /**
+     * Best-effort extraction of `clientDataJSON.origin` for diagnostic logging on failed ceremonies.
+     *
+     * @param  array<string, mixed>  $credential
+     */
+    private function extractClientDataOrigin(array $credential): ?string
+    {
+        try {
+            $encoded = $credential['response']['clientDataJSON'] ?? null;
+            if (! is_string($encoded) || $encoded === '') {
+                return null;
+            }
+            $decoded = json_decode(Base64UrlSafe::decodeNoPadding($encoded), true);
+
+            return is_array($decoded) && is_string($decoded['origin'] ?? null) ? $decoded['origin'] : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**

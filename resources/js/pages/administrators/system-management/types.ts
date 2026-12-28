@@ -833,6 +833,44 @@ export interface ApiManagementConfig {
     mcp_write_enabled?: boolean;
 }
 
+export interface MobilePasskeyWhiteLabelApp {
+    label: string;
+    package_name: string;
+    sha256_fingerprints: string[];
+    enabled: boolean;
+}
+
+export interface MobilePasskeysDiagnostics {
+    is_enabled: boolean;
+    relying_party_id: string;
+    app_url: string;
+    is_https: boolean;
+    assetlinks_url: string;
+    android_origins: string[];
+    assetlinks_preview: Array<{
+        relation: string[];
+        target: {
+            namespace: string;
+            package_name: string;
+            sha256_cert_fingerprints: string[];
+        };
+    }>;
+    warnings: string[];
+}
+
+export interface MobilePasskeysConfig {
+    mode: "auto" | "enabled" | "disabled";
+    include_official_app: boolean;
+    official_extra_sha256: string[];
+    white_label_apps: MobilePasskeyWhiteLabelApp[];
+    env_official_package: string;
+    env_official_sha256: string[];
+    env_white_label_package: string;
+    env_white_label_sha256: string[];
+    env_passkeys_enabled: boolean | null;
+    diagnostics: MobilePasskeysDiagnostics;
+}
+
 export interface StudentTypePrefixes {
     college: string;
     tesda: string;
@@ -1001,6 +1039,7 @@ export interface SystemManagementPageProps {
     enrollment_pipeline: EnrollmentPipelineSettings;
     enrollment_stats: EnrollmentStatsSettings;
     api_management: ApiManagementConfig;
+    mobile_passkeys?: MobilePasskeysConfig | null;
     grading_config: GradingConfigPayload;
     grade_release_clearance_required: boolean;
     grade_release_settings?: {

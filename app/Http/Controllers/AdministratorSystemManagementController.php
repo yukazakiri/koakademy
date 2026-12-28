@@ -1663,6 +1663,10 @@ final class AdministratorSystemManagementController extends Controller
         $generalSettingsService->updateApiManagementConfig($validated);
         $generalSettingsService->updatePublicWebsiteSettings($validated);
 
+        if (array_key_exists('mobile_passkeys', $validated) && is_array($validated['mobile_passkeys'])) {
+            app(\App\Services\MobilePasskeySettingsService::class)->updateConfig($validated['mobile_passkeys']);
+        }
+
         return Redirect::back()->with('success', 'API management settings updated successfully.');
     }
 
@@ -1919,6 +1923,9 @@ final class AdministratorSystemManagementController extends Controller
             'api_management' => $activeSection === 'api'
                 ? $generalSettingsService->getApiManagementConfig()
                 : ($settings->more_configs['api_management'] ?? $generalSettingsService->getApiManagementConfig()),
+            'mobile_passkeys' => $activeSection === 'api'
+                ? app(\App\Services\MobilePasskeySettingsService::class)->adminPayload(request())
+                : null,
             'grading_config' => $activeSection === 'grading'
                 ? ($activeSchool instanceof School
                     ? app(GradingSystemService::class)->activeConfigurationForSchool($activeSchool, createWhenMissing: false)

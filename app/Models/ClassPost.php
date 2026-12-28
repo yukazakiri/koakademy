@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
+use Carbon\Carbon;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -20,6 +23,14 @@ final class ClassPost extends Model
     use LogsActivity;
     use SoftDeletes;
 
+    private const array WORKFLOW_STATUSES = [
+        'backlog',
+        'in_progress',
+        'review',
+        'done',
+        'blocked',
+    ];
+
     #[Override]
     protected $fillable = [
         'class_id',
@@ -27,10 +38,14 @@ final class ClassPost extends Model
         'content',
         'instruction',
         'type',
+        'publication_status',
+        'published_at',
         'status',
         'priority',
         'start_date',
         'due_date',
+        'due_at',
+        'late_policy',
         'progress_percent',
         'total_points',
         'audience_mode',
@@ -67,15 +82,68 @@ final class ClassPost extends Model
         return $this->hasMany(ClassPostSubmission::class, 'class_post_id');
     }
 
+    #[Override]
+    protected static function booted(): void
+    {
+        self::saving(static function (self $post): void {
+            $publicationStatuses = ClassPostPublicationStatus::values();
+            $rawStatus = $post->getAttribute('status');
+            $rawPubStatus = $post->getAttribute('publication_status');
+
+            if (is_string($rawStatus) && in_array($rawStatus, $publicationStatuses, true)) {
+                if (! $post->isDirty('publication_status') || $rawPubStatus === null || $rawPubStatus === '') {
+                    $post->publication_status = $rawStatus;
+                }
+
+                $originalStatus = $post->getOriginal('status');
+                $post->status = is_string($originalStatus) && in_array($originalStatus, self::WORKFLOW_STATUSES, true)
+                    ? $originalStatus
+                    : 'backlog';
+            }
+
+            if ($post->publication_status === null || $post->publication_status === '') {
+                $post->publication_status = ClassPostPublicationStatus::Published->value;
+            }
+
+            if ($post->status === null || $post->status === '') {
+                $post->status = 'backlog';
+            }
+
+            $timezone = (string) config('app.timezone', 'UTC');
+            $rawDueAt = $post->getAttribute('due_at');
+            $rawDueDate = $post->getAttribute('due_date');
+
+            if ($rawDueAt !== null && ($rawDueDate === null || ($post->isDirty('due_at') && ! $post->isDirty('due_date')))) {
+                $dueAtCarbon = $rawDueAt instanceof DateTimeInterface
+                    ? Carbon::instance($rawDueAt)
+                    : Carbon::parse((string) $rawDueAt, $timezone);
+                $post->due_date = $dueAtCarbon->copy()->timezone($timezone)->toDateString();
+            } elseif ($rawDueDate !== null && ($rawDueAt === null || ($post->isDirty('due_date') && ! $post->isDirty('due_at')))) {
+                $dateString = $rawDueDate instanceof DateTimeInterface
+                    ? Carbon::instance($rawDueDate)->toDateString()
+                    : Carbon::parse((string) $rawDueDate, $timezone)->toDateString();
+                $post->due_at = Carbon::parse($dateString, $timezone)->endOfDay();
+            } elseif ($post->isDirty('due_at') && $rawDueAt === null && ! $post->isDirty('due_date')) {
+                $post->due_date = null;
+            } elseif ($post->isDirty('due_date') && $rawDueDate === null && ! $post->isDirty('due_at')) {
+                $post->due_at = null;
+            }
+        });
+    }
+
     protected function casts(): array
     {
         return [
             'type' => ClassPostType::class,
+            'publication_status' => 'string',
+            'published_at' => 'datetime',
             'status' => 'string',
             'priority' => 'string',
             'instruction' => 'string',
             'start_date' => 'date',
             'due_date' => 'date',
+            'due_at' => 'datetime',
+            'late_policy' => 'string',
             'progress_percent' => 'int',
             'total_points' => 'int',
             'audience_mode' => 'string',

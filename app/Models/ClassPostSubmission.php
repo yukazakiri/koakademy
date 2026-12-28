@@ -22,6 +22,7 @@ final class ClassPostSubmission extends Model
         'points',
         'feedback',
         'status',
+        'is_late',
         'submitted_at',
         'graded_at',
     ];
@@ -41,6 +42,7 @@ final class ClassPostSubmission extends Model
         return [
             'attachments' => 'array',
             'points' => 'int',
+            'is_late' => 'boolean',
             'submitted_at' => 'datetime',
             'graded_at' => 'datetime',
         ];

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Policies;
 
+use App\Enums\ClassPostPublicationStatus;
 use App\Enums\ClassPostType;
 use App\Enums\UserRole;
 use App\Models\ClassEnrollment;
@@ -175,6 +176,13 @@ final class ClassPostPolicy
             || in_array($user->role, self::ADMIN_OR_REGISTRAR_ROLES, true);
     }
 
+    public function hasSchoolScopedAdminAccess(User $user, Classes $class): bool
+    {
+        return ! $user->isStudentRole()
+            && $this->canAccessClass($user, $class)
+            && $this->hasBroadListAccess($user);
+    }
+
     /**
      * Global cross-school access is restricted to platform administrators who
      * have explicit unscoped API global access (no school selected).
@@ -258,21 +266,28 @@ final class ClassPostPolicy
             return false;
         }
 
-        return ClassEnrollment::query()
-            ->where('class_id', $post->class_id)
-            ->where('student_id', $student->id)
-            ->whereHas('class')
+        return $this->applyActiveEnrollmentFilter(
+            ClassEnrollment::query()
+                ->where('class_id', $post->class_id)
+                ->where('student_id', $student->id)
+                ->whereHas('class')
+        )
             ->get()
             ->contains(fn (ClassEnrollment $enrollment): bool => $this->isVisibleToEnrollment($post, $enrollment));
     }
 
     /**
-     * The single source of truth for student post visibility: no drafts, and
+     * The single source of truth for student post visibility: only published (or
+     * scheduled whose publish time has passed) posts, active enrollments, and
      * assignments addressed to specific students only for their enrollment.
      */
     public function isVisibleToEnrollment(ClassPost $post, ClassEnrollment $enrollment): bool
     {
-        if ((int) $post->class_id !== (int) $enrollment->class_id || $post->status === self::STATUS_DRAFT) {
+        if ((int) $post->class_id !== (int) $enrollment->class_id || ! $this->isEnrollmentActive($enrollment)) {
+            return false;
+        }
+
+        if (! $this->isPublishedForStudents($post)) {
             return false;
         }
 
@@ -295,34 +310,49 @@ final class ClassPostPolicy
      */
     public function scopeVisibleToStudent(Builder $query, Student $student): void
     {
-        // Keep enrollment scopes (including tenant and soft-delete checks) in
-        // the audience subquery as well as the class-membership check.
-        $enrollments = ClassEnrollment::query()
-            ->select('class_enrollments.id')
-            ->whereColumn('class_enrollments.class_id', 'class_posts.class_id')
-            ->where('class_enrollments.student_id', $student->id);
+        // Keep enrollment scopes (including tenant, active status, and soft-delete checks)
+        // in the audience subquery as well as the class-membership check.
+        $enrollments = $this->applyActiveEnrollmentFilter(
+            ClassEnrollment::query()
+                ->select('class_enrollments.id')
+                ->whereColumn('class_enrollments.class_id', 'class_posts.class_id')
+                ->where('class_enrollments.student_id', $student->id)
+        );
 
-        $query->whereHas('class.class_enrollments', fn (Builder $enrollmentQuery) => $enrollmentQuery->where('student_id', $student->id))
-            ->where(function (Builder $status): void {
-                $status->whereNull('class_posts.status')
-                    ->orWhere('class_posts.status', '!=', self::STATUS_DRAFT);
-            })->where(function (Builder $visibility) use ($enrollments): void {
-                $visibility->where(function (Builder $type): void {
-                    $type->whereNull('class_posts.type')
-                        ->orWhere('class_posts.type', '!=', ClassPostType::Assignment->value);
-                })->orWhere(function (Builder $audience): void {
-                    $audience->whereNull('class_posts.audience_mode')
-                        ->orWhere('class_posts.audience_mode', '!=', self::AUDIENCE_SPECIFIC_STUDENTS);
+        $query->whereHas('class.class_enrollments', function (Builder $enrollmentQuery) use ($student): void {
+            $enrollmentQuery->where('class_enrollments.student_id', $student->id);
+            $this->applyActiveEnrollmentFilter($enrollmentQuery);
+        })->where(function (Builder $publication): void {
+            $publication->where('class_posts.publication_status', ClassPostPublicationStatus::Published->value)
+                ->orWhere(function (Builder $scheduled): void {
+                    $scheduled->where('class_posts.publication_status', ClassPostPublicationStatus::Scheduled->value)
+                        ->whereNotNull('class_posts.published_at')
+                        ->where('class_posts.published_at', '<=', now());
+                })
+                ->orWhere(function (Builder $legacy): void {
+                    $legacy->whereNull('class_posts.publication_status')
+                        ->where(function (Builder $status): void {
+                            $status->whereNull('class_posts.status')
+                                ->orWhere('class_posts.status', '!=', self::STATUS_DRAFT);
+                        });
                 });
-
-                JsonArrayQuery::whereElementMatches(
-                    $visibility,
-                    'class_posts.assigned_student_ids',
-                    '{element} IN ('.$enrollments->toSql().')',
-                    $enrollments->getBindings(),
-                    'or',
-                );
+        })->where(function (Builder $visibility) use ($enrollments): void {
+            $visibility->where(function (Builder $type): void {
+                $type->whereNull('class_posts.type')
+                    ->orWhere('class_posts.type', '!=', ClassPostType::Assignment->value);
+            })->orWhere(function (Builder $audience): void {
+                $audience->whereNull('class_posts.audience_mode')
+                    ->orWhere('class_posts.audience_mode', '!=', self::AUDIENCE_SPECIFIC_STUDENTS);
             });
+
+            JsonArrayQuery::whereElementMatches(
+                $visibility,
+                'class_posts.assigned_student_ids',
+                '{element} IN ('.$enrollments->toSql().')',
+                $enrollments->getBindings(),
+                'or',
+            );
+        });
     }
 
     public function ownsClass(User $user, ?Classes $class): bool
@@ -349,11 +379,12 @@ final class ClassPostPolicy
             return null;
         }
 
-        return ClassEnrollment::query()
-            ->where('class_id', $classId)
-            ->where('student_id', $student->id)
-            ->whereHas('class')
-            ->first();
+        return $this->applyActiveEnrollmentFilter(
+            ClassEnrollment::query()
+                ->where('class_id', $classId)
+                ->where('student_id', $student->id)
+                ->whereHas('class')
+        )->first();
     }
 
     public function resolveAuthenticatedFaculty(User $user): ?Faculty
@@ -386,7 +417,11 @@ final class ClassPostPolicy
     {
         if (filled($user->record_id)) {
             $student = Student::query()->find($user->record_id);
-            if ($student instanceof Student && (empty($student->email) || strcasecmp((string) $student->email, (string) $user->email) === 0)) {
+            if (
+                $student instanceof Student
+                && ($student->user_id === null || (int) $student->user_id === (int) $user->id)
+                && (empty($student->email) || strcasecmp((string) $student->email, (string) $user->email) === 0)
+            ) {
                 return $student;
             }
         }
@@ -406,6 +441,56 @@ final class ClassPostPolicy
         }
 
         return null;
+    }
+
+    private function isEnrollmentActive(ClassEnrollment $enrollment): bool
+    {
+        if ($enrollment->status === false) {
+            return false;
+        }
+
+        $enrollmentStatus = $enrollment->enrollment_status;
+
+        return ! is_string($enrollmentStatus) || ! in_array($enrollmentStatus, [
+            ClassEnrollment::STATUS_DROPPED,
+            ClassEnrollment::STATUS_WITHDRAWN,
+        ], true);
+    }
+
+    private function isPublishedForStudents(ClassPost $post): bool
+    {
+        $publicationStatus = is_string($post->publication_status) && $post->publication_status !== ''
+            ? $post->publication_status
+            : ($post->status === self::STATUS_DRAFT
+                ? ClassPostPublicationStatus::Draft->value
+                : ClassPostPublicationStatus::Published->value);
+
+        return match ($publicationStatus) {
+            ClassPostPublicationStatus::Published->value => true,
+            ClassPostPublicationStatus::Scheduled->value => $post->published_at !== null
+                && $post->published_at->lessThanOrEqualTo(now()),
+            default => false,
+        };
+    }
+
+    /**
+     * @param  Builder<ClassEnrollment>  $query
+     * @return Builder<ClassEnrollment>
+     */
+    private function applyActiveEnrollmentFilter(Builder $query): Builder
+    {
+        return $query
+            ->where(static function (Builder $statusQuery): void {
+                $statusQuery->whereNull('class_enrollments.status')
+                    ->orWhere('class_enrollments.status', true);
+            })
+            ->where(static function (Builder $enrollmentStatusQuery): void {
+                $enrollmentStatusQuery->whereNull('class_enrollments.enrollment_status')
+                    ->orWhereNotIn('class_enrollments.enrollment_status', [
+                        ClassEnrollment::STATUS_DROPPED,
+                        ClassEnrollment::STATUS_WITHDRAWN,
+                    ]);
+            });
     }
 
     private function isAudienceRestrictedAssignment(ClassPost $post): bool

@@ -244,7 +244,7 @@ final class StudentTuitionUpdateRequestService
                 'student_id' => $locked->student_id,
                 'payment_method' => $paymentData['payment_method'],
                 'source' => 'tuition_request',
-                'reference_number' => $referenceNumber ?: null,
+                'reference_number' => $referenceNumber !== '' ? $referenceNumber : null,
                 'remarks' => Str::limit("Tuition request #{$locked->id}: {$note}", 2000),
                 'items' => [
                     [
@@ -264,7 +264,7 @@ final class StudentTuitionUpdateRequestService
                 'resolution_note' => mb_trim($note),
                 'resolved_transaction_id' => $transaction->id,
                 'tuition_adjustment_id' => null,
-                'receipt_number' => $referenceNumber ?: $locked->receipt_number,
+                'receipt_number' => $referenceNumber !== '' ? $referenceNumber : $locked->receipt_number,
                 'resolved_at' => now(),
                 'open_key' => null,
             ])->save();

@@ -11,6 +11,7 @@ Use this runbook to install, upgrade, or recover an existing deployment. Choose 
 | New installation | [Install on Linux](/koakademy/self-hosting/installation/) |
 | Existing installation; backward-compatible release | [Rolling updates](#zero-interruption-updates) |
 | First application of the FIFO waitlist migration to an existing database | [Maintenance window](#waitlist-fifo-maintenance-window) |
+| First application of the LMS post and submission migration to an existing database | [LMS maintenance window](#lms-publication-maintenance-window) |
 | Failed deployment, lost data, or disaster | [Backup and recovery](/koakademy/self-hosting/backup-recovery/) |
 | Existing deployment platform with independently managed data services | [OpenShip example](/koakademy/self-hosting/openship/) or your platform's deployment guide |
 
@@ -169,12 +170,65 @@ older snapshot; keep writers stopped and use a reviewed forward fix or
 reconcile the new data before restoring. Never replay the same queue work
 against two database timelines.
 
+## LMS publication maintenance window
+
+Use this procedure for **the first release that applies**
+`2026_12_28_000001_harden_lms_class_posts_and_submissions` to an existing
+database. This migration separates a class post's publication state from
+its workflow status and adds submission and deadline fields. It is not
+safe for a start-first update: it rewrites legacy `draft` and `published`
+status values to `backlog`, while older application versions determine
+student visibility using the old status field. An older web replica
+serving the migrated database may expose a previously hidden draft.
+The new fields also do not make concurrent writes from old and new
+applications compatible.
+
+1. Pin the previous and target image digests and rehearse migration and
+   restoration on an isolated copy. Disable automatic deployment, automatic
+   application rollback and container-start migrations on all roles
+   (`AUTO_MIGRATE=false`, including the legacy `RUN_MIGRATIONS` alias).
+   Do not use `koakademy update` for this cutover.
+2. Block traffic to all old web and API replicas, including direct routes.
+   Stop scheduler jobs, external writers and alternate deployments. Drain
+   requests and queues, stop old web, Horizon and scheduler processes, and
+   verify that no old process can serve requests or write. Keep PostgreSQL,
+   Redis and persistent volumes intact.
+3. Take a final, restorable backup of the application database and preserve
+   matching storage, queue state and release configuration. Verify
+   restoration in isolation before migrating. Record aggregate class-post
+   and submission counts by status to compare with the rehearsal.
+4. With all old processes stopped, run the release migration sequence once
+   from the pinned target image. If the FIFO waitlist migration is also
+   pending, follow the [waitlist maintenance command](#waitlist-fifo-maintenance-window)
+   rather than plain `migrate`. Otherwise use the dedicated migration job
+   described in [the migration release step](#the-migration-release-step).
+   Verify the LMS migration is applied using `php artisan migrate:status`.
+5. Start only target-image web replicas behind maintenance routing. Verify
+   the image digests and authorization: with synthetic records in rehearsal,
+   check that students cannot see drafts, future scheduled posts, archived
+   posts, or their attachments, while eligible published posts remain
+   accessible. Verify deadlines and submissions. Confirm expected aggregate
+   counts and publication states. Restart only target-image workers and
+   schedulers, verify their health, then reopen traffic and writers.
+
+**Recovery:** Never run an old application image against the migrated
+database, even if its health check passes. The migration's `down()` drops
+publication and submission metadata but does not restore overwritten
+legacy statuses. An application-only rollback or `migrate:rollback` does
+not safely reverse this change. If no new writes were accepted after the
+final backup, stop target processes, restore and verify the matching
+pre-migration snapshot, then restart the previous image and configuration.
+If new writes have been accepted, keep maintenance in place and plan a
+reviewed forward fix or reconcile new records and storage before restoring.
+Do not blindly restore an older snapshot or replay the same queue work
+against both database timelines.
+
 <span id="zero-interruption-updates"></span>
 
 ## Rolling updates for compatible releases
 
-:::caution[Waitlist FIFO upgrade]
-If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) instead.
+:::caution[Incompatible database migrations]
+Do not use this rolling procedure if the release first applies the FIFO waitlist or LMS publication migration to an existing database. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) or [LMS publication maintenance window](#lms-publication-maintenance-window) instead.
 :::
 
 These mechanisms reduce interruption for compatible releases when the ingress, shared storage, retention settings, and overlapping capacity are configured correctly. They do not guarantee zero downtime, successful requests, protection of unsaved browser input, or safe rollback after a schema change:
@@ -187,8 +241,8 @@ These mechanisms reduce interruption for compatible releases when the ingress, s
 
 ## The migration release step
 
-:::caution[Waitlist FIFO upgrade]
-If this upgrade first applies `2026_12_16_000001_enforce_fifo_waitlist_queue_integrity` to an existing database, don't use this rolling procedure. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) instead.
+:::caution[Incompatible database migrations]
+Do not use this rolling procedure if the release first applies the FIFO waitlist or LMS publication migration to an existing database. Follow the [waitlist FIFO maintenance window](#waitlist-fifo-maintenance-window) or [LMS publication maintenance window](#lms-publication-maintenance-window) instead.
 :::
 
 Migrations are a release step, not a container boot. `AUTO_MIGRATE=false` is

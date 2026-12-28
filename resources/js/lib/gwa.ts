@@ -1027,3 +1027,242 @@ export function gradeScaleLabel(_scale: GradeScale | null, config?: Partial<Grad
 
     return `${resolved.numeric_min}–${resolved.numeric_max}`;
 }
+
+export function formatPolicyGrade(grade: number | string | null | undefined, config?: Partial<GradingConfig> | null): string {
+    if (grade === null || grade === undefined || grade === "") {
+        return "—";
+    }
+    const resolved = resolveConfig(config);
+    if (resolved.input_type === "symbol" && typeof grade === "string" && Number.isNaN(Number(grade))) {
+        return grade;
+    }
+    const num = typeof grade === "number" ? grade : Number(grade);
+    if (!Number.isFinite(num)) {
+        return String(grade);
+    }
+    const places = Math.max(0, Math.min(4, resolved.decimal_places ?? 2));
+    return num.toFixed(places);
+}
+
+export function evaluatePolicyGrade(
+    gradeOrSymbol: number | string | null | undefined,
+    config?: Partial<GradingConfig> | null,
+): {
+    band: GradingConfig["bands"][number] | null;
+    label: string;
+    outcome: GradingConfig["bands"][number]["outcome"] | null;
+    symbol: string | null;
+    qualityPoints: number | null;
+    isPassing: boolean;
+} {
+    const resolved = resolveConfig(config);
+    if (gradeOrSymbol === null || gradeOrSymbol === undefined || gradeOrSymbol === "") {
+        return { band: null, label: "", outcome: null, symbol: null, qualityPoints: null, isPassing: false };
+    }
+
+    const band = resolveItemBand(gradeOrSymbol, resolved, "internal");
+    if (band) {
+        return {
+            band,
+            label: band.label || gradeOutcomeStatusLabel(band.outcome, band.outcome),
+            outcome: band.outcome,
+            symbol: band.symbol ?? (resolved.input_type === "numeric" ? formatPolicyGrade(gradeOrSymbol, resolved) : String(gradeOrSymbol)),
+            qualityPoints: band.quality_points ?? null,
+            isPassing: band.outcome === "pass",
+        };
+    }
+
+    const num = parseNumericGrade(gradeOrSymbol);
+    if (num !== null && resolved.input_type === "numeric") {
+        const passBands = resolved.bands.filter((b) => b.outcome === "pass");
+        let isPass = false;
+        if (passBands.length > 0) {
+            if (resolved.direction === "lower_is_better") {
+                const maxPass = Math.max(...passBands.map((b) => b.max ?? resolved.numeric_max));
+                isPass = num >= resolved.numeric_min && num <= maxPass;
+            } else {
+                const minPass = Math.min(...passBands.map((b) => b.min ?? resolved.numeric_min));
+                isPass = num >= minPass && num <= resolved.numeric_max;
+            }
+        }
+        return {
+            band: null,
+            label: isPass ? "Passing" : "Failing",
+            outcome: isPass ? "pass" : "fail",
+            symbol: formatPolicyGrade(num, resolved),
+            qualityPoints: null,
+            isPassing: isPass,
+        };
+    }
+
+    return { band: null, label: "", outcome: null, symbol: String(gradeOrSymbol), qualityPoints: null, isPassing: false };
+}
+
+export function computeScaleProgress(
+    value: number | string | null | undefined,
+    symbol?: string | null,
+    config?: Partial<GradingConfig> | null,
+): number {
+    const resolved = resolveConfig(config);
+    if (resolved.input_type === "symbol") {
+        const sym = symbol ?? (typeof value === "string" ? value : null);
+        if (!sym) return 0;
+        const band = resolveItemBand(sym, resolved, "internal");
+        if (!band) return 0;
+
+        const qps = resolved.bands.map((b) => b.quality_points).filter((q): q is number => typeof q === "number" && Number.isFinite(q));
+        if (qps.length > 0 && typeof band.quality_points === "number") {
+            const maxQp = Math.max(...qps);
+            const minQp = Math.min(0, ...qps);
+            const span = Math.max(0.0001, maxQp - minQp);
+            return Math.max(0, Math.min(100, ((band.quality_points - minQp) / span) * 100));
+        }
+
+        if (band.outcome === "fail") return 20;
+        if (band.outcome === "pass") {
+            const passBands = [...resolved.bands]
+                .filter((b) => b.outcome === "pass")
+                .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+            const idx = Math.max(0, passBands.findIndex((b) => b.id === band.id || b.symbol === band.symbol));
+            const ratio = 1.0 - idx * (0.5 / Math.max(1, passBands.length));
+            return Math.max(50, Math.min(100, ratio * 100));
+        }
+        return 0;
+    }
+
+    const num = parseNumericGrade(value);
+    if (num === null) return 0;
+    const min = resolved.numeric_min ?? 0;
+    const max = resolved.numeric_max ?? 100;
+    const span = Math.max(0.0001, max - min);
+    const ratio = resolved.direction === "lower_is_better" ? (max - num) / span : (num - min) / span;
+    return Math.max(0, Math.min(100, ratio * 100));
+}
+
+export function computeAcademicStanding(
+    value: number | string | null | undefined,
+    symbol?: string | null,
+    config?: Partial<GradingConfig> | null,
+): { label: string; tone: "emerald" | "blue" | "amber" | "rose" | "muted" } {
+    const resolved = resolveConfig(config);
+    const target = resolved.input_type === "symbol" ? (symbol ?? value) : value;
+    if (target === null || target === undefined || target === "") {
+        return { label: "Pending", tone: "muted" };
+    }
+
+    const evalResult = evaluatePolicyGrade(target, resolved);
+    if (!evalResult.outcome) {
+        return { label: "Pending", tone: "muted" };
+    }
+    if (evalResult.outcome === "fail") {
+        return { label: "Failing", tone: "rose" };
+    }
+    if (evalResult.outcome === "incomplete" || evalResult.outcome === "withdrawn" || evalResult.outcome === "non_credit") {
+        return { label: gradeOutcomeStatusLabel(evalResult.outcome, evalResult.label), tone: "amber" };
+    }
+
+    if (resolved.input_type === "symbol") {
+        const qps = resolved.bands.map((b) => b.quality_points).filter((q): q is number => typeof q === "number" && Number.isFinite(q));
+        if (qps.length > 0 && evalResult.qualityPoints !== null) {
+            const maxQp = Math.max(...qps);
+            const passQps = resolved.bands
+                .filter((b) => b.outcome === "pass" && typeof b.quality_points === "number")
+                .map((b) => b.quality_points as number);
+            const minPassQp = passQps.length > 0 ? Math.min(...passQps) : 0;
+            const threshold = minPassQp + 0.75 * (maxQp - minPassQp);
+            return evalResult.qualityPoints >= threshold
+                ? { label: "Dean's list", tone: "emerald" }
+                : { label: "Good standing", tone: "blue" };
+        }
+        const passBands = [...resolved.bands]
+            .filter((b) => b.outcome === "pass")
+            .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+        const idx = passBands.findIndex((b) => b.id === evalResult.band?.id || b.symbol === evalResult.symbol);
+        return idx === 0 ? { label: "Dean's list", tone: "emerald" } : { label: "Good standing", tone: "blue" };
+    }
+
+    const num = parseNumericGrade(target);
+    if (num === null) return { label: "Good standing", tone: "blue" };
+
+    const passBands = resolved.bands.filter((b) => b.outcome === "pass");
+    const min = resolved.numeric_min ?? 0;
+    const max = resolved.numeric_max ?? 100;
+
+    if (resolved.direction === "lower_is_better") {
+        const passingBound = passBands.length > 0 ? Math.max(...passBands.map((b) => b.max ?? 3.0)) : min + 0.5 * (max - min);
+        const deansThreshold = min + 0.25 * (passingBound - min);
+        if (num <= deansThreshold) return { label: "Dean's list", tone: "emerald" };
+        if (num <= passingBound) return { label: "Good standing", tone: "blue" };
+        return { label: "Academic watch", tone: "amber" };
+    }
+
+    const passingBound = passBands.length > 0 ? Math.min(...passBands.map((b) => b.min ?? min + 0.75 * (max - min))) : min + 0.75 * (max - min);
+    const deansThreshold = passingBound + 0.75 * (max - passingBound);
+    if (num >= deansThreshold) return { label: "Dean's list", tone: "emerald" };
+    if (num >= passingBound) return { label: "Good standing", tone: "blue" };
+    return { label: "Academic watch", tone: "amber" };
+}
+
+export function getPassingThresholdDescription(config?: Partial<GradingConfig> | null): string {
+    const resolved = resolveConfig(config);
+    if (resolved.input_type === "symbol") {
+        const passSymbols = resolved.bands
+            .filter((b) => b.outcome === "pass" && b.symbol)
+            .map((b) => b.symbol as string);
+        return passSymbols.length > 0 ? `Passing: ${passSymbols.join(", ")}` : "Symbolic grading";
+    }
+    const passBands = resolved.bands.filter((b) => b.outcome === "pass");
+    if (resolved.direction === "lower_is_better") {
+        const threshold = passBands.length > 0 ? Math.max(...passBands.map((b) => b.max ?? 3.0)) : 3.0;
+        return `${formatPolicyGrade(threshold, resolved)} or lower to pass`;
+    }
+    const threshold = passBands.length > 0 ? Math.min(...passBands.map((b) => b.min ?? 75)) : 75;
+    return `${formatPolicyGrade(threshold, resolved)}+ to pass`;
+}
+
+export function percentageToPolicyScale(pct: number, config?: Partial<GradingConfig> | null): { numeric: number | null; symbol: string | null } {
+    const resolved = resolveConfig(config);
+    const clampedPct = Math.max(0, Math.min(100, pct));
+
+    if (resolved.input_type === "symbol") {
+        const passBands = [...resolved.bands]
+            .filter((b) => b.outcome === "pass")
+            .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+        const failBands = [...resolved.bands]
+            .filter((b) => b.outcome === "fail")
+            .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+
+        if (clampedPct < 75) {
+            return { numeric: null, symbol: failBands[0]?.symbol ?? null };
+        }
+        if (passBands.length === 0) {
+            return { numeric: null, symbol: null };
+        }
+        const bucket = Math.min(passBands.length - 1, Math.floor(((100 - clampedPct) / 25.0001) * passBands.length));
+        return { numeric: null, symbol: passBands[Math.max(0, bucket)]?.symbol ?? null };
+    }
+
+    const min = resolved.numeric_min ?? 0;
+    const max = resolved.numeric_max ?? 100;
+    const passBands = resolved.bands.filter((b) => b.outcome === "pass");
+    const sourcePassing = 75.0;
+    const isPass = clampedPct >= sourcePassing;
+
+    let val: number;
+    if (resolved.direction === "lower_is_better") {
+        const targetPassing = passBands.length > 0 ? Math.max(...passBands.map((b) => b.max ?? min + 0.5 * (max - min))) : max - 0.5 * (max - min);
+        val = isPass
+            ? targetPassing - ((clampedPct - sourcePassing) / 25.0) * (targetPassing - min)
+            : targetPassing + ((sourcePassing - clampedPct) / 75.0) * (max - targetPassing);
+    } else {
+        const targetPassing = passBands.length > 0 ? Math.min(...passBands.map((b) => b.min ?? min + 0.75 * (max - min))) : min + 0.75 * (max - min);
+        val = isPass
+            ? targetPassing + ((clampedPct - sourcePassing) / 25.0) * (max - targetPassing)
+            : targetPassing - ((sourcePassing - clampedPct) / 75.0) * (targetPassing - min);
+    }
+
+    const clamped = Math.max(min, Math.min(max, val));
+    const places = Math.max(0, Math.min(4, resolved.decimal_places ?? 2));
+    const rounded = Number(clamped.toFixed(places));
+    return { numeric: rounded, symbol: null };
+}

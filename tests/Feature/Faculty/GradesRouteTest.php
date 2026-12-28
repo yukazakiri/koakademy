@@ -51,6 +51,7 @@ final class GradesRouteTest extends TestCase
         $this->class = Classes::factory()->create([
             'faculty_id' => $this->faculty->id,
             'school_id' => $school->id,
+            'classification' => 'college',
             'school_year' => $settingsService->getCurrentSchoolYearString(),
             'semester' => $settingsService->getCurrentSemester(),
             'section' => 'A',
@@ -202,5 +203,43 @@ final class GradesRouteTest extends TestCase
         $response->assertSessionHasNoErrors()->assertRedirect();
         $this->assertEquals('PASS', $enrollment->fresh()->grade_symbol);
         $this->assertEquals('pass', $enrollment->fresh()->grade_outcome);
+    }
+
+    public function test_shs_official_grade_mutation_and_submit_return_lis_managed_403(): void
+    {
+        $shsClass = Classes::factory()->create([
+            'faculty_id' => $this->faculty->id,
+            'school_id' => $this->class->school_id,
+            'classification' => 'shs',
+            'school_year' => $this->class->school_year,
+            'semester' => $this->class->semester,
+            'section' => 'SHS-A',
+        ]);
+
+        $student = Student::factory()->create(['school_id' => $this->class->school_id]);
+        $enrollment = ClassEnrollment::factory()->create([
+            'class_id' => $shsClass->id,
+            'student_id' => $student->id,
+            'school_id' => $this->class->school_id,
+        ]);
+
+        $this->actingAs($this->user)
+            ->putJson(route('faculty.classes.grades.update', $shsClass), [
+                'grades' => [
+                    [
+                        'enrollment_id' => $enrollment->id,
+                        'prelim' => 88,
+                        'midterm' => 90,
+                        'final' => 92,
+                    ],
+                ],
+            ])
+            ->assertStatus(403)
+            ->assertJsonPath('code', 'LIS_MANAGED');
+
+        $this->actingAs($this->user)
+            ->postJson(route('faculty.classes.grades.submit', $shsClass), [])
+            ->assertStatus(403)
+            ->assertJsonPath('code', 'LIS_MANAGED');
     }
 }

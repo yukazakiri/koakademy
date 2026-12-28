@@ -248,8 +248,32 @@ it('applies retake_strategy and zero_is_dropped to checklist display', function 
         );
 });
 
-it('rejects grading policies with numeric bounds or decimals exceeding column limits', function (): void {
+it('accepts up to 4 decimal places and rejects policies with numeric bounds or decimals exceeding limits', function (): void {
     [$user, $school] = gradingPolicyAdministrator();
+
+    actingAs($user)
+        ->put(route('administrators.system-management.grading.update'), [
+            'name' => 'Four Decimal GPA Policy',
+            'input_type' => 'numeric',
+            'numeric_min' => 0,
+            'numeric_max' => 4,
+            'direction' => 'higher_is_better',
+            'decimal_places' => 4,
+            'include_failed_in_gwa' => true,
+            'bands' => [
+                ['id' => 'pass', 'label' => 'Pass', 'symbol' => null, 'min' => 1.0, 'max' => 4.0, 'outcome' => 'pass', 'quality_points' => 4.0, 'color' => 'success', 'sort_order' => 0],
+                ['id' => 'fail', 'label' => 'Fail', 'symbol' => null, 'min' => 0.0, 'max' => 0.9999, 'outcome' => 'fail', 'quality_points' => 0.0, 'color' => 'destructive', 'sort_order' => 1],
+            ],
+            'components' => [
+                ['id' => 'c1', 'key' => 'final', 'label' => 'Final', 'weight' => 100, 'required' => true, 'sort_order' => 0],
+            ],
+        ])
+        ->assertSessionHasNoErrors()
+        ->assertRedirect();
+
+    $policy = GradingPolicy::query()->with('activeVersion')->where('school_id', $school->id)->firstOrFail();
+    expect($policy->activeVersion?->configuration['decimal_places'])->toBe(4)
+        ->and($policy->activeVersion?->configuration['bands'][1]['max'])->toEqual(0.9999);
 
     actingAs($user)
         ->put(route('administrators.system-management.grading.update'), [
@@ -258,7 +282,7 @@ it('rejects grading policies with numeric bounds or decimals exceeding column li
             'numeric_min' => 0,
             'numeric_max' => 1500,
             'direction' => 'higher_is_better',
-            'decimal_places' => 4,
+            'decimal_places' => 5,
             'include_failed_in_gwa' => true,
             'bands' => [
                 ['id' => 'b1', 'label' => 'Pass', 'symbol' => null, 'min' => 75, 'max' => 100, 'outcome' => 'pass', 'sort_order' => 0],

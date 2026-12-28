@@ -96,6 +96,9 @@ Route::middleware(['auth', 'student.only', 'ensure.feature'])->prefix('student')
     Route::get('/classes', App\Http\Controllers\StudentClassesController::class)->name('classes.index');
     Route::get('/classes/{class}', [App\Http\Controllers\StudentClassController::class, 'show'])->name('classes.show');
     Route::post('/classes/{class}/posts/{post}/submit', [App\Http\Controllers\StudentClassController::class, 'storeSubmission'])->name('classes.posts.submit');
+    Route::post('/classes/{class}/posts/{post}/unsubmit', [App\Http\Controllers\StudentClassController::class, 'unsubmitSubmission'])->name('classes.posts.unsubmit');
+    Route::post('/classes/{class}/posts/{post}/comments', [App\Http\Controllers\StudentClassController::class, 'storeComment'])->name('classes.posts.comments.store');
+    Route::delete('/classes/{class}/posts/{post}/comments/{comment}', [App\Http\Controllers\StudentClassController::class, 'destroyComment'])->name('classes.posts.comments.destroy');
     Route::get('/schedule', App\Http\Controllers\StudentScheduleController::class)->name('schedule');
     Route::get('/tuition', [App\Http\Controllers\StudentTuitionController::class, 'index'])->name('tuition.index');
     Route::get('/tuition/update-requests', [StudentTuitionUpdateRequestController::class, 'index'])->name('tuition.update-requests.index');

@@ -278,7 +278,8 @@ final class GradeEvaluationService
             ];
         }
 
-        $numericGrade = round($rawNumeric, (int) ($policy['decimal_places'] ?? 2));
+        $decimalPlaces = max(0, min(4, (int) ($policy['decimal_places'] ?? 2)));
+        $numericGrade = round($rawNumeric, $decimalPlaces);
 
         $band = $bands->first(function (array $candidate) use ($numericGrade): bool {
             if (! is_numeric($candidate['min'] ?? null) || ! is_numeric($candidate['max'] ?? null)) {
@@ -299,7 +300,8 @@ final class GradeEvaluationService
     public function calculate(array $componentScores, array $policy): array
     {
         $normalized = [];
-        $weightedTotal = 0.0;
+        $weightedSum = 0.0;
+        $enteredWeightSum = 0.0;
         $hasMissingRequired = false;
         $hasAnyScore = false;
 
@@ -312,18 +314,23 @@ final class GradeEvaluationService
             $raw = $componentScores[$key] ?? null;
             $score = is_numeric($raw) ? (float) $raw : null;
             $normalized[$key] = $score;
+            $weight = (float) ($component['weight'] ?? 0);
 
             if ($score !== null) {
                 $hasAnyScore = true;
-                $weightedTotal += $score * ((float) ($component['weight'] ?? 0) / 100);
+                $weightedSum += $score * ($weight / 100);
+                $enteredWeightSum += $weight;
             } elseif ($component['required'] ?? true) {
                 $hasMissingRequired = true;
             }
         }
 
-        if ($hasMissingRequired || ! $hasAnyScore) {
+        if ($hasMissingRequired || ! $hasAnyScore || $enteredWeightSum <= 0.0) {
             return [...$this->evaluate(null, $policy), 'components' => $normalized];
         }
+
+        $decimalPlaces = max(0, min(4, (int) ($policy['decimal_places'] ?? 2)));
+        $weightedTotal = round($weightedSum / ($enteredWeightSum / 100.0), $decimalPlaces);
 
         return [...$this->evaluate($weightedTotal, $policy), 'components' => $normalized];
     }

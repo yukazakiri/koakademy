@@ -106,20 +106,40 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/', [StudentClassApiController::class, 'index'])->name('index');
             Route::get('/{class}', [StudentClassApiController::class, 'show'])->whereNumber('class')->name('show');
             Route::post('/{class}/posts/{post}/submit', [StudentClassApiController::class, 'submit'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submit');
+            Route::post('/{class}/posts/{post}/unsubmit', [StudentClassApiController::class, 'unsubmit'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.unsubmit');
+            Route::get('/{class}/posts/{post}/comments', [StudentClassApiController::class, 'comments'])->whereNumber(['class', 'post'])->name('posts.comments.index');
+            Route::post('/{class}/posts/{post}/comments', [StudentClassApiController::class, 'storeComment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.comments.store');
+            Route::delete('/{class}/posts/{post}/comments/{comment}', [StudentClassApiController::class, 'destroyComment'])->whereNumber(['class', 'post', 'comment'])->name('posts.comments.destroy');
             Route::get('/{class}/posts/attachments/{file}', [StudentClassApiController::class, 'downloadPostAttachment'])->whereNumber('class')->middleware('throttle:30,1')->name('posts.attachments.download');
             Route::get('/{class}/posts/{post}/submissions/attachments/{file}', [StudentClassApiController::class, 'downloadSubmissionAttachment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submissions.attachments.download');
         });
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('faculty/classes')->name('faculty.classes.')->group(function (): void {
+        Route::get('/{class}/topics', [FacultyClassApiController::class, 'topics'])->whereNumber('class')->name('topics.index');
+        Route::post('/{class}/topics', [FacultyClassApiController::class, 'storeTopic'])->whereNumber('class')->name('topics.store');
+        Route::match(['put', 'patch'], '/{class}/topics/{topic}', [FacultyClassApiController::class, 'updateTopic'])->whereNumber(['class', 'topic'])->name('topics.update');
+        Route::delete('/{class}/topics/{topic}', [FacultyClassApiController::class, 'destroyTopic'])->whereNumber(['class', 'topic'])->name('topics.destroy');
+        Route::post('/{class}/topics/reorder', [FacultyClassApiController::class, 'reorderTopics'])->whereNumber('class')->name('topics.reorder');
+
         Route::get('/{class}/posts', [FacultyClassApiController::class, 'posts'])->whereNumber('class')->name('posts.index');
         Route::post('/{class}/posts', [FacultyClassApiController::class, 'storePost'])->whereNumber('class')->name('posts.store');
         Route::match(['put', 'patch'], '/{class}/posts/{post}', [FacultyClassApiController::class, 'updatePost'])->whereNumber(['class', 'post'])->name('posts.update');
         Route::delete('/{class}/posts/{post}', [FacultyClassApiController::class, 'destroyPost'])->whereNumber(['class', 'post'])->name('posts.destroy');
         Route::get('/{class}/posts/{post}/submissions', [FacultyClassApiController::class, 'submissions'])->whereNumber(['class', 'post'])->name('posts.submissions.index');
+        Route::post('/{class}/posts/{post}/submissions/excuse', [FacultyClassApiController::class, 'excuseSubmission'])->whereNumber(['class', 'post'])->name('posts.submissions.excuse');
         Route::post('/{class}/posts/{post}/submissions/{submission}/grade', [FacultyClassApiController::class, 'gradeSubmission'])->whereNumber(['class', 'post', 'submission'])->name('posts.submissions.grade');
+        Route::get('/{class}/posts/{post}/comments', [FacultyClassApiController::class, 'comments'])->whereNumber(['class', 'post'])->name('posts.comments.index');
+        Route::post('/{class}/posts/{post}/comments', [FacultyClassApiController::class, 'storeComment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.comments.store');
+        Route::delete('/{class}/posts/{post}/comments/{comment}', [FacultyClassApiController::class, 'destroyComment'])->whereNumber(['class', 'post', 'comment'])->name('posts.comments.destroy');
         Route::get('/{class}/posts/attachments/{file}', [FacultyClassApiController::class, 'downloadPostAttachment'])->whereNumber('class')->middleware('throttle:30,1')->name('posts.attachments.download');
         Route::get('/{class}/posts/{post}/submissions/attachments/{file}', [FacultyClassApiController::class, 'downloadSubmissionAttachment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submissions.attachments.download');
+
+        Route::get('/{class}/grading-setup', [FacultyClassApiController::class, 'gradingSetup'])->whereNumber('class')->name('grading-setup.show');
+        Route::put('/{class}/grading-setup', [FacultyClassApiController::class, 'updateGradingSetup'])->whereNumber('class')->name('grading-setup.update');
+        Route::get('/{class}/classwork-gradebook', [FacultyClassApiController::class, 'classworkGradebook'])->whereNumber('class')->name('classwork-gradebook');
+        Route::get('/{class}/grades/sync-preview', [FacultyClassApiController::class, 'previewSync'])->whereNumber('class')->name('grades.sync-preview');
+        Route::post('/{class}/grades/sync-from-classwork', [FacultyClassApiController::class, 'syncFromClasswork'])->whereNumber('class')->name('grades.sync-from-classwork');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('help')->name('help.')->group(function (): void {
@@ -597,4 +617,5 @@ Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('fac
 
     // Grades
     Route::patch('/classes/{classId}/enrollments/{enrollmentId}/grades', [FacultyController::class, 'updateGrades'])->name('update-grades');
+    Route::post('/classes/{classId}/grades/submit', [FacultyController::class, 'submitGrades'])->name('submit-grades');
 });

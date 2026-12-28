@@ -8,12 +8,23 @@ export const classPostTypeMeta: Record<string, { label: string; tone: string }> 
 };
 
 export const classPostStatusLabels: Record<string, string> = {
-    backlog: "Planned",
-    in_progress: "In progress",
-    review: "Needs review",
-    blocked: "Needs help",
-    done: "Completed",
+    backlog: "Assigned",
+    in_progress: "Assigned",
+    review: "Turned in",
+    blocked: "Missing",
+    done: "Graded",
+    draft: "Draft",
+    scheduled: "Scheduled",
+    published: "Published",
+    archived: "Archived",
 };
+
+export function isSubmittablePost(post: Pick<ClassPostEntry, "type" | "can_submit">): boolean {
+    if (post.can_submit !== undefined) {
+        return Boolean(post.can_submit);
+    }
+    return ["assignment", "activity", "quiz"].includes(post.type);
+}
 
 export function parseClassDate(value?: string | null): Date | null {
     if (!value) return null;
@@ -34,10 +45,101 @@ export function formatClassDate(value?: string | null, includeTime = false): str
     return new Intl.DateTimeFormat(undefined, includeTime ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium" }).format(date);
 }
 
-export function isClassPostOverdue(post: ClassPostEntry): boolean {
-    const dueDate = parseClassDate(post.due_date);
-    if (!dueDate || post.my_submission) return false;
+export function getEffectiveDueTimestamp(post: Pick<ClassPostEntry, "due_at" | "due_date">): number | null {
+    if (post.due_at) {
+        const dt = parseClassDate(post.due_at);
+        if (dt) return dt.getTime();
+    }
+    if (post.due_date) {
+        const d = parseClassDate(post.due_date);
+        if (d) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(post.due_date)) {
+                d.setHours(23, 59, 59, 999);
+            }
+            return d.getTime();
+        }
+    }
+    return null;
+}
 
-    dueDate.setHours(23, 59, 59, 999);
-    return dueDate.getTime() < Date.now();
+export function isClassPostOverdue(post: ClassPostEntry, nowMs = Date.now()): boolean {
+    const sub = post.my_submission;
+    const isActivelySubmitted = Boolean(sub && sub.status !== "unsubmitted" && sub.status !== "draft");
+    if (isActivelySubmitted) return false;
+
+    if (post.is_overdue !== undefined) {
+        return Boolean(post.is_overdue);
+    }
+
+    const dueMs = getEffectiveDueTimestamp(post);
+    if (dueMs === null) return false;
+    return dueMs < nowMs;
+}
+
+export type StudentWorkStatus = "Assigned" | "Turned in" | "Graded" | "Missing" | "Late" | "Excused";
+
+export function getStudentWorkStatus(post: ClassPostEntry): {
+    label: StudentWorkStatus;
+    tone: "default" | "success" | "warning" | "destructive" | "secondary";
+} {
+    const sub = post.my_submission;
+    if (sub?.is_excused) {
+        return { label: "Excused", tone: "secondary" };
+    }
+    if (sub && (sub.status === "graded" || sub.status === "returned" || sub.points !== null && sub.points !== undefined)) {
+        return { label: "Graded", tone: "success" };
+    }
+    if (sub && sub.status === "submitted") {
+        if (sub.is_late) {
+            return { label: "Late", tone: "warning" };
+        }
+        return { label: "Turned in", tone: "default" };
+    }
+    if (isClassPostOverdue(post)) {
+        return { label: "Missing", tone: "destructive" };
+    }
+    return { label: "Assigned", tone: "secondary" };
+}
+
+export function formatScoreNumber(value: number): string {
+    if (Number.isInteger(value)) return String(value);
+    return Number(value.toFixed(2)).toString();
+}
+
+export function formatSubmissionScore(points: number | null | undefined, totalPoints: number | null | undefined): string {
+    if (points === null || points === undefined) {
+        return "Graded";
+    }
+    if (totalPoints === null || totalPoints === undefined || totalPoints <= 0) {
+        return `${formatScoreNumber(points)} pts · Graded (no point cap)`;
+    }
+    const pct = Math.round((points / totalPoints) * 100);
+    return `${formatScoreNumber(points)} / ${formatScoreNumber(totalPoints)} · ${pct}%`;
+}
+
+export function canStudentUnsubmit(post: ClassPostEntry, nowMs = Date.now()): boolean {
+    const sub = post.my_submission;
+    if (!sub || sub.status !== "submitted") return false;
+    if (post.allow_unsubmit === false) return false;
+    const effectiveLatePolicy = post.effective_late_policy ?? post.late_policy ?? "block";
+    if (effectiveLatePolicy === "block") {
+        const dueMs = getEffectiveDueTimestamp(post);
+        if (dueMs !== null ? dueMs < nowMs : Boolean(post.is_overdue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+export function canStudentSubmit(post: ClassPostEntry, nowMs = Date.now()): boolean {
+    if (!isSubmittablePost(post)) return false;
+    const sub = post.my_submission;
+    if (sub && (sub.status === "submitted" || sub.status === "graded" || sub.status === "returned" || sub.is_excused)) {
+        return false;
+    }
+    const effectiveLatePolicy = post.effective_late_policy ?? post.late_policy ?? "block";
+    if (effectiveLatePolicy === "block" && isClassPostOverdue(post, nowMs)) {
+        return false;
+    }
+    return true;
 }

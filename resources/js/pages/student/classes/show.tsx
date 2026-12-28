@@ -2,16 +2,24 @@ import { ClassroomNavigation, ClassroomTab } from "@/components/class/classroom-
 import { ClassroomUpcoming } from "@/components/class/classroom-upcoming";
 import { EnhancedClassHeader } from "@/components/class/enhanced-class-header";
 import { ClassworkTab } from "@/components/class/tabs/classwork-tab";
+import type { OnlineResourceCategoryPayload } from "@/components/class/tabs/resources-tab";
 import { StudentAttendanceTab } from "@/components/class/tabs/student-attendance-tab";
 import { StudentGradesTab } from "@/components/class/tabs/student-grades-tab";
 import { StudentPeopleTab } from "@/components/class/tabs/student-people-tab";
-import type { OnlineResourceCategoryPayload } from "@/components/class/tabs/resources-tab";
 import { StudentResourcesTab } from "@/components/class/tabs/student-resources-tab";
 import { StudentStreamTab } from "@/components/class/tabs/student-stream-tab";
 import StudentLayout from "@/components/student/student-layout";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
-import { ClassPostEntry, ClassSettings, ScheduleEntry, TeacherEntry } from "@/types/class-detail-types";
+import type { GradingConfigPayload } from "@/pages/administrators/system-management/types";
+import {
+    ClassPostEntry,
+    ClassSettings,
+    ClassTopicEntry,
+    ScheduleEntry,
+    StudentClassworkGradesSummary,
+    TeacherEntry,
+} from "@/types/class-detail-types";
 import { User } from "@/types/user";
 import { Head, Link } from "@inertiajs/react";
 import { ArrowLeft, BookOpenCheck, GraduationCap, Link2, Radio, UserCheck, UsersRound } from "lucide-react";
@@ -32,13 +40,23 @@ interface StudentClassShowProps {
     };
     teacher: TeacherEntry;
     posts: ClassPostEntry[];
+    topics?: ClassTopicEntry[];
     schedule: ScheduleEntry[];
+    grading_policy?: GradingConfigPayload;
+    classwork_grades?: StudentClassworkGradesSummary | null;
     my_grades: {
-        prelim?: number;
-        midterm?: number;
-        final?: number;
-        average?: number;
-        final_status?: "released" | "clearance_required" | "not_released";
+        prelim?: number | null;
+        midterm?: number | null;
+        final?: number | null;
+        average?: number | null;
+        symbol?: string | null;
+        grade_symbol?: string | null;
+        outcome?: string | null;
+        grade_outcome?: string | null;
+        quality_points?: number | null;
+        grade_quality_points?: number | null;
+        components?: Record<string, number | null>;
+        final_status?: "released" | "clearance_required" | "not_released" | "blocked_by_hold";
     };
     my_attendance: {
         stats: { present: number; late: number; absent: number; excused: number };
@@ -54,7 +72,10 @@ export default function StudentClassShow({
     classData,
     teacher,
     posts = [],
+    topics = [],
     schedule = [],
+    grading_policy,
+    classwork_grades = null,
     my_grades,
     my_attendance,
     classmates = [],
@@ -99,11 +120,9 @@ export default function StudentClassShow({
             <Head title={`${classData.subject_code} - ${classData.section}`} />
 
             <main className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 pb-20 sm:px-5 md:gap-5 md:px-6 md:py-6">
-                <Button asChild variant="ghost" size="sm" className="w-fit gap-2 px-1">
-                    <Link href="/student/classes">
-                        <ArrowLeft className="size-4" />
-                        My classes
-                    </Link>
+                <Button variant="ghost" size="sm" className="w-fit gap-2 px-1" render={<Link href="/student/classes" />} nativeButton={false}>
+                    <ArrowLeft className="size-4" />
+                    My classes
                 </Button>
 
                 <EnhancedClassHeader
@@ -126,7 +145,7 @@ export default function StudentClassShow({
                         </div>
                     </TabsContent>
                     <TabsContent value="classwork" className="mt-4">
-                        <ClassworkTab classId={classData.id} classPosts={posts} isStudentView />
+                        <ClassworkTab classId={classData.id} classPosts={posts} topics={topics} gradingPolicy={grading_policy} isStudentView />
                     </TabsContent>
                     {onlineResourcesEnabled && (
                         <TabsContent value="resources" className="mt-4">
@@ -143,7 +162,11 @@ export default function StudentClassShow({
                     </TabsContent>
                     {classData.settings.enable_grade_visibility && (
                         <TabsContent value="grades" className="mt-4">
-                            <StudentGradesTab grades={my_grades} />
+                            <StudentGradesTab
+                                grades={my_grades}
+                                gradingPolicy={grading_policy}
+                                classworkGrades={classwork_grades}
+                            />
                         </TabsContent>
                     )}
                 </Tabs>

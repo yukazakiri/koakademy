@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Enums\PaymentMethod;
 use App\Models\GeneralSetting;
+use App\Models\StudentEnrollment;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\In;
 
@@ -76,6 +77,27 @@ final readonly class PaymentMethodSettingsService
             ],
             $this->enabled(),
         );
+    }
+
+    /**
+     * Options for new enrollment payments. An empty policy allowlist means that
+     * any currently enabled institution method may be used.
+     *
+     * @return list<array{value: string, label: string, is_cash: bool, requires_reference: bool}>
+     */
+    public function enrollmentOptions(StudentEnrollment $enrollment): array
+    {
+        $options = $this->options();
+        if ($enrollment->workflow_runtime !== StudentEnrollment::WorkflowRuntimePolicyV1) {
+            return $options;
+        }
+
+        $enrollment->loadMissing('policySnapshot');
+        $allowed = data_get($enrollment->policySnapshot?->configuration, 'billing.allowed_payment_methods', []);
+
+        return is_array($allowed) && $allowed !== []
+            ? array_values(array_filter($options, static fn (array $method): bool => in_array($method['value'], $allowed, true)))
+            : $options;
     }
 
     /**

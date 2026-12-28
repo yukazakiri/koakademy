@@ -7,17 +7,29 @@ namespace App\Http\Controllers\Api\V1\Faculty;
 use App\Http\Controllers\ClassPostAttachmentController;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\StoreMobileClassPostRequest;
+use App\Learning\ClassCommentService;
+use App\Learning\ClassGradingService;
 use App\Learning\ClassPostService;
+use App\Learning\ClassTopicService;
 use App\Learning\SubmissionGradingService;
+use App\Models\ClassComment;
+use App\Models\ClassEnrollment;
 use App\Models\Classes;
+use App\Models\ClassGradingConfig;
 use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
+use App\Models\ClassTopic;
+use App\Models\School;
+use App\Models\Student;
 use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use App\Services\ClassPostPayloadService;
+use App\Services\GradingSystemService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 final class FacultyClassApiController extends Controller
 {
@@ -37,14 +49,18 @@ final class FacultyClassApiController extends Controller
 
         $posts = ClassPost::query()
             ->where('class_id', $class->id)
+            ->with(['topic', 'gradingCategory'])
             ->when($request->filled('type'), static fn ($q) => $q->where('type', (string) $request->input('type')))
             ->when(
                 $request->filled('publication_status'),
                 static fn ($q) => $q->where('publication_status', (string) $request->input('publication_status'))
             )
             ->withCount([
-                'submissions as submission_count',
-                'submissions as graded_count' => static fn ($query) => $query->whereNotNull('points'),
+                'submissions as submission_count' => static fn ($query) => $query->whereNotIn('status', ['unsubmitted', 'draft']),
+                'submissions as graded_count' => static fn ($query) => $query->where(function ($sub): void {
+                    $sub->whereNotNull('points')->orWhere('is_excused', true);
+                }),
+                'comments as comments_count',
             ])
             ->latest('id')
             ->get()
@@ -56,7 +72,9 @@ final class FacultyClassApiController extends Controller
                     attachmentDownloadRoute: 'api.v1.faculty.classes.posts.attachments.download',
                 ),
                 'submission_count' => (int) ($post->submission_count ?? 0),
+                'submissions_count' => (int) ($post->submission_count ?? 0),
                 'graded_count' => (int) ($post->graded_count ?? 0),
+                'comments_count' => (int) ($post->comments_count ?? 0),
             ])
             ->values()
             ->all();
@@ -140,41 +158,58 @@ final class FacultyClassApiController extends Controller
         $hasFiles = $request->hasFile('attachments');
         $uploadedFiles = $hasFiles ? $request->file('attachments', []) : [];
         $attachmentsExplicitlySent = $request->exists('attachments');
+        $existingAttachmentsProvided = $request->boolean('attachments_present') || $request->exists('existing_attachments');
         unset($validated['attachments']);
 
         $linksProvided = array_key_exists('links', $validated);
-        if ($linksProvided) {
-            $incomingLinks = array_map(
+        $incomingLinks = $linksProvided
+            ? array_map(
                 static fn (array $link): array => [
                     'name' => (string) ($link['name'] ?? 'Link'),
                     'url' => (string) ($link['url'] ?? ''),
                     'kind' => 'link',
                 ],
                 is_array($validated['links']) ? $validated['links'] : [],
-            );
+            )
+            : [];
+        unset($validated['links']);
 
-            $preservedFiles = (! $attachmentsExplicitlySent && $uploadedFiles === [])
+        if ($existingAttachmentsProvided) {
+            $incomingExisting = is_array($request->input('existing_attachments'))
                 ? array_values(array_filter(
-                    $payloads->normalizeAttachments(
-                        $post,
-                        null,
-                        'api.v1.faculty.classes.posts.attachments.download',
-                    ),
-                    static fn (array $att): bool => ($att['kind'] ?? '') === 'file',
+                    $request->input('existing_attachments'),
+                    static fn (mixed $item): bool => is_array($item),
                 ))
                 : [];
+            $validated['attachments'] = array_values(array_merge($incomingExisting, $incomingLinks));
+            $replaceFileAttachments = false;
+            $attachmentsProvided = true;
+        } else {
+            if ($linksProvided) {
+                $preservedFiles = (! $attachmentsExplicitlySent && $uploadedFiles === [])
+                    ? array_values(array_filter(
+                        $payloads->normalizeAttachments(
+                            $post,
+                            null,
+                            'api.v1.faculty.classes.posts.attachments.download',
+                        ),
+                        static fn (array $att): bool => ($att['kind'] ?? '') === 'file',
+                    ))
+                    : [];
 
-            $validated['attachments'] = array_values(array_merge($preservedFiles, $incomingLinks));
+                $validated['attachments'] = array_values(array_merge($preservedFiles, $incomingLinks));
+            }
+            $replaceFileAttachments = $hasFiles && ! $linksProvided;
+            $attachmentsProvided = $linksProvided || $attachmentsExplicitlySent;
         }
-        unset($validated['links']);
 
         $updated = $classPostService->updatePost(
             class: $class,
             post: $post,
             data: $validated,
             uploadedFiles: is_array($uploadedFiles) ? $uploadedFiles : [],
-            replaceFileAttachments: $hasFiles && ! $linksProvided,
-            attachmentsProvided: $linksProvided || $attachmentsExplicitlySent,
+            replaceFileAttachments: $replaceFileAttachments,
+            attachmentsProvided: $attachmentsProvided,
         );
 
         return response()->json([
@@ -233,34 +268,73 @@ final class FacultyClassApiController extends Controller
             abort(404);
         }
 
+        $enrollments = ClassEnrollment::query()
+            ->where('class_id', $class->id)
+            ->with('student')
+            ->tap(static fn ($q) => ClassEnrollment::applyActiveSeatFilter($q))
+            ->get();
+        $enrollmentByStudentId = $enrollments->keyBy('student_id');
+
         $submissions = $post->submissions()
-            ->with(['student'])
+            ->with(['student', 'attempts'])
+            ->whereNotIn('status', ['unsubmitted', 'draft'])
             ->latest('submitted_at')
             ->get()
-            ->map(function (ClassPostSubmission $submission) use ($class, $payloads): array {
+            ->map(function (ClassPostSubmission $submission) use ($class, $payloads, $enrollmentByStudentId): array {
                 $student = $submission->student;
                 $serialized = $payloads->serializeSubmission(
                     $submission,
                     (int) $class->id,
                     'api.v1.faculty.classes.posts.submissions.attachments.download',
                 );
+                $enrollment = $enrollmentByStudentId->get($submission->student_id);
 
                 return [
                     ...$serialized,
                     'student_id' => $submission->student_id,
+                    'enrollment_id' => $enrollment?->id,
                     'student_number' => $student?->student_id !== null ? (string) $student->student_id : null,
                     'student_name' => $student?->full_name ?? "Student #{$submission->student_id}",
                 ];
             })
             ->values();
 
+        $activeStudentIds = $submissions->pluck('student_id')->filter()->map(static fn (mixed $id): int => (int) $id)->all();
+        $assignedIds = collect($post->assigned_student_ids ?? [])
+            ->filter(static fn (mixed $id): bool => is_numeric($id))
+            ->map(static fn (mixed $id): int => (int) $id)
+            ->all();
+
+        $missingStudents = $enrollments
+            ->filter(function (ClassEnrollment $enrollment) use ($post, $assignedIds, $activeStudentIds): bool {
+                if ($post->audience_mode === 'specific_students' && ! in_array((int) $enrollment->id, $assignedIds, true)) {
+                    return false;
+                }
+
+                return $enrollment->student !== null && ! in_array((int) $enrollment->student_id, $activeStudentIds, true);
+            })
+            ->map(function (ClassEnrollment $enrollment): array {
+                $student = $enrollment->student;
+
+                return [
+                    'student_id' => (int) $enrollment->student_id,
+                    'enrollment_id' => (int) $enrollment->id,
+                    'student_number' => $student?->student_id !== null ? (string) $student->student_id : '',
+                    'student_name' => $student?->full_name ?? "Student #{$enrollment->student_id}",
+                ];
+            })
+            ->values()
+            ->all();
+
         return response()->json([
             'data' => $submissions->all(),
+            'missing_students' => $missingStudents,
             'meta' => [
                 'post_id' => $post->id,
                 'total_points' => $post->total_points,
                 'submission_count' => $submissions->count(),
-                'graded_count' => $submissions->whereNotNull('points')->count(),
+                'graded_count' => $submissions->filter(static fn (array $s): bool => $s['points'] !== null || ($s['is_excused'] ?? false))->count(),
+                'missing_students' => $missingStudents,
             ],
         ]);
     }
@@ -273,6 +347,7 @@ final class FacultyClassApiController extends Controller
         ClassPostPolicy $policy,
         SubmissionGradingService $gradingService,
         ClassPostPayloadService $payloads,
+        GradingSystemService $gradingSystem,
     ): JsonResponse {
         if ($disabled = $this->ensureClassroomEnabled()) {
             return $disabled;
@@ -287,24 +362,535 @@ final class FacultyClassApiController extends Controller
         }
 
         $validated = $request->validate([
-            'points' => ['required', 'integer', 'min:0'],
+            'points' => ['nullable', 'numeric', 'min:0'],
             'feedback' => ['nullable', 'string', 'max:5000'],
+            'is_excused' => ['nullable', 'boolean'],
+            'rubric_scores' => ['nullable', 'array'],
+            'rubric_scores.*.criterion_index' => ['nullable', 'integer', 'min:0'],
+            'rubric_scores.*.title' => ['nullable', 'string', 'max:255'],
+            'rubric_scores.*.points' => ['required_with:rubric_scores', 'numeric', 'min:0'],
+            'rubric_scores.*.max_points' => ['nullable', 'numeric', 'min:0'],
+            'rubric_scores.*.level_title' => ['nullable', 'string', 'max:255'],
         ]);
+
+        $isExcused = (bool) ($validated['is_excused'] ?? false);
+        $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
+        $scoreEntryMode = $config?->score_entry_mode instanceof \BackedEnum
+            ? (string) $config->score_entry_mode->value
+            : ($config?->score_entry_mode ?? null);
+        $school = $class->school_id ? School::query()->find($class->school_id) : null;
 
         $graded = $gradingService->grade(
             submission: $submission,
-            points: (int) $validated['points'],
+            points: $isExcused ? null : (isset($validated['points']) ? (float) $validated['points'] : null),
             feedback: $validated['feedback'] ?? null,
             updateFeedback: array_key_exists('feedback', $validated),
+            isExcused: $isExcused,
+            rubricScores: $validated['rubric_scores'] ?? null,
+            scoreEntryMode: $scoreEntryMode,
+            gradingPolicy: $gradingSystem->getConfig($school),
         );
 
+        $graded->loadMissing('student');
+        $student = $graded->student;
+
         return response()->json([
-            'message' => 'Submission graded successfully.',
-            'data' => $payloads->serializeSubmission(
-                $graded,
-                (int) $class->id,
-                'api.v1.faculty.classes.posts.submissions.attachments.download',
-            ),
+            'message' => $isExcused ? 'Submission marked excused.' : 'Submission graded successfully.',
+            'data' => [
+                ...$payloads->serializeSubmission(
+                    $graded,
+                    (int) $class->id,
+                    'api.v1.faculty.classes.posts.submissions.attachments.download',
+                ),
+                'student_id' => $graded->student_id,
+                'student_number' => $student?->student_id !== null ? (string) $student->student_id : null,
+                'student_name' => $student?->full_name ?? "Student #{$graded->student_id}",
+            ],
+        ]);
+    }
+
+    public function excuseSubmission(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassPostPolicy $policy,
+        SubmissionGradingService $gradingService,
+        ClassPostPayloadService $payloads,
+        GradingSystemService $gradingSystem,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        if ((int) $post->class_id !== (int) $class->id) {
+            abort(404);
+        }
+
+        $validated = $request->validate([
+            'student_id' => ['required', 'integer', 'exists:students,id'],
+            'is_excused' => ['nullable', 'boolean'],
+            'points' => ['nullable', 'numeric', 'min:0'],
+            'feedback' => ['nullable', 'string', 'max:5000'],
+        ]);
+
+        $studentId = (int) $validated['student_id'];
+        $isEnrolled = ClassEnrollment::query()
+            ->where('class_id', $class->id)
+            ->where('student_id', $studentId)
+            ->tap(static fn ($q) => ClassEnrollment::applyActiveSeatFilter($q))
+            ->exists();
+
+        if (! $isEnrolled) {
+            throw ValidationException::withMessages([
+                'student_id' => 'Student is not actively enrolled in this class.',
+            ]);
+        }
+
+        $student = Student::query()->findOrFail($studentId);
+        $isExcused = array_key_exists('is_excused', $validated) ? (bool) $validated['is_excused'] : true;
+        $feedback = $validated['feedback'] ?? null;
+
+        if ($isExcused) {
+            $graded = $gradingService->excuseMissingStudent($class, $post, $student, $feedback);
+        } else {
+            $points = isset($validated['points']) ? (float) $validated['points'] : 0.0;
+            $submission = ClassPostSubmission::query()->firstOrCreate(
+                [
+                    'class_post_id' => $post->id,
+                    'student_id' => $student->id,
+                ],
+                [
+                    'content' => null,
+                    'attachments' => [],
+                    'status' => 'graded',
+                    'attempt_number' => 1,
+                    'is_late' => true,
+                    'is_excused' => false,
+                    'submitted_at' => now(),
+                    'graded_at' => now(),
+                ],
+            );
+
+            $config = ClassGradingConfig::query()->where('class_id', $class->id)->first();
+            $scoreEntryMode = $config?->score_entry_mode instanceof \BackedEnum
+                ? (string) $config->score_entry_mode->value
+                : ($config?->score_entry_mode ?? null);
+            $school = $class->school_id ? School::query()->find($class->school_id) : null;
+
+            $graded = $gradingService->grade(
+                submission: $submission,
+                points: $points,
+                feedback: $feedback,
+                updateFeedback: $feedback !== null,
+                isExcused: false,
+                scoreEntryMode: $scoreEntryMode,
+                gradingPolicy: $gradingSystem->getConfig($school),
+            );
+        }
+
+        return response()->json([
+            'message' => $isExcused ? 'Student marked excused.' : 'Score recorded successfully.',
+            'data' => [
+                ...$payloads->serializeSubmission(
+                    $graded,
+                    (int) $class->id,
+                    'api.v1.faculty.classes.posts.submissions.attachments.download',
+                ),
+                'student_id' => $graded->student_id,
+                'student_number' => $student->student_id !== null ? (string) $student->student_id : null,
+                'student_name' => $student->full_name ?? "Student #{$graded->student_id}",
+            ],
+        ]);
+    }
+
+    public function topics(Request $request, Classes $class, ClassPostPolicy $policy, ClassTopicService $topicService): JsonResponse
+    {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        return response()->json([
+            'data' => $topicService->listForClass($class),
+        ]);
+    }
+
+    public function storeTopic(Request $request, Classes $class, ClassPostPolicy $policy, ClassTopicService $topicService): JsonResponse
+    {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $validated = $request->validate([
+            'title' => ['required', 'string', 'max:120'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'sort_order' => ['nullable', 'integer', 'min:0'],
+            'is_collapsed' => ['nullable', 'boolean'],
+        ]);
+
+        $topic = $topicService->create($class, $validated);
+
+        return response()->json([
+            'message' => 'Topic created successfully.',
+            'data' => [
+                'id' => (int) $topic->id,
+                'class_id' => (int) $topic->class_id,
+                'title' => (string) $topic->title,
+                'description' => $topic->description,
+                'sort_order' => (int) $topic->sort_order,
+                'is_collapsed' => (bool) $topic->is_collapsed,
+            ],
+        ], 201);
+    }
+
+    public function updateTopic(
+        Request $request,
+        Classes $class,
+        ClassTopic $topic,
+        ClassPostPolicy $policy,
+        ClassTopicService $topicService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $validated = $request->validate([
+            'title' => ['sometimes', 'required', 'string', 'max:120'],
+            'description' => ['nullable', 'string', 'max:2000'],
+            'sort_order' => ['nullable', 'integer', 'min:0'],
+            'is_collapsed' => ['nullable', 'boolean'],
+        ]);
+
+        $updated = $topicService->update($class, $topic, $validated);
+
+        return response()->json([
+            'message' => 'Topic updated successfully.',
+            'data' => [
+                'id' => (int) $updated->id,
+                'class_id' => (int) $updated->class_id,
+                'title' => (string) $updated->title,
+                'description' => $updated->description,
+                'sort_order' => (int) $updated->sort_order,
+                'is_collapsed' => (bool) $updated->is_collapsed,
+            ],
+        ]);
+    }
+
+    public function destroyTopic(
+        Request $request,
+        Classes $class,
+        ClassTopic $topic,
+        ClassPostPolicy $policy,
+        ClassTopicService $topicService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $topicService->delete($class, $topic);
+
+        return response()->json([
+            'message' => 'Topic deleted successfully.',
+        ]);
+    }
+
+    public function reorderTopics(Request $request, Classes $class, ClassPostPolicy $policy, ClassTopicService $topicService): JsonResponse
+    {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $validated = $request->validate([
+            'topic_ids' => ['required', 'array'],
+            'topic_ids.*' => ['integer'],
+        ]);
+
+        return response()->json([
+            'message' => 'Topics reordered successfully.',
+            'data' => $topicService->reorder($class, $validated['topic_ids']),
+        ]);
+    }
+
+    public function comments(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassPostPolicy $policy,
+        ClassCommentService $commentService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $studentId = $request->filled('student_id') ? (int) $request->query('student_id') : null;
+
+        return response()->json([
+            'data' => $commentService->listForPost($class, $post, $user, $policy, $studentId),
+        ]);
+    }
+
+    public function storeComment(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassPostPolicy $policy,
+        ClassCommentService $commentService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $validated = $request->validate([
+            'body' => ['required', 'string', 'max:5000'],
+            'visibility' => ['nullable', 'string', 'in:class,private'],
+            'student_id' => ['nullable', 'integer'],
+        ]);
+
+        $comment = $commentService->create($class, $post, $user, $policy, $validated);
+
+        return response()->json([
+            'message' => 'Comment posted successfully.',
+            'data' => $comment,
+        ], 201);
+    }
+
+    public function destroyComment(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassComment $comment,
+        ClassPostPolicy $policy,
+        ClassCommentService $commentService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $commentService->delete($class, $post, $comment, $user, $policy);
+
+        return response()->json([
+            'message' => 'Comment deleted successfully.',
+        ]);
+    }
+
+    public function gradingSetup(Request $request, Classes $class, ClassPostPolicy $policy, ClassGradingService $classGradingService): JsonResponse
+    {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        return response()->json([
+            'data' => $classGradingService->getSetup($class),
+        ]);
+    }
+
+    public function updateGradingSetup(
+        Request $request,
+        Classes $class,
+        ClassPostPolicy $policy,
+        ClassGradingService $classGradingService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $validated = $request->validate([
+            'preset_key' => ['nullable', 'string', 'in:deped_shs,college_standard,custom'],
+            'score_entry_mode' => ['nullable', 'string', 'in:raw_points,percentage,school_scale'],
+            'transmutation_enabled' => ['nullable', 'boolean'],
+            'transmutation_table' => ['nullable', 'array'],
+            'drop_lowest_enabled' => ['nullable', 'boolean'],
+            'treat_missing_as_zero' => ['nullable', 'boolean'],
+            'allow_excused' => ['nullable', 'boolean'],
+            'categories' => ['required', 'array', 'min:1'],
+            'categories.*.id' => ['nullable', 'integer'],
+            'categories.*.key' => ['nullable', 'string', 'max:50'],
+            'categories.*.label' => ['required', 'string', 'max:100'],
+            'categories.*.weight' => ['required', 'numeric', 'min:0', 'max:100'],
+            'categories.*.drop_lowest_count' => ['nullable', 'integer', 'min:0', 'max:20'],
+            'categories.*.sort_order' => ['nullable', 'integer', 'min:0'],
+        ]);
+
+        return response()->json([
+            'message' => 'Class grading setup saved.',
+            'data' => $classGradingService->updateSetup($class, $validated, $user),
+        ]);
+    }
+
+    public function classworkGradebook(
+        Request $request,
+        Classes $class,
+        ClassPostPolicy $policy,
+        ClassGradingService $classGradingService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $termPeriodKey = $request->filled('term_period_key') ? (string) $request->query('term_period_key') : null;
+        $raw = $classGradingService->buildGradebook($class, $termPeriodKey);
+        $setup = $raw['setup'] ?? [];
+        $categoriesById = collect($setup['categories'] ?? [])->keyBy('id');
+
+        $posts = collect($raw['posts'] ?? [])->map(static function (array $post) use ($class, $categoriesById): array {
+            $category = $post['grading_category_id'] !== null
+                ? $categoriesById->get((int) $post['grading_category_id'])
+                : null;
+
+            return [
+                ...$post,
+                'class_id' => (int) $class->id,
+                'grading_category_label' => $category['label'] ?? null,
+            ];
+        })->values()->all();
+
+        $students = collect($raw['students'] ?? [])->map(static function (array $row) use ($categoriesById): array {
+            $categoryAveragesByKey = [];
+            foreach (($row['category_averages'] ?? []) as $catId => $avg) {
+                $cat = $categoriesById->get((int) $catId);
+                $key = $cat['key'] ?? (string) $catId;
+                $categoryAveragesByKey[$key] = $avg;
+            }
+
+            $proposedNumeric = $row['proposed_grade'];
+            $proposedDisplay = $row['proposed_symbol']
+                ?? ($proposedNumeric !== null ? (string) $proposedNumeric : null);
+
+            return [
+                ...$row,
+                'category_averages' => $categoryAveragesByKey,
+                'proposed_numeric' => $proposedNumeric,
+                'proposed_grade' => $proposedDisplay,
+            ];
+        })->values()->all();
+
+        return response()->json([
+            'data' => [
+                'class_id' => (int) $class->id,
+                'config' => $setup,
+                'grading_policy' => $raw['grading_policy'] ?? null,
+                'is_shs' => (bool) ($raw['is_shs'] ?? false),
+                'term_period_key' => $raw['term_period_key'] ?? null,
+                'posts' => $posts,
+                'students' => $students,
+            ],
+        ]);
+    }
+
+    public function previewSync(
+        Request $request,
+        Classes $class,
+        ClassPostPolicy $policy,
+        ClassGradingService $classGradingService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        $termPeriodKey = (string) $request->query('term_period_key', 'final');
+
+        return response()->json([
+            'data' => $classGradingService->previewSync($class, $termPeriodKey),
+        ]);
+    }
+
+    public function syncFromClasswork(
+        Request $request,
+        Classes $class,
+        ClassPostPolicy $policy,
+        ClassGradingService $classGradingService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+
+        if ($class->isShs()) {
+            return response()->json([
+                'error' => true,
+                'code' => 'LIS_MANAGED',
+                'message' => 'Official SHS term grades are managed through LIS; use the Classwork Gradebook for formative tracking and export.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'term_period_key' => ['required', 'string', 'max:40'],
+            'enrollment_ids' => ['nullable', 'array'],
+            'enrollment_ids.*' => ['integer'],
+        ]);
+
+        try {
+            $result = $classGradingService->syncToOfficial(
+                class: $class,
+                termPeriodKey: (string) $validated['term_period_key'],
+                enrollmentIds: $validated['enrollment_ids'] ?? null,
+                actor: $user,
+            );
+        } catch (AccessDeniedHttpException $e) {
+            return response()->json([
+                'error' => true,
+                'code' => 'LIS_MANAGED',
+                'message' => $e->getMessage(),
+            ], 403);
+        }
+
+        return response()->json([
+            'message' => 'Proposed classwork grades synced to official sheet.',
+            'data' => $result,
         ]);
     }
 

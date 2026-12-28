@@ -26,8 +26,11 @@ final class ClassPostResource extends JsonResource
         return [
             'id' => $this->id,
             'class_id' => $this->class_id,
+            'topic_id' => $serialized['topic_id'],
+            'topic_title' => $serialized['topic_title'],
             'title' => $this->title,
             'content' => $this->content,
+            'instruction' => $serialized['instruction'],
             'type' => $this->type,
             'type_name' => $this->type?->name,
             'publication_status' => $serialized['publication_status'],
@@ -36,7 +39,11 @@ final class ClassPostResource extends JsonResource
             'due_date' => $serialized['due_date'],
             'due_at' => $serialized['due_at'],
             'late_policy' => $serialized['late_policy'],
+            'allow_unsubmit' => $serialized['allow_unsubmit'],
             'total_points' => $serialized['total_points'],
+            'grading_category_id' => $serialized['grading_category_id'],
+            'grading_category_label' => $serialized['grading_category_label'],
+            'term_period_key' => $serialized['term_period_key'],
             'attachments' => $serialized['attachments'],
 
             // Relationships

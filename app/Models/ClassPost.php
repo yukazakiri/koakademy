@@ -34,6 +34,7 @@ final class ClassPost extends Model
     #[Override]
     protected $fillable = [
         'class_id',
+        'topic_id',
         'title',
         'content',
         'instruction',
@@ -46,8 +47,11 @@ final class ClassPost extends Model
         'due_date',
         'due_at',
         'late_policy',
+        'allow_unsubmit',
         'progress_percent',
         'total_points',
+        'grading_category_id',
+        'term_period_key',
         'audience_mode',
         'assigned_student_ids',
         'rubric',
@@ -70,6 +74,21 @@ final class ClassPost extends Model
     public function class(): BelongsTo
     {
         return $this->belongsTo(Classes::class, 'class_id');
+    }
+
+    public function topic(): BelongsTo
+    {
+        return $this->belongsTo(ClassTopic::class, 'topic_id');
+    }
+
+    public function gradingCategory(): BelongsTo
+    {
+        return $this->belongsTo(ClassGradingCategory::class, 'grading_category_id');
+    }
+
+    public function comments(): HasMany
+    {
+        return $this->hasMany(ClassComment::class, 'class_post_id');
     }
 
     public function assignedFaculty(): BelongsTo
@@ -109,6 +128,10 @@ final class ClassPost extends Model
                 $post->status = 'backlog';
             }
 
+            if ($post->getAttribute('allow_unsubmit') === null) {
+                $post->allow_unsubmit = true;
+            }
+
             $timezone = (string) config('app.timezone', 'UTC');
             $rawDueAt = $post->getAttribute('due_at');
             $rawDueDate = $post->getAttribute('due_date');
@@ -134,6 +157,8 @@ final class ClassPost extends Model
     protected function casts(): array
     {
         return [
+            'class_id' => 'int',
+            'topic_id' => 'int',
             'type' => ClassPostType::class,
             'publication_status' => 'string',
             'published_at' => 'datetime',
@@ -144,8 +169,11 @@ final class ClassPost extends Model
             'due_date' => 'date',
             'due_at' => 'datetime',
             'late_policy' => 'string',
+            'allow_unsubmit' => 'boolean',
             'progress_percent' => 'int',
             'total_points' => 'int',
+            'grading_category_id' => 'int',
+            'term_period_key' => 'string',
             'audience_mode' => 'string',
             'assigned_student_ids' => 'array',
             'rubric' => 'array',

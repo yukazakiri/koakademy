@@ -386,6 +386,16 @@ Route::middleware(['auth', 'faculty.verified', 'faculty.only', 'ensure.feature']
         // Grades
         Route::put('/classes/{class}/grades', [FacultyClassController::class, 'updateGrades'])->name('classes.grades.update');
         Route::post('/classes/{class}/grades/submit', [FacultyClassController::class, 'submitGrades'])->name('classes.grades.submit');
+        Route::get('/classes/{class}/grading-setup', [FacultyClassController::class, 'getClassGradingSetup'])->name('classes.grading-setup.show');
+        Route::put('/classes/{class}/grading-setup', [FacultyClassController::class, 'updateClassGradingSetup'])->name('classes.grading-setup.update');
+        Route::get('/classes/{class}/grades/sync-preview', [FacultyClassController::class, 'previewSyncFromClasswork'])->name('classes.grades.sync-preview');
+        Route::post('/classes/{class}/grades/sync-from-classwork', [FacultyClassController::class, 'syncFromClasswork'])->name('classes.grades.sync-from-classwork');
+
+        // Topics
+        Route::post('/classes/{class}/topics', [FacultyClassController::class, 'storeTopic'])->name('classes.topics.store');
+        Route::put('/classes/{class}/topics/{topic}', [FacultyClassController::class, 'updateTopic'])->name('classes.topics.update');
+        Route::delete('/classes/{class}/topics/{topic}', [FacultyClassController::class, 'destroyTopic'])->name('classes.topics.destroy');
+        Route::post('/classes/{class}/topics/reorder', [FacultyClassController::class, 'reorderTopics'])->name('classes.topics.reorder');
 
         // Class Posts
         Route::post('/classes/{class}/posts', [FacultyClassController::class, 'storePost'])->name('classes.posts.store');
@@ -393,7 +403,10 @@ Route::middleware(['auth', 'faculty.verified', 'faculty.only', 'ensure.feature']
         Route::delete('/classes/{class}/posts/{post}', [FacultyClassController::class, 'destroyPost'])->name('classes.posts.destroy');
         Route::get('/classes/{class}/posts/{post}/submissions', [FacultyClassController::class, 'getSubmissions'])->name('classes.posts.submissions');
         Route::patch('/classes/{class}/posts/{post}/status', [FacultyClassController::class, 'updatePostStatus'])->name('classes.posts.status');
+        Route::post('/classes/{class}/posts/{post}/submissions/excuse', [FacultyClassController::class, 'excuseSubmission'])->name('classes.posts.submissions.excuse');
         Route::post('/classes/{class}/posts/{post}/submissions/{submission}/grade', [FacultyClassController::class, 'gradeSubmission'])->name('classes.posts.submissions.grade');
+        Route::post('/classes/{class}/posts/{post}/comments', [FacultyClassController::class, 'storeComment'])->name('classes.posts.comments.store');
+        Route::delete('/classes/{class}/posts/{post}/comments/{comment}', [FacultyClassController::class, 'destroyComment'])->name('classes.posts.comments.destroy');
 
         // Class Students
         Route::get('/classes/{class}/students/search', FacultyClassStudentSearchController::class)->name('classes.students.search');

@@ -32,7 +32,15 @@ Open **Unassigned & Waitlist Queue** to review subject enrollments without an as
 
 The FIFO (first-in, first-out) rule applies to direct assignments, automatic and bulk assignments, API assignments, and retries. A later or unqueued student cannot bypass an earlier eligible entry in the same subject and term. Cancelled, abandoned, missing, or already assigned entries do not block an eligible student. A student added again receives a new position; previous positions are retained for history.
 
-An authorized operator may use **Override** to promote out of order with an audit reason. Use it only for an approved exception and verify the successful assignment and audit record. A capacity override (**Force promote**) is not the same as a FIFO override.
+| Queue action | When to use it |
+| --- | --- |
+| **Promote** | Assign the selected entry to an available section, subject to FIFO. |
+| **Force promote** | Request a capacity overload when no open section is available. It does not by itself authorize skipping the FIFO order. |
+| **Override** | Request permission to skip an earlier eligible entry. Requires FIFO-override authorization and an audit reason of 5–500 characters. |
+
+:::caution[Combined override]
+If no open section is available, **Override** also requests a capacity overload. The confirmation dialog warns about this combined effect. Use overrides only for authorized exceptions, review the section's capacity and queue order, and verify the resulting assignment and audit record.
+:::
 
 ## If the status looks wrong
 

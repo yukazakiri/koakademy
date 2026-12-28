@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\StudentEnrollments\Pages;
 
-use App\Enums\PaymentMethod;
 use App\Filament\Resources\StudentEnrollments\StudentEnrollmentResource;
 use App\Models\StudentEnrollment;
 use App\Services\EnrollmentPipelineService;
@@ -282,6 +281,8 @@ final class ViewStudentEnrollment extends ViewRecord
                     $separateFeesTotal = $separateTransactionFees->sum('amount');
                     $mainTuitionDownpayment = max(0, ($record->studentTuition?->downpayment ?? 0) - $separateFeesTotal);
 
+                    $paymentMethods = array_column(app(\App\Services\PaymentMethodSettingsService::class)->enrollmentOptions($record), 'label', 'value');
+
                     $formComponents = [
                         KeyValue::make('settlements')
                             ->label('Main Transaction Settlements')
@@ -308,8 +309,8 @@ final class ViewStudentEnrollment extends ViewRecord
                             ->required(),
                         Select::make('payment_method')
                             ->label('Payment Method')
-                            ->options(PaymentMethod::class)
-                            ->default(PaymentMethod::Cash)
+                            ->options($paymentMethods)
+                            ->default(array_key_first($paymentMethods))
                             ->required(),
                         TextInput::make('invoicenumber')
                             ->label('Main Transaction Invoice Number')
@@ -355,9 +356,16 @@ final class ViewStudentEnrollment extends ViewRecord
                     EnrollmentService $enrollmentService
                 ) {
                     $actor = Auth::user();
-                    $success = $record->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1 && $actor instanceof \App\Models\User
-                        ? app(\App\Enrollment\EnrollmentWorkflowCoordinator::class)->verifyPayment($record, $actor, $data)->successful
-                        : $enrollmentService->verifyByCashier($record, $data);
+                    try {
+                        $success = $record->workflow_runtime === StudentEnrollment::WorkflowRuntimePolicyV1 && $actor instanceof \App\Models\User
+                            ? app(\App\Enrollment\EnrollmentWorkflowCoordinator::class)->verifyPayment($record, $actor, $data)->successful
+                            : $enrollmentService->verifyByCashier($record, $data);
+                    } catch (\App\Enrollment\Exceptions\EnrollmentTransitionException $exception) {
+                        Notification::make()->danger()->title('Payment verification failed')->body($exception->getMessage())->send();
+                        $this->halt();
+
+                        return;
+                    }
                     if ($success) {
                         return redirect()->route(
                             'filament.admin.resources.students.index'

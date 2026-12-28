@@ -40,6 +40,11 @@ it('allows institutions to add, rename, and disable recorded payment methods whi
         ->and($service->labelFor('Bank Transfer'))->toBe('Wire / IBAN Transfer')
         ->and($service->labelFor('GCash'))->toBe('GCash (Legacy)');
 
+    $legacyEnrollment = new StudentEnrollment(['workflow_runtime' => StudentEnrollment::WorkflowRuntimeLegacy]);
+    expect(array_column($service->enrollmentOptions($legacyEnrollment), 'value'))->toBe([
+        'Cash', 'Bank Transfer', 'SEPA Transfer', 'Campus Till',
+    ]);
+
     // StoreFinancePaymentRequest accepts custom method and rejects disabled GCash
     $request = new StoreFinancePaymentRequest;
     $rules = $request->rules();

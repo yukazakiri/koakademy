@@ -26,7 +26,6 @@ use App\Models\User;
 use App\Policies\ClassPostPolicy;
 use App\Services\GeneralSettingsService;
 use App\Services\TenantContext;
-use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;

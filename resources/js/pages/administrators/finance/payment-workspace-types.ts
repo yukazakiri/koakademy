@@ -11,6 +11,8 @@ export type InventoryItem = {
 export type PaymentMethodOption = {
     value: string;
     label: string;
+    is_cash?: boolean;
+    requires_reference?: boolean;
 };
 
 export type PaymentWorkspacePreference = {

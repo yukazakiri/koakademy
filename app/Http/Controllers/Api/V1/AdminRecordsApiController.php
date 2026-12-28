@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Enums\PaymentMethod;
 use App\Enums\StudentStatus;
 use App\Enums\StudentType;
 use App\Enums\UserRole;
@@ -955,7 +954,7 @@ final class AdminRecordsApiController extends Controller
             'items.*.id' => ['nullable', 'integer', 'min:1'],
             'items.*.quantity' => ['nullable', 'integer', 'min:1', 'max:100'],
             'items.*.amount' => ['nullable', 'numeric', 'min:0.01', 'max:9999999.99'],
-            'payment_method' => ['required', 'string', 'max:50'],
+            'payment_method' => ['required', 'string', 'max:64'],
             'reference_number' => ['nullable', 'string', 'max:255'],
             'remarks' => ['nullable', 'string', 'max:500'],
             'school_year' => ['nullable', 'string', 'max:20'],
@@ -975,7 +974,10 @@ final class AdminRecordsApiController extends Controller
             return response()->json(['error' => true, 'message' => "No student found matching '{$needle}'."], 404);
         }
 
-        $method = PaymentMethod::tryFrom((string) $validated['payment_method']) ?? PaymentMethod::Cash;
+        $method = app(\App\Services\PaymentMethodSettingsService::class)->resolveEnabledValue((string) $validated['payment_method']);
+        if ($method === null) {
+            throw ValidationException::withMessages(['payment_method' => 'Choose a supported payment method.']);
+        }
         $submittedItems = is_array($validated['items'] ?? null) ? $validated['items'] : [];
         $lineItemsForPayload = [];
         $primaryTuition = null;
@@ -1041,7 +1043,7 @@ final class AdminRecordsApiController extends Controller
 
         $recorded = $payments->record($admin, [
             'student_id' => $student->id,
-            'payment_method' => $method->value,
+            'payment_method' => $method,
             'source' => TransactionOriginResolver::OriginMobileAdmin,
             'reference_number' => isset($validated['reference_number']) && mb_trim((string) $validated['reference_number']) !== ''
                 ? mb_trim((string) $validated['reference_number'])
@@ -1095,7 +1097,7 @@ final class AdminRecordsApiController extends Controller
                 'student_name' => (string) $student->full_name,
                 'student_id' => (string) $student->student_id,
                 'amount' => $recordedAmount,
-                'payment_method' => $method->value,
+                'payment_method' => $method,
                 'balance_after' => $balanceAfter,
                 'tuition_id' => $primaryTuition?->id,
                 'school_year' => $primaryTuition?->school_year,

@@ -59,6 +59,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Laravel\Pennant\Feature;
 use RuntimeException;
 use Spatie\Activitylog\Models\Activity;
@@ -298,13 +299,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             ->values()
             ->all();
 
-        $paymentMethods = array_map(
-            static fn (PaymentMethod $m): array => [
-                'value' => $m->value,
-                'label' => Str::headline($m->value),
-            ],
-            PaymentMethod::cases()
-        );
+        $paymentMethods = app(\App\Services\PaymentMethodSettingsService::class)->options();
 
         $discounts = Schema::hasTable('enrollment_discounts')
             ? EnrollmentDiscount::query()
@@ -2171,6 +2166,15 @@ final class AdminEnrollmentManagementApiController extends Controller
         }
 
         $invoice = mb_trim((string) $validated['invoicenumber']);
+        $methodSettings = app(\App\Services\PaymentMethodSettingsService::class);
+        $paymentMethod = $methodSettings->resolveEnabledValue((string) $validated['payment_method']);
+        if ($paymentMethod === null) {
+            throw ValidationException::withMessages(['payment_method' => 'Choose a supported payment method.']);
+        }
+        if ($invoice === '') {
+            throw ValidationException::withMessages(['invoicenumber' => 'Invoice number is required.']);
+        }
+        $validated['payment_method'] = $paymentMethod;
         $description = mb_trim((string) ($validated['description'] ?? '')) ?: 'Enrollment tuition payment';
 
         DB::transaction(function () use ($enrollment, $admin, $validated, $settlements, $totalAmount, $invoice, $description): void {
@@ -2534,6 +2538,7 @@ final class AdminEnrollmentManagementApiController extends Controller
             'settlements.miscelanous_fee' => ['nullable', 'numeric', 'min:0'],
             'settlements.others' => ['nullable', 'numeric', 'min:0'],
             'separate_fee_transactions' => ['nullable', 'array'],
+            'separate_fee_transactions.*' => ['nullable', 'string', 'max:255'],
             'reason' => ['nullable', 'string', 'max:2000'],
             'remarks' => ['nullable', 'string', 'max:2000'],
             'transition_key' => ['nullable', 'string', 'max:255'],

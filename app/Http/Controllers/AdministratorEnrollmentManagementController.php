@@ -2294,6 +2294,7 @@ final class AdministratorEnrollmentManagementController extends Controller
             ])
             ->all();
         $allowedMethods = array_values(array_unique([
+            ...app(\App\Services\PaymentMethodSettingsService::class)->enabledValues(),
             ...array_map(static fn (PaymentMethod $m): string => $m->value, PaymentMethod::cases()),
             'cash',
             'check',
@@ -5110,6 +5111,7 @@ final class AdministratorEnrollmentManagementController extends Controller
     private function workflowView(StudentEnrollment $enrollment, mixed $actor): array
     {
         $outstandingPayments = $this->enrollmentCancellationService->outstandingPayments($enrollment);
+        $paymentMethods = array_column(app(\App\Services\PaymentMethodSettingsService::class)->enrollmentOptions($enrollment), 'value');
 
         if ($enrollment->workflow_runtime !== StudentEnrollment::WorkflowRuntimePolicyV1) {
             return [
@@ -5117,7 +5119,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                 'terminal_outcome' => $enrollment->terminal_outcome,
                 'steps' => [],
                 'allowed_transitions' => [],
-                'allowed_payment_methods' => [],
+                'allowed_payment_methods' => $paymentMethods,
                 'can_cancel' => $actor instanceof User
                     && in_array($enrollment->terminal_outcome, [null, 'completed'], true)
                     && ($actor->can('Cancel:StudentEnrollment') || $actor->hasRole('super_admin')),
@@ -5136,11 +5138,7 @@ final class AdministratorEnrollmentManagementController extends Controller
                 && in_array($enrollment->terminal_outcome, [null, 'completed'], true)
                 && ($actor->can('Cancel:StudentEnrollment') || $actor->hasRole('super_admin')),
             'outstanding_payments' => $outstandingPayments,
-            'allowed_payment_methods' => array_values(data_get(
-                $enrollment->policySnapshot?->configuration,
-                'billing.allowed_payment_methods',
-                [],
-            )),
+            'allowed_payment_methods' => $paymentMethods,
             'steps' => $steps->map(fn (array $step): array => [
                 'key' => $step['key'],
                 'label' => $step['label'] ?? $step['key'],

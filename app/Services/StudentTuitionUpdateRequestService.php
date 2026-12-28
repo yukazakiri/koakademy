@@ -244,7 +244,7 @@ final class StudentTuitionUpdateRequestService
                 'student_id' => $locked->student_id,
                 'payment_method' => $paymentData['payment_method'],
                 'source' => 'tuition_request',
-                'reference_number' => $referenceNumber ?: null,
+                'reference_number' => $referenceNumber !== '' ? $referenceNumber : null,
                 'remarks' => Str::limit("Tuition request #{$locked->id}: {$note}", 2000),
                 'items' => [
                     [
@@ -264,7 +264,7 @@ final class StudentTuitionUpdateRequestService
                 'resolution_note' => mb_trim($note),
                 'resolved_transaction_id' => $transaction->id,
                 'tuition_adjustment_id' => null,
-                'receipt_number' => $referenceNumber ?: $locked->receipt_number,
+                'receipt_number' => $referenceNumber !== '' ? $referenceNumber : $locked->receipt_number,
                 'resolved_at' => now(),
                 'open_key' => null,
             ])->save();
@@ -768,7 +768,7 @@ final class StudentTuitionUpdateRequestService
 
                 $recorded = $payments->record($actor, [
                     'student_id' => $locked->student_id,
-                    'payment_method' => $resolvedMethod->value,
+                    'payment_method' => $resolvedMethod,
                     'source' => 'tuition_request',
                     'reference_number' => $trimmedRef !== '' ? $trimmedRef : null,
                     'remarks' => Str::limit("Tuition request #{$locked->id}: {$finalNote}", 2000),
@@ -813,7 +813,7 @@ final class StudentTuitionUpdateRequestService
                         'transaction_id' => $transaction->id,
                         'transaction_number' => $transaction->transaction_number,
                         'invoicenumber' => $transaction->invoicenumber,
-                        'payment_method' => $resolvedMethod->value,
+                        'payment_method' => $resolvedMethod,
                         'deducted_amount' => $deductAmount,
                         'overall_tuition' => $overallAfter,
                         'paid_before' => $paidBefore,
@@ -971,38 +971,17 @@ final class StudentTuitionUpdateRequestService
         }
     }
 
-    private function resolvePaymentMethod(?string $raw): PaymentMethod
+    private function resolvePaymentMethod(?string $raw): string
     {
         $normalized = mb_trim((string) $raw);
-        if ($normalized !== '') {
-            $direct = PaymentMethod::tryFrom($normalized);
-            if ($direct instanceof PaymentMethod) {
-                return $direct;
-            }
-            $lower = mb_strtolower($normalized);
-            foreach (PaymentMethod::cases() as $case) {
-                if (mb_strtolower($case->value) === $lower || mb_strtolower($case->name) === $lower) {
-                    return $case;
-                }
-            }
-            if (str_contains($lower, 'gcash')) {
-                return PaymentMethod::GCash;
-            }
-            if (str_contains($lower, 'maya') || str_contains($lower, 'paymaya')) {
-                return PaymentMethod::Maya;
-            }
-            if (str_contains($lower, 'bank')) {
-                return PaymentMethod::BankTransfer;
-            }
-            if (str_contains($lower, 'cash')) {
-                return PaymentMethod::Cash;
-            }
-            if (str_contains($lower, 'check') || str_contains($lower, 'cheque')) {
-                return PaymentMethod::Check;
-            }
+        $method = app(PaymentMethodSettingsService::class)->resolveEnabledValue(
+            $normalized !== '' ? $normalized : PaymentMethod::OnlinePayment->value,
+        );
+        if ($method === null) {
+            throw ValidationException::withMessages(['payment_method' => 'Choose a supported payment method.']);
         }
 
-        return PaymentMethod::OnlinePayment;
+        return $method;
     }
 
     /** @return array{0: StudentEnrollment|null, 1: StudentTuition|null} */

@@ -234,6 +234,7 @@ it('uses the live inventory price and records a locked stock deduction', functio
         ->post(portalUrlForAdministrators('/administrators/finance/payments'), [
             'student_id' => $student->id,
             'payment_method' => 'GCash',
+            'reference_number' => 'GCASH-INVENTORY-01',
             'items' => [[
                 'type' => 'item',
                 'id' => $product->id,
@@ -344,6 +345,7 @@ it('records fee and inventory spreadsheet rows for a student without tuition', f
                     'client_row_id' => 'lace-replacement',
                     'student_id' => $student->id,
                     'payment_method' => 'Maya',
+                    'reference_number' => 'MAYA-FEE-01',
                     'items' => [[
                         'type' => 'fee',
                         'fee_key' => 'lace_replacement',
@@ -354,6 +356,7 @@ it('records fee and inventory spreadsheet rows for a student without tuition', f
                     'client_row_id' => 'uniform',
                     'student_id' => $student->id,
                     'payment_method' => 'GCash',
+                    'reference_number' => 'GCASH-UNIFORM-01',
                     'items' => [[
                         'type' => 'item',
                         'id' => $uniform->id,
@@ -431,4 +434,36 @@ it('records valid spreadsheet rows, retains rejected rows, and makes retries ide
         ->and(AdminTransaction::query()->count())->toBe(1)
         ->and((float) $tuition->paid)->toBe(10.25)
         ->and((float) $tuition->total_balance)->toBe(29.75);
+});
+
+it('rejects missing payment references without affecting other spreadsheet rows', function (): void {
+    $cashier = paymentWorkspaceCashier();
+    $student = Student::factory()->create();
+
+    $this->actingAs($cashier)
+        ->from(portalUrlForAdministrators('/administrators/finance/payments/create'))
+        ->post(portalUrlForAdministrators('/administrators/finance/payments'), [
+            'student_id' => $student->id,
+            'payment_method' => 'GCash',
+            'reference_number' => '   ',
+            'items' => [['type' => 'fee', 'fee_key' => 'others', 'amount' => 100]],
+        ])
+        ->assertSessionHasErrors('reference_number');
+
+    expect(Transaction::query()->count())->toBe(0);
+
+    $this->postJson(portalUrlForAdministrators('/administrators/finance/payments/batch'), [
+        'batch_id' => (string) Str::uuid(),
+        'rows' => [
+            ['client_row_id' => 'missing', 'student_id' => $student->id, 'payment_method' => 'GCash',
+                'items' => [['type' => 'fee', 'fee_key' => 'others', 'amount' => 100]]],
+            ['client_row_id' => 'cash', 'student_id' => $student->id, 'payment_method' => 'Cash',
+                'items' => [['type' => 'fee', 'fee_key' => 'others', 'amount' => 50]]],
+        ],
+    ])->assertOk()
+        ->assertJsonPath('results.0.status', 'rejected')
+        ->assertJsonPath('results.1.status', 'recorded');
+
+    expect(Transaction::query()->count())->toBe(1)
+        ->and(Transaction::query()->sole()->payment_method)->toBe('Cash');
 });

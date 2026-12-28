@@ -13,6 +13,7 @@ use App\Models\StudentTuition;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
+use App\Services\PaymentMethodSettingsService;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -69,10 +70,17 @@ final readonly class RecordFinancePayment
             $this->fail('student_id', 'The selected student no longer exists.');
         }
 
+        $methodSettings = app(PaymentMethodSettingsService::class);
         $paymentMethod = mb_trim((string) ($payload['payment_method'] ?? ''));
-        if ($paymentMethod === '' || ! app(\App\Services\PaymentMethodSettingsService::class)->isEnabled($paymentMethod)) {
+        if ($paymentMethod === '' || ! $methodSettings->isEnabled($paymentMethod)) {
             $this->fail('payment_method', 'Choose a supported payment method.');
         }
+
+        $reference = $payload['reference_number'] ?? null;
+        if (($referenceError = $methodSettings->referenceError($paymentMethod, $reference)) !== null) {
+            $this->fail('reference_number', $referenceError);
+        }
+        $reference = mb_trim((string) $reference);
 
         $items = is_array($payload['items'] ?? null) ? $payload['items'] : [];
         if ($items === []) {
@@ -275,7 +283,7 @@ final readonly class RecordFinancePayment
             'semester' => $txSemester,
             'academic_period_source' => $txPeriodSource,
             'settlements' => $settlements,
-            'invoicenumber' => filled($payload['reference_number'] ?? null) ? (string) $payload['reference_number'] : null,
+            'invoicenumber' => $reference !== '' ? $reference : null,
             'user_id' => $cashier->id,
             'receipt_email_recipient' => $student->email ?: null,
         ]);

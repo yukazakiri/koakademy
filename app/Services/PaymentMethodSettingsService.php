@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Enums\PaymentMethod;
 use App\Models\GeneralSetting;
+use App\Models\StudentEnrollment;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\In;
 
@@ -79,6 +80,27 @@ final readonly class PaymentMethodSettingsService
     }
 
     /**
+     * Options for new enrollment payments. An empty policy allowlist means that
+     * any currently enabled institution method may be used.
+     *
+     * @return list<array{value: string, label: string, is_cash: bool, requires_reference: bool}>
+     */
+    public function enrollmentOptions(StudentEnrollment $enrollment): array
+    {
+        $options = $this->options();
+        if ($enrollment->workflow_runtime !== StudentEnrollment::WorkflowRuntimePolicyV1) {
+            return $options;
+        }
+
+        $enrollment->loadMissing('policySnapshot');
+        $allowed = data_get($enrollment->policySnapshot?->configuration, 'billing.allowed_payment_methods', []);
+
+        return is_array($allowed) && $allowed !== []
+            ? array_values(array_filter($options, static fn (array $method): bool => in_array($method['value'], $allowed, true)))
+            : $options;
+    }
+
+    /**
      * @return list<string>
      */
     public function enabledValues(): array
@@ -89,6 +111,68 @@ final readonly class PaymentMethodSettingsService
     public function isEnabled(string $value): bool
     {
         return in_array(mb_trim($value), $this->enabledValues(), true);
+    }
+
+    /**
+     * Resolve exact configured values before legacy built-in spellings. Never turn an
+     * unsupported method into cash or bypass the disabled state of a configured method.
+     */
+    public function resolveEnabledValue(string $value): ?string
+    {
+        $value = mb_trim($value);
+        foreach ($this->all() as $method) {
+            if ($method['value'] === $value) {
+                return $method['enabled'] ? $value : null;
+            }
+        }
+
+        $alias = mb_strtolower(str_replace(['_', '-'], ' ', $value));
+        $canonical = match ($alias) {
+            'cash' => PaymentMethod::Cash->value,
+            'check', 'cheque' => PaymentMethod::Check->value,
+            'gcash' => PaymentMethod::GCash->value,
+            'maya', 'paymaya' => PaymentMethod::Maya->value,
+            'bank transfer', 'banktransfer' => PaymentMethod::BankTransfer->value,
+            'credit card', 'creditcard', 'card' => PaymentMethod::CreditCard->value,
+            'debit card', 'debitcard' => PaymentMethod::DebitCard->value,
+            'online payment', 'onlinepayment', 'online' => PaymentMethod::OnlinePayment->value,
+            default => null,
+        };
+
+        return $canonical !== null && $this->isEnabled($canonical) ? $canonical : null;
+    }
+
+    public function requiresReference(string $value): bool
+    {
+        foreach ($this->all() as $method) {
+            if ($method['value'] === $value) {
+                return $method['requires_reference'];
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * A provider reference or invoice identifier occupies the existing transaction
+     * invoice-number field. Do not invent a reference or accept whitespace as one.
+     */
+    public function referenceError(string $value, mixed $reference): ?string
+    {
+        if ($reference !== null && ! is_string($reference) && ! is_int($reference)) {
+            return 'Payment reference must be text.';
+        }
+
+        $reference = mb_trim((string) $reference);
+        if (mb_strlen($reference) > 255) {
+            return 'Payment reference must not exceed 255 characters.';
+        }
+
+        if ($this->requiresReference($value) && $reference === '') {
+            return 'A payment reference is required for the selected payment method.';
+        }
+
+        return null;
     }
 
     public function isCash(string $value): bool

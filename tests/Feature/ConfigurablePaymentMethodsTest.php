@@ -11,6 +11,7 @@ use App\Finance\RecordFinancePayment;
 use App\Http\Requests\StoreFinancePaymentRequest;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\Transaction;
 use App\Models\User;
 use App\Services\PaymentMethodSettingsService;
 use Illuminate\Support\Facades\Validator;
@@ -39,6 +40,11 @@ it('allows institutions to add, rename, and disable recorded payment methods whi
         ->and($service->labelFor('Bank Transfer'))->toBe('Wire / IBAN Transfer')
         ->and($service->labelFor('GCash'))->toBe('GCash (Legacy)');
 
+    $legacyEnrollment = new StudentEnrollment(['workflow_runtime' => StudentEnrollment::WorkflowRuntimeLegacy]);
+    expect(array_column($service->enrollmentOptions($legacyEnrollment), 'value'))->toBe([
+        'Cash', 'Bank Transfer', 'SEPA Transfer', 'Campus Till',
+    ]);
+
     // StoreFinancePaymentRequest accepts custom method and rejects disabled GCash
     $request = new StoreFinancePaymentRequest;
     $rules = $request->rules();
@@ -47,6 +53,7 @@ it('allows institutions to add, rename, and disable recorded payment methods whi
     $pass = Validator::make([
         'student_id' => $student->id,
         'payment_method' => 'SEPA Transfer',
+        'reference_number' => 'SEPA-001',
         'items' => [['type' => 'fee', 'fee_key' => 'miscellaneous', 'amount' => 100]],
     ], $rules);
     expect($pass->errors()->has('payment_method'))->toBeFalse();
@@ -113,4 +120,82 @@ it('allows institutions to add, rename, and disable recorded payment methods whi
     );
     expect($res->successful)->toBeFalse()
         ->and($res->message)->toContain('not allowed by this enrollment policy');
+});
+
+it('enforces configured references for new finance transactions without revalidating historical idempotent receipts', function (): void {
+    $settings = app(PaymentMethodSettingsService::class);
+    $settings->update([
+        ['value' => 'Wire', 'requires_reference' => true, 'is_cash' => false],
+        ['value' => 'Campus Till', 'requires_reference' => false, 'is_cash' => true],
+    ]);
+    $student = Student::factory()->create();
+    $actor = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    $writer = app(RecordFinancePayment::class);
+    $payload = [
+        'student_id' => $student->id,
+        'payment_method' => 'Wire',
+        'items' => [['type' => 'fee', 'fee_key' => 'others', 'amount' => 100]],
+    ];
+
+    expect(fn () => $writer->record($actor, $payload))->toThrow(ValidationException::class);
+    expect(fn () => $writer->record($actor, [...$payload, 'reference_number' => '   ']))->toThrow(ValidationException::class);
+    expect(Transaction::query()->count())->toBe(0);
+
+    $receipt = $writer->record($actor, [...$payload, 'reference_number' => ' WIRE-123 '], 'wire-reference-test');
+    expect($receipt->transaction->invoicenumber)->toBe('WIRE-123');
+
+    $cash = $writer->record($actor, [...$payload, 'payment_method' => 'Campus Till'], 'cash-reference-test');
+    expect($cash->transaction->invoicenumber)->toBeNull();
+
+    $settings->update([
+        ['value' => 'Wire', 'enabled' => false, 'requires_reference' => true],
+        ['value' => 'Campus Till', 'requires_reference' => true, 'is_cash' => true],
+    ]);
+    $retry = $writer->record($actor, [...$payload, 'payment_method' => 'Campus Till'], 'cash-reference-test');
+    expect($retry->duplicate)->toBeTrue()
+        ->and($retry->transaction->id)->toBe($cash->transaction->id)
+        ->and($retry->transaction->invoicenumber)->toBeNull()
+        ->and(Transaction::query()->count())->toBe(2);
+});
+
+it('requires references on every newly recorded enrollment transaction even when receipt mode is optional', function (): void {
+    app(PaymentMethodSettingsService::class)->update([
+        ['value' => 'Wire', 'requires_reference' => true, 'is_cash' => false],
+        ['value' => 'Cash', 'requires_reference' => false, 'is_cash' => true],
+    ]);
+    $actor = User::factory()->create(['role' => UserRole::SuperAdmin]);
+    $enrollment = StudentEnrollment::factory()->create();
+    $fee = $enrollment->additionalFees()->create([
+        'fee_name' => 'Laboratory kit',
+        'amount' => 50,
+        'is_separate_transaction' => true,
+    ]);
+    $context = EnrollmentContext::fromEnrollment($enrollment, actor: $actor);
+    $service = app(EnrollmentPaymentService::class);
+    $config = ['receipt_mode' => 'optional', 'record_transaction' => true];
+    $payload = ['payment_method' => 'Wire', 'settlements' => ['tuition_fee' => 100]];
+
+    $missing = $service->record($context, [...$config, 'runtime_payload' => $payload], 'wire-enrollment');
+    expect($missing->successful)->toBeFalse()
+        ->and($missing->message)->toContain('reference is required');
+
+    $missingFee = $service->record($context, [...$config, 'runtime_payload' => [...$payload, 'invoicenumber' => 'WIRE-MAIN']], 'wire-enrollment');
+    expect($missingFee->successful)->toBeFalse()
+        ->and($missingFee->message)->toContain('Laboratory kit')
+        ->and(Transaction::query()->count())->toBe(0);
+
+    $result = $service->record($context, [...$config, 'runtime_payload' => [
+        ...$payload, 'invoicenumber' => 'WIRE-MAIN', "separate_fee_{$fee->id}_transaction" => 'WIRE-FEE',
+    ]], 'wire-enrollment');
+    expect($result->successful)->toBeTrue()
+        ->and(Transaction::query()->count())->toBe(2)
+        ->and(Transaction::query()->where('invoicenumber', 'WIRE-MAIN')->exists())->toBeTrue()
+        ->and(Transaction::query()->where('invoicenumber', 'WIRE-FEE')->exists())->toBeTrue();
+
+    $noReceipt = $service->record($context, [
+        'receipt_mode' => 'none', 'record_transaction' => false,
+        'runtime_payload' => ['reason' => 'Authorized workflow verification without a new transaction'],
+    ], 'no-transaction');
+    expect($noReceipt->successful)->toBeTrue()
+        ->and(Transaction::query()->count())->toBe(2);
 });

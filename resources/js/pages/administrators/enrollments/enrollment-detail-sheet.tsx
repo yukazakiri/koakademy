@@ -99,7 +99,6 @@ type EnrollmentDetailSheetProps = {
     onMutationSuccess?: () => void;
 };
 
-const DEFAULT_PAYMENT_METHODS = ["Cash", "Bank Transfer", "GCash", "Maya", "Check", "Online Payment"];
 
 function makeIdempotencyKey(prefix: string): string {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -156,7 +155,7 @@ export function EnrollmentDetailSheet({
 
     // Inline Cashier Verification form state
     const [invoiceNumber, setInvoiceNumber] = useState("");
-    const [paymentMethod, setPaymentMethod] = useState("Cash");
+    const [paymentMethod, setPaymentMethod] = useState("");
     const [registrationFee, setRegistrationFee] = useState("0");
     const [tuitionFee, setTuitionFee] = useState("0");
     const [miscFee, setMiscFee] = useState("0");
@@ -184,9 +183,7 @@ export function EnrollmentDetailSheet({
                 setOtherFee("0");
             }
             const allowedMethods = response.data.workflow?.allowed_payment_methods;
-            if (Array.isArray(allowedMethods) && allowedMethods.length > 0) {
-                setPaymentMethod(allowedMethods[0]);
-            }
+            setPaymentMethod(allowedMethods?.[0] ?? "");
         } catch {
             setDetail(null);
             setError("Could not load this enrollment dossier. Try again or open the full record.");
@@ -503,10 +500,7 @@ export function EnrollmentDetailSheet({
         enrollment?.tuition?.paid ??
         (tuitionOverall !== null && tuitionBalance !== null ? Math.max(0, tuitionOverall - tuitionBalance) : null);
     const settlementPct = tuitionSettlementPercent(tuitionOverall, tuitionBalance);
-    const paymentMethods =
-        detail?.workflow?.allowed_payment_methods && detail.workflow.allowed_payment_methods.length > 0
-            ? detail.workflow.allowed_payment_methods
-            : DEFAULT_PAYMENT_METHODS;
+    const paymentMethods = detail?.workflow?.allowed_payment_methods ?? [];
 
     const canUndoDept =
         !isPolicyRuntime &&
@@ -933,6 +927,9 @@ export function EnrollmentDetailSheet({
                                                     ))}
                                                 </SelectContent>
                                             </Select>
+                                            {paymentMethods.length === 0 && (
+                                                <p className="text-destructive text-xs">No configured payment methods are available.</p>
+                                            )}
                                         </div>
                                     </div>
 
@@ -999,7 +996,7 @@ export function EnrollmentDetailSheet({
                                         <Button type="button" variant="ghost" size="xs" onClick={() => setCashierOpen(false)}>
                                             Cancel
                                         </Button>
-                                        <Button type="submit" size="xs" disabled={busyAction !== null} className="gap-1.5">
+                                        <Button type="submit" size="xs" disabled={busyAction !== null || paymentMethods.length === 0} className="gap-1.5">
                                             {busyAction === "cashier" && <Loader2 className="size-3 animate-spin" />}
                                             Confirm &amp; Enroll
                                         </Button>

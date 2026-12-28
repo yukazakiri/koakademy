@@ -261,3 +261,89 @@ it('supports CHED table conversion for transferee decimal grades', function (): 
         ->and($service->evaluate(2.0, $policy, ['is_transferee' => true])['equivalent_percentage'])->toBe(87.0)
         ->and($service->evaluate(3.0, $policy, ['is_transferee' => true])['equivalent_percentage'])->toBe(75.0);
 });
+
+it('re-normalizes weights when optional components are left blank', function (): void {
+    $policy = [
+        ...GradingSystemService::defaults(),
+        'decimal_places' => 2,
+        'components' => [
+            ['id' => 'prelim', 'key' => 'prelim', 'label' => 'Prelim', 'weight' => 30, 'required' => true, 'sort_order' => 0],
+            ['id' => 'midterm', 'key' => 'midterm', 'label' => 'Midterm', 'weight' => 30, 'required' => true, 'sort_order' => 1],
+            ['id' => 'project', 'key' => 'project', 'label' => 'Optional Project', 'weight' => 40, 'required' => false, 'sort_order' => 2],
+        ],
+    ];
+
+    // (80 * 0.30 + 90 * 0.30) / 0.60 = 51 / 0.60 = 85.0
+    $result = app(GradeEvaluationService::class)->calculate([
+        'prelim' => 80,
+        'midterm' => 90,
+        'project' => null,
+    ], $policy);
+
+    expect($result['numeric_grade'])->toBe(85.0)
+        ->and($result['outcome'])->toBe('pass')
+        ->and($result['components'])->toBe([
+            'prelim' => 80.0,
+            'midterm' => 90.0,
+            'project' => null,
+        ]);
+});
+
+it('returns incomplete and null when only a zero-weight optional component is entered', function (): void {
+    $policy = [
+        ...GradingSystemService::defaults(),
+        'components' => [
+            ['id' => 'bonus', 'key' => 'bonus', 'label' => 'Bonus', 'weight' => 0, 'required' => false, 'sort_order' => 0],
+            ['id' => 'final', 'key' => 'final', 'label' => 'Final', 'weight' => 100, 'required' => false, 'sort_order' => 1],
+        ],
+    ];
+
+    $result = app(GradeEvaluationService::class)->calculate([
+        'bonus' => 95,
+        'final' => null,
+    ], $policy);
+
+    expect($result['numeric_grade'])->toBeNull()
+        ->and($result['outcome'])->toBe('incomplete')
+        ->and($result['symbol'])->toBeNull();
+});
+
+it('preserves 3 and 4 decimal places when configured on the grading policy', function (): void {
+    $service = app(GradeEvaluationService::class);
+
+    $policy3 = [
+        ...GradingSystemService::defaults(),
+        'numeric_min' => 1.0,
+        'numeric_max' => 5.0,
+        'direction' => 'lower_is_better',
+        'decimal_places' => 3,
+        'bands' => [
+            ['id' => 'pass', 'label' => 'Pass', 'min' => 1.0, 'max' => 3.0, 'symbol' => null, 'outcome' => 'pass', 'quality_points' => 3.0, 'color' => 'success', 'sort_order' => 0],
+            ['id' => 'fail', 'label' => 'Fail', 'min' => 3.0001, 'max' => 5.0, 'symbol' => null, 'outcome' => 'fail', 'quality_points' => 0.0, 'color' => 'destructive', 'sort_order' => 1],
+        ],
+        'components' => [
+            ['id' => 'prelim', 'key' => 'prelim', 'label' => 'Prelim', 'weight' => 30, 'required' => true, 'sort_order' => 0],
+            ['id' => 'midterm', 'key' => 'midterm', 'label' => 'Midterm', 'weight' => 30, 'required' => true, 'sort_order' => 1],
+            ['id' => 'final', 'key' => 'final', 'label' => 'Final', 'weight' => 40, 'required' => false, 'sort_order' => 2],
+        ],
+    ];
+
+    // (1.255 * 0.3 + 1.505 * 0.3) / 0.6 = 1.38; test 3-decimal value directly & via calc
+    $eval3 = $service->evaluate(1.7554, $policy3);
+    expect($eval3['numeric_grade'])->toBe(1.755)
+        ->and($eval3['outcome'])->toBe('pass');
+
+    $calc3 = $service->calculate(['prelim' => 1.123, 'midterm' => 1.456, 'final' => 1.789], $policy3);
+    // 1.123*0.3 + 1.456*0.3 + 1.789*0.4 = 0.3369 + 0.4368 + 0.7156 = 1.4893 -> 1.489
+    expect($calc3['numeric_grade'])->toBe(1.489);
+
+    $policy4 = [
+        ...$policy3,
+        'decimal_places' => 4,
+    ];
+    $eval4 = $service->evaluate(1.75254, $policy4);
+    expect($eval4['numeric_grade'])->toBe(1.7525);
+
+    $calc4 = $service->calculate(['prelim' => 1.123, 'midterm' => 1.456, 'final' => 1.789], $policy4);
+    expect($calc4['numeric_grade'])->toBe(1.4893);
+});

@@ -329,6 +329,21 @@ final class Classes extends Model
         return $this->hasMany(ClassPost::class, 'class_id');
     }
 
+    public function topics(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(ClassTopic::class, 'class_id')->orderBy('sort_order')->orderBy('id');
+    }
+
+    public function gradingConfig(): \Illuminate\Database\Eloquent\Relations\HasOne
+    {
+        return $this->hasOne(ClassGradingConfig::class, 'class_id');
+    }
+
+    public function gradingCategories(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(ClassGradingCategory::class, 'class_id')->orderBy('sort_order')->orderBy('id');
+    }
+
     /**
      * The courses this class belongs to
      */

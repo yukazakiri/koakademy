@@ -9,10 +9,13 @@ use App\Enums\FinancialDocumentType;
 use App\Enums\StudentType;
 use App\Enums\SubjectEnrolledEnum;
 use App\Http\Controllers\Controller;
+use App\Learning\SubmissionService;
 use App\Models\AdditionalFee;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
+use App\Models\Classes;
 use App\Models\ClassPost;
+use App\Models\ClassPostSubmission;
 use App\Models\FinancialDocumentIssuance;
 use App\Models\GradeReleaseClearance;
 use App\Models\School;
@@ -226,6 +229,7 @@ final class StudentPortalController extends Controller
             ? $this->buildFinancePayload($student, $currencyCode, $originResolver)
             : $this->buildDisabledFinancePayload($currencyCode);
         $announcements = $this->buildAnnouncements($student, $enrolledClassIds);
+        $dueSoon = $this->buildDueSoonItems($student, $currentEnrollments);
         $events = app(StudentCredentialRequestService::class)->upcomingEventsForUser($user);
         $activeHolds = $this->resolveActiveHolds($student);
         $holdNote = $this->formatHoldNoteFromActiveHolds($activeHolds);
@@ -311,6 +315,8 @@ final class StudentPortalController extends Controller
             'courses' => $courses,
             'previous_term_label' => $previousTermLabel,
             'previous_term_courses' => $previousTermCourses,
+            'grading_policy' => $gradingConfig,
+            'due_soon' => $dueSoon,
             'checklist' => $checklist,
             'finance_enabled' => $financeEnabled,
             'finance' => $finance,
@@ -356,6 +362,8 @@ final class StudentPortalController extends Controller
             ->values()
             ->all();
         $attendancePercentMap = $this->computeAttendancePercentMap($student, $classIds);
+
+        $decimalPlaces = max(0, min(4, (int) ($gradingConfig['decimal_places'] ?? 2)));
 
         foreach ($enrollments as $enrollment) {
             $class = $enrollment->class;
@@ -409,6 +417,31 @@ final class StudentPortalController extends Controller
                 'is_enrolled' => true,
             ];
 
+            $componentsPayload = [];
+            if ($published !== []) {
+                $rawComponents = is_array($published['grading_components'] ?? null)
+                    ? $published['grading_components']
+                    : (is_array($enrollment->grading_components) ? $enrollment->grading_components : []);
+
+                foreach ($rawComponents as $compKey => $compVal) {
+                    if ($compVal !== null && $compVal !== '') {
+                        $componentsPayload[(string) $compKey] = $this->formatGrade($compVal, $decimalPlaces);
+                    }
+                }
+
+                if ($componentsPayload === []) {
+                    if ($enrollment->prelim_grade !== null) {
+                        $componentsPayload['prelim'] = $this->formatGrade($enrollment->prelim_grade, $decimalPlaces);
+                    }
+                    if ($enrollment->midterm_grade !== null) {
+                        $componentsPayload['midterm'] = $this->formatGrade($enrollment->midterm_grade, $decimalPlaces);
+                    }
+                    if (($published['finals_grade'] ?? null) !== null) {
+                        $componentsPayload['final'] = $this->formatGrade($published['finals_grade'], $decimalPlaces);
+                    }
+                }
+            }
+
             $courses[] = [
                 'id' => (int) $class->id,
                 'subject_id' => $subjectId,
@@ -419,9 +452,13 @@ final class StudentPortalController extends Controller
                 'section' => (string) ($class->section ?? 'TBA'),
                 'instructor' => (string) ($class->faculty?->full_name ?? 'TBA'),
                 'sessions' => $sessions,
-                'midterm_rating' => $this->formatGrade($enrollment->midterm_grade),
-                'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null),
-                'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null),
+                'midterm_rating' => $this->formatGrade($enrollment->midterm_grade, $decimalPlaces),
+                'final_rating' => $this->formatGrade($published['finals_grade'] ?? $published['grade_symbol'] ?? null, $decimalPlaces),
+                'final_grade' => $this->formatGrade($published['total_average'] ?? $published['grade_symbol'] ?? null, $decimalPlaces),
+                'grade_symbol' => $published['grade_symbol'] ?? null,
+                'grade_outcome' => $published['grade_outcome'] ?? null,
+                'grade_quality_points' => $published['grade_quality_points'] ?? null,
+                'components' => $componentsPayload === [] ? (object) [] : $componentsPayload,
                 'attendance_percent' => $attendancePercentMap[(int) $class->id] ?? 100,
             ];
         }
@@ -1518,7 +1555,112 @@ final class StudentPortalController extends Controller
         }
     }
 
-    private function formatGrade(mixed $value): string
+    /**
+     * @param  Collection<int, ClassEnrollment>  $enrollments
+     * @return list<array<string, mixed>>
+     */
+    private function buildDueSoonItems(Student $student, Collection $enrollments): array
+    {
+        if (! (bool) config('mobile.lms_classroom_enabled', true) || $enrollments->isEmpty()) {
+            return [];
+        }
+
+        try {
+            if (! Schema::hasTable('class_posts') || ! Schema::hasTable('class_post_submissions')) {
+                return [];
+            }
+
+            $policy = app(ClassPostPolicy::class);
+            $submissionService = app(SubmissionService::class);
+            $enrollmentByClassId = $enrollments
+                ->filter(static fn (ClassEnrollment $e): bool => $e->class !== null)
+                ->keyBy('class_id');
+
+            if ($enrollmentByClassId->isEmpty()) {
+                return [];
+            }
+
+            $classIds = $enrollmentByClassId->keys()->map(static fn (mixed $id): int => (int) $id)->values()->all();
+            $visiblePosts = ClassPost::query()
+                ->whereIn('class_id', $classIds)
+                ->tap(static fn ($query) => $policy->scopeVisibleToStudent($query, $student))
+                ->latest('id')
+                ->get()
+                ->filter(static function (ClassPost $post) use ($enrollmentByClassId, $policy): bool {
+                    $enrollment = $enrollmentByClassId->get($post->class_id);
+
+                    return $enrollment instanceof ClassEnrollment && $policy->isVisibleToEnrollment($post, $enrollment);
+                })
+                ->values();
+
+            if ($visiblePosts->isEmpty()) {
+                return [];
+            }
+
+            $submittedPostIds = ClassPostSubmission::query()
+                ->where('student_id', $student->id)
+                ->whereIn('class_post_id', $visiblePosts->pluck('id'))
+                ->whereNotIn('status', ['unsubmitted', 'draft'])
+                ->pluck('class_post_id')
+                ->map(static fn (mixed $id): int => (int) $id)
+                ->all();
+
+            $timezone = (string) config('app.timezone', 'UTC');
+            $items = [];
+
+            foreach ($visiblePosts as $post) {
+                if (! $submissionService->isSubmittable($post) || in_array((int) $post->id, $submittedPostIds, true)) {
+                    continue;
+                }
+
+                $effectiveDueAt = $submissionService->resolveEffectiveDueAt($post);
+                if ($effectiveDueAt === null) {
+                    continue;
+                }
+
+                /** @var ClassEnrollment|null $enrollment */
+                $enrollment = $enrollmentByClassId->get($post->class_id);
+                /** @var Classes|null $class */
+                $class = $enrollment?->class;
+                if (! $class instanceof Classes) {
+                    continue;
+                }
+
+                $subject = $class->isShs()
+                    ? $class->shsSubject
+                    : ($class->subject ?? $class->subjectByCode ?? $class->subjectByCodeFallback);
+
+                $items[] = [
+                    'sort_ts' => $effectiveDueAt->getTimestamp(),
+                    'payload' => [
+                        'post_id' => $post->id,
+                        'class_id' => $class->id,
+                        'subject_code' => (string) ($subject?->code ?? $class->subject_code ?? 'N/A'),
+                        'section' => (string) ($class->section ?? 'N/A'),
+                        'title' => $post->title,
+                        'type' => $post->type?->value ?? (string) $post->type,
+                        'due_date' => $post->due_date?->toDateString() ?? $effectiveDueAt->copy()->timezone($timezone)->toDateString(),
+                        'due_at' => $effectiveDueAt->copy()->timezone($timezone)->toIso8601String(),
+                        'late_policy' => $submissionService->resolveEffectiveLatePolicy($post, $class),
+                        'total_points' => $post->total_points,
+                        'is_overdue' => now()->greaterThan($effectiveDueAt),
+                    ],
+                ];
+            }
+
+            usort($items, static fn (array $a, array $b): int => $a['sort_ts'] <=> $b['sort_ts']);
+
+            return array_slice(
+                array_map(static fn (array $item): array => $item['payload'], $items),
+                0,
+                10,
+            );
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    private function formatGrade(mixed $value, int $decimalPlaces = 2): string
     {
         if ($value instanceof BackedEnum) {
             $value = $value->value;
@@ -1529,7 +1671,9 @@ final class StudentPortalController extends Controller
         }
 
         if (is_numeric($value)) {
-            return number_format((float) $value, 2);
+            $places = max(0, min(4, $decimalPlaces));
+
+            return number_format((float) $value, $places);
         }
 
         return (string) $value;
@@ -1562,8 +1706,10 @@ final class StudentPortalController extends Controller
         $numericMin = (float) ($gradingConfig['numeric_min'] ?? 0);
         $numericMax = (float) ($gradingConfig['numeric_max'] ?? 100);
         $scaleLabel = $direction === 'lower_is_better'
-            ? number_format($numericMin, min($decimalPlaces, 2)).'–'.number_format($numericMax, min($decimalPlaces, 2))
-            : (int) $numericMin.'–'.(int) $numericMax;
+            ? number_format($numericMin, $decimalPlaces).'–'.number_format($numericMax, $decimalPlaces)
+            : ($decimalPlaces > 0 && ($numericMax <= 10.0 || $numericMin != (float) (int) $numericMin || $numericMax != (float) (int) $numericMax)
+                ? number_format($numericMin, $decimalPlaces).'–'.number_format($numericMax, $decimalPlaces)
+                : (int) $numericMin.'–'.(int) $numericMax);
 
         $emptyPayload = [
             'grading' => [

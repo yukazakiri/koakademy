@@ -10,6 +10,7 @@ use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Faculty;
 use App\Models\Schedule;
+use App\Models\School;
 use App\Models\User;
 use App\Services\GradeEvaluationService;
 use App\Services\GradingSystemService;
@@ -215,7 +216,7 @@ final class FacultyController extends Controller
      *
      * Returns detailed information about a specific class (must belong to the authenticated faculty).
      */
-    public function classDetails(Request $request, int|string $classId): JsonResponse
+    public function classDetails(Request $request, int|string $classId, GradingSystemService $gradingSystem): JsonResponse
     {
         /** @var User|null $user */
         $user = $request->user();
@@ -260,6 +261,14 @@ final class FacultyController extends Controller
         ]);
         $class->loadCount('class_enrollments');
 
+        $school = $class->school_id ? School::query()->find($class->school_id) : null;
+        $policy = $gradingSystem->getConfig($school);
+
+        $totalEnrollments = $class->class_enrollments->count();
+        $finalizedEnrollments = $class->class_enrollments
+            ->filter(static fn (ClassEnrollment $e): bool => (bool) $e->is_grades_finalized)
+            ->count();
+
         return response()->json([
             'data' => [
                 'id' => $class->id,
@@ -270,6 +279,15 @@ final class FacultyController extends Controller
                 'school_year' => $class->school_year,
                 'semester' => $class->semester,
                 'classification' => $class->classification,
+                'is_shs' => $class->isShs(),
+                'auto_average' => (bool) config('class_grading.auto_calculate_average', true),
+                'grading_policy' => $policy,
+                'grades_finalized' => [
+                    'total' => $totalEnrollments,
+                    'finalized' => $finalizedEnrollments,
+                    'all_finalized' => $totalEnrollments > 0 && $finalizedEnrollments === $totalEnrollments,
+                    'any_finalized' => $finalizedEnrollments > 0,
+                ],
                 'maximum_slots' => $class->maximum_slots,
                 'enrolled_count' => $class->class_enrollments_count,
                 'room' => $class->Room ? [
@@ -306,7 +324,13 @@ final class FacultyController extends Controller
                         'midterm' => $enrollment->midterm_grade,
                         'finals' => $enrollment->finals_grade,
                         'total_average' => $enrollment->total_average,
-                        'is_finalized' => $enrollment->is_grades_finalized,
+                        'is_finalized' => (bool) $enrollment->is_grades_finalized,
+                        'is_verified' => (bool) $enrollment->is_grades_verified,
+                        'symbol' => $enrollment->grade_symbol,
+                        'outcome' => $enrollment->grade_outcome,
+                        'quality_points' => $enrollment->grade_quality_points,
+                        'components' => $enrollment->grading_components ?? (object) [],
+                        'remarks' => $enrollment->remarks,
                     ],
                 ])->values()->toArray(),
             ],
@@ -1139,21 +1163,30 @@ final class FacultyController extends Controller
             ], 403);
         }
 
-        $policy = $gradingSystem->ensureConfig();
-        if ($policy['input_type'] !== 'numeric') {
-            return response()->json([
-                'error' => true,
-                'message' => 'Symbolic grading policies require a final symbol workflow.',
-                'code' => 'SYMBOLIC_POLICY',
-            ], 422);
+        $school = $class->school_id ? School::query()->find($class->school_id) : null;
+        $policy = $gradingSystem->ensureConfig($school);
+        $isSymbolic = ($policy['input_type'] ?? 'numeric') === 'symbol';
+        $componentKeys = collect($policy['components'] ?? [])->pluck('key')->all();
+        $decimalPlaces = max(0, min(4, (int) ($policy['decimal_places'] ?? 2)));
+
+        $rules = [
+            'grade_symbol' => ['nullable', 'string', 'max:32'],
+            'symbol' => ['nullable', 'string', 'max:32'],
+            'remarks' => ['nullable', 'string', 'max:500'],
+        ];
+
+        if (! $isSymbolic) {
+            $minRule = 'min:'.$policy['numeric_min'];
+            $maxRule = 'max:'.$policy['numeric_max'];
+            $rules['components'] = ['nullable', 'array'];
+            $rules['components.*'] = ['nullable', 'numeric', $minRule, $maxRule];
+            $rules['prelim_grade'] = ['nullable', 'numeric', $minRule, $maxRule];
+            $rules['midterm_grade'] = ['nullable', 'numeric', $minRule, $maxRule];
+            $rules['finals_grade'] = ['nullable', 'numeric', $minRule, $maxRule];
+            $rules['average'] = ['nullable', 'numeric', $minRule, $maxRule];
         }
 
-        $validator = Validator::make($request->all(), [
-            'prelim_grade' => ['nullable', 'numeric', 'min:'.$policy['numeric_min'], 'max:'.$policy['numeric_max']],
-            'midterm_grade' => ['nullable', 'numeric', 'min:'.$policy['numeric_min'], 'max:'.$policy['numeric_max']],
-            'finals_grade' => ['nullable', 'numeric', 'min:'.$policy['numeric_min'], 'max:'.$policy['numeric_max']],
-            'remarks' => ['nullable', 'string', 'max:500'],
-        ]);
+        $validator = Validator::make($request->all(), $rules);
 
         if ($validator->fails()) {
             return response()->json([
@@ -1166,7 +1199,26 @@ final class FacultyController extends Controller
 
         $data = $validator->validated();
 
-        $result = DB::transaction(function () use ($enrollmentId, $class, $data, $policy, $gradeEvaluation): array {
+        $hasGradeInput = $isSymbolic
+            ? ($request->exists('grade_symbol') || $request->exists('symbol'))
+            : ($request->exists('components')
+                || $request->exists('prelim_grade')
+                || $request->exists('midterm_grade')
+                || $request->exists('finals_grade')
+                || $request->exists('average'));
+
+        $result = DB::transaction(function () use (
+            $enrollmentId,
+            $class,
+            $data,
+            $request,
+            $policy,
+            $isSymbolic,
+            $componentKeys,
+            $decimalPlaces,
+            $hasGradeInput,
+            $gradeEvaluation,
+        ): array {
             ClassEnrollment::acquireGradeWriteLock();
 
             $lockedEnrollment = ClassEnrollment::query()
@@ -1206,41 +1258,235 @@ final class FacultyController extends Controller
                 ];
             }
 
-            $evaluation = $gradeEvaluation->calculate([
-                'prelim' => $data['prelim_grade'] ?? $lockedEnrollment->prelim_grade,
-                'midterm' => $data['midterm_grade'] ?? $lockedEnrollment->midterm_grade,
-                'final' => $data['finals_grade'] ?? $lockedEnrollment->finals_grade,
-            ], $policy);
-            $data['total_average'] = $evaluation['numeric_grade'];
-            $data['grading_components'] = $evaluation['components'];
-            $data['grade_symbol'] = $evaluation['symbol'];
-            $data['grade_outcome'] = $evaluation['outcome'];
-            $data['grade_quality_points'] = $evaluation['quality_points'];
-            $data['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+            if ($hasGradeInput && $class->isShs()) {
+                return [
+                    'status' => 403,
+                    'payload' => [
+                        'error' => true,
+                        'message' => 'Official SHS term grades are managed through LIS; use the Classwork Gradebook for formative tracking and export.',
+                        'code' => 'LIS_MANAGED',
+                    ],
+                ];
+            }
 
-            $lockedEnrollment->fill($data);
-            $lockedEnrollment->save();
+            $updates = [];
+            if (array_key_exists('remarks', $data)) {
+                $updates['remarks'] = $data['remarks'];
+            }
+
+            if ($hasGradeInput) {
+                if ($isSymbolic) {
+                    $symbolInput = $data['grade_symbol'] ?? $data['symbol'] ?? null;
+                    $evaluation = $gradeEvaluation->evaluate($symbolInput, $policy);
+
+                    $updates['prelim_grade'] = null;
+                    $updates['midterm_grade'] = null;
+                    $updates['finals_grade'] = null;
+                    $updates['total_average'] = null;
+                    $updates['grading_components'] = null;
+                    $updates['grade_symbol'] = $evaluation['symbol'] ?? ($symbolInput ? mb_strtoupper(mb_trim((string) $symbolInput)) : null);
+                    $updates['grade_outcome'] = $evaluation['outcome'];
+                    $updates['grade_quality_points'] = $evaluation['quality_points'];
+                    $updates['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+                } else {
+                    $existingComponents = is_array($lockedEnrollment->grading_components)
+                        ? $lockedEnrollment->grading_components
+                        : [];
+
+                    if ($existingComponents === []) {
+                        if ($lockedEnrollment->prelim_grade !== null) {
+                            $existingComponents['prelim'] = (float) $lockedEnrollment->prelim_grade;
+                        }
+                        if ($lockedEnrollment->midterm_grade !== null) {
+                            $existingComponents['midterm'] = (float) $lockedEnrollment->midterm_grade;
+                        }
+                        if ($lockedEnrollment->finals_grade !== null) {
+                            $finalKey = in_array('finals', $componentKeys, true) && ! in_array('final', $componentKeys, true) ? 'finals' : 'final';
+                            $existingComponents[$finalKey] = (float) $lockedEnrollment->finals_grade;
+                        }
+                    }
+
+                    $incomingComponents = is_array($data['components'] ?? null) ? $data['components'] : [];
+                    $mergedScores = [];
+
+                    foreach ($componentKeys as $key) {
+                        if (array_key_exists($key, $incomingComponents)) {
+                            $mergedScores[$key] = $incomingComponents[$key];
+                        } elseif ($key === 'final' && array_key_exists('finals', $incomingComponents)) {
+                            $mergedScores[$key] = $incomingComponents['finals'];
+                        } elseif ($key === 'finals' && array_key_exists('final', $incomingComponents)) {
+                            $mergedScores[$key] = $incomingComponents['final'];
+                        } elseif ($key === 'prelim' && $request->exists('prelim_grade')) {
+                            $mergedScores[$key] = $data['prelim_grade'] ?? null;
+                        } elseif ($key === 'midterm' && $request->exists('midterm_grade')) {
+                            $mergedScores[$key] = $data['midterm_grade'] ?? null;
+                        } elseif (in_array($key, ['final', 'finals'], true) && $request->exists('finals_grade')) {
+                            $mergedScores[$key] = $data['finals_grade'] ?? null;
+                        } elseif (array_key_exists($key, $existingComponents)) {
+                            $mergedScores[$key] = $existingComponents[$key];
+                        } else {
+                            $mergedScores[$key] = null;
+                        }
+                    }
+
+                    // Overlay explicit top-level prelim/midterm/finals even if componentKeys differs
+                    $prelimValue = array_key_exists('prelim', $mergedScores)
+                        ? $mergedScores['prelim']
+                        : ($request->exists('prelim_grade') ? ($data['prelim_grade'] ?? null) : $lockedEnrollment->prelim_grade);
+                    $midtermValue = array_key_exists('midterm', $mergedScores)
+                        ? $mergedScores['midterm']
+                        : ($request->exists('midterm_grade') ? ($data['midterm_grade'] ?? null) : $lockedEnrollment->midterm_grade);
+                    $finalsValue = array_key_exists('final', $mergedScores)
+                        ? $mergedScores['final']
+                        : (array_key_exists('finals', $mergedScores)
+                            ? $mergedScores['finals']
+                            : ($request->exists('finals_grade') ? ($data['finals_grade'] ?? null) : $lockedEnrollment->finals_grade));
+
+                    $evaluation = $gradeEvaluation->calculate($mergedScores, $policy);
+
+                    if ($request->exists('average') && is_numeric($data['average'] ?? null)) {
+                        $finalAverage = round((float) $data['average'], $decimalPlaces);
+                        $overrideEval = $gradeEvaluation->evaluate($finalAverage, $policy);
+                        $gradeSymbol = $overrideEval['symbol'];
+                        $gradeOutcome = $overrideEval['outcome'];
+                        $gradeQualityPoints = $overrideEval['quality_points'];
+                    } else {
+                        $finalAverage = $evaluation['numeric_grade'];
+                        $gradeSymbol = $evaluation['symbol'];
+                        $gradeOutcome = $evaluation['outcome'];
+                        $gradeQualityPoints = $evaluation['quality_points'];
+                    }
+
+                    $updates['prelim_grade'] = $prelimValue;
+                    $updates['midterm_grade'] = $midtermValue;
+                    $updates['finals_grade'] = $finalsValue;
+                    $updates['total_average'] = $finalAverage;
+                    $updates['grading_components'] = $evaluation['components'];
+                    $updates['grade_symbol'] = $gradeSymbol;
+                    $updates['grade_outcome'] = $gradeOutcome;
+                    $updates['grade_quality_points'] = $gradeQualityPoints;
+                    $updates['grading_policy_version_id'] = $policy['policy_version_id'] ?? null;
+                }
+            }
+
+            if ($updates !== []) {
+                $lockedEnrollment->fill($updates);
+                $lockedEnrollment->save();
+            }
+
+            $fresh = $lockedEnrollment->fresh() ?? $lockedEnrollment;
 
             return [
                 'status' => 200,
                 'payload' => [
                     'message' => 'Grades updated successfully.',
                     'data' => [
-                        'enrollment_id' => $lockedEnrollment->id,
-                        'class_id' => $lockedEnrollment->class_id,
-                        'student_id' => $lockedEnrollment->student_id,
-                        'prelim_grade' => $lockedEnrollment->prelim_grade,
-                        'midterm_grade' => $lockedEnrollment->midterm_grade,
-                        'finals_grade' => $lockedEnrollment->finals_grade,
-                        'total_average' => $lockedEnrollment->total_average,
-                        'is_finalized' => $lockedEnrollment->is_grades_finalized,
-                        'remarks' => $lockedEnrollment->remarks,
+                        'enrollment_id' => $fresh->id,
+                        'class_id' => $fresh->class_id,
+                        'student_id' => $fresh->student_id,
+                        'prelim_grade' => $fresh->prelim_grade,
+                        'midterm_grade' => $fresh->midterm_grade,
+                        'finals_grade' => $fresh->finals_grade,
+                        'total_average' => $fresh->total_average,
+                        'grade_symbol' => $fresh->grade_symbol,
+                        'grade_outcome' => $fresh->grade_outcome,
+                        'grade_quality_points' => $fresh->grade_quality_points,
+                        'grading_components' => $fresh->grading_components ?? (object) [],
+                        'components' => $fresh->grading_components ?? (object) [],
+                        'is_finalized' => (bool) $fresh->is_grades_finalized,
+                        'is_verified' => (bool) $fresh->is_grades_verified,
+                        'remarks' => $fresh->remarks,
                     ],
                 ],
             ];
         });
 
         return response()->json($result['payload'], $result['status']);
+    }
+
+    /**
+     * POST /api/faculty/classes/{classId}/grades/submit
+     */
+    public function submitGrades(Request $request, int|string $classId): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && $user->isFaculty(), 403);
+
+        $faculty = $this->getAuthenticatedFaculty($request);
+
+        if (! $faculty instanceof Faculty) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Faculty record not found for this account.',
+                'code' => 'NOT_FOUND',
+            ], 404);
+        }
+
+        $class = Classes::query()->find($classId);
+
+        if (! $class) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Class not found.',
+                'code' => 'NOT_FOUND',
+            ], 404);
+        }
+
+        if ((string) $class->faculty_id !== (string) $faculty->id) {
+            return response()->json([
+                'error' => true,
+                'message' => 'You are not authorized to access this class.',
+                'code' => 'FORBIDDEN',
+            ], 403);
+        }
+
+        if ($class->isShs()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Official SHS term grades are managed through LIS; use the Classwork Gradebook for formative tracking and export.',
+                'code' => 'LIS_MANAGED',
+            ], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'term' => ['nullable', 'in:prelim,midterm,finals,final'],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Validation failed.',
+                'errors' => $validator->errors(),
+                'code' => 'VALIDATION_ERROR',
+            ], 422);
+        }
+
+        $term = $validator->validated()['term'] ?? null;
+        $finalizedCount = 0;
+
+        if ($term === null || in_array($term, ['final', 'finals'], true)) {
+            $finalizedCount = DB::transaction(function () use ($class): int {
+                ClassEnrollment::acquireGradeWriteLock();
+
+                return (int) $class->class_enrollments()
+                    ->whereNotNull('grading_policy_version_id')
+                    ->where('is_grades_verified', false)
+                    ->lockForUpdate()
+                    ->update(['is_grades_finalized' => true]);
+            });
+        }
+
+        $message = $term ? ucfirst((string) $term).' grades submitted successfully.' : 'Grades submitted successfully.';
+
+        return response()->json([
+            'message' => $message,
+            'data' => [
+                'class_id' => $class->id,
+                'term' => $term,
+                'finalized_count' => $finalizedCount,
+            ],
+        ]);
     }
 
     /**

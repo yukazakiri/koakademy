@@ -3,6 +3,8 @@
 ## [1.39.0](https://github.com/yukazakiri/koakademy/compare/v1.38.1...v1.39.0) (2026-12-28)
 
 
+**Upgrade note:** Existing installations applying the LMS publication migration for the first time must use the coordinated maintenance window in the deployment documentation. Do not perform a start-first rolling update against the incompatible schema.
+
 ### Features
 
 * **api:** add student and faculty classroom LMS endpoints, lms.classroom capability, and Pest regression tests ([f7d3dca](https://github.com/yukazakiri/koakademy/commit/f7d3dcab57de561689fd3ae293fb2615403fe3c5))
@@ -12,6 +14,7 @@
 
 ### Bug Fixes
 
+* **security:** patch Composer advisories and document the LMS migration maintenance window ([#863](https://github.com/yukazakiri/koakademy/issues/863)) ([45bd75f](https://github.com/yukazakiri/koakademy/commit/45bd75f45d76583ca9dc3aebb1e9a79790134eb9))
 * **deployment:** fail closed on unsafe backups and authenticate Redis health checks ([#851](https://github.com/yukazakiri/koakademy/issues/851)) ([c1cad40](https://github.com/yukazakiri/koakademy/commit/c1cad40194a99feb0fe7e0d63b7709c8c9de8203))
 * **docs:** unify public and built-in documentation navigation ([#853](https://github.com/yukazakiri/koakademy/issues/853)) ([1998f97](https://github.com/yukazakiri/koakademy/commit/1998f979d038dc5912d9cfcd926954e8d4148d73))
 * **finance:** enforce configured payment reference requirements ([#857](https://github.com/yukazakiri/koakademy/issues/857)) ([6c9aa27](https://github.com/yukazakiri/koakademy/commit/6c9aa2743c708286664d2a99c77c4278abb7819d))

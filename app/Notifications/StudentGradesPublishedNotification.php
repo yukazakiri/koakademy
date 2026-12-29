@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Models\GradeRelease;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +16,7 @@ use Throwable;
 
 final class StudentGradesPublishedNotification extends Notification implements ShouldQueue
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     public function __construct(
@@ -63,8 +66,13 @@ final class StudentGradesPublishedNotification extends Notification implements S
         });
     }
 
+    /** @return list<string> */
     public function via(object $notifiable): array
     {
+        if ($this->channel === 'database') {
+            return array_values(array_unique(array_merge(['database'], $this->realtimeAndPushChannels($notifiable))));
+        }
+
         return [$this->channel];
     }
 
@@ -116,5 +124,19 @@ final class StudentGradesPublishedNotification extends Notification implements S
             'action_url' => route('student.classes.index'),
             'action_text' => 'View grades',
         ];
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toDatabase($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        return array_merge($this->toDatabase($notifiable), [
+            'channel_id' => 'ko_academic',
+            'category' => 'grades',
+        ]);
     }
 }

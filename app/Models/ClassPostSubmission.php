@@ -24,6 +24,7 @@ final class ClassPostSubmission extends Model
         'points',
         'feedback',
         'rubric_scores',
+        'quiz_answers',
         'status',
         'attempt_number',
         'is_late',
@@ -74,6 +75,7 @@ final class ClassPostSubmission extends Model
         return [
             'attachments' => 'array',
             'rubric_scores' => 'array',
+            'quiz_answers' => 'array',
             'attempt_number' => 'int',
             'is_late' => 'boolean',
             'is_excused' => 'boolean',

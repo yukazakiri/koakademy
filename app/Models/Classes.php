@@ -664,7 +664,7 @@ final class Classes extends Model
 
     protected function classSubjectTitle(): Attribute
     {
-        return Attribute::make(get: fn () => $this->Subject->title);
+        return Attribute::make(get: fn () => $this->Subject?->title ?? $this->shsSubject?->title ?? $this->subject_code);
     }
 
     protected function facultyFullName(): Attribute

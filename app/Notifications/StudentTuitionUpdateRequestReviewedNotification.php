@@ -6,13 +6,16 @@ namespace App\Notifications;
 
 use App\Models\StudentTuitionUpdateRequest;
 use App\Models\User;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 final class StudentTuitionUpdateRequestReviewedNotification extends Notification implements ShouldQueue
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     public function __construct(private readonly StudentTuitionUpdateRequest $request)
@@ -23,7 +26,11 @@ final class StudentTuitionUpdateRequestReviewedNotification extends Notification
     /** @return list<string> */
     public function via(object $notifiable): array
     {
-        return $notifiable instanceof User ? ['database', 'mail'] : ['mail'];
+        if ($notifiable instanceof User) {
+            return array_values(array_unique(array_merge(['database', 'mail'], $this->realtimeAndPushChannels($notifiable))));
+        }
+
+        return ['mail'];
     }
 
     public function toMail(object $notifiable): MailMessage
@@ -85,5 +92,23 @@ final class StudentTuitionUpdateRequestReviewedNotification extends Notification
             'action_text' => 'View tuition requests',
             'tuition_update_request_id' => $this->request->id,
         ];
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toDatabase($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        return array_merge($this->toDatabase($notifiable), [
+            'channel_id' => 'ko_finance',
+            'category' => 'finance',
+            'data' => [
+                'tuition_update_request_id' => (string) $this->request->id,
+                'type' => 'tuition_update_request_reviewed',
+            ],
+        ]);
     }
 }

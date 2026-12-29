@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\V1\AdminStudentManagementApiController;
 use App\Http\Controllers\Api\V1\AdminTransactionAnalyticsApiController;
 use App\Http\Controllers\Api\V1\AdminTuitionUpdateRequestApiController;
 use App\Http\Controllers\Api\V1\AdminUserManagementApiController;
+use App\Http\Controllers\Api\V1\AiCopilotApiController;
 use App\Http\Controllers\Api\V1\Auth\AuthTokenController;
 use App\Http\Controllers\Api\V1\Auth\MobileMfaController;
 use App\Http\Controllers\Api\V1\Auth\MobilePasskeyAuthController;
@@ -37,7 +38,9 @@ use App\Http\Controllers\Api\V1\ClassPostController;
 use App\Http\Controllers\Api\V1\DesktopBootstrapController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyClassApiController;
 use App\Http\Controllers\Api\V1\Faculty\FacultyController;
+use App\Http\Controllers\Api\V1\Faculty\FacultyPortalController;
 use App\Http\Controllers\Api\V1\GeneralSettingController;
+use App\Http\Controllers\Api\V1\GuardianCompanionApiController;
 use App\Http\Controllers\Api\V1\HelpTicketApiController;
 use App\Http\Controllers\Api\V1\NotificationApiController;
 use App\Http\Controllers\Api\V1\ProfileController;
@@ -77,6 +80,15 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::delete('/avatar', [ProfileController::class, 'deleteAvatar'])->name('avatar.destroy');
         Route::match(['put', 'patch'], '/student', [ProfileController::class, 'updateStudent'])->name('student.update');
         Route::match(['put', 'patch'], '/faculty', [ProfileController::class, 'updateFaculty'])->name('faculty.update');
+        Route::get('/calendar-feed', [ProfileController::class, 'calendarFeed'])->name('calendar-feed.show');
+        Route::post('/calendar-feed/regenerate', [ProfileController::class, 'regenerateCalendarFeed'])->middleware('throttle:10,1')->name('calendar-feed.regenerate');
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:30,1'])->prefix('ai')->name('ai.')->group(function (): void {
+        Route::get('/agents', [AiCopilotApiController::class, 'agents'])->name('agents');
+        Route::get('/conversations', [AiCopilotApiController::class, 'conversations'])->name('conversations.index');
+        Route::get('/conversations/{conversationId}', [AiCopilotApiController::class, 'showConversation'])->name('conversations.show');
+        Route::post('/chat', [AiCopilotApiController::class, 'chat'])->middleware('throttle:20,1')->name('chat');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('student')->name('student.')->group(function (): void {
@@ -88,6 +100,13 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::delete('/credential-requests/{credentialRequest}', [StudentCredentialRequestApiController::class, 'destroy'])->whereNumber('credentialRequest')->name('credential-requests.destroy');
         Route::get('/enrollment/options', [StudentEnrollmentApiController::class, 'options'])->name('enrollment.options');
         Route::post('/enrollment/submit', [StudentEnrollmentApiController::class, 'submit'])->middleware('throttle:10,1')->name('enrollment.submit');
+        Route::get('/enrollments/load-changes', [StudentEnrollmentApiController::class, 'loadChangesIndex'])->name('enrollments.load-changes.index');
+        Route::post('/enrollments/load-changes/preview', [StudentEnrollmentApiController::class, 'loadChangesPreview'])->middleware('throttle:30,1')->name('enrollments.load-changes.preview');
+        Route::post('/enrollments/load-changes', [StudentEnrollmentApiController::class, 'loadChangesStore'])->middleware('throttle:15,1')->name('enrollments.load-changes.store');
+        Route::get('/enrollments/waitlists', [StudentEnrollmentApiController::class, 'waitlists'])->name('enrollments.waitlists');
+        Route::get('/guardian-links', [GuardianCompanionApiController::class, 'index'])->name('guardian-links.index');
+        Route::post('/guardian-links', [GuardianCompanionApiController::class, 'store'])->middleware('throttle:15,1')->name('guardian-links.store');
+        Route::delete('/guardian-links/{link}', [GuardianCompanionApiController::class, 'destroy'])->whereNumber('link')->name('guardian-links.destroy');
         Route::get('/documents', [StudentDocumentApiController::class, 'index'])->name('documents.index');
         Route::post('/documents', [StudentDocumentApiController::class, 'store'])->middleware('throttle:20,1')->name('documents.store');
         Route::delete('/documents/{documentType}', [StudentDocumentApiController::class, 'destroy'])->name('documents.destroy');
@@ -105,7 +124,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::prefix('classes')->name('classes.')->group(function (): void {
             Route::get('/', [StudentClassApiController::class, 'index'])->name('index');
             Route::get('/{class}', [StudentClassApiController::class, 'show'])->whereNumber('class')->name('show');
+            Route::get('/{class}/attendance', [StudentClassApiController::class, 'attendance'])->whereNumber('class')->name('attendance');
+            Route::post('/{class}/attendance/check-in', [StudentClassApiController::class, 'qrCheckIn'])->whereNumber('class')->middleware('throttle:20,1')->name('attendance.check-in');
+            Route::post('/{class}/attendance/{session}/excuse', [StudentClassApiController::class, 'submitExcuseSlip'])->whereNumber(['class', 'session'])->middleware('throttle:15,1')->name('attendance.excuse');
             Route::post('/{class}/posts/{post}/submit', [StudentClassApiController::class, 'submit'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submit');
+            Route::post('/{class}/posts/{post}/quiz-attempt', [StudentClassApiController::class, 'submitQuizAttempt'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.quiz-attempt');
             Route::post('/{class}/posts/{post}/unsubmit', [StudentClassApiController::class, 'unsubmit'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.unsubmit');
             Route::get('/{class}/posts/{post}/comments', [StudentClassApiController::class, 'comments'])->whereNumber(['class', 'post'])->name('posts.comments.index');
             Route::post('/{class}/posts/{post}/comments', [StudentClassApiController::class, 'storeComment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.comments.store');
@@ -113,6 +136,16 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
             Route::get('/{class}/posts/attachments/{file}', [StudentClassApiController::class, 'downloadPostAttachment'])->whereNumber('class')->middleware('throttle:30,1')->name('posts.attachments.download');
             Route::get('/{class}/posts/{post}/submissions/attachments/{file}', [StudentClassApiController::class, 'downloadSubmissionAttachment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.submissions.attachments.download');
         });
+    });
+
+    Route::middleware(['throttle:30,1'])->prefix('guardian')->name('guardian.')->group(function (): void {
+        Route::get('/summary', [GuardianCompanionApiController::class, 'summary'])->name('summary');
+    });
+
+    Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('faculty')->name('faculty.')->group(function (): void {
+        Route::get('/portal', FacultyPortalController::class)->middleware('api.etag')->name('portal');
+        Route::get('/search', [FacultyPortalController::class, 'search'])->name('search');
+        Route::post('/classes/{class}/interventions', [FacultyPortalController::class, 'sendIntervention'])->whereNumber('class')->middleware('throttle:30,1')->name('classes.interventions.store');
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('faculty/classes')->name('faculty.classes.')->group(function (): void {
@@ -128,7 +161,9 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::delete('/{class}/posts/{post}', [FacultyClassApiController::class, 'destroyPost'])->whereNumber(['class', 'post'])->name('posts.destroy');
         Route::get('/{class}/posts/{post}/submissions', [FacultyClassApiController::class, 'submissions'])->whereNumber(['class', 'post'])->name('posts.submissions.index');
         Route::post('/{class}/posts/{post}/submissions/excuse', [FacultyClassApiController::class, 'excuseSubmission'])->whereNumber(['class', 'post'])->name('posts.submissions.excuse');
+        Route::post('/{class}/posts/{post}/submissions/bulk-action', [FacultyClassApiController::class, 'bulkSubmissionAction'])->whereNumber(['class', 'post'])->name('posts.submissions.bulk-action');
         Route::post('/{class}/posts/{post}/submissions/{submission}/grade', [FacultyClassApiController::class, 'gradeSubmission'])->whereNumber(['class', 'post', 'submission'])->name('posts.submissions.grade');
+        Route::post('/{class}/clone-blueprint', [FacultyClassApiController::class, 'cloneBlueprint'])->whereNumber('class')->name('clone-blueprint');
         Route::get('/{class}/posts/{post}/comments', [FacultyClassApiController::class, 'comments'])->whereNumber(['class', 'post'])->name('posts.comments.index');
         Route::post('/{class}/posts/{post}/comments', [FacultyClassApiController::class, 'storeComment'])->whereNumber(['class', 'post'])->middleware('throttle:30,1')->name('posts.comments.store');
         Route::delete('/{class}/posts/{post}/comments/{comment}', [FacultyClassApiController::class, 'destroyComment'])->whereNumber(['class', 'post', 'comment'])->name('posts.comments.destroy');
@@ -196,7 +231,11 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::get('/search', AdminGlobalSearchApiController::class)->name('search');
         Route::get('/sync/delta', AdminDeltaSyncApiController::class)->name('sync.delta');
         Route::get('/presence', [AdminPortalController::class, 'presence'])->name('presence');
+        Route::get('/approvals', [AdminPortalController::class, 'approvals'])->name('approvals.index');
+        Route::post('/approvals/batch-decide', [AdminPortalController::class, 'batchDecideApprovals'])->name('approvals.batch-decide');
         Route::post('/approvals/{approvalId}/decide', [AdminPortalController::class, 'decideApproval'])->name('approvals.decide');
+        Route::get('/gate-logs', [AdminPortalController::class, 'gateLogs'])->name('gate-logs.index');
+        Route::post('/gate-logs', [AdminPortalController::class, 'recordGateLog'])->middleware('throttle:120,1')->name('gate-logs.store');
         Route::post('/broadcasts', [AdminPortalController::class, 'createBroadcast'])->middleware('throttle:20,1')->name('broadcasts.store');
         Route::prefix('push-notifications')->name('push-notifications.')->group(function (): void {
             Route::get('/', [AdminPushNotificationApiController::class, 'index'])->name('index');
@@ -385,10 +424,10 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/jobs/retry-failed', [AdminPortalController::class, 'retryFailedJobs'])->name('jobs.retry-failed');
         Route::prefix('jobs')->name('jobs.')->group(function (): void {
             Route::get('/', [ActiveJobsController::class, 'index'])->name('index');
-            Route::get('/{assessmentExport}', [ActiveJobsController::class, 'show'])->whereNumber('assessmentExport')->name('show');
-            Route::post('/{assessmentExport}/retry', [ActiveJobsController::class, 'retry'])->whereNumber('assessmentExport')->name('retry');
-            Route::post('/{assessmentExport}/cancel', [ActiveJobsController::class, 'cancel'])->whereNumber('assessmentExport')->name('cancel');
-            Route::delete('/{assessmentExport}', [ActiveJobsController::class, 'dismiss'])->whereNumber('assessmentExport')->name('dismiss');
+            Route::get('/{assessmentExport}', [ActiveJobsController::class, 'show'])->name('show');
+            Route::post('/{assessmentExport}/retry', [ActiveJobsController::class, 'retry'])->name('retry');
+            Route::post('/{assessmentExport}/cancel', [ActiveJobsController::class, 'cancel'])->name('cancel');
+            Route::delete('/{assessmentExport}', [ActiveJobsController::class, 'dismiss'])->name('dismiss');
         });
         Route::get('/tuition-update-requests', [AdminTuitionUpdateRequestApiController::class, 'index'])->name('tuition-update-requests.index');
         Route::post('/tuition-update-requests/{tuitionUpdateRequest}/approve', [AdminTuitionUpdateRequestApiController::class, 'approve'])->whereNumber('tuitionUpdateRequest')->name('tuition-update-requests.approve');
@@ -614,6 +653,9 @@ Route::middleware(['auth:sanctum', 'api.ability', 'throttle:60,1'])->prefix('fac
     Route::post('/classes/{classId}/attendance/sessions', [FacultyController::class, 'storeAttendanceSession'])->name('store-attendance-session');
     Route::put('/classes/{classId}/attendance/sessions/{sessionId}', [FacultyController::class, 'updateAttendanceSession'])->name('update-attendance-session');
     Route::post('/classes/{classId}/attendance/sessions/{sessionId}/records', [FacultyController::class, 'updateAttendanceRecords'])->name('update-attendance-records');
+    Route::post('/classes/{classId}/attendance/sessions/{sessionId}/records/{recordId}/review-excuse', [FacultyController::class, 'reviewAttendanceExcuse'])->name('review-attendance-excuse');
+    Route::get('/classes/{classId}/attendance/sessions/{sessionId}/records/{recordId}/excuse-attachment', [FacultyController::class, 'downloadAttendanceExcuseAttachment'])->name('download-attendance-excuse-attachment');
+    Route::post('/classes/{classId}/attendance/sessions/{sessionId}/qr-token', [FacultyController::class, 'generateAttendanceQrToken'])->name('attendance-qr-token');
 
     // Grades
     Route::patch('/classes/{classId}/enrollments/{enrollmentId}/grades', [FacultyController::class, 'updateGrades'])->name('update-grades');

@@ -18,6 +18,16 @@ Schedule::command('class-schedule:retry-notifications')->everyMinute()->onOneSer
 
 Schedule::command('students:send-class-reminders')->everyFiveMinutes()->onOneServer()->withoutOverlapping();
 
+Schedule::command('pennant:activate-scheduled')->everyFiveMinutes()->onOneServer()->withoutOverlapping();
+
+Schedule::command('events:send-reminders')->everyFiveMinutes()->onOneServer()->withoutOverlapping();
+
+Schedule::command('lms:send-deadline-reminders')->everyThirtyMinutes()->onOneServer()->withoutOverlapping();
+
+Schedule::command('finance:send-tuition-reminders')->dailyAt('08:00')->onOneServer()->withoutOverlapping();
+
+Schedule::command('faculty:send-action-digests')->dailyAt('07:30')->onOneServer()->withoutOverlapping();
+
 // Horizon is not a project dependency (see bootstrap/providers.php); it is only
 // present inside the production Docker images. Guard its scheduled snapshot with
 // the same package-presence check so non-Docker installs do not invoke an

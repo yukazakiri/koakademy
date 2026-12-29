@@ -9,6 +9,7 @@ use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
+use App\Services\AcademicStandingPolicyService;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeEvaluationService;
 use App\Services\GradingSystemService;
@@ -21,7 +22,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
-#[Description('Detect at-risk students across the authenticated faculty member\'s own assigned classes using official attendance and academic thresholds (absences >= 3, lates >= 4, or failing term grades).')]
+#[Description('Detect at-risk students across the authenticated faculty member\'s own assigned classes using the school\'s configured attendance and academic early-warning policy.')]
 #[IsReadOnly]
 final class GetFacultyAtRiskStudentsTool extends Tool
 {
@@ -31,10 +32,12 @@ final class GetFacultyAtRiskStudentsTool extends Tool
         private ?GeneralSettingsService $settings = null,
         private ?GradingSystemService $gradingSystem = null,
         private ?GradeEvaluationService $gradeEvaluation = null,
+        private ?AcademicStandingPolicyService $standingPolicy = null,
     ) {
         $this->settings ??= app(GeneralSettingsService::class);
         $this->gradingSystem ??= app(GradingSystemService::class);
         $this->gradeEvaluation ??= app(GradeEvaluationService::class);
+        $this->standingPolicy ??= app(AcademicStandingPolicyService::class);
     }
 
     public function shouldRegister(): bool
@@ -54,7 +57,8 @@ final class GetFacultyAtRiskStudentsTool extends Tool
 
         $schoolYear = $this->settings->getCurrentSchoolYearString();
         $semester = $this->settings->getCurrentSemester();
-        $policy = $this->gradingSystem->getConfig();
+        $policy = $this->gradingSystem->getConfig($school);
+        $riskPolicy = $this->standingPolicy->resolveAtRiskPolicy($school);
 
         $classesQuery = Classes::query()
             ->withoutSchoolScope()
@@ -72,6 +76,7 @@ final class GetFacultyAtRiskStudentsTool extends Tool
         if ($classIds === []) {
             return Response::structured([
                 'academic_period' => ['school_year' => $schoolYear, 'semester' => $semester],
+                'policy' => $riskPolicy,
                 'alerts_count' => 0,
                 'alerts' => [],
             ]);
@@ -107,6 +112,15 @@ final class GetFacultyAtRiskStudentsTool extends Tool
         }
 
         $riskFilter = (string) ($validated['risk_level'] ?? 'all');
+        $attendanceEnabled = (bool) $riskPolicy['attendance_enabled'];
+        $absenceMediumThreshold = $riskPolicy['absence_medium_threshold'];
+        $absenceHighThreshold = $riskPolicy['absence_high_threshold'];
+        $lateMediumThreshold = $riskPolicy['late_medium_threshold'];
+        $failingComponentsHighThreshold = max(1, (int) $riskPolicy['failing_components_high_threshold']);
+        $policyComponentLabels = collect($policy['components'] ?? [])
+            ->mapWithKeys(static fn (array $c): array => [(string) ($c['key'] ?? '') => (string) ($c['label'] ?? ucfirst((string) ($c['key'] ?? '')))])
+            ->all();
+
         $alerts = [];
 
         foreach ($enrollments as $ce) {
@@ -123,29 +137,84 @@ final class GetFacultyAtRiskStudentsTool extends Tool
             $signals = [];
             $categories = [];
             $hasAttRisk = false;
+            $hasHighAttRisk = false;
 
-            if ($absences >= 3) {
-                $hasAttRisk = true;
-                $categories[] = 'attendance';
-                $signals[] = "{$absences} absences recorded";
-            }
-            if ($lates >= 4) {
-                $hasAttRisk = true;
-                if (! in_array('attendance', $categories, true)) {
+            if ($attendanceEnabled) {
+                if ($absenceMediumThreshold !== null && $absences >= $absenceMediumThreshold) {
+                    $hasAttRisk = true;
                     $categories[] = 'attendance';
+                    $signals[] = "{$absences} absences recorded";
                 }
-                $signals[] = "{$lates} late arrivals";
+                if ($absenceHighThreshold !== null && $absences >= $absenceHighThreshold) {
+                    $hasAttRisk = true;
+                    $hasHighAttRisk = true;
+                    if (! in_array('attendance', $categories, true)) {
+                        $categories[] = 'attendance';
+                    }
+                    if (! in_array("{$absences} absences recorded", $signals, true)) {
+                        $signals[] = "{$absences} absences recorded";
+                    }
+                }
+                if ($lateMediumThreshold !== null && $lates >= $lateMediumThreshold) {
+                    $hasAttRisk = true;
+                    if (! in_array('attendance', $categories, true)) {
+                        $categories[] = 'attendance';
+                    }
+                    $signals[] = "{$lates} late arrivals";
+                }
             }
 
             $failingSignals = [];
-            foreach (['prelim_grade' => 'Prelim', 'midterm_grade' => 'Midterm', 'finals_grade' => 'Finals', 'total_average' => 'Average'] as $col => $label) {
+            $checkedValues = [];
+
+            // Evaluate dynamic grading_components first (covers SHS quarters q1..q4 and custom policy components)
+            $components = is_array($ce->grading_components) ? $ce->grading_components : [];
+            foreach ($components as $compKey => $compVal) {
+                if ($compVal === null || ! is_numeric($compVal)) {
+                    continue;
+                }
+                $normalizedKey = mb_strtolower((string) $compKey);
+                $label = $policyComponentLabels[(string) $compKey] ?? match ($normalizedKey) {
+                    'q1', 'quarter_1', 'first_quarter' => '1st Quarter',
+                    'q2', 'quarter_2', 'second_quarter' => '2nd Quarter',
+                    'q3', 'quarter_3', 'third_quarter' => '3rd Quarter',
+                    'q4', 'quarter_4', 'fourth_quarter' => '4th Quarter',
+                    'prelim' => 'Prelim',
+                    'midterm' => 'Midterm',
+                    'final', 'finals' => 'Finals',
+                    default => ucfirst(str_replace('_', ' ', (string) $compKey)),
+                };
+                $checkedValues[$normalizedKey] = true;
+                $eval = $this->gradeEvaluation->evaluate((float) $compVal, $policy);
+                if (($eval['outcome'] ?? null) === 'fail') {
+                    $failingSignals[] = "Failing {$label} ({$compVal})";
+                }
+            }
+
+            // Evaluate legacy/standard grade columns if not already covered via grading_components
+            $columnMap = [
+                'prelim_grade' => ['key' => 'prelim', 'label' => 'Prelim'],
+                'midterm_grade' => ['key' => 'midterm', 'label' => 'Midterm'],
+                'finals_grade' => ['key' => 'final', 'label' => 'Finals'],
+                'total_average' => ['key' => 'average', 'label' => 'Average'],
+            ];
+            foreach ($columnMap as $col => $meta) {
+                if (isset($checkedValues[$meta['key']]) || ($meta['key'] === 'final' && isset($checkedValues['finals']))) {
+                    continue;
+                }
                 $val = $ce->{$col};
                 if ($val !== null && is_numeric($val)) {
                     $eval = $this->gradeEvaluation->evaluate((float) $val, $policy);
-                    if (($eval['outcome'] ?? null) === 'failed') {
-                        $failingSignals[] = "Failing {$label} ({$val})";
+                    if (($eval['outcome'] ?? null) === 'fail') {
+                        $failingSignals[] = "Failing {$meta['label']} ({$val})";
                     }
                 }
+            }
+
+            // Also honor symbolic or explicit failing grade_outcome when no numeric component triggered
+            if ($failingSignals === [] && is_string($ce->grade_outcome) && mb_strtolower(mb_trim($ce->grade_outcome)) === 'fail') {
+                $sym = filled($ce->grade_symbol) ? " ({$ce->grade_symbol})" : '';
+                $failingSignals[] = "Failing grade standing{$sym}";
             }
 
             $hasAcademicRisk = $failingSignals !== [];
@@ -158,7 +227,9 @@ final class GetFacultyAtRiskStudentsTool extends Tool
                 continue;
             }
 
-            $isHigh = ($hasAttRisk && $hasAcademicRisk) || $absences >= 5 || count($failingSignals) >= 2;
+            $isHigh = ($hasAttRisk && $hasAcademicRisk)
+                || $hasHighAttRisk
+                || count($failingSignals) >= $failingComponentsHighThreshold;
             $level = $isHigh ? 'high' : 'medium';
 
             if ($riskFilter !== 'all' && $level !== $riskFilter) {
@@ -186,6 +257,7 @@ final class GetFacultyAtRiskStudentsTool extends Tool
 
         return Response::structured([
             'academic_period' => ['school_year' => $schoolYear, 'semester' => $semester],
+            'policy' => $riskPolicy,
             'alerts_count' => count($alerts),
             'high_risk_count' => count(array_filter($alerts, static fn (array $a): bool => $a['risk_level'] === 'high')),
             'medium_risk_count' => count(array_filter($alerts, static fn (array $a): bool => $a['risk_level'] === 'medium')),

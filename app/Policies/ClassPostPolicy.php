@@ -72,7 +72,7 @@ final class ClassPostPolicy
             return true;
         }
 
-        if ($authUser->isFaculty()) {
+        if ($authUser->isFaculty() || $authUser->canAccessAdminPortal()) {
             return $this->ownsClass($authUser, $this->resolvePostClass($post));
         }
 
@@ -100,7 +100,7 @@ final class ClassPostPolicy
             return true;
         }
 
-        if ($authUser->isFaculty()) {
+        if ($authUser->isFaculty() || $authUser->canAccessAdminPortal()) {
             return $this->ownsClass($authUser, $class);
         }
 
@@ -119,7 +119,7 @@ final class ClassPostPolicy
             return true;
         }
 
-        if ($authUser->isFaculty()) {
+        if ($authUser->isFaculty() || $authUser->canAccessAdminPortal()) {
             return $this->ownsClass($authUser, $this->resolvePostClass($post));
         }
 
@@ -138,7 +138,7 @@ final class ClassPostPolicy
             return true;
         }
 
-        if ($authUser->isFaculty()) {
+        if ($authUser->isFaculty() || $authUser->canAccessAdminPortal()) {
             return $this->ownsClass($authUser, $this->resolvePostClass($post));
         }
 
@@ -357,7 +357,7 @@ final class ClassPostPolicy
 
     public function ownsClass(User $user, ?Classes $class): bool
     {
-        if (! $class || $class->faculty_id === null || ! $user->role?->isFaculty() || ! $this->canAccessClass($user, $class)) {
+        if (! $class || $class->faculty_id === null || (! $user->isFaculty() && ! $user->canAccessAdminPortal()) || ! $this->canAccessClass($user, $class)) {
             return false;
         }
 

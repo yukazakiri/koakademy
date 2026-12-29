@@ -6,6 +6,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 final class EventReminder extends Model
 {
@@ -33,4 +34,27 @@ final class EventReminder extends Model
         'failure_reason',
         'retry_count',
     ];
+
+    /** @return BelongsTo<Event, $this> */
+    public function event(): BelongsTo
+    {
+        return $this->belongsTo(Event::class, 'event_id');
+    }
+
+    /** @return BelongsTo<User, $this> */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'user_id');
+    }
+
+    protected function casts(): array
+    {
+        return [
+            'minutes_before' => 'integer',
+            'retry_count' => 'integer',
+            'scheduled_at' => 'datetime',
+            'sent_at' => 'datetime',
+            'delivery_data' => 'array',
+        ];
+    }
 }

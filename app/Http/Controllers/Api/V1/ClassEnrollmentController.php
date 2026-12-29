@@ -1505,7 +1505,7 @@ final class ClassEnrollmentController extends Controller
      */
     private function ownsClass(User $user, ?Classes $class): bool
     {
-        if (! $class || $class->faculty_id === null || ! $user->role?->isFaculty()) {
+        if (! $class || $class->faculty_id === null || (! $user->isFaculty() && ! $user->canAccessAdminPortal())) {
             return false;
         }
 

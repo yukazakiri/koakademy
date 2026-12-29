@@ -34,7 +34,7 @@ final class SubmissionGradingService
     ): ClassPostSubmission {
         $expectedAttemptNumber ??= max(1, (int) ($submission->attempt_number ?? 1));
 
-        return DB::transaction(function () use ($submission, $points, $feedback, $updateFeedback, $isExcused, $rubricScores, $scoreEntryMode, $gradingPolicy, $expectedAttemptNumber, $allowUnsubmitted): ClassPostSubmission {
+        $graded = DB::transaction(function () use ($submission, $points, $feedback, $updateFeedback, $isExcused, $rubricScores, $scoreEntryMode, $gradingPolicy, $expectedAttemptNumber, $allowUnsubmitted): ClassPostSubmission {
             $classId = ClassPost::query()->whereKey($submission->class_post_id)->value('class_id');
             if ($classId === null) {
                 throw ValidationException::withMessages([
@@ -154,6 +154,10 @@ final class SubmissionGradingService
 
             return $submission->fresh('attempts') ?? $submission;
         });
+
+        app(LmsNotificationService::class)->notifySubmissionGraded($graded);
+
+        return $graded;
     }
 
     public function excuseMissingStudent(

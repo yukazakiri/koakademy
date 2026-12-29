@@ -139,7 +139,7 @@ final class SubmissionService
                 ];
             }
 
-            return DB::transaction(function () use ($post, $student, $normalizedContent, $attachments, $isLate): ClassPostSubmission {
+            $submission = DB::transaction(function () use ($post, $student, $normalizedContent, $attachments, $isLate): ClassPostSubmission {
                 $existing = ClassPostSubmission::query()
                     ->where('class_post_id', $post->id)
                     ->where('student_id', $student->id)
@@ -151,7 +151,6 @@ final class SubmissionService
                         'submission' => 'You have already submitted this assignment.',
                     ]);
                 }
-
                 $now = now();
 
                 if ($existing instanceof ClassPostSubmission) {
@@ -224,6 +223,10 @@ final class SubmissionService
 
                 return $submission->fresh('attempts') ?? $submission;
             });
+
+            app(LmsNotificationService::class)->notifySubmissionReceived($class, $post, $student, $submission);
+
+            return $submission;
         } catch (UniqueConstraintViolationException) {
             $this->deleteStoredPaths($storedPaths);
 

@@ -83,6 +83,10 @@ final class ClassPostPayloadService
             'rubric' => $this->normalizeRubric($post->rubric ?? []),
             'audience_mode' => $post->audience_mode ?? 'all_students',
             'assigned_student_ids' => $includeAudienceIds ? ($post->assigned_student_ids ?? []) : [],
+            'quiz_questions' => $this->normalizeQuizQuestionsForViewer(
+                is_array($post->quiz_questions) ? $post->quiz_questions : [],
+                includeAnswers: $includeAudienceIds,
+            ),
             'assignment' => $postType === ClassPostType::Assignment->value ? [
                 'instruction' => $post->instruction,
                 'audience_mode' => $post->audience_mode ?? 'all_students',
@@ -275,6 +279,7 @@ final class ClassPostPayloadService
             'points' => $submission->points,
             'feedback' => $submission->feedback,
             'rubric_scores' => $submission->rubric_scores,
+            'quiz_answers' => $submission->quiz_answers,
             'submitted_at' => $submission->submitted_at?->copy()->timezone($timezone)->toIso8601String(),
             'unsubmitted_at' => $submission->unsubmitted_at?->copy()->timezone($timezone)->toIso8601String(),
             'graded_at' => $submission->graded_at?->copy()->timezone($timezone)->toIso8601String(),
@@ -324,5 +329,32 @@ final class ClassPostPayloadService
             ])
             ->values()
             ->all();
+    }
+
+    /**
+     * @param  array<int, mixed>  $questions
+     * @return list<array<string, mixed>>
+     */
+    private function normalizeQuizQuestionsForViewer(array $questions, bool $includeAnswers): array
+    {
+        $out = [];
+        foreach (array_values($questions) as $idx => $q) {
+            if (! is_array($q)) {
+                continue;
+            }
+            $row = [
+                'id' => (string) ($q['id'] ?? ('q'.($idx + 1))),
+                'kind' => (string) ($q['kind'] ?? 'multiple_choice'),
+                'prompt' => (string) ($q['prompt'] ?? ''),
+                'choices' => array_values(array_map(strval(...), is_array($q['choices'] ?? null) ? $q['choices'] : [])),
+                'points' => max(1, (int) ($q['points'] ?? 1)),
+            ];
+            if ($includeAnswers) {
+                $row['correct_answer'] = (string) ($q['correct_answer'] ?? '');
+            }
+            $out[] = $row;
+        }
+
+        return $out;
     }
 }

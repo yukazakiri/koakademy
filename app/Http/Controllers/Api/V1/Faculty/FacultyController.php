@@ -18,7 +18,9 @@ use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 final class FacultyController extends Controller
 {
@@ -31,7 +33,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -80,7 +82,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -133,7 +135,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -220,7 +222,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -346,7 +348,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -444,7 +446,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -542,7 +544,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -622,7 +624,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -652,42 +654,80 @@ final class FacultyController extends Controller
             ], 403);
         }
 
-        $sessions = ClassAttendanceSession::query()
+        $includeRecords = $request->boolean('include_records');
+        $sessionsQuery = ClassAttendanceSession::query()
             ->where('class_id', $class->id)
             ->with([
                 'schedule' => function ($query) use ($class): void {
                     $query->where('class_id', $class->id)
                         ->with('room');
                 },
-            ])
+            ]);
+
+        if ($request->filled('session_date')) {
+            $sessionsQuery->whereDate('session_date', (string) $request->query('session_date'));
+        }
+
+        if ($includeRecords) {
+            $sessionsQuery->with('records:id,class_attendance_session_id,class_enrollment_id,student_id,status,remarks,excuse_status,excuse_reason,excuse_attachment_path,excuse_submitted_at,excuse_reviewed_at,excuse_review_note,marked_at');
+        }
+
+        $sessions = $sessionsQuery
             ->orderByDesc('session_date')
             ->orderByDesc('id')
             ->get();
 
         return response()->json([
-            'data' => $sessions->map(fn (ClassAttendanceSession $session): array => [
-                'id' => $session->id,
-                'session_date' => $session->session_date?->toDateString(),
-                'starts_at' => $session->starts_at?->format('H:i'),
-                'ends_at' => $session->ends_at?->format('H:i'),
-                'topic' => $session->topic,
-                'notes' => $session->notes,
-                'is_locked' => $session->is_locked,
-                'locked_at' => $session->locked_at?->toIso8601String(),
-                'is_no_meeting' => $session->is_no_meeting,
-                'no_meeting_reason' => $session->no_meeting_reason,
-                'summary' => $session->summary,
-                'schedule' => $session->schedule ? [
-                    'id' => $session->schedule->id,
-                    'day_of_week' => $session->schedule->day_of_week,
-                    'start_time' => $session->schedule->start_time?->format('H:i'),
-                    'end_time' => $session->schedule->end_time?->format('H:i'),
-                    'room' => $session->schedule->room ? [
-                        'name' => $session->schedule->room->name,
-                        'code' => $session->schedule->room->class_code,
+            'data' => $sessions->map(static function (ClassAttendanceSession $session) use ($includeRecords): array {
+                $row = [
+                    'id' => $session->id,
+                    'session_date' => $session->session_date?->toDateString(),
+                    'starts_at' => $session->starts_at?->format('H:i'),
+                    'ends_at' => $session->ends_at?->format('H:i'),
+                    'topic' => $session->topic,
+                    'notes' => $session->notes,
+                    'is_locked' => $session->is_locked,
+                    'locked_at' => $session->locked_at?->toIso8601String(),
+                    'is_no_meeting' => $session->is_no_meeting,
+                    'no_meeting_reason' => $session->no_meeting_reason,
+                    'summary' => $session->summary,
+                    'schedule' => $session->schedule ? [
+                        'id' => $session->schedule->id,
+                        'day_of_week' => $session->schedule->day_of_week,
+                        'start_time' => $session->schedule->start_time?->format('H:i'),
+                        'end_time' => $session->schedule->end_time?->format('H:i'),
+                        'room' => $session->schedule->room ? [
+                            'name' => $session->schedule->room->name,
+                            'code' => $session->schedule->room->class_code,
+                        ] : null,
                     ] : null,
-                ] : null,
-            ])->values()->toArray(),
+                ];
+
+                if ($includeRecords) {
+                    $row['records'] = $session->records->map(static fn ($rec): array => [
+                        'id' => (int) $rec->id,
+                        'enrollment_id' => (int) $rec->class_enrollment_id,
+                        'student_id' => (int) $rec->student_id,
+                        'status' => $rec->status instanceof \App\Enums\AttendanceStatus ? $rec->status->value : (string) $rec->status,
+                        'remarks' => $rec->remarks,
+                        'excuse_status' => (string) ($rec->excuse_status ?? 'none'),
+                        'excuse_reason' => $rec->excuse_reason,
+                        'excuse_attachment_name' => $rec->excuse_attachment_path ? basename((string) $rec->excuse_attachment_path) : null,
+                        'excuse_attachment_url' => $rec->excuse_attachment_path
+                            ? route('api.faculty.download-attendance-excuse-attachment', [
+                                'classId' => $session->class_id,
+                                'sessionId' => $session->id,
+                                'recordId' => $rec->id,
+                            ])
+                            : null,
+                        'excuse_submitted_at' => $rec->excuse_submitted_at?->toIso8601String(),
+                        'excuse_reviewed_at' => $rec->excuse_reviewed_at?->toIso8601String(),
+                        'excuse_review_note' => $rec->excuse_review_note,
+                    ])->values()->all();
+                }
+
+                return $row;
+            })->values()->toArray(),
             'meta' => [
                 'class_id' => $class->id,
                 'total_sessions' => $sessions->count(),
@@ -704,7 +744,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -743,6 +783,7 @@ final class FacultyController extends Controller
             'notes' => ['nullable', 'string', 'max:2000'],
             'is_no_meeting' => ['boolean'],
             'no_meeting_reason' => ['nullable', 'string', 'max:500', 'required_if:is_no_meeting,true'],
+            'find_or_create' => ['nullable', 'boolean'],
         ]);
 
         if ($validator->fails()) {
@@ -776,6 +817,32 @@ final class FacultyController extends Controller
         $dateError = $this->validateAttendanceSessionDate($class, $schedule, $sessionDate);
         if ($dateError instanceof JsonResponse) {
             return $dateError;
+        }
+
+        if ((bool) ($data['find_or_create'] ?? false)) {
+            $existingSession = ClassAttendanceSession::query()
+                ->where('class_id', $class->id)
+                ->whereDate('session_date', $sessionDate->toDateString())
+                ->when($schedule instanceof Schedule, static fn ($q) => $q->where('schedule_id', $schedule->id))
+                ->orderByDesc('id')
+                ->first();
+
+            if ($existingSession instanceof ClassAttendanceSession) {
+                return response()->json([
+                    'message' => 'Existing attendance session loaded.',
+                    'existing' => true,
+                    'data' => [
+                        'id' => $existingSession->id,
+                        'class_id' => $existingSession->class_id,
+                        'session_date' => $existingSession->session_date?->toDateString(),
+                        'starts_at' => $existingSession->starts_at?->format('H:i'),
+                        'ends_at' => $existingSession->ends_at?->format('H:i'),
+                        'topic' => $existingSession->topic,
+                        'is_no_meeting' => $existingSession->is_no_meeting,
+                        'is_locked' => $existingSession->is_locked,
+                    ],
+                ], 200);
+            }
         }
 
         $session = ClassAttendanceSession::create([
@@ -814,7 +881,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -939,7 +1006,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -1100,6 +1167,64 @@ final class FacultyController extends Controller
     }
 
     /**
+     * POST /api/faculty/classes/{classId}/attendance/sessions/{sessionId}/qr-token
+     *
+     * Generates a rotating HMAC-signed short-lived QR / 6-digit check-in token for live classroom roll call.
+     */
+    public function generateAttendanceQrToken(Request $request, int|string $classId, int|string $sessionId): JsonResponse
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
+
+        $faculty = $this->getAuthenticatedFaculty($request);
+        if (! $faculty instanceof Faculty) {
+            return response()->json(['error' => true, 'message' => 'Faculty record not found.', 'code' => 'NOT_FOUND'], 404);
+        }
+
+        $class = Classes::query()->find($classId);
+        if (! $class || (string) $class->faculty_id !== (string) $faculty->id) {
+            return response()->json(['error' => true, 'message' => 'Class not found or forbidden.', 'code' => 'FORBIDDEN'], 403);
+        }
+
+        $session = ClassAttendanceSession::query()->where('class_id', $class->id)->find($sessionId);
+        if (! $session instanceof ClassAttendanceSession) {
+            return response()->json(['error' => true, 'message' => 'Attendance session not found.', 'code' => 'NOT_FOUND'], 404);
+        }
+        if ($session->is_locked) {
+            return response()->json(['error' => true, 'message' => 'Attendance session is locked.', 'code' => 'SESSION_LOCKED'], 403);
+        }
+
+        $ttlSeconds = max(30, min(600, (int) $request->input('ttl_seconds', 120)));
+        $expiresAt = now()->addSeconds($ttlSeconds);
+        $code = mb_str_pad((string) random_int(100000, 999999), 6, '0', STR_PAD_LEFT);
+        $payload = json_encode([
+            'cid' => (int) $class->id,
+            'sid' => (int) $session->id,
+            'code' => $code,
+            'exp' => $expiresAt->timestamp,
+        ], JSON_THROW_ON_ERROR);
+        $sig = hash_hmac('sha256', $payload, (string) config('app.key'));
+        $token = mb_rtrim(strtr(base64_encode($payload), '+/', '-_'), '=').'.'.$sig;
+
+        \Illuminate\Support\Facades\Cache::put("koakademy:att_qr:{$class->id}:{$session->id}:{$code}", $token, $expiresAt);
+        \Illuminate\Support\Facades\Cache::put("koakademy:att_qr:{$class->id}:code:{$code}", $token, $expiresAt);
+
+        return response()->json([
+            'message' => 'Rotating check-in QR token generated.',
+            'data' => [
+                'class_id' => (int) $class->id,
+                'session_id' => (int) $session->id,
+                'code' => $code,
+                'token' => $token,
+                'qr_uri' => "koakademy://checkin?class_id={$class->id}&session_id={$session->id}&token={$token}",
+                'expires_at' => $expiresAt->toIso8601String(),
+                'ttl_seconds' => $ttlSeconds,
+            ],
+        ]);
+    }
+
+    /**
      * PATCH /api/faculty/classes/{classId}/enrollments/{enrollmentId}/grades
      *
      * Update grades for a specific student enrollment in a class.
@@ -1108,7 +1233,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -1417,7 +1542,7 @@ final class FacultyController extends Controller
     {
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty(), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
 
         $faculty = $this->getAuthenticatedFaculty($request);
 
@@ -1496,6 +1621,133 @@ final class FacultyController extends Controller
     }
 
     /**
+     * POST /api/faculty/classes/{classId}/attendance/sessions/{sessionId}/records/{recordId}/review-excuse
+     *
+     * Approves or rejects a student-submitted attendance excuse slip and updates the attendance status when approved.
+     */
+    public function reviewAttendanceExcuse(
+        Request $request,
+        int|string $classId,
+        int|string $sessionId,
+        int|string $recordId,
+    ): JsonResponse {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
+
+        $faculty = $this->getAuthenticatedFaculty($request);
+        if (! $faculty instanceof Faculty) {
+            return response()->json(['error' => true, 'message' => 'Faculty record not found.'], 404);
+        }
+
+        $class = Classes::query()->find($classId);
+        if (! $class || (string) $class->faculty_id !== (string) $faculty->id) {
+            return response()->json(['error' => true, 'message' => 'You are not authorized to access this class.'], 403);
+        }
+
+        $validated = $request->validate([
+            'decision' => ['required', 'string', 'in:approved,rejected'],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $record = \App\Models\ClassAttendanceRecord::query()
+            ->where('class_id', $class->id)
+            ->where('class_attendance_session_id', (int) $sessionId)
+            ->with('student')
+            ->find((int) $recordId);
+
+        if (! $record instanceof \App\Models\ClassAttendanceRecord) {
+            return response()->json(['error' => true, 'message' => 'Attendance record not found.'], 404);
+        }
+
+        $decision = (string) $validated['decision'];
+        $record->excuse_status = $decision;
+        $record->excuse_reviewed_at = now();
+        $record->excuse_reviewed_by = $user->id;
+        $record->excuse_review_note = isset($validated['note']) ? mb_trim((string) $validated['note']) : null;
+        if ($decision === 'approved') {
+            $record->status = \App\Enums\AttendanceStatus::Excused;
+            if ($record->excuse_review_note) {
+                $record->remarks = $record->excuse_review_note;
+            }
+        }
+        $record->save();
+
+        // Notify student of excuse decision
+        $student = $record->student;
+        $studentUser = null;
+        if ($student?->user_id !== null) {
+            $studentUser = User::query()->find($student->user_id);
+        }
+        if (! $studentUser instanceof User && $student !== null && filled($student->email)) {
+            $studentUser = User::query()->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $student->email))])->first();
+        }
+        if ($studentUser instanceof User) {
+            $studentUser->notify(new \App\Notifications\LmsActivityNotification(
+                title: "{$class->subject_code} · Excuse slip {$decision}",
+                message: $decision === 'approved'
+                    ? 'Your attendance excuse slip was approved and marked Excused.'
+                    : ('Your attendance excuse slip was rejected.'.($record->excuse_review_note ? " Note: {$record->excuse_review_note}" : '')),
+                activityType: 'attendance_excuse_reviewed',
+                meta: ['class_id' => (int) $class->id, 'record_id' => (int) $record->id, 'decision' => $decision],
+            ));
+        }
+
+        return response()->json([
+            'message' => $decision === 'approved' ? 'Excuse slip approved and attendance marked Excused.' : 'Excuse slip rejected.',
+            'data' => [
+                'id' => (int) $record->id,
+                'status' => $record->status instanceof \App\Enums\AttendanceStatus ? $record->status->value : (string) $record->status,
+                'excuse_status' => $record->excuse_status,
+                'excuse_reviewed_at' => $record->excuse_reviewed_at?->toIso8601String(),
+                'excuse_review_note' => $record->excuse_review_note,
+            ],
+        ]);
+    }
+
+    /**
+     * GET /api/faculty/classes/{classId}/attendance/sessions/{sessionId}/records/{recordId}/excuse-attachment
+     *
+     * Streams the student-uploaded attendance excuse slip proof for the assigned instructor.
+     */
+    public function downloadAttendanceExcuseAttachment(
+        Request $request,
+        int|string $classId,
+        int|string $sessionId,
+        int|string $recordId,
+    ): StreamedResponse|JsonResponse {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()), 403);
+
+        $faculty = $this->getAuthenticatedFaculty($request);
+        if (! $faculty instanceof Faculty) {
+            return response()->json(['error' => true, 'message' => 'Faculty record not found.'], 404);
+        }
+
+        $class = Classes::query()->find($classId);
+        if (! $class || (string) $class->faculty_id !== (string) $faculty->id) {
+            return response()->json(['error' => true, 'message' => 'You are not authorized to access this class.'], 403);
+        }
+
+        $record = \App\Models\ClassAttendanceRecord::query()
+            ->where('class_id', $class->id)
+            ->where('class_attendance_session_id', (int) $sessionId)
+            ->find((int) $recordId);
+
+        if (! $record instanceof \App\Models\ClassAttendanceRecord || blank($record->excuse_attachment_path)) {
+            return response()->json(['error' => true, 'message' => 'Excuse attachment not found.'], 404);
+        }
+
+        $path = (string) $record->excuse_attachment_path;
+        if (! Storage::disk('local')->exists($path)) {
+            return response()->json(['error' => true, 'message' => 'Excuse attachment file is unavailable.'], 404);
+        }
+
+        return Storage::disk('local')->download($path, basename($path));
+    }
+
+    /**
      * Validate that an attendance session date matches the class start date and linked schedule day.
      */
     private function validateAttendanceSessionDate(Classes $class, ?Schedule $schedule, Carbon $sessionDate): ?JsonResponse
@@ -1543,12 +1795,14 @@ final class FacultyController extends Controller
         /** @var User|null $user */
         $user = $request->user();
 
-        if (! $user instanceof User || ! $user->isFaculty()) {
+        if (! $user instanceof User || (! $user->isFaculty() && ! $user->canAccessAdminPortal())) {
             return null;
         }
 
         if (filled($user->email)) {
-            $faculty = Faculty::query()->where('email', $user->email)->first();
+            $faculty = Faculty::query()
+                ->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $user->email))])
+                ->first();
             if ($faculty instanceof Faculty) {
                 return $faculty;
             }

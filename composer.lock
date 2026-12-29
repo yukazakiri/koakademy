@@ -5552,16 +5552,16 @@
         },
         {
             "name": "koakademy/announcement",
-            "version": "v1.2.0",
+            "version": "v1.3.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-announcement.git",
-                "reference": "48f6582b5efc36cca604bcdca1039d9c506c4fc9"
+                "reference": "bf4d9d6e738148bf59b51576257564105891090f"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-announcement/zipball/48f6582b5efc36cca604bcdca1039d9c506c4fc9",
-                "reference": "48f6582b5efc36cca604bcdca1039d9c506c4fc9",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-announcement/zipball/bf4d9d6e738148bf59b51576257564105891090f",
+                "reference": "bf4d9d6e738148bf59b51576257564105891090f",
                 "shasum": ""
             },
             "require": {
@@ -5575,6 +5575,9 @@
             },
             "require-dev": {
                 "pestphp/pest": "^5.0"
+            },
+            "suggest": {
+                "laravel/mcp": "^1.0"
             },
             "type": "library",
             "extra": {
@@ -5611,7 +5614,7 @@
                 "issues": "https://github.com/yukazakiri/koakademy-module-announcement/issues",
                 "source": "https://github.com/yukazakiri/koakademy-module-announcement"
             },
-            "time": "2026-12-16T07:22:11+00:00"
+            "time": "2026-12-20T17:16:06+00:00"
         },
         {
             "name": "koakademy/cashier",
@@ -5677,16 +5680,16 @@
         },
         {
             "name": "koakademy/forms",
-            "version": "v1.10.13",
+            "version": "v1.11.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-forms.git",
-                "reference": "eaec0f4d6231ce6336787ee9150c300dab01a889"
+                "reference": "387ad9b2a793eeb4a6f7e36d7cd315a4ab846b1a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-forms/zipball/eaec0f4d6231ce6336787ee9150c300dab01a889",
-                "reference": "eaec0f4d6231ce6336787ee9150c300dab01a889",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-forms/zipball/387ad9b2a793eeb4a6f7e36d7cd315a4ab846b1a",
+                "reference": "387ad9b2a793eeb4a6f7e36d7cd315a4ab846b1a",
                 "shasum": ""
             },
             "require": {
@@ -5702,6 +5705,9 @@
                 "orchestra/testbench": "^11.0",
                 "pestphp/pest": "^5.0",
                 "pestphp/pest-plugin-laravel": "^5.0"
+            },
+            "suggest": {
+                "laravel/mcp": "^1.0"
             },
             "type": "library",
             "extra": {
@@ -5730,22 +5736,22 @@
             "description": "Configurable online forms, surveys, evaluations, and record-linked submissions for KoAkademy.",
             "support": {
                 "issues": "https://github.com/yukazakiri/koakademy-module-forms/issues",
-                "source": "https://github.com/yukazakiri/koakademy-module-forms/tree/v1.10.13"
+                "source": "https://github.com/yukazakiri/koakademy-module-forms/tree/v1.11.0"
             },
-            "time": "2026-09-15T07:19:48+00:00"
+            "time": "2026-12-20T17:16:23+00:00"
         },
         {
             "name": "koakademy/inventory",
-            "version": "v1.1.0",
+            "version": "v1.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-inventory.git",
-                "reference": "dd2c97033662f8ea23da4b4cd0a8c7828421987c"
+                "reference": "0ae137354eee590df30a63cc02261e024755f9dc"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-inventory/zipball/dd2c97033662f8ea23da4b4cd0a8c7828421987c",
-                "reference": "dd2c97033662f8ea23da4b4cd0a8c7828421987c",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-inventory/zipball/0ae137354eee590df30a63cc02261e024755f9dc",
+                "reference": "0ae137354eee590df30a63cc02261e024755f9dc",
                 "shasum": ""
             },
             "require": {
@@ -5758,6 +5764,9 @@
             },
             "require-dev": {
                 "pestphp/pest": "^5.0"
+            },
+            "suggest": {
+                "laravel/mcp": "^1.0"
             },
             "type": "library",
             "extra": {
@@ -5794,20 +5803,20 @@
                 "issues": "https://github.com/yukazakiri/koakademy-module-inventory/issues",
                 "source": "https://github.com/yukazakiri/koakademy-module-inventory"
             },
-            "time": "2026-10-27T05:13:08+00:00"
+            "time": "2026-12-20T17:16:32+00:00"
         },
         {
             "name": "koakademy/library-system",
-            "version": "v1.7.0",
+            "version": "v1.8.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-library-system.git",
-                "reference": "878e1d06541d1b8a1ea7d3e067d30af0d6e84a87"
+                "reference": "2c5ec0c0bf22a76359d742789601b6964526460b"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-library-system/zipball/878e1d06541d1b8a1ea7d3e067d30af0d6e84a87",
-                "reference": "878e1d06541d1b8a1ea7d3e067d30af0d6e84a87",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-library-system/zipball/2c5ec0c0bf22a76359d742789601b6964526460b",
+                "reference": "2c5ec0c0bf22a76359d742789601b6964526460b",
                 "shasum": ""
             },
             "require": {
@@ -5824,7 +5833,8 @@
                 "pestphp/pest": "^5.0"
             },
             "suggest": {
-                "laravel/ai": "Enables structured Laravel AI cataloging (author, category, abstract) and copyright decisioning for uploaded eBook PDFs."
+                "laravel/ai": "Enables structured Laravel AI cataloging (author, category, abstract) and copyright decisioning for uploaded eBook PDFs.",
+                "laravel/mcp": "^1.0"
             },
             "type": "library",
             "extra": {
@@ -5861,20 +5871,20 @@
                 "issues": "https://github.com/yukazakiri/koakademy-module-library-system/issues",
                 "source": "https://github.com/yukazakiri/koakademy-module-library-system"
             },
-            "time": "2026-12-15T00:03:24+00:00"
+            "time": "2026-12-20T17:16:14+00:00"
         },
         {
             "name": "koakademy/notification-center",
-            "version": "v1.1.0",
+            "version": "v1.2.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-notification-center.git",
-                "reference": "e20cc4a0b3006161d867e54d083d12d13b8c8beb"
+                "reference": "82a0e800a02b852181c87c009a42d8a9d02d3b16"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-notification-center/zipball/e20cc4a0b3006161d867e54d083d12d13b8c8beb",
-                "reference": "e20cc4a0b3006161d867e54d083d12d13b8c8beb",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-notification-center/zipball/82a0e800a02b852181c87c009a42d8a9d02d3b16",
+                "reference": "82a0e800a02b852181c87c009a42d8a9d02d3b16",
                 "shasum": ""
             },
             "require": {
@@ -5887,6 +5897,9 @@
             },
             "require-dev": {
                 "pestphp/pest": "^5.0"
+            },
+            "suggest": {
+                "laravel/mcp": "^1.0"
             },
             "type": "library",
             "extra": {
@@ -5923,20 +5936,20 @@
                 "issues": "https://github.com/yukazakiri/koakademy-module-notification-center/issues",
                 "source": "https://github.com/yukazakiri/koakademy-module-notification-center"
             },
-            "time": "2026-10-27T06:13:12+00:00"
+            "time": "2026-12-20T17:16:42+00:00"
         },
         {
             "name": "koakademy/online-resources",
-            "version": "v1.4.0",
+            "version": "v1.5.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/yukazakiri/koakademy-module-online-resources.git",
-                "reference": "718a5315023a4c054302fa5773a280b42cbe3755"
+                "reference": "4932ffadc17c6a60e0d7b27df2c621304979a2f4"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-online-resources/zipball/718a5315023a4c054302fa5773a280b42cbe3755",
-                "reference": "718a5315023a4c054302fa5773a280b42cbe3755",
+                "url": "https://api.github.com/repos/yukazakiri/koakademy-module-online-resources/zipball/4932ffadc17c6a60e0d7b27df2c621304979a2f4",
+                "reference": "4932ffadc17c6a60e0d7b27df2c621304979a2f4",
                 "shasum": ""
             },
             "require": {
@@ -5991,10 +6004,10 @@
             ],
             "description": "Categorized online resources and permanent QR code quick-access hub for KoAkademy schools, classes, and student portals.",
             "support": {
-                "source": "https://github.com/yukazakiri/koakademy-module-online-resources/tree/v1.4.0",
+                "source": "https://github.com/yukazakiri/koakademy-module-online-resources/tree/v1.5.0",
                 "issues": "https://github.com/yukazakiri/koakademy-module-online-resources/issues"
             },
-            "time": "2026-12-19T13:33:12+00:00"
+            "time": "2026-12-20T17:15:57+00:00"
         },
         {
             "name": "koakademy/student-medical-records",
@@ -13919,28 +13932,28 @@
         },
         {
             "name": "spatie/eloquent-sortable",
-            "version": "5.0.1",
+            "version": "5.1.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/spatie/eloquent-sortable.git",
-                "reference": "caf2596e5df0260d0e2863e89b750611eef2fc59"
+                "reference": "5ad568b3d0cff667a070224bde91834d26d797f7"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/spatie/eloquent-sortable/zipball/caf2596e5df0260d0e2863e89b750611eef2fc59",
-                "reference": "caf2596e5df0260d0e2863e89b750611eef2fc59",
+                "url": "https://api.github.com/repos/spatie/eloquent-sortable/zipball/5ad568b3d0cff667a070224bde91834d26d797f7",
+                "reference": "5ad568b3d0cff667a070224bde91834d26d797f7",
                 "shasum": ""
             },
             "require": {
-                "illuminate/database": "^10.0|^11.0|^12.0|^13.0",
-                "illuminate/support": "^10.0|^11.0|^12.0|^13.0",
+                "illuminate/database": "^12.0|^13.0",
+                "illuminate/support": "^12.0|^13.0",
                 "nesbot/carbon": "^2.63|^3.0",
                 "php": "^8.2",
                 "spatie/laravel-package-tools": "^1.9"
             },
             "require-dev": {
-                "orchestra/testbench": "^8.0|^9.6|^10.0|^11.0",
-                "phpunit/phpunit": "^10.0|^11.5.3|^12.0"
+                "orchestra/testbench": "^10.0|^11.0",
+                "phpunit/phpunit": "^11.5.3|^12.0|^13.0"
             },
             "type": "library",
             "extra": {
@@ -13977,7 +13990,7 @@
             ],
             "support": {
                 "issues": "https://github.com/spatie/eloquent-sortable/issues",
-                "source": "https://github.com/spatie/eloquent-sortable/tree/5.0.1"
+                "source": "https://github.com/spatie/eloquent-sortable/tree/5.1.1"
             },
             "funding": [
                 {
@@ -13989,7 +14002,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-02-21T21:26:43+00:00"
+            "time": "2026-12-18T10:09:55+00:00"
         },
         {
             "name": "spatie/image",
@@ -14967,16 +14980,16 @@
         },
         {
             "name": "spatie/laravel-tags",
-            "version": "4.12.0",
+            "version": "4.12.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/spatie/laravel-tags.git",
-                "reference": "5c5fc6bd32d1efbe41bc2520d8a2b4fc38087fb6"
+                "reference": "c5a307ee97e138f96a3886123a0de45c268c392f"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/spatie/laravel-tags/zipball/5c5fc6bd32d1efbe41bc2520d8a2b4fc38087fb6",
-                "reference": "5c5fc6bd32d1efbe41bc2520d8a2b4fc38087fb6",
+                "url": "https://api.github.com/repos/spatie/laravel-tags/zipball/c5a307ee97e138f96a3886123a0de45c268c392f",
+                "reference": "c5a307ee97e138f96a3886123a0de45c268c392f",
                 "shasum": ""
             },
             "require": {
@@ -14989,8 +15002,8 @@
             },
             "require-dev": {
                 "orchestra/testbench": "^8.0|^9.0|^10.0|^11.0",
-                "pestphp/pest": "^1.22|^2.0|^4.0",
-                "phpunit/phpunit": "^9.5.2|^12.5.12"
+                "pestphp/pest": "^1.22|^2.0|^4.0|^5.3.5",
+                "phpunit/phpunit": "^9.5.2|^12.5.12|^13.4.5"
             },
             "type": "library",
             "extra": {
@@ -15025,7 +15038,7 @@
             ],
             "support": {
                 "issues": "https://github.com/spatie/laravel-tags/issues",
-                "source": "https://github.com/spatie/laravel-tags/tree/4.12.0"
+                "source": "https://github.com/spatie/laravel-tags/tree/4.12.1"
             },
             "funding": [
                 {
@@ -15033,20 +15046,20 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-06-20T14:00:15+00:00"
+            "time": "2026-12-18T10:19:04+00:00"
         },
         {
             "name": "spatie/laravel-translatable",
-            "version": "6.15.0",
+            "version": "6.15.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/spatie/laravel-translatable.git",
-                "reference": "7d7c3c8f7c67eb13ea4e961261dd7bfdd0cfa68e"
+                "reference": "979bc1b8339f8c47a193060ae62ac117a79b2c4a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/spatie/laravel-translatable/zipball/7d7c3c8f7c67eb13ea4e961261dd7bfdd0cfa68e",
-                "reference": "7d7c3c8f7c67eb13ea4e961261dd7bfdd0cfa68e",
+                "url": "https://api.github.com/repos/spatie/laravel-translatable/zipball/979bc1b8339f8c47a193060ae62ac117a79b2c4a",
+                "reference": "979bc1b8339f8c47a193060ae62ac117a79b2c4a",
                 "shasum": ""
             },
             "require": {
@@ -15109,7 +15122,7 @@
             ],
             "support": {
                 "issues": "https://github.com/spatie/laravel-translatable/issues",
-                "source": "https://github.com/spatie/laravel-translatable/tree/6.15.0"
+                "source": "https://github.com/spatie/laravel-translatable/tree/6.15.2"
             },
             "funding": [
                 {
@@ -15117,7 +15130,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-10-19T00:09:37+00:00"
+            "time": "2026-12-17T12:04:48+00:00"
         },
         {
             "name": "spatie/shiki-php",

@@ -1,4 +1,17 @@
 {
-    "_hash": "6142bfcb78f54dfbf5247ae5e463f25bdb8fff1890806e2e45aa81a59c211653",
-    "patches": []
+    "_hash": "4f9b26054e84fcb557e5148d6fd67809bb506ce0caba4dac2e2745b96e8c5dbc",
+    "patches": {
+        "koakademy/library-system": [
+            {
+                "package": "koakademy/library-system",
+                "description": "Quote LibrarySystem MCP skill YAML description (upstream PR #6; remove after fixed release)",
+                "url": "patches/library-system-skill-frontmatter.patch",
+                "sha256": "83c44fb30922ebfbbb93aae7bc9390b9c98e068dcb177ede9b5bfa9d7042c1bd",
+                "depth": 1,
+                "extra": {
+                    "provenance": "patches-file:patches.json"
+                }
+            }
+        ]
+    }
 }

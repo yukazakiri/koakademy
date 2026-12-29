@@ -637,7 +637,7 @@
         },
         {
             "name": "backstage/laravel-mails",
-            "version": "v5.31.0",
+            "version": "v5.32.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/backstagephp/laravel-mails.git",
@@ -716,7 +716,7 @@
             ],
             "support": {
                 "issues": "https://github.com/backstagephp/laravel-mails/issues",
-                "source": "https://github.com/backstagephp/laravel-mails/tree/v5.31.0"
+                "source": "https://github.com/backstagephp/laravel-mails/tree/v5.32.1"
             },
             "funding": [
                 {
@@ -728,7 +728,7 @@
         },
         {
             "name": "backstage/mails",
-            "version": "v5.31.0",
+            "version": "v5.32.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/backstagephp/mails.git",
@@ -6148,16 +6148,16 @@
         },
         {
             "name": "laraowl/client",
-            "version": "v1.1.0",
+            "version": "v1.3.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/laraowl/client.git",
-                "reference": "245b6c665f0e5ead76579f65b7a1348b87d0336b"
+                "reference": "6acd851a78f4df549f4f9faf3e31611aace005ab"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/laraowl/client/zipball/245b6c665f0e5ead76579f65b7a1348b87d0336b",
-                "reference": "245b6c665f0e5ead76579f65b7a1348b87d0336b",
+                "url": "https://api.github.com/repos/laraowl/client/zipball/6acd851a78f4df549f4f9faf3e31611aace005ab",
+                "reference": "6acd851a78f4df549f4f9faf3e31611aace005ab",
                 "shasum": ""
             },
             "require": {
@@ -6213,9 +6213,9 @@
             ],
             "support": {
                 "issues": "https://github.com/laraowl/client/issues",
-                "source": "https://github.com/laraowl/client/tree/v1.1.0"
+                "source": "https://github.com/laraowl/client/tree/v1.3.0"
             },
-            "time": "2026-12-16T21:03:41+00:00"
+            "time": "2026-12-26T17:26:10+00:00"
         },
         {
             "name": "laravel/ai",
@@ -7000,16 +7000,16 @@
         },
         {
             "name": "laravel/passport",
-            "version": "v13.14.0",
+            "version": "v13.15.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/laravel/passport.git",
-                "reference": "4c7b4545b675a6120b19924ba706726559f3e69f"
+                "reference": "7cda164b7879d05797eea87bcedd440ae8da83c5"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/laravel/passport/zipball/4c7b4545b675a6120b19924ba706726559f3e69f",
-                "reference": "4c7b4545b675a6120b19924ba706726559f3e69f",
+                "url": "https://api.github.com/repos/laravel/passport/zipball/7cda164b7879d05797eea87bcedd440ae8da83c5",
+                "reference": "7cda164b7879d05797eea87bcedd440ae8da83c5",
                 "shasum": ""
             },
             "require": {
@@ -7073,7 +7073,7 @@
                 "issues": "https://github.com/laravel/passport/issues",
                 "source": "https://github.com/laravel/passport"
             },
-            "time": "2026-12-14T15:22:56+00:00"
+            "time": "2026-12-27T02:21:42+00:00"
         },
         {
             "name": "laravel/pennant",
@@ -8865,16 +8865,16 @@
         },
         {
             "name": "livewire/livewire",
-            "version": "v4.4.13",
+            "version": "v4.4.14",
             "source": {
                 "type": "git",
                 "url": "https://github.com/livewire/livewire.git",
-                "reference": "d51410aeccd61d16cf00ec584ca474ceb87195a9"
+                "reference": "bc405ddd36eea5f08a60113ea79d3030ba3b9911"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/livewire/livewire/zipball/d51410aeccd61d16cf00ec584ca474ceb87195a9",
-                "reference": "d51410aeccd61d16cf00ec584ca474ceb87195a9",
+                "url": "https://api.github.com/repos/livewire/livewire/zipball/bc405ddd36eea5f08a60113ea79d3030ba3b9911",
+                "reference": "bc405ddd36eea5f08a60113ea79d3030ba3b9911",
                 "shasum": ""
             },
             "require": {
@@ -8929,7 +8929,7 @@
             "description": "A front-end framework for Laravel.",
             "support": {
                 "issues": "https://github.com/livewire/livewire/issues",
-                "source": "https://github.com/livewire/livewire/tree/v4.4.13"
+                "source": "https://github.com/livewire/livewire/tree/v4.4.14"
             },
             "funding": [
                 {
@@ -8937,7 +8937,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-14T16:10:01+00:00"
+            "time": "2026-12-29T02:38:59+00:00"
         },
         {
             "name": "maatwebsite/excel",
@@ -10115,19 +10115,20 @@
         },
         {
             "name": "nette/php-generator",
-            "version": "v4.2.5",
+            "version": "v4.2.7",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nette/php-generator.git",
-                "reference": "b12e0c7a10124c8695dc5bb5d5714403df62567b"
+                "reference": "0af52e45f94ed9513fef5dae030e306bfbe4a713"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nette/php-generator/zipball/b12e0c7a10124c8695dc5bb5d5714403df62567b",
-                "reference": "b12e0c7a10124c8695dc5bb5d5714403df62567b",
+                "url": "https://api.github.com/repos/nette/php-generator/zipball/0af52e45f94ed9513fef5dae030e306bfbe4a713",
+                "reference": "0af52e45f94ed9513fef5dae030e306bfbe4a713",
                 "shasum": ""
             },
             "require": {
+                "ext-tokenizer": "*",
                 "nette/utils": "^4.0.6",
                 "php": "8.1 - 8.6"
             },
@@ -10180,9 +10181,9 @@
             ],
             "support": {
                 "issues": "https://github.com/nette/php-generator/issues",
-                "source": "https://github.com/nette/php-generator/tree/v4.2.5"
+                "source": "https://github.com/nette/php-generator/tree/v4.2.7"
             },
-            "time": "2026-12-16T17:34:06+00:00"
+            "time": "2026-12-29T10:25:57+00:00"
         },
         {
             "name": "nette/schema",
@@ -11003,20 +11004,20 @@
         },
         {
             "name": "php-http/discovery",
-            "version": "1.21.0",
+            "version": "1.22.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/php-http/discovery.git",
-                "reference": "ada129ac8a187eadcd9ebaaa48ff6f989bd179f6"
+                "reference": "8fdd81fe05de32d28b33391771124a6080f6b8ce"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/php-http/discovery/zipball/ada129ac8a187eadcd9ebaaa48ff6f989bd179f6",
-                "reference": "ada129ac8a187eadcd9ebaaa48ff6f989bd179f6",
+                "url": "https://api.github.com/repos/php-http/discovery/zipball/8fdd81fe05de32d28b33391771124a6080f6b8ce",
+                "reference": "8fdd81fe05de32d28b33391771124a6080f6b8ce",
                 "shasum": ""
             },
             "require": {
-                "composer-plugin-api": "^1.0|^2.0",
+                "composer-plugin-api": "^1.0 || ^2.2",
                 "php": "^7.1 || ^8.0"
             },
             "conflict": {
@@ -11031,11 +11032,9 @@
                 "psr/http-message-implementation": "*"
             },
             "require-dev": {
-                "composer/composer": "^1.0.2|^2.0",
+                "composer/composer": "^2.2.27",
                 "php-http/httplug": "^1.0 || ^2.0",
                 "php-http/message-factory": "^1.0",
-                "phpspec/phpspec": "^5.1 || ^6.1 || ^7.3 || ^8.0",
-                "sebastian/comparator": "^3.0.5 || ^4.0.8",
                 "symfony/phpunit-bridge": "^6.4.4 || ^7.0.1 || ^8.0"
             },
             "type": "composer-plugin",
@@ -11075,9 +11074,9 @@
             ],
             "support": {
                 "issues": "https://github.com/php-http/discovery/issues",
-                "source": "https://github.com/php-http/discovery/tree/1.21.0"
+                "source": "https://github.com/php-http/discovery/tree/1.22.0"
             },
-            "time": "2026-11-29T13:21:59+00:00"
+            "time": "2026-12-22T15:19:57+00:00"
         },
         {
             "name": "phpdocumentor/reflection-common",
@@ -11798,16 +11797,16 @@
         },
         {
             "name": "predis/predis",
-            "version": "v3.8.2",
+            "version": "v3.9.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/predis/predis.git",
-                "reference": "8ff5e849413ea5891fe64582dcb070467adfb748"
+                "reference": "96e4f89bcf20ddb516b124d77f7138b8e9a8e330"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/predis/predis/zipball/8ff5e849413ea5891fe64582dcb070467adfb748",
-                "reference": "8ff5e849413ea5891fe64582dcb070467adfb748",
+                "url": "https://api.github.com/repos/predis/predis/zipball/96e4f89bcf20ddb516b124d77f7138b8e9a8e330",
+                "reference": "96e4f89bcf20ddb516b124d77f7138b8e9a8e330",
                 "shasum": ""
             },
             "require": {
@@ -11821,7 +11820,8 @@
                 "phpunit/phpunit": "^8.0 || ^9.6"
             },
             "suggest": {
-                "ext-relay": "Faster connection with in-memory caching (>=0.6.2)"
+                "ext-relay": "Faster connection with in-memory caching (>=0.6.2)",
+                "open-telemetry/api": "Export client metrics using OpenTelemetry (>=1.1, requires PHP >=8.1)"
             },
             "type": "library",
             "autoload": {
@@ -11849,7 +11849,7 @@
             ],
             "support": {
                 "issues": "https://github.com/predis/predis/issues",
-                "source": "https://github.com/predis/predis/tree/v3.8.2"
+                "source": "https://github.com/predis/predis/tree/v3.9.0"
             },
             "funding": [
                 {
@@ -11857,7 +11857,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-18T20:46:59+00:00"
+            "time": "2026-12-28T18:40:13+00:00"
         },
         {
             "name": "propaganistas/laravel-phone",

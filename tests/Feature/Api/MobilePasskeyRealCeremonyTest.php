@@ -432,7 +432,7 @@ it('strictly rejects untrusted Android apk-key-hash origins and disabled white-l
     $packages = collect($assetLinks)->pluck('target.package_name')->all();
     expect($packages)->not->toContain('edu.paused.app');
 
-    // Registration from untrusted/paused Android origin must be rejected by real attestationValidator
+    // Registration from untrusted/paused Android origin must be rejected before credential persistence
     $fixture = createEs256PasskeyFixture();
     $untrustedOrigin = (string) MobilePasskeySettingsService::sha256ToAndroidOrigin(REAL_ATTACKER_SHA256);
     $regOpts = $this->actingAs($student, 'sanctum')

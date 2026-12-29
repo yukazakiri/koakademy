@@ -245,6 +245,19 @@ final class MobilePasskeyAuthController extends Controller
         $this->configurePasskeysForRequest($request, includeMobileOrigins: true);
         $rawCredential = $this->extractCredentialArray($validated);
 
+        // Reject untrusted native app origins before deserialization. The WebAuthn
+        // validator still verifies the origin, challenge and signature for trusted apps.
+        $origin = $this->extractClientDataOrigin($rawCredential);
+        if (is_string($origin)
+            && str_starts_with($origin, 'android:apk-key-hash:')
+            && ! in_array($origin, (array) config('passkeys.allowed_origins', []), true)) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Passkey registration failed: untrusted Android app origin.',
+                'code' => 'PASSKEY_REGISTRATION_FAILED',
+            ], 422);
+        }
+
         try {
             $name = mb_trim((string) $validated['name']);
             $passkey = $storePasskey(

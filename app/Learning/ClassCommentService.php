@@ -137,6 +137,8 @@ final class ClassCommentService
 
         $comment->loadMissing(['user', 'student']);
 
+        app(LmsNotificationService::class)->notifyCommentPosted($class, $post, $comment, $user);
+
         return $this->serialize($comment, $user, ! $user->isStudentRole());
     }
 

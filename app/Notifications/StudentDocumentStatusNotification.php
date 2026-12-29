@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Models\Student;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 final class StudentDocumentStatusNotification extends Notification implements ShouldQueue
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     /**
@@ -40,7 +43,7 @@ final class StudentDocumentStatusNotification extends Notification implements Sh
             $channels[] = 'mail';
         }
 
-        return $channels;
+        return array_values(array_unique(array_merge($channels, $this->realtimeAndPushChannels($notifiable))));
     }
 
     public function toMail(object $notifiable): MailMessage
@@ -95,5 +98,22 @@ final class StudentDocumentStatusNotification extends Notification implements Sh
             'documents' => $this->documentLabels,
             'action_url' => '/student/documents',
         ];
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toArray($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        $base = $this->toArray($notifiable);
+
+        return array_merge($base, [
+            'message' => (string) ($base['body'] ?? ''),
+            'channel_id' => 'ko_academic',
+            'category' => 'announcements',
+        ]);
     }
 }

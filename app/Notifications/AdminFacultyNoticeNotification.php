@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace App\Notifications;
 
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Notification;
 
 final class AdminFacultyNoticeNotification extends Notification
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     public function __construct(
@@ -23,7 +26,7 @@ final class AdminFacultyNoticeNotification extends Notification
      */
     public function via(object $notifiable): array
     {
-        return ['database'];
+        return array_values(array_unique(array_merge(['database'], $this->realtimeAndPushChannels($notifiable))));
     }
 
     /**
@@ -40,5 +43,20 @@ final class AdminFacultyNoticeNotification extends Notification
             'action_url' => $this->actionUrl,
             'action_text' => $this->actionUrl ? 'Open' : null,
         ];
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toArray($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        return array_merge($this->toArray($notifiable), [
+            'channel_id' => 'ko_announcements',
+            'category' => 'announcements',
+            'bypass_quiet_hours' => in_array(mb_strtolower($this->priority), ['high', 'urgent'], true),
+        ]);
     }
 }

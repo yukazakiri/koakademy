@@ -6,13 +6,16 @@ namespace App\Notifications;
 
 use App\Email\EmailTemplateRenderer;
 use App\Models\User;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 final class StudentTuitionAdjustedNotification extends Notification implements ShouldQueue
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     /**
@@ -33,7 +36,11 @@ final class StudentTuitionAdjustedNotification extends Notification implements S
     /** @return list<string> */
     public function via(object $notifiable): array
     {
-        return $notifiable instanceof User ? ['database'] : ['mail'];
+        if ($notifiable instanceof User) {
+            return array_values(array_unique(array_merge(['database'], $this->realtimeAndPushChannels($notifiable))));
+        }
+
+        return ['mail'];
     }
 
     public function toMail(object $notifiable): MailMessage
@@ -87,6 +94,20 @@ final class StudentTuitionAdjustedNotification extends Notification implements S
             'action_url' => url('/student/tuition'),
             'action_text' => 'View tuition',
         ];
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toDatabase($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        return array_merge($this->toDatabase($notifiable), [
+            'channel_id' => 'ko_finance',
+            'category' => 'finance',
+        ]);
     }
 
     private function installmentLine(): string

@@ -29,6 +29,13 @@ final class ClassAttendanceRecord extends Model
         'student_id',
         'status',
         'remarks',
+        'excuse_status',
+        'excuse_reason',
+        'excuse_attachment_path',
+        'excuse_submitted_at',
+        'excuse_reviewed_at',
+        'excuse_reviewed_by',
+        'excuse_review_note',
         'marked_by',
         'marked_at',
     ];
@@ -70,6 +77,8 @@ final class ClassAttendanceRecord extends Model
         return [
             'status' => AttendanceStatus::class,
             'marked_at' => 'datetime',
+            'excuse_submitted_at' => 'datetime',
+            'excuse_reviewed_at' => 'datetime',
         ];
     }
 }

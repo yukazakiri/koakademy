@@ -15,8 +15,10 @@ use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Throwable;
 
 final class ClassPostService
 {
@@ -31,12 +33,14 @@ final class ClassPostService
     /**
      * @param  array<string, mixed>  $data
      * @param  array<int, UploadedFile>  $uploadedFiles
+     * @param  list<array{name: string, path: string, url: string, kind: string}>  $preStoredFileAttachments
      */
     public function createPost(
         Classes $class,
         array $data,
         array $uploadedFiles = [],
         ?Faculty $defaultFaculty = null,
+        array $preStoredFileAttachments = [],
     ): ClassPost {
         [$publicationStatus, $workflowStatus, $publishedAt] = $this->resolvePublicationAndWorkflow(
             $data,
@@ -60,9 +64,12 @@ final class ClassPostService
         $assignmentPayload = $this->extractAssignmentPayload($class, $data);
 
         $linkAttachments = $this->extractIncomingLinkAttachments($data['attachments'] ?? []);
-        $fileAttachments = $this->storeUploadedFiles($class, $uploadedFiles);
+        $fileAttachments = array_merge(
+            $this->storeUploadedFiles($class, $uploadedFiles),
+            $preStoredFileAttachments,
+        );
 
-        return ClassPost::query()->create([
+        $post = ClassPost::query()->create([
             'class_id' => $class->id,
             'topic_id' => isset($data['topic_id']) && is_numeric($data['topic_id']) ? (int) $data['topic_id'] : null,
             'title' => (string) $data['title'],
@@ -85,9 +92,16 @@ final class ClassPostService
             'audience_mode' => $assignmentPayload['audience_mode'],
             'assigned_student_ids' => $assignmentPayload['assigned_student_ids'],
             'rubric' => $assignmentPayload['rubric'],
+            'quiz_questions' => $this->normalizeQuizQuestions($data['quiz_questions'] ?? null),
             'assigned_faculty_id' => $assignedFacultyId,
             'attachments' => array_values(array_merge($linkAttachments, $fileAttachments)),
         ]);
+
+        if ($publicationStatus === ClassPostPublicationStatus::Published->value) {
+            app(LmsNotificationService::class)->notifyPostPublished($class, $post);
+        }
+
+        return $post;
     }
 
     /**
@@ -173,6 +187,9 @@ final class ClassPostService
         if (array_key_exists('assigned_faculty_id', $data)) {
             $attributes['assigned_faculty_id'] = $data['assigned_faculty_id'];
         }
+        if (array_key_exists('quiz_questions', $data)) {
+            $attributes['quiz_questions'] = $this->normalizeQuizQuestions($data['quiz_questions']);
+        }
 
         $effectiveType = $data['type'] ?? ($post->type instanceof ClassPostType ? $post->type->value : (string) $post->type);
         $hasAssignmentFields = array_key_exists('type', $data)
@@ -221,7 +238,107 @@ final class ClassPostService
             $this->deleteStoredPath($path);
         }
 
-        return $post->fresh() ?? $post;
+        $fresh = $post->fresh() ?? $post;
+
+        if ($existingPubStatus !== ClassPostPublicationStatus::Published->value && $publicationStatus === ClassPostPublicationStatus::Published->value) {
+            app(LmsNotificationService::class)->notifyPostPublished($class, $fresh);
+        }
+
+        return $fresh;
+    }
+
+    /**
+     * Independently duplicate stored file attachments onto private storage for another class section.
+     *
+     * @param  array<int, mixed>  $sourceAttachments
+     * @return list<array{name: string, path: string, url: string, kind: string}>
+     */
+    public function duplicateStoredFileAttachments(Classes $targetClass, array $sourceAttachments): array
+    {
+        $duplicated = [];
+
+        try {
+            foreach ($sourceAttachments as $attachment) {
+                if (is_array($attachment) && ($attachment['kind'] ?? null) === 'link') {
+                    continue;
+                }
+
+                $sourcePath = $this->resolveStoredPathFromAttachment($attachment);
+                if (
+                    $sourcePath === ''
+                    || str_contains($sourcePath, '..')
+                    || str_contains($sourcePath, "\0")
+                    || str_starts_with($sourcePath, '/')
+                    || str_starts_with($sourcePath, '\\')
+                ) {
+                    continue;
+                }
+
+                $sourceDisk = null;
+                if (Storage::disk('private')->exists($sourcePath)) {
+                    $sourceDisk = 'private';
+                } elseif (Storage::disk('public')->exists($sourcePath)) {
+                    $sourceDisk = 'public';
+                } elseif (Storage::disk((string) config('filesystems.default'))->exists($sourcePath)) {
+                    $sourceDisk = (string) config('filesystems.default');
+                }
+
+                if ($sourceDisk === null) {
+                    continue;
+                }
+
+                $originalName = is_array($attachment) && is_string($attachment['name'] ?? null) && $attachment['name'] !== ''
+                    ? $attachment['name']
+                    : basename($sourcePath);
+
+                $extension = pathinfo($sourcePath, PATHINFO_EXTENSION);
+                if ($extension === '') {
+                    $extension = pathinfo($originalName, PATHINFO_EXTENSION);
+                }
+                $safeExt = preg_replace('/[^a-zA-Z0-9]/', '', (string) $extension) ?? '';
+                $newFilename = Str::random(40).($safeExt !== '' ? '.'.mb_strtolower($safeExt) : '');
+                $newPath = "class-post-attachments/{$newFilename}";
+
+                if ($sourceDisk === 'private') {
+                    $copied = Storage::disk('private')->copy($sourcePath, $newPath);
+                } else {
+                    $stream = Storage::disk($sourceDisk)->readStream($sourcePath);
+                    if (is_resource($stream)) {
+                        try {
+                            $copied = Storage::disk('private')->writeStream($newPath, $stream);
+                        } finally {
+                            if (is_resource($stream)) {
+                                fclose($stream);
+                            }
+                        }
+                    } else {
+                        $contents = Storage::disk($sourceDisk)->get($sourcePath);
+                        $copied = $contents !== null && Storage::disk('private')->put($newPath, $contents);
+                    }
+                }
+
+                if (! $copied) {
+                    continue;
+                }
+
+                $duplicated[] = [
+                    'name' => $originalName,
+                    'path' => $newPath,
+                    'url' => route('classes.posts.attachments.download', [
+                        'class' => $targetClass->id,
+                        'file' => $newFilename,
+                    ]),
+                    'kind' => 'file',
+                ];
+            }
+        } catch (Throwable $e) {
+            foreach ($duplicated as $item) {
+                Storage::disk('private')->delete($item['path']);
+            }
+            throw $e;
+        }
+
+        return $duplicated;
     }
 
     /**
@@ -669,5 +786,51 @@ final class ClassPostService
             ->map(static fn (mixed $id): int => (int) $id)
             ->values()
             ->all();
+    }
+
+    /**
+     * @return list<array<string, mixed>>|null
+     */
+    private function normalizeQuizQuestions(mixed $raw): ?array
+    {
+        if (! is_array($raw) || $raw === []) {
+            return null;
+        }
+
+        $normalized = [];
+        foreach (array_values($raw) as $idx => $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $prompt = mb_trim((string) ($item['prompt'] ?? $item['question'] ?? ''));
+            if ($prompt === '') {
+                continue;
+            }
+            $kind = mb_strtolower(mb_trim((string) ($item['kind'] ?? 'multiple_choice')));
+            if (! in_array($kind, ['multiple_choice', 'true_false', 'short_answer'], true)) {
+                $kind = 'multiple_choice';
+            }
+            $choices = [];
+            if ($kind === 'true_false') {
+                $choices = ['True', 'False'];
+            } elseif (is_array($item['choices'] ?? null)) {
+                $choices = array_values(array_filter(
+                    array_map(static fn (mixed $c): string => mb_trim((string) $c), $item['choices']),
+                    static fn (string $c): bool => $c !== '',
+                ));
+            }
+            $points = max(1, (int) ($item['points'] ?? 1));
+            $correctAnswer = mb_trim((string) ($item['correct_answer'] ?? ''));
+            $normalized[] = [
+                'id' => mb_trim((string) ($item['id'] ?? '')) !== '' ? mb_trim((string) $item['id']) : 'q'.($idx + 1),
+                'kind' => $kind,
+                'prompt' => $prompt,
+                'choices' => $choices,
+                'correct_answer' => $correctAnswer,
+                'points' => $points,
+            ];
+        }
+
+        return $normalized !== [] ? $normalized : null;
     }
 }

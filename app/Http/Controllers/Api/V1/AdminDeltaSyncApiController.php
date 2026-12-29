@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\CampusGateLog;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Faculty;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
+use App\Models\StudentHold;
 use App\Models\StudentTuition;
 use App\Models\User;
 use App\Services\EnrollmentBillingService;
@@ -19,6 +21,7 @@ use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Schema;
 use Throwable;
 
 /**
@@ -38,6 +41,12 @@ final class AdminDeltaSyncApiController extends Controller
         'classes',
         'faculty',
         'courses',
+    ];
+
+    /** @var list<string> */
+    private const array OPTIONAL_ENTITIES = [
+        'holds',
+        'gate_logs',
     ];
 
     public function __construct(
@@ -87,6 +96,8 @@ final class AdminDeltaSyncApiController extends Controller
                 'classes' => $this->syncClasses($cutoff, $limit, $currentTermOnly),
                 'faculty' => $this->syncFaculty($cutoff, $limit),
                 'courses' => $this->syncCourses($cutoff, $limit),
+                'holds' => $this->syncHolds($cutoff, $limit),
+                'gate_logs' => $this->syncGateLogs($cutoff, $limit),
                 default => ['upserts' => [], 'deleted_ids' => [], 'has_more' => false, 'max_updated_at' => null],
             };
 
@@ -472,8 +483,103 @@ final class AdminDeltaSyncApiController extends Controller
             explode(',', $raw),
         ))));
 
-        $allowed = array_values(array_intersect($requested, self::SUPPORTED_ENTITIES));
+        $allowed = array_values(array_intersect(
+            $requested,
+            array_merge(self::SUPPORTED_ENTITIES, self::OPTIONAL_ENTITIES),
+        ));
 
         return $allowed !== [] ? $allowed : self::SUPPORTED_ENTITIES;
+    }
+
+    /**
+     * @return array{upserts: list<array<string, mixed>>, deleted_ids: list<string>, has_more: bool, max_updated_at: ?Carbon}
+     */
+    private function syncHolds(?Carbon $cutoff, int $limit): array
+    {
+        if (! Schema::hasTable('student_holds')) {
+            return ['upserts' => [], 'deleted_ids' => [], 'has_more' => false, 'max_updated_at' => null];
+        }
+
+        $query = StudentHold::query()
+            ->with('student:id,student_id,first_name,last_name')
+            ->select(['id', 'student_id', 'office', 'hold_type', 'severity', 'title', 'status', 'placed_at', 'released_at', 'updated_at']);
+
+        if ($cutoff instanceof Carbon) {
+            $query->where('updated_at', '>=', $cutoff)->orderBy('updated_at')->orderBy('id');
+        } else {
+            $query->orderByDesc('updated_at')->orderByDesc('id');
+        }
+
+        $rows = $query->limit($limit + 1)->get();
+        $hasMore = $rows->count() > $limit;
+        if ($hasMore) {
+            $rows = $rows->take($limit);
+        }
+
+        $maxUpdatedAt = $rows->max('updated_at');
+
+        $upserts = $rows->map(static fn (StudentHold $h): array => [
+            'id' => (string) $h->id,
+            'student_id' => (string) ($h->student?->student_id ?? $h->student_id),
+            'student_name' => $h->student ? mb_trim("{$h->student->first_name} {$h->student->last_name}") : '',
+            'office' => (string) $h->office,
+            'hold_type' => (string) $h->hold_type,
+            'severity' => (string) $h->severity,
+            'title' => (string) $h->title,
+            'status' => (string) $h->status,
+            'updated_at' => $h->updated_at?->utc()->toIso8601String(),
+        ])->values()->all();
+
+        return [
+            'upserts' => $upserts,
+            'deleted_ids' => [],
+            'has_more' => $hasMore,
+            'max_updated_at' => $maxUpdatedAt instanceof Carbon ? $maxUpdatedAt : null,
+        ];
+    }
+
+    /**
+     * @return array{upserts: list<array<string, mixed>>, deleted_ids: list<string>, has_more: bool, max_updated_at: ?Carbon}
+     */
+    private function syncGateLogs(?Carbon $cutoff, int $limit): array
+    {
+        if (! Schema::hasTable('campus_gate_logs')) {
+            return ['upserts' => [], 'deleted_ids' => [], 'has_more' => false, 'max_updated_at' => null];
+        }
+
+        $query = CampusGateLog::query()
+            ->select(['id', 'student_number', 'student_name', 'direction', 'gate_label', 'status', 'scanned_at', 'updated_at']);
+
+        if ($cutoff instanceof Carbon) {
+            $query->where('updated_at', '>=', $cutoff)->orderBy('updated_at')->orderBy('id');
+        } else {
+            $query->orderByDesc('scanned_at')->orderByDesc('id');
+        }
+
+        $rows = $query->limit($limit + 1)->get();
+        $hasMore = $rows->count() > $limit;
+        if ($hasMore) {
+            $rows = $rows->take($limit);
+        }
+
+        $maxUpdatedAt = $rows->max('updated_at');
+
+        $upserts = $rows->map(static fn (CampusGateLog $g): array => [
+            'id' => (string) $g->id,
+            'student_id' => (string) $g->student_number,
+            'student_name' => (string) ($g->student_name ?? ''),
+            'direction' => (string) $g->direction,
+            'gate_label' => (string) ($g->gate_label ?? ''),
+            'status' => (string) $g->status,
+            'scanned_at' => $g->scanned_at?->utc()->toIso8601String(),
+            'updated_at' => $g->updated_at?->utc()->toIso8601String(),
+        ])->values()->all();
+
+        return [
+            'upserts' => $upserts,
+            'deleted_ids' => [],
+            'has_more' => $hasMore,
+            'max_updated_at' => $maxUpdatedAt instanceof Carbon ? $maxUpdatedAt : null,
+        ];
     }
 }

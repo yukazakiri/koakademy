@@ -5,12 +5,18 @@ declare(strict_types=1);
 namespace App\Ai\Tools;
 
 use App\Ai\Concerns\ResolvesFacultyScope;
+use App\Enums\ClassPostPublicationStatus;
+use App\Enums\ClassPostType;
 use App\Models\ClassAttendanceRecord;
 use App\Models\ClassAttendanceSession;
+use App\Models\ClassEnrollment;
 use App\Models\Classes;
+use App\Models\ClassPost;
 use App\Models\ClassPostSubmission;
 use App\Models\Faculty;
+use App\Models\School;
 use App\Models\User;
+use App\Services\AcademicStandingPolicyService;
 use BackedEnum;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Auth;
@@ -32,7 +38,7 @@ final class DetectAtRiskStudentsTool implements Tool
 
     public function description(): Stringable|string
     {
-        return 'Analyze recorded class attendance (absences and lates), recorded missing post submissions, and current enrollment grade_outcome values to flag students who may need intervention in a class you own or administer. Does not compute multi-term grade trends; missing signals are explicitly reported instead of treated as negative findings.';
+        return 'Analyze recorded class attendance (absences and lates), past-due unsubmitted or missing class post submissions, and current enrollment grade_outcome values to flag students who may need intervention in a class you own or administer. Does not compute multi-term grade trends; missing signals are explicitly reported instead of treated as negative findings.';
     }
 
     public function handle(Request $request): Stringable|string
@@ -72,8 +78,25 @@ final class DetectAtRiskStudentsTool implements Tool
             ], JSON_PRETTY_PRINT);
         }
 
-        $absenceThreshold = (int) ($validated['absence_threshold'] ?? self::DEFAULT_ABSENCE_THRESHOLD);
-        $enrollments = $class->class_enrollments->filter(fn ($enrollment): bool => $enrollment->student !== null);
+        $school = $class->school_id !== null ? School::query()->find($class->school_id) : null;
+        $riskPolicy = app(AcademicStandingPolicyService::class)->resolveAtRiskPolicy($school);
+
+        $absenceThreshold = isset($validated['absence_threshold'])
+            ? (int) $validated['absence_threshold']
+            : (int) ($riskPolicy['absence_medium_threshold'] ?? self::DEFAULT_ABSENCE_THRESHOLD);
+        $lateThreshold = (int) ($riskPolicy['late_medium_threshold'] ?? self::LATE_THRESHOLD);
+        $enrollments = $class->class_enrollments->filter(static function ($enrollment): bool {
+            if ($enrollment->student === null || $enrollment->status === false) {
+                return false;
+            }
+
+            $enrollmentStatus = $enrollment->enrollment_status;
+
+            return ! is_string($enrollmentStatus) || ! in_array($enrollmentStatus, [
+                ClassEnrollment::STATUS_DROPPED,
+                ClassEnrollment::STATUS_WITHDRAWN,
+            ], true);
+        });
         $studentIds = $enrollments->pluck('student_id')->filter()->unique()->values()->all();
 
         $attendanceSessionCount = ClassAttendanceSession::query()
@@ -102,26 +125,106 @@ final class DetectAtRiskStudentsTool implements Tool
             }
         }
 
-        $submissionRecordCount = ClassPostSubmission::query()
+        // Identify published submittable posts whose due date has already passed (true missing submissions via left-join logic)
+        $now = now();
+        $submittableTypes = [
+            ClassPostType::Assignment->value,
+            ClassPostType::Activity->value,
+            ClassPostType::Quiz->value,
+        ];
+        $pastDuePosts = ClassPost::query()
+            ->where('class_id', $class->id)
+            ->whereIn('type', $submittableTypes)
+            ->where(static function ($q) use ($now): void {
+                $q->where('publication_status', ClassPostPublicationStatus::Published->value)
+                    ->orWhere(static function ($scheduled) use ($now): void {
+                        $scheduled->where('publication_status', ClassPostPublicationStatus::Scheduled->value)
+                            ->whereNotNull('published_at')
+                            ->where('published_at', '<=', $now);
+                    })
+                    ->orWhere(static function ($legacy): void {
+                        $legacy->whereNull('publication_status')
+                            ->where(static function ($status): void {
+                                $status->whereNull('status')
+                                    ->orWhere('status', '!=', ClassPostPublicationStatus::Draft->value);
+                            });
+                    });
+            })
+            ->where(static function ($q) use ($now): void {
+                $q->where(static function ($dq) use ($now): void {
+                    $dq->whereNotNull('due_at')->where('due_at', '<', $now);
+                })->orWhere(static function ($dq) use ($now): void {
+                    $dq->whereNull('due_at')->whereNotNull('due_date')->where('due_date', '<', $now->toDateString());
+                });
+            })
+            ->get(['id', 'audience_mode', 'assigned_student_ids']);
+
+        $allClassSubmissions = ClassPostSubmission::query()
             ->whereHas('classPost', fn ($q) => $q->where('class_id', $class->id))
-            ->count();
+            ->get(['class_post_id', 'student_id', 'status', 'is_excused', 'submitted_at']);
+
+        $submissionRecordCount = $allClassSubmissions->count();
+        $hasObservedSubmissions = $submissionRecordCount > 0 || $pastDuePosts->isNotEmpty();
 
         $submissionsByStudent = [];
-        if ($submissionRecordCount > 0 && $studentIds !== []) {
-            $submissionRows = ClassPostSubmission::query()
-                ->selectRaw('student_id, status, COUNT(*) as aggregate')
-                ->whereIn('student_id', $studentIds)
-                ->whereHas('classPost', fn ($q) => $q->where('class_id', $class->id))
-                ->groupBy('student_id', 'status')
-                ->get();
+        if ($hasObservedSubmissions && $studentIds !== []) {
+            $submissionsIndex = [];
+            foreach ($allClassSubmissions as $sub) {
+                $sid = (int) $sub->student_id;
+                $pid = (int) $sub->class_post_id;
+                $submissionsIndex[$pid][$sid] = $sub;
+                $submissionsByStudent[$sid]['total'] = ($submissionsByStudent[$sid]['total'] ?? 0) + 1;
+            }
 
-            foreach ($submissionRows as $row) {
-                $sid = (int) $row->student_id;
-                $status = (string) $row->status;
-                $count = (int) $row->aggregate;
-                $submissionsByStudent[$sid]['total'] = ($submissionsByStudent[$sid]['total'] ?? 0) + $count;
-                if ($status === 'missing') {
-                    $submissionsByStudent[$sid]['missing'] = ($submissionsByStudent[$sid]['missing'] ?? 0) + $count;
+            // 1. Left-join past-due published posts against student submissions
+            $pastDuePostIds = [];
+            foreach ($pastDuePosts as $post) {
+                $pid = (int) $post->id;
+                $pastDuePostIds[$pid] = true;
+                $assignedFilter = $post->audience_mode === 'specific_students'
+                    ? (is_array($post->assigned_student_ids)
+                        ? array_values(array_filter(
+                            array_map(
+                                static fn (mixed $id): int => is_int($id) || (is_string($id) && ctype_digit($id)) ? (int) $id : 0,
+                                $post->assigned_student_ids,
+                            ),
+                            static fn (int $id): bool => $id > 0,
+                        ))
+                        : [])
+                    : null;
+
+                $seenStudentIdsForPost = [];
+                foreach ($enrollments as $enrollment) {
+                    $enrollmentId = (int) $enrollment->id;
+                    $sid = (int) $enrollment->student_id;
+                    if ($sid <= 0 || isset($seenStudentIdsForPost[$sid])) {
+                        continue;
+                    }
+                    if ($assignedFilter !== null && ! in_array($enrollmentId, $assignedFilter, true)) {
+                        continue;
+                    }
+                    $seenStudentIdsForPost[$sid] = true;
+                    $submissionsByStudent[$sid]['total'] = ($submissionsByStudent[$sid]['total'] ?? 0) + 1;
+                    $sub = $submissionsIndex[$pid][$sid] ?? null;
+                    $completed = $sub instanceof ClassPostSubmission && (
+                        (bool) $sub->is_excused
+                        || in_array((string) $sub->status, ['submitted', 'graded'], true)
+                    );
+                    if (! $completed) {
+                        $submissionsByStudent[$sid]['missing'] = ($submissionsByStudent[$sid]['missing'] ?? 0) + 1;
+                    }
+                }
+            }
+
+            // 2. Also count explicit status='missing' rows on posts without a past due date
+            foreach ($allClassSubmissions as $sub) {
+                $pid = (int) $sub->class_post_id;
+                if (isset($pastDuePostIds[$pid])) {
+                    continue;
+                }
+                if ((string) $sub->status === 'missing' && ! (bool) $sub->is_excused) {
+                    $sid = (int) $sub->student_id;
+                    $submissionsByStudent[$sid]['missing'] = ($submissionsByStudent[$sid]['missing'] ?? 0) + 1;
                 }
             }
         }
@@ -147,12 +250,12 @@ final class DetectAtRiskStudentsTool implements Tool
             ];
         }
 
-        if ($submissionRecordCount > 0) {
+        if ($hasObservedSubmissions) {
             $signalsEvaluated[] = 'submissions';
         } else {
             $signalsUnavailable[] = [
                 'signal' => 'submissions',
-                'reason' => 'No class post submission records exist for this class.',
+                'reason' => 'No past-due assignments or class post submission records exist for this class.',
             ];
         }
 
@@ -166,10 +269,15 @@ final class DetectAtRiskStudentsTool implements Tool
         }
 
         $atRisk = [];
+        $seenRiskStudentIds = [];
 
         foreach ($enrollments as $enrollment) {
             $student = $enrollment->student;
             $sid = (int) $student->id;
+            if (isset($seenRiskStudentIds[$sid])) {
+                continue;
+            }
+            $seenRiskStudentIds[$sid] = true;
 
             $hasAttendance = ($attendanceByStudent[$sid]['total'] ?? 0) > 0;
             $absences = $hasAttendance ? (int) ($attendanceByStudent[$sid]['absent'] ?? 0) : null;
@@ -198,8 +306,8 @@ final class DetectAtRiskStudentsTool implements Tool
             if ($absences !== null && $absences >= $absenceThreshold) {
                 $reasons[] = "{$absences} absences (threshold: {$absenceThreshold})";
             }
-            if ($lates !== null && $lates >= self::LATE_THRESHOLD) {
-                $reasons[] = "{$lates} lates (threshold: ".self::LATE_THRESHOLD.')';
+            if ($lates !== null && $lates >= $lateThreshold) {
+                $reasons[] = "{$lates} lates (threshold: {$lateThreshold})";
             }
             if ($missingSubmissions !== null && $missingSubmissions >= self::MISSING_SUBMISSION_THRESHOLD) {
                 $reasons[] = "{$missingSubmissions} missing submissions";
@@ -242,7 +350,7 @@ final class DetectAtRiskStudentsTool implements Tool
             'at_risk_count' => count($atRisk),
             'rules_applied' => [
                 'absence_threshold' => $absenceThreshold,
-                'late_threshold' => self::LATE_THRESHOLD,
+                'late_threshold' => $lateThreshold,
                 'missing_submission_threshold' => self::MISSING_SUBMISSION_THRESHOLD,
                 'failing_grade_outcome' => 'fail',
                 'critical_risk_score_threshold' => self::CRITICAL_RISK_SCORE_THRESHOLD,
@@ -250,7 +358,7 @@ final class DetectAtRiskStudentsTool implements Tool
             ],
             'data_availability' => [
                 'attendance_sessions' => $attendanceSessionCount,
-                'submission_records' => $submissionRecordCount,
+                'submission_records' => max($submissionRecordCount, $pastDuePosts->count()),
                 'graded_enrollments' => $gradedEnrollmentsCount,
             ],
             'signals_evaluated' => $signalsEvaluated,

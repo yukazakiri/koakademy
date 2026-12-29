@@ -55,6 +55,7 @@ final class ClassPost extends Model
         'audience_mode',
         'assigned_student_ids',
         'rubric',
+        'quiz_questions',
         'assigned_faculty_id',
         'attachments',
     ];
@@ -177,6 +178,7 @@ final class ClassPost extends Model
             'audience_mode' => 'string',
             'assigned_student_ids' => 'array',
             'rubric' => 'array',
+            'quiz_questions' => 'array',
             'assigned_faculty_id' => 'string',
             'attachments' => 'array',
         ];

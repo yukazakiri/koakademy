@@ -6,10 +6,14 @@ namespace App\Notifications;
 
 use App\Enums\CredentialRequestStatus;
 use App\Models\StudentCredentialRequest;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Notification;
 
 final class StudentCredentialRequestStatusNotification extends Notification
 {
+    use DeliversRealtimeAndPush;
+
     public function __construct(
         private readonly StudentCredentialRequest $credentialRequest,
     ) {}
@@ -17,7 +21,7 @@ final class StudentCredentialRequestStatusNotification extends Notification
     /** @return list<string> */
     public function via(object $notifiable): array
     {
-        return ['database'];
+        return array_values(array_unique(array_merge(['database'], $this->realtimeAndPushChannels($notifiable))));
     }
 
     /** @return array<string, mixed> */
@@ -59,5 +63,24 @@ final class StudentCredentialRequestStatusNotification extends Notification
             'reference_number' => $ref,
             'status' => $status->value,
         ];
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toDatabase($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        return array_merge($this->toDatabase($notifiable), [
+            'channel_id' => 'ko_academic',
+            'category' => 'announcements',
+            'data' => [
+                'credential_request_id' => (string) $this->credentialRequest->id,
+                'reference_number' => (string) $this->credentialRequest->reference_number,
+                'type' => 'credential_request_updated',
+            ],
+        ]);
     }
 }

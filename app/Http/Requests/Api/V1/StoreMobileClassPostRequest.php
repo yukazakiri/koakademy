@@ -16,7 +16,7 @@ final class StoreMobileClassPostRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return $this->user()?->isFaculty() === true;
+        return $this->user()?->isFaculty() === true || $this->user()?->canAccessAdminPortal() === true;
     }
 
     /** @return array<string, array<int, mixed>> */
@@ -67,11 +67,21 @@ final class StoreMobileClassPostRequest extends FormRequest
             'assigned_student_ids' => ['required_if:audience_mode,specific_students', 'nullable', 'array', 'min:1'],
             'assigned_student_ids.*' => ['integer', 'distinct', 'exists:class_enrollments,id'],
             'rubric' => ['nullable', 'array'],
+            'quiz_questions' => ['nullable', 'array', 'max:100'],
+            'quiz_questions.*.id' => ['nullable', 'string', 'max:40'],
+            'quiz_questions.*.kind' => ['nullable', 'string', Rule::in(['multiple_choice', 'true_false', 'short_answer'])],
+            'quiz_questions.*.prompt' => ['required_with:quiz_questions', 'string', 'max:1000'],
+            'quiz_questions.*.choices' => ['nullable', 'array', 'max:10'],
+            'quiz_questions.*.choices.*' => ['string', 'max:400'],
+            'quiz_questions.*.correct_answer' => ['required_with:quiz_questions', 'string', 'max:400'],
+            'quiz_questions.*.points' => ['nullable', 'integer', 'min:1', 'max:100'],
             'attachments' => ['nullable', 'array', 'max:10'],
             'attachments.*' => ['file', 'max:'.(int) config('api.max_upload_kb', 51200), 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,rtf,jpg,jpeg,png,gif,zip,rar'],
             'links' => ['nullable', 'array', 'max:10'],
             'links.*.name' => ['required_with:links', 'string', 'max:255'],
             'links.*.url' => ['required_with:links', 'url'],
+            'target_class_ids' => ['nullable', 'array', 'max:20'],
+            'target_class_ids.*' => ['integer', 'distinct'],
         ];
     }
 }

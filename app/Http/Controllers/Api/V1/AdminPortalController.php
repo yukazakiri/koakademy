@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Enums\UserRole;
 use App\Finance\RecordFinancePayment;
 use App\Http\Controllers\Controller;
+use App\Models\CampusGateLog;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Department;
@@ -37,6 +38,7 @@ use App\Services\GradeReleaseService;
 use App\Services\OnlineUserPresenceService;
 use App\Services\StudentTuitionUpdateRequestService;
 use BackedEnum;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -784,12 +786,18 @@ final class AdminPortalController extends Controller
         $suspendedUsers = $this->safeCount(static fn (): int => User::query()->whereNotNull('suspended_at')->count());
         $openTicketsCount = collect($tickets)->filter(static fn (array $t): bool => ! in_array(mb_strtolower($t['status']), ['resolved', 'closed'], true))->count();
 
+        $gateCheckInsToday = $this->safeCount(static fn (): int => Schema::hasTable('campus_gate_logs')
+            ? CampusGateLog::query()->whereDate('scanned_at', today())->count()
+            : 0);
+        $pendingClearancesCount = $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count());
+        $totalPendingApprovals = $pendingApplicantsCount + $pendingClearancesCount + $activeHoldsCount + $openTuitionRequestsCount + $pendingDocumentsCount;
+
         $desk = $this->buildRoleDeskSummary(
             roleValue: (string) ($user->role?->value ?? 'admin'),
             activeStudents: $activeStudents,
             activeFaculty: $activeFaculty,
             activeClasses: $activeClasses,
-            pendingApprovals: count($approvals),
+            pendingApprovals: $totalPendingApprovals,
             openTickets: $openTicketsCount,
             collectionRate: $collectionRate,
             openTuitionRequests: $openTuitionRequestsCount,
@@ -802,6 +810,11 @@ final class AdminPortalController extends Controller
         $permissions = $this->resolveAdminPermissions($user);
         $staffRole = (string) ($user->role?->value ?? 'admin');
 
+        $adminOffice = $user->departmentRelation?->name
+            ?: (is_string($user->getRawOriginal('department')) && mb_trim($user->getRawOriginal('department')) !== ''
+                ? mb_trim($user->getRawOriginal('department'))
+                : 'Office of Administration');
+
         return response()->json([
             'data' => [
                 'term' => $term,
@@ -813,7 +826,7 @@ final class AdminPortalController extends Controller
                     'email' => $user->email,
                     'role' => $staffRole,
                     'role_label' => $user->role?->getLabel() ?? 'Administrator',
-                    'office' => $user->department?->name ?? 'Office of Administration',
+                    'office' => $adminOffice,
                     'permissions' => $permissions,
                 ],
                 'desk' => $desk,
@@ -835,7 +848,8 @@ final class AdminPortalController extends Controller
                     'active_students' => $activeStudents,
                     'active_faculty' => $activeFaculty,
                     'active_classes' => $activeClasses,
-                    'gate_check_ins_today' => 0,
+                    'gate_check_ins_today' => $gateCheckInsToday,
+                    'total_pending_approvals' => $totalPendingApprovals,
                     'collection_rate_percent' => $collectionRate,
                     'total_users' => $totalUsers,
                     'suspended_users' => $suspendedUsers,
@@ -1400,6 +1414,519 @@ final class AdminPortalController extends Controller
                 'status' => $status,
                 'student_type' => $rawStudentType !== '' ? $rawStudentType : 'Student',
                 'note' => $note,
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/admin/gate-logs
+     *
+     * Verifies and persists a real campus gate entry/exit scan (including offline-captured
+     * `scanned_at`, gate/direction tags, guard ID, and idempotent `client_scan_id`).
+     */
+    public function recordGateLog(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'student_id' => ['nullable', 'string', 'max:64', 'required_without:email'],
+            'email' => ['nullable', 'email', 'max:255', 'required_without:student_id'],
+            'direction' => ['nullable', 'string', 'in:entry,exit'],
+            'gate_label' => ['nullable', 'string', 'max:120'],
+            'checkpoint_type' => ['nullable', 'string', 'max:40'],
+            'scanned_at' => ['nullable', 'date'],
+            'client_scan_id' => ['nullable', 'string', 'max:128'],
+            'note' => ['nullable', 'string', 'max:1000'],
+            'metadata' => ['nullable', 'array'],
+        ]);
+
+        $clientScanId = isset($validated['client_scan_id']) && mb_trim((string) $validated['client_scan_id']) !== ''
+            ? mb_trim((string) $validated['client_scan_id'])
+            : null;
+
+        if ($clientScanId !== null && Schema::hasTable('campus_gate_logs')) {
+            $existing = CampusGateLog::query()->where('client_scan_id', $clientScanId)->first();
+            if ($existing instanceof CampusGateLog) {
+                return response()->json([
+                    'message' => 'Gate scan already recorded.',
+                    'duplicate' => true,
+                    'data' => $this->serializeGateLog($existing),
+                    'gate_check_ins_today' => CampusGateLog::query()->whereDate('scanned_at', today())->count(),
+                ]);
+            }
+        }
+
+        $studentNumber = mb_trim((string) ($validated['student_id'] ?? ''));
+        $email = mb_trim((string) ($validated['email'] ?? ''));
+        $direction = (string) ($validated['direction'] ?? 'entry');
+        $gateLabel = mb_trim((string) ($validated['gate_label'] ?? 'Main Gate')) ?: 'Main Gate';
+        $checkpointType = mb_trim((string) ($validated['checkpoint_type'] ?? ($direction === 'exit' ? 'gate_exit' : 'gate_entry')));
+        $scannedAt = isset($validated['scanned_at'])
+            ? \Illuminate\Support\Carbon::parse((string) $validated['scanned_at'])
+            : now();
+
+        $query = Student::query();
+        if ($studentNumber !== '' && $email !== '') {
+            $query->where('student_id', $studentNumber)->whereRaw('LOWER(email) = ?', [mb_strtolower($email)]);
+        } elseif ($studentNumber !== '') {
+            $query->where('student_id', $studentNumber);
+        } else {
+            $query->whereRaw('LOWER(email) = ?', [mb_strtolower($email)]);
+        }
+
+        $student = $query->with('Course:id,code,title')->first();
+
+        $status = 'not_found';
+        $note = mb_trim((string) ($validated['note'] ?? ''));
+        $program = 'Unregistered';
+        $fullName = 'Unknown Visitor';
+        $studentDbId = null;
+
+        if ($student instanceof Student) {
+            $studentDbId = (int) $student->id;
+            $studentNumber = (string) ($student->student_id ?? $studentNumber);
+            $email = (string) ($student->email ?? $email);
+            $fullName = (string) $student->full_name;
+            $rawStudentStatus = $student->status instanceof BackedEnum ? (string) $student->status->value : (string) ($student->status ?? '');
+            $rawStudentType = $student->student_type instanceof BackedEnum ? (string) $student->student_type->value : (string) ($student->student_type ?? '');
+            $program = (string) ($student->Course?->code ?? ($rawStudentType !== '' ? $rawStudentType : 'Student'));
+
+            $hasBlockingHold = false;
+            try {
+                $hasBlockingHold = StudentHold::query()
+                    ->where('student_id', $student->id)
+                    ->where('status', StudentHold::StatusActive)
+                    ->where('severity', StudentHold::SeverityBlocking)
+                    ->exists();
+            } catch (Throwable) {
+            }
+
+            $status = $hasBlockingHold ? 'hold' : ($rawStudentStatus !== '' ? $rawStudentStatus : 'verified');
+            if ($note === '') {
+                $note = $hasBlockingHold
+                    ? 'Active blocking hold on student account'
+                    : mb_trim(implode(' · ', array_filter([
+                        $rawStudentType !== '' ? $rawStudentType : 'Student',
+                        $rawStudentStatus !== '' ? ucfirst($rawStudentStatus) : 'Active',
+                    ])));
+            }
+        } elseif ($note === '') {
+            $note = 'No matching student record found';
+        }
+
+        try {
+            $log = CampusGateLog::query()->create([
+                'school_id' => $student?->school_id ?? $admin->school_id,
+                'student_id' => $studentDbId,
+                'student_number' => $studentNumber !== '' ? $studentNumber : null,
+                'student_name' => $fullName,
+                'email' => $email !== '' ? $email : null,
+                'direction' => $direction,
+                'gate_label' => $gateLabel,
+                'checkpoint_type' => $checkpointType,
+                'status' => $status,
+                'note' => $note,
+                'recorded_by' => $admin->id,
+                'scanned_at' => $scannedAt,
+                'synced_at' => now(),
+                'client_scan_id' => $clientScanId,
+                'metadata' => array_merge(
+                    is_array($validated['metadata'] ?? null) ? $validated['metadata'] : [],
+                    ['program' => $program],
+                ),
+            ]);
+        } catch (UniqueConstraintViolationException $e) {
+            if ($clientScanId !== null) {
+                $existing = CampusGateLog::query()->where('client_scan_id', $clientScanId)->first();
+                if ($existing instanceof CampusGateLog) {
+                    return response()->json([
+                        'message' => 'Gate scan already recorded.',
+                        'duplicate' => true,
+                        'data' => $this->serializeGateLog($existing),
+                        'gate_check_ins_today' => CampusGateLog::query()->whereDate('scanned_at', today())->count(),
+                    ]);
+                }
+            }
+
+            throw $e;
+        }
+
+        return response()->json([
+            'message' => $student instanceof Student ? 'Gate scan logged and verified.' : 'Gate scan logged (student not found).',
+            'data' => array_merge($this->serializeGateLog($log), [
+                'exists' => $student instanceof Student,
+                'program' => $program,
+            ]),
+            'gate_check_ins_today' => CampusGateLog::query()->whereDate('scanned_at', today())->count(),
+        ], 201);
+    }
+
+    /**
+     * GET /api/v1/admin/gate-logs
+     */
+    public function gateLogs(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        if (! Schema::hasTable('campus_gate_logs')) {
+            return response()->json(['data' => [], 'meta' => ['total' => 0, 'current_page' => 1, 'last_page' => 1, 'per_page' => 30, 'has_more' => false]]);
+        }
+
+        $query = CampusGateLog::query()->with('guardUser:id,name');
+
+        if ($request->filled('date')) {
+            $query->whereDate('scanned_at', (string) $request->query('date'));
+        }
+        if ($request->filled('direction')) {
+            $query->where('direction', (string) $request->query('direction'));
+        }
+        if ($request->filled('gate_label')) {
+            $query->where('gate_label', (string) $request->query('gate_label'));
+        }
+        if ($request->filled('q')) {
+            $like = '%'.mb_strtolower(mb_trim((string) $request->query('q'))).'%';
+            $query->where(static function ($nested) use ($like): void {
+                $nested->whereRaw('LOWER(COALESCE(student_name, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(student_number, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(email, \'\')) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(gate_label) LIKE ?', [$like]);
+            });
+        }
+
+        $perPage = max(10, min(100, (int) $request->query('per_page', 30)));
+        $page = max(1, (int) $request->query('page', 1));
+        $paginator = $query->orderByDesc('scanned_at')->orderByDesc('id')->paginate($perPage, ['*'], 'page', $page);
+
+        return response()->json([
+            'data' => $paginator->getCollection()->map(fn (CampusGateLog $log): array => $this->serializeGateLog($log))->values()->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+                'today_count' => CampusGateLog::query()->whereDate('scanned_at', today())->count(),
+            ],
+        ]);
+    }
+
+    /**
+     * GET /api/v1/admin/approvals
+     *
+     * Full paginated Admin Approvals inbox across enrollments, clearances, holds, tuition requests,
+     * and pending student documents without silent cap truncation.
+     */
+    public function approvals(Request $request, EnrollmentBillingService $billing): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $category = mb_strtolower(mb_trim((string) $request->query('category', 'all')));
+        $perPage = max(10, min(100, (int) $request->query('per_page', 30)));
+        $page = max(1, (int) $request->query('page', 1));
+
+        $allItems = [];
+        $counts = [
+            'enrollment' => 0,
+            'clearance' => 0,
+            'finance' => 0,
+            'document' => 0,
+        ];
+
+        $counts['enrollment'] = $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
+            $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+        })->count());
+        $counts['clearance'] = $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count())
+            + $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count());
+        $counts['finance'] = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
+        $counts['document'] = $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
+            ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
+            : 0);
+
+        $offset = ($page - 1) * $perPage;
+        $isSingleTableCategory = in_array($category, ['enrollment', 'finance', 'document'], true);
+        $maxFetch = min(2000, $offset + $perPage + 1);
+
+        if (in_array($category, ['all', 'enrollment'], true)) {
+            try {
+                $enrollmentQuery = PendingEnrollment::query()
+                    ->where(static function ($q): void {
+                        $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+                    })
+                    ->latest();
+                $rows = $isSingleTableCategory
+                    ? $enrollmentQuery->offset($offset)->limit($perPage)->get()
+                    : $enrollmentQuery->limit($maxFetch)->get();
+                foreach ($rows as $entry) {
+                    $fullName = mb_trim(implode(' ', array_filter([
+                        (string) ($entry->first_name ?? ''),
+                        (string) ($entry->last_name ?? ''),
+                    ]))) ?: mb_trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant'));
+                    $allItems[] = [
+                        'id' => 'ENR-'.$entry->getKey(),
+                        'student_name' => $fullName,
+                        'student_id' => (string) ($entry->student_id ?? $entry->data['student_id'] ?? $entry->reference_number ?? 'PENDING'),
+                        'program' => (string) ($entry->course_code ?? $entry->data['course_code'] ?? $entry->program ?? 'Enrollment'),
+                        'category' => 'enrollment',
+                        'title' => 'Pending enrollment application',
+                        'detail' => (string) ($entry->remarks ?? $entry->status ?? 'Awaiting registrar review'),
+                        'submitted_at' => $entry->created_at?->diffForHumans() ?? 'Recently',
+                        'sort_ts' => $entry->created_at?->timestamp ?? 0,
+                        'urgent' => true,
+                        'status' => 'pending',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (in_array($category, ['all', 'clearance'], true)) {
+            try {
+                $clearances = StudentClearance::query()
+                    ->with('student:id,student_id,first_name,middle_name,last_name')
+                    ->where('is_cleared', false)
+                    ->latest()
+                    ->limit($maxFetch)
+                    ->get();
+                foreach ($clearances as $clearance) {
+                    $allItems[] = [
+                        'id' => 'CLR-'.$clearance->getKey(),
+                        'student_name' => (string) ($clearance->student?->full_name ?? 'Student #'.$clearance->student_id),
+                        'student_id' => (string) ($clearance->student?->student_id ?? $clearance->student_id ?? '—'),
+                        'program' => (string) ($clearance->formatted_semester ?: 'Campus Clearance'),
+                        'category' => 'clearance',
+                        'title' => 'Student clearance review',
+                        'detail' => (string) ($clearance->remarks ?? 'Pending office sign-off'),
+                        'submitted_at' => $clearance->created_at?->diffForHumans() ?? 'Recently',
+                        'sort_ts' => $clearance->created_at?->timestamp ?? 0,
+                        'urgent' => false,
+                        'status' => 'pending',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+
+            try {
+                $holds = StudentHold::query()
+                    ->with('student:id,student_id,first_name,middle_name,last_name')
+                    ->where('status', StudentHold::StatusActive)
+                    ->latest('placed_at')
+                    ->limit($maxFetch)
+                    ->get();
+                foreach ($holds as $hold) {
+                    $officeLabel = StudentHold::OFFICES[$hold->office] ?? ucfirst((string) $hold->office);
+                    $allItems[] = [
+                        'id' => 'HOLD-'.$hold->id,
+                        'student_name' => (string) ($hold->student?->full_name ?? 'Student #'.$hold->student_id),
+                        'student_id' => (string) ($hold->student?->student_id ?? $hold->student_id),
+                        'program' => $officeLabel,
+                        'category' => 'clearance',
+                        'title' => 'Active Hold · '.($hold->title ?: 'Student Hold'),
+                        'detail' => (string) ($hold->reason ?: 'Requires administrative release'),
+                        'submitted_at' => ($hold->placed_at ?? $hold->created_at)?->diffForHumans() ?? 'Recently',
+                        'sort_ts' => ($hold->placed_at ?? $hold->created_at)?->timestamp ?? 0,
+                        'urgent' => $hold->severity === StudentHold::SeverityBlocking,
+                        'status' => 'pending',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (in_array($category, ['all', 'finance'], true)) {
+            try {
+                $tuitionQuery = StudentTuitionUpdateRequest::query()
+                    ->with(['student:id,student_id,first_name,middle_name,last_name', 'tuition', 'receipts', 'reviewer:id,name'])
+                    ->whereIn('status', StudentTuitionUpdateRequest::openStatuses())
+                    ->orderByRaw('CASE WHEN concern_type = ? THEN 0 ELSE 1 END', [StudentTuitionUpdateRequest::ConcernMissingPayment])
+                    ->latest();
+                $tuitionRequests = $isSingleTableCategory
+                    ? $tuitionQuery->offset($offset)->limit($perPage)->get()
+                    : $tuitionQuery->limit($maxFetch)->get();
+                foreach ($tuitionRequests as $req) {
+                    $concernLabel = Str::headline((string) $req->concern_type);
+                    $receiptPart = $req->receipt_number ? "OR #{$req->receipt_number} · " : '';
+                    $tuition = $req->tuition;
+                    if (! $tuition instanceof StudentTuition && $req->student_id) {
+                        $tuition = StudentTuition::query()
+                            ->where('student_id', $req->student_id)
+                            ->where('school_year', $req->school_year)
+                            ->where('semester', (int) $req->semester)
+                            ->latest('id')
+                            ->first();
+                    }
+                    $overallTuition = $tuition instanceof StudentTuition
+                        ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
+                        : null;
+                    $allItems[] = [
+                        'id' => 'TUR-'.$req->id,
+                        'student_name' => (string) ($req->student?->full_name ?? 'Student #'.$req->student_id),
+                        'student_id' => (string) ($req->student?->student_id ?? $req->student_id),
+                        'program' => mb_trim("{$req->school_year} · Sem {$req->semester}"),
+                        'category' => 'finance',
+                        'title' => "Tuition Request · {$concernLabel}",
+                        'detail' => mb_trim($receiptPart.(string) ($req->details ?: 'Awaiting finance verification')),
+                        'submitted_at' => $req->created_at?->diffForHumans() ?? 'Recently',
+                        'sort_ts' => $req->created_at?->timestamp ?? 0,
+                        'urgent' => $req->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment,
+                        'status' => 'pending',
+                        'tuition_request' => [
+                            'id' => (int) $req->id,
+                            'concern_type' => (string) $req->concern_type,
+                            'amount' => $req->amount !== null ? (float) $req->amount : null,
+                            'receipt_number' => $req->receipt_number,
+                            'school_year' => (string) $req->school_year,
+                            'semester' => (int) $req->semester,
+                            'request_status' => (string) $req->status,
+                            'reviewer_name' => $req->reviewer?->name,
+                            'overall_tuition' => $overallTuition,
+                            'paid_before' => $tuition instanceof StudentTuition ? $billing->totalPaid($tuition) : null,
+                            'balance_before' => $tuition instanceof StudentTuition ? $billing->balanceDue($tuition) : null,
+                            'receipts' => $req->receipts->map(static fn (StudentTuitionUpdateRequestReceipt $r): array => [
+                                'id' => (int) $r->id,
+                                'receipt_number' => (string) $r->receipt_number,
+                                'amount' => $r->amount !== null ? (float) $r->amount : null,
+                                'file_name' => $r->file_name,
+                                'mime_type' => $r->mime_type,
+                                'image_url' => filled($r->image_path)
+                                    ? route('api.v1.student.tuition-update-requests.receipts.show', ['receipt' => $r->id])
+                                    : null,
+                            ])->values()->all(),
+                        ],
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if (in_array($category, ['all', 'document'], true) && Schema::hasTable('student_document_records')) {
+            try {
+                $docQuery = StudentDocumentRecord::query()
+                    ->with('student:id,student_id,first_name,middle_name,last_name')
+                    ->where('status', StudentDocumentRecord::StatusPendingReview)
+                    ->latest('updated_at');
+                $pendingDocs = $isSingleTableCategory
+                    ? $docQuery->offset($offset)->limit($perPage)->get()
+                    : $docQuery->limit($maxFetch)->get();
+                foreach ($pendingDocs as $doc) {
+                    $docLabel = Str::headline((string) $doc->document_key);
+                    $allItems[] = [
+                        'id' => 'DOC-'.$doc->id,
+                        'student_name' => (string) ($doc->student?->full_name ?? 'Student #'.$doc->student_id),
+                        'student_id' => (string) ($doc->student?->student_id ?? $doc->student_id),
+                        'program' => 'Registrar Documents',
+                        'category' => 'document',
+                        'title' => "Document Verification · {$docLabel}",
+                        'detail' => (string) ($doc->file_name ?: 'Uploaded student document awaiting verification'),
+                        'submitted_at' => ($doc->uploaded_at ?? $doc->updated_at)?->diffForHumans() ?? 'Recently',
+                        'sort_ts' => ($doc->uploaded_at ?? $doc->updated_at)?->timestamp ?? 0,
+                        'urgent' => false,
+                        'status' => 'pending',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        $total = $category === 'all' ? array_sum($counts) : ($counts[$category] ?? count($allItems));
+
+        if ($isSingleTableCategory) {
+            $pageItems = array_map(static function (array $item): array {
+                unset($item['sort_ts']);
+
+                return $item;
+            }, $allItems);
+            $effectiveTotal = max($total, $offset + count($pageItems));
+            $lastPage = max(1, (int) ceil($effectiveTotal / $perPage));
+            $hasMore = count($pageItems) > 0 && ($offset + count($pageItems)) < $effectiveTotal;
+        } else {
+            usort($allItems, static fn (array $a, array $b): int => ($b['urgent'] <=> $a['urgent']) ?: ($b['sort_ts'] <=> $a['sort_ts']));
+            $pageItems = array_map(static function (array $item): array {
+                unset($item['sort_ts']);
+
+                return $item;
+            }, array_slice($allItems, $offset, $perPage));
+            $effectiveTotal = max($total, count($allItems));
+            $lastPage = max(1, (int) ceil($effectiveTotal / $perPage));
+            $hasMore = count($pageItems) > 0 && ($offset + count($pageItems)) < count($allItems);
+        }
+
+        return response()->json([
+            'data' => $pageItems,
+            'meta' => [
+                'current_page' => $page,
+                'per_page' => $perPage,
+                'total' => $effectiveTotal,
+                'last_page' => $lastPage,
+                'has_more' => $hasMore,
+                'counts_by_category' => $counts,
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/admin/approvals/batch-decide
+     */
+    public function batchDecideApprovals(
+        Request $request,
+        StudentTuitionUpdateRequestService $tuitionRequests,
+        RecordFinancePayment $financePayments,
+        EnrollmentBillingService $billing,
+    ): JsonResponse {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User) {
+            return $this->forbiddenResponse();
+        }
+
+        $validated = $request->validate([
+            'approval_ids' => ['required', 'array', 'min:1', 'max:50'],
+            'approval_ids.*' => ['required', 'string', 'max:40'],
+            'decision' => ['required', 'string', 'in:approved,returned'],
+            'note' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $succeeded = [];
+        $failed = [];
+
+        foreach ($validated['approval_ids'] as $approvalId) {
+            $subRequest = Request::create('/api/v1/admin/approvals/'.$approvalId.'/decide', 'POST', [
+                'decision' => $validated['decision'],
+                'note' => $validated['note'] ?? null,
+            ]);
+            $subRequest->setUserResolver(static fn (): User => $admin);
+
+            try {
+                $response = $this->decideApproval($subRequest, (string) $approvalId, $tuitionRequests, $financePayments, $billing);
+                if ($response->getStatusCode() >= 200 && $response->getStatusCode() < 300) {
+                    $succeeded[] = (string) $approvalId;
+                } else {
+                    $payload = $response->getData(true);
+                    $failed[] = [
+                        'id' => (string) $approvalId,
+                        'message' => (string) ($payload['message'] ?? 'Decision failed'),
+                    ];
+                }
+            } catch (Throwable $e) {
+                $failed[] = [
+                    'id' => (string) $approvalId,
+                    'message' => $e->getMessage() !== '' ? $e->getMessage() : 'Decision failed',
+                ];
+            }
+        }
+
+        return response()->json([
+            'message' => sprintf('Processed %d approval(s)%s.', count($succeeded), $failed !== [] ? sprintf(' (%d failed)', count($failed)) : ''),
+            'data' => [
+                'succeeded' => $succeeded,
+                'failed' => $failed,
             ],
         ]);
     }
@@ -2000,8 +2527,47 @@ final class AdminPortalController extends Controller
         }
 
         $validated = $request->validate([
-            'prompt' => ['required', 'string', 'min:2', 'max:1000'],
+            'prompt' => ['required', 'string', 'min:2', 'max:2000'],
+            'conversation_id' => ['nullable', 'string', 'max:64'],
+            'agent' => ['nullable', 'string', 'max:64'],
         ]);
+
+        // Delegate to KoAkademy's real role-gated AI Copilot agent when an LLM provider is configured & active.
+        try {
+            $aiAccess = app(\App\Services\Ai\AiAgentAccess::class);
+            $aiSettings = app(\App\Services\Ai\AiSettingsService::class);
+            $cfg = $aiSettings->get();
+            $requestedAgent = isset($validated['agent']) && mb_trim((string) $validated['agent']) !== ''
+                ? mb_trim((string) $validated['agent'])
+                : 'admin_executive';
+
+            if ((bool) ($cfg['enabled'] ?? false) && $aiAccess->isEnabled($requestedAgent, $admin)) {
+                $copilotRequest = Request::create('/api/v1/ai/chat', 'POST', [
+                    'agent' => $requestedAgent,
+                    'message' => $validated['prompt'],
+                    'conversation_id' => $validated['conversation_id'] ?? null,
+                ]);
+                $copilotRequest->setUserResolver(static fn (): User => $admin);
+                $copilotRes = app(AiCopilotApiController::class)->chat(
+                    $copilotRequest,
+                    $aiAccess,
+                    $aiSettings,
+                    app(\App\Services\Ai\AiChatRunService::class),
+                );
+                if ($copilotRes->getStatusCode() === 200) {
+                    $copilotData = $copilotRes->getData(true)['data'] ?? [];
+                    if (filled($copilotData['answer'] ?? '') || ! empty($copilotData['pending_approvals'])) {
+                        return response()->json([
+                            'data' => array_merge($copilotData, [
+                                'mode' => 'agent',
+                            ]),
+                        ]);
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Fall back cleanly to deterministic real-time campus KPI briefing when no LLM key is configured.
+        }
 
         $prompt = mb_trim((string) $validated['prompt']);
         $lower = mb_strtolower($prompt);
@@ -2065,11 +2631,29 @@ final class AdminPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
-        $classes = Classes::query()
-            ->with(['Faculty', 'Subject', 'class_enrollments.student'])
-            ->latest('id')
-            ->limit(25)
-            ->get();
+        $q = mb_trim((string) $request->query('q', ''));
+        $perPage = max(10, min(100, (int) $request->query('per_page', 25)));
+        $page = max(1, (int) $request->query('page', 1));
+
+        $query = Classes::query()
+            ->with(['Faculty', 'Subject', 'class_enrollments.student']);
+
+        if ($request->query('term') === 'current') {
+            $query->currentAcademicPeriod();
+        }
+
+        if ($q !== '') {
+            $like = '%'.mb_strtolower($q).'%';
+            $query->where(static function ($nested) use ($like): void {
+                $nested->whereRaw('LOWER(subject_code) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(COALESCE(section, \'\')) LIKE ?', [$like])
+                    ->orWhereHas('Subject', static fn ($s) => $s->whereRaw('LOWER(title) LIKE ?', [$like]))
+                    ->orWhereHas('Faculty', static fn ($f) => $f->whereRaw('LOWER(first_name) LIKE ?', [$like])->orWhereRaw('LOWER(last_name) LIKE ?', [$like]));
+            });
+        }
+
+        $paginator = $query->latest('id')->paginate($perPage, ['*'], 'page', $page);
+        $classes = $paginator->getCollection();
 
         if ($gradeReleases->requiresPublish()) {
             $allStudentIds = $classes
@@ -2172,7 +2756,16 @@ final class AdminPortalController extends Controller
             ];
         })->values()->all();
 
-        return response()->json(['data' => $items]);
+        return response()->json([
+            'data' => $items,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
     }
 
     public function classGradeReleaseStatus(Request $request, int $classId, ClassGradeReleaseStatusService $status): JsonResponse
@@ -2259,6 +2852,29 @@ final class AdminPortalController extends Controller
                 'is_published' => $skippedCount === 0,
             ],
         ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function serializeGateLog(CampusGateLog $log): array
+    {
+        return [
+            'id' => (string) $log->id,
+            'student_id' => (string) ($log->student_number ?? ''),
+            'student_db_id' => $log->student_id !== null ? (string) $log->student_id : null,
+            'full_name' => (string) ($log->student_name ?? 'Unknown'),
+            'email' => (string) ($log->email ?? ''),
+            'program' => (string) ($log->metadata['program'] ?? 'Student'),
+            'direction' => (string) $log->direction,
+            'gate_label' => (string) $log->gate_label,
+            'checkpoint_type' => (string) $log->checkpoint_type,
+            'status' => (string) $log->status,
+            'note' => (string) ($log->note ?? ''),
+            'guard_id' => $log->recorded_by !== null ? (string) $log->recorded_by : null,
+            'guard_name' => $log->relationLoaded('guardUser') ? $log->guardUser?->name : null,
+            'scanned_at' => $log->scanned_at?->toIso8601String(),
+            'synced_at' => $log->synced_at?->toIso8601String(),
+            'client_scan_id' => $log->client_scan_id,
+        ];
     }
 
     /**

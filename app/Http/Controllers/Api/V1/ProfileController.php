@@ -546,6 +546,71 @@ final class ProfileController extends Controller
     }
 
     /**
+     * GET /api/v1/profile/calendar-feed
+     *
+     * Returns the user's personalized live webcal:// & https:// ICS calendar feed URLs.
+     */
+    public function calendarFeed(
+        Request $request,
+        \App\Services\CalendarFeedService $calendarFeedService,
+        \App\Services\ApplicationIntegrationSettingsService $integrationSettings,
+    ): JsonResponse {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        $allowed = $integrationSettings->isCalendarFeedAllowedFor($user);
+        if (! $allowed) {
+            return response()->json([
+                'data' => [
+                    'enabled' => false,
+                    'feed_url' => null,
+                    'webcal_url' => null,
+                ],
+            ]);
+        }
+
+        return response()->json([
+            'data' => [
+                'enabled' => true,
+                'feed_url' => $calendarFeedService->getFeedUrl($user),
+                'webcal_url' => $calendarFeedService->getWebcalUrl($user),
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/profile/calendar-feed/regenerate
+     */
+    public function regenerateCalendarFeed(
+        Request $request,
+        \App\Services\CalendarFeedService $calendarFeedService,
+        \App\Services\ApplicationIntegrationSettingsService $integrationSettings,
+    ): JsonResponse {
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+
+        if (! $integrationSettings->isCalendarFeedAllowedFor($user)) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Calendar subscription feeds are disabled by the administrator.',
+            ], 403);
+        }
+
+        $calendarFeedService->rotateToken($user);
+
+        return response()->json([
+            'message' => 'Calendar feed link regenerated. Previous links have been invalidated.',
+            'data' => [
+                'enabled' => true,
+                'feed_url' => $calendarFeedService->getFeedUrl($user),
+                'webcal_url' => $calendarFeedService->getWebcalUrl($user),
+            ],
+        ]);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function buildProfilePayload(User $user): array

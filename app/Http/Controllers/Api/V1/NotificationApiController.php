@@ -73,23 +73,67 @@ final class NotificationApiController extends Controller
             'timezone' => ['nullable', 'string', 'max:64'],
             'class_reminders_enabled' => ['nullable', 'boolean'],
             'reminder_minutes_before' => ['nullable', 'integer', 'min:5', 'max:120'],
+            'grades_notifications_enabled' => ['nullable', 'boolean'],
+            'announcements_notifications_enabled' => ['nullable', 'boolean'],
+            'dues_notifications_enabled' => ['nullable', 'boolean'],
+            'lms_notifications_enabled' => ['nullable', 'boolean'],
+            'quiet_hours_start' => ['nullable', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'quiet_hours_end' => ['nullable', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
         ]);
 
         $token = mb_trim((string) $validated['token']);
+        $tokenHash = MobileDeviceToken::hashToken($token);
+        $existing = MobileDeviceToken::query()->where('token_hash', $tokenHash)->first();
+
+        $attributes = [
+            'user_id' => $user->id,
+            'school_id' => $user->school_id,
+            'token' => $token,
+            'platform' => array_key_exists('platform', $validated) && $validated['platform'] !== null
+                ? (string) $validated['platform']
+                : ($existing?->platform ?? 'android'),
+            'app_id' => array_key_exists('app_id', $validated)
+                ? (isset($validated['app_id']) ? mb_trim((string) $validated['app_id']) : null)
+                : $existing?->app_id,
+            'device_name' => array_key_exists('device_name', $validated)
+                ? (isset($validated['device_name']) ? mb_trim((string) $validated['device_name']) : null)
+                : $existing?->device_name,
+            'timezone' => array_key_exists('timezone', $validated)
+                ? (isset($validated['timezone']) ? mb_trim((string) $validated['timezone']) : null)
+                : $existing?->timezone,
+            'class_reminders_enabled' => array_key_exists('class_reminders_enabled', $validated) && $validated['class_reminders_enabled'] !== null
+                ? (bool) $validated['class_reminders_enabled']
+                : (bool) ($existing?->class_reminders_enabled ?? true),
+            'reminder_minutes_before' => array_key_exists('reminder_minutes_before', $validated) && $validated['reminder_minutes_before'] !== null
+                ? (int) $validated['reminder_minutes_before']
+                : (int) ($existing?->reminder_minutes_before ?? config('mobile.fcm.default_lead_minutes', 15)),
+            'last_seen_at' => now(),
+        ];
+
+        if (Schema::hasColumn('mobile_device_tokens', 'grades_notifications_enabled')) {
+            $attributes['grades_notifications_enabled'] = array_key_exists('grades_notifications_enabled', $validated) && $validated['grades_notifications_enabled'] !== null
+                ? (bool) $validated['grades_notifications_enabled']
+                : (bool) ($existing?->grades_notifications_enabled ?? true);
+            $attributes['announcements_notifications_enabled'] = array_key_exists('announcements_notifications_enabled', $validated) && $validated['announcements_notifications_enabled'] !== null
+                ? (bool) $validated['announcements_notifications_enabled']
+                : (bool) ($existing?->announcements_notifications_enabled ?? true);
+            $attributes['dues_notifications_enabled'] = array_key_exists('dues_notifications_enabled', $validated) && $validated['dues_notifications_enabled'] !== null
+                ? (bool) $validated['dues_notifications_enabled']
+                : (bool) ($existing?->dues_notifications_enabled ?? true);
+            $attributes['lms_notifications_enabled'] = array_key_exists('lms_notifications_enabled', $validated) && $validated['lms_notifications_enabled'] !== null
+                ? (bool) $validated['lms_notifications_enabled']
+                : (bool) ($existing?->lms_notifications_enabled ?? true);
+            $attributes['quiet_hours_start'] = array_key_exists('quiet_hours_start', $validated)
+                ? (isset($validated['quiet_hours_start']) ? mb_trim((string) $validated['quiet_hours_start']) : null)
+                : $existing?->quiet_hours_start;
+            $attributes['quiet_hours_end'] = array_key_exists('quiet_hours_end', $validated)
+                ? (isset($validated['quiet_hours_end']) ? mb_trim((string) $validated['quiet_hours_end']) : null)
+                : $existing?->quiet_hours_end;
+        }
+
         $record = MobileDeviceToken::query()->updateOrCreate(
-            ['token_hash' => MobileDeviceToken::hashToken($token)],
-            [
-                'user_id' => $user->id,
-                'school_id' => $user->school_id,
-                'token' => $token,
-                'platform' => (string) ($validated['platform'] ?? 'android'),
-                'app_id' => isset($validated['app_id']) ? mb_trim((string) $validated['app_id']) : null,
-                'device_name' => isset($validated['device_name']) ? mb_trim((string) $validated['device_name']) : null,
-                'timezone' => isset($validated['timezone']) ? mb_trim((string) $validated['timezone']) : null,
-                'class_reminders_enabled' => (bool) ($validated['class_reminders_enabled'] ?? true),
-                'reminder_minutes_before' => (int) ($validated['reminder_minutes_before'] ?? config('mobile.fcm.default_lead_minutes', 15)),
-                'last_seen_at' => now(),
-            ],
+            ['token_hash' => $tokenHash],
+            $attributes,
         );
 
         return response()->json([
@@ -97,8 +141,15 @@ final class NotificationApiController extends Controller
             'data' => [
                 'id' => $record->id,
                 'platform' => $record->platform,
+                'timezone' => $record->timezone,
                 'class_reminders_enabled' => $record->class_reminders_enabled,
                 'reminder_minutes_before' => $record->reminder_minutes_before,
+                'grades_notifications_enabled' => (bool) ($record->grades_notifications_enabled ?? true),
+                'announcements_notifications_enabled' => (bool) ($record->announcements_notifications_enabled ?? true),
+                'dues_notifications_enabled' => (bool) ($record->dues_notifications_enabled ?? true),
+                'lms_notifications_enabled' => (bool) ($record->lms_notifications_enabled ?? true),
+                'quiet_hours_start' => $record->quiet_hours_start,
+                'quiet_hours_end' => $record->quiet_hours_end,
             ],
         ]);
     }

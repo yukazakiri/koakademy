@@ -29,9 +29,11 @@ use BackedEnum;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Throwable;
 
 final class FacultyClassApiController extends Controller
 {
@@ -47,7 +49,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $posts = ClassPost::query()
             ->where('class_id', $class->id)
@@ -101,7 +103,7 @@ final class FacultyClassApiController extends Controller
         $user = $request->user();
         abort_unless(
             $user instanceof User
-            && $user->isFaculty()
+            && ($user->isFaculty() || $user->canAccessAdminPortal())
             && $policy->ownsClass($user, $class)
             && $policy->create($user, $class),
             403
@@ -125,14 +127,63 @@ final class FacultyClassApiController extends Controller
             defaultFaculty: $faculty,
         );
 
+        // Cross-section publishing: optionally publish the same post to additional faculty-owned classes
+        $crossPublishedIds = [];
+        $targetClassIds = $request->input('target_class_ids');
+        if (is_array($targetClassIds) && $targetClassIds !== []) {
+            $cleanTargetIds = array_values(array_unique(array_filter(
+                array_map(intval(...), $targetClassIds),
+                static fn (int $cid): bool => $cid > 0 && $cid !== (int) $class->id,
+            )));
+            if ($cleanTargetIds !== []) {
+                $targetClasses = Classes::query()
+                    ->whereIn('id', $cleanTargetIds)
+                    ->get();
+                $sourceAttachments = is_array($post->attachments) ? $post->attachments : [];
+                foreach ($targetClasses as $targetClass) {
+                    if (! $policy->ownsClass($user, $targetClass) || ! $policy->create($user, $targetClass)) {
+                        continue;
+                    }
+                    $copyData = $validated;
+                    unset($copyData['topic_id'], $copyData['grading_category_id'], $copyData['assigned_student_ids']);
+                    $copyData['audience_mode'] = 'all_students';
+                    $clonedFileAttachments = $classPostService->duplicateStoredFileAttachments(
+                        targetClass: $targetClass,
+                        sourceAttachments: $sourceAttachments,
+                    );
+                    try {
+                        $copyPost = $classPostService->createPost(
+                            class: $targetClass,
+                            data: $copyData,
+                            uploadedFiles: [],
+                            defaultFaculty: $faculty,
+                            preStoredFileAttachments: $clonedFileAttachments,
+                        );
+                    } catch (Throwable $e) {
+                        foreach ($clonedFileAttachments as $cloned) {
+                            Storage::disk('private')->delete($cloned['path']);
+                        }
+                        throw $e;
+                    }
+                    $crossPublishedIds[] = [
+                        'class_id' => (int) $targetClass->id,
+                        'post_id' => (int) $copyPost->id,
+                    ];
+                }
+            }
+        }
+
         return response()->json([
-            'message' => 'Class post created successfully.',
+            'message' => $crossPublishedIds !== []
+                ? sprintf('Class post published to this section and %d additional section(s).', count($crossPublishedIds))
+                : 'Class post created successfully.',
             'data' => $payloads->serialize(
                 post: $post,
                 includeAudienceIds: true,
                 class: $class,
                 attachmentDownloadRoute: 'api.v1.faculty.classes.posts.attachments.download',
             ),
+            'cross_published' => $crossPublishedIds,
         ], 201);
     }
 
@@ -150,7 +201,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         if ((int) $post->class_id !== (int) $class->id) {
             abort(404);
@@ -238,7 +289,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         if ((int) $post->class_id !== (int) $class->id) {
             abort(404);
@@ -264,7 +315,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         if ((int) $post->class_id !== (int) $class->id) {
             abort(404);
@@ -357,7 +408,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         if ((int) $post->class_id !== (int) $class->id || (int) $submission->class_post_id !== (int) $post->id) {
             abort(404);
@@ -428,7 +479,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         if ((int) $post->class_id !== (int) $class->id) {
             abort(404);
@@ -532,7 +583,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         return response()->json([
             'data' => $topicService->listForClass($class),
@@ -547,7 +598,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $validated = $request->validate([
             'title' => ['required', 'string', 'max:120'],
@@ -584,7 +635,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $validated = $request->validate([
             'title' => ['sometimes', 'required', 'string', 'max:120'],
@@ -621,7 +672,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $topicService->delete($class, $topic);
 
@@ -638,7 +689,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $validated = $request->validate([
             'topic_ids' => ['required', 'array'],
@@ -664,7 +715,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $studentId = $request->filled('student_id') ? (int) $request->query('student_id') : null;
 
@@ -686,7 +737,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $validated = $request->validate([
             'body' => ['required', 'string', 'max:5000'],
@@ -716,7 +767,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $commentService->delete($class, $post, $comment, $user, $policy);
 
@@ -733,7 +784,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         return response()->json([
             'data' => $classGradingService->getSetup($class),
@@ -752,7 +803,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $validated = $request->validate([
             'preset_key' => ['nullable', 'string', 'in:deped_shs,college_standard,custom'],
@@ -789,7 +840,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $termPeriodKey = $request->filled('term_period_key') ? (string) $request->query('term_period_key') : null;
         $raw = $classGradingService->buildGradebook($class, $termPeriodKey);
@@ -853,7 +904,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         $termPeriodKey = (string) $request->query('term_period_key', 'final');
 
@@ -874,7 +925,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         if ($class->isShs()) {
             return response()->json([
@@ -911,6 +962,252 @@ final class FacultyClassApiController extends Controller
         ]);
     }
 
+    /**
+     * POST /api/v1/faculty/classes/{class}/posts/{post}/submissions/bulk-action
+     *
+     * SpeedGrader bulk actions: excuse_missing, apply_default_score, nudge_unsubmitted, apply_late_penalty.
+     */
+    public function bulkSubmissionAction(
+        Request $request,
+        Classes $class,
+        ClassPost $post,
+        ClassPostPolicy $policy,
+        SubmissionGradingService $gradingService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
+        abort_unless((int) $post->class_id === (int) $class->id, 404);
+
+        $validated = $request->validate([
+            'action' => ['required', 'string', 'in:excuse_missing,apply_default_score,default_score_missing,nudge_unsubmitted,apply_late_penalty'],
+            'default_score' => ['nullable', 'numeric', 'min:0'],
+            'penalty_percent' => ['nullable', 'numeric', 'min:1', 'max:100'],
+            'feedback' => ['nullable', 'string', 'max:1000'],
+            'student_ids' => ['nullable', 'array'],
+            'student_ids.*' => ['integer'],
+        ]);
+
+        $rawAction = (string) $validated['action'];
+        $action = $rawAction === 'default_score_missing' ? 'apply_default_score' : $rawAction;
+        $feedback = isset($validated['feedback']) ? mb_trim((string) $validated['feedback']) : null;
+
+        $enrollmentQuery = ClassEnrollment::query()
+            ->where('class_id', $class->id)
+            ->where(static function ($q): void {
+                $q->whereNull('status')->orWhere('status', true);
+            })
+            ->where(static function ($q): void {
+                $q->whereNull('enrollment_status')
+                    ->orWhereNotIn('enrollment_status', [
+                        ClassEnrollment::STATUS_DROPPED,
+                        ClassEnrollment::STATUS_WITHDRAWN,
+                    ]);
+            })
+            ->when(
+                ! empty($validated['student_ids']),
+                static fn ($q) => $q->whereIn('student_id', array_map(intval(...), $validated['student_ids'])),
+            );
+
+        if ($post->audience_mode === 'specific_students' && is_array($post->assigned_student_ids) && $post->assigned_student_ids !== []) {
+            $enrollmentQuery->whereIn('id', array_map(intval(...), $post->assigned_student_ids));
+        }
+
+        $enrolledStudents = $enrollmentQuery
+            ->with('student')
+            ->get()
+            ->pluck('student')
+            ->filter(static fn (mixed $s): bool => $s instanceof Student)
+            ->values();
+
+        $existingByStudent = ClassPostSubmission::query()
+            ->where('class_post_id', $post->id)
+            ->get()
+            ->keyBy('student_id');
+
+        $affected = 0;
+
+        if ($action === 'excuse_missing') {
+            foreach ($enrolledStudents as $student) {
+                $existing = $existingByStudent->get($student->id);
+                if ($existing instanceof ClassPostSubmission && in_array($existing->status, ['submitted', 'graded'], true)) {
+                    continue;
+                }
+                $gradingService->excuseMissingStudent($class, $post, $student, $feedback ?: 'Excused by instructor');
+                $affected++;
+            }
+        } elseif ($action === 'apply_default_score') {
+            $score = isset($validated['default_score']) ? (float) $validated['default_score'] : 0.0;
+            foreach ($enrolledStudents as $student) {
+                $existing = $existingByStudent->get($student->id);
+                if ($existing instanceof ClassPostSubmission && ($existing->points !== null || $existing->is_excused)) {
+                    continue;
+                }
+                $sub = $existing instanceof ClassPostSubmission
+                    ? $existing
+                    : ClassPostSubmission::query()->create([
+                        'class_post_id' => $post->id,
+                        'student_id' => $student->id,
+                        'status' => 'submitted',
+                        'attempt_number' => 1,
+                        'is_late' => false,
+                        'is_excused' => false,
+                        'submitted_at' => now(),
+                    ]);
+                $gradingService->grade(
+                    submission: $sub,
+                    points: $score,
+                    feedback: $feedback ?: 'Default score applied',
+                    updateFeedback: true,
+                    isExcused: false,
+                );
+                $affected++;
+            }
+        } elseif ($action === 'apply_late_penalty') {
+            $penaltyPct = (float) ($validated['penalty_percent'] ?? 10.0);
+            foreach ($enrolledStudents as $student) {
+                $sub = $existingByStudent->get($student->id);
+                if (! $sub instanceof ClassPostSubmission || ! $sub->is_late || $sub->is_excused || $sub->points === null) {
+                    continue;
+                }
+                $deducted = round(max(0.0, (float) $sub->points * (1.0 - ($penaltyPct / 100.0))), 2);
+                $note = $feedback ?: "Late penalty (-{$penaltyPct}%) applied";
+                $mergedFeedback = filled($sub->feedback) ? "{$sub->feedback} · {$note}" : $note;
+                $gradingService->grade(
+                    submission: $sub,
+                    points: $deducted,
+                    feedback: $mergedFeedback,
+                    updateFeedback: true,
+                    isExcused: false,
+                );
+                $affected++;
+            }
+        } elseif ($action === 'nudge_unsubmitted') {
+            $courseLabel = mb_trim((string) ($class->subject_code ?? "Class #{$class->id}"));
+            foreach ($enrolledStudents as $student) {
+                $existing = $existingByStudent->get($student->id);
+                if ($existing instanceof ClassPostSubmission && (in_array($existing->status, ['submitted', 'graded'], true) || $existing->is_excused)) {
+                    continue;
+                }
+                $studentUser = $student->user_id !== null
+                    ? User::query()->whereNull('suspended_at')->find($student->user_id)
+                    : (filled($student->email)
+                        ? User::query()->whereNull('suspended_at')->whereRaw('LOWER(email) = ?', [mb_strtolower(mb_trim((string) $student->email))])->first()
+                        : null);
+                if (! $studentUser instanceof User) {
+                    continue;
+                }
+                $studentUser->notify(new \App\Notifications\LmsActivityNotification(
+                    title: "{$courseLabel} · Reminder: {$post->title}",
+                    message: $feedback ?: 'Your instructor sent a reminder to submit this activity.',
+                    activityType: 'lms_deadline_reminder',
+                    actionUrl: "/student/classes/{$class->id}",
+                    meta: ['class_id' => (int) $class->id, 'post_id' => (int) $post->id],
+                    channelId: 'ko_academic',
+                    category: 'lms',
+                ));
+                $affected++;
+            }
+        }
+
+        return response()->json([
+            'message' => "Bulk action '{$action}' applied to {$affected} student(s).",
+            'data' => [
+                'action' => $action,
+                'affected_count' => $affected,
+            ],
+        ]);
+    }
+
+    /**
+     * POST /api/v1/faculty/classes/{class}/clone-blueprint
+     *
+     * Clones topics and draft class posts (including rubrics and quiz questions) from a source class owned by the faculty.
+     */
+    public function cloneBlueprint(
+        Request $request,
+        Classes $class,
+        ClassPostPolicy $policy,
+        ClassPostService $classPostService,
+    ): JsonResponse {
+        if ($disabled = $this->ensureClassroomEnabled()) {
+            return $disabled;
+        }
+
+        /** @var User|null $user */
+        $user = $request->user();
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
+
+        $validated = $request->validate([
+            'source_class_id' => ['required', 'integer', 'exists:classes,id'],
+            'include_posts' => ['nullable', 'boolean'],
+            'include_topics' => ['nullable', 'boolean'],
+        ]);
+
+        $sourceClass = Classes::query()->findOrFail((int) $validated['source_class_id']);
+        abort_unless($policy->ownsClass($user, $sourceClass), 403, 'You can only clone blueprints from classes assigned to you.');
+        if ((int) $sourceClass->id === (int) $class->id) {
+            return response()->json([
+                'error' => true,
+                'message' => 'Select a different target section to clone a class blueprint.',
+            ], 422);
+        }
+
+        $topicMap = [];
+        $topicsCloned = 0;
+        if ((bool) ($validated['include_topics'] ?? true)) {
+            $sourceTopics = ClassTopic::query()->where('class_id', $sourceClass->id)->orderBy('sort_order')->get();
+            foreach ($sourceTopics as $topic) {
+                $created = ClassTopic::query()->create([
+                    'class_id' => $class->id,
+                    'title' => $topic->title,
+                    'description' => $topic->description,
+                    'sort_order' => $topic->sort_order,
+                ]);
+                $topicMap[$topic->id] = $created->id;
+                $topicsCloned++;
+            }
+        }
+
+        $postsCloned = 0;
+        if ((bool) ($validated['include_posts'] ?? true)) {
+            $faculty = $policy->resolveAuthenticatedFaculty($user);
+            $sourcePosts = ClassPost::query()->where('class_id', $sourceClass->id)->orderBy('id')->get();
+            foreach ($sourcePosts as $srcPost) {
+                $classPostService->createPost(
+                    class: $class,
+                    data: [
+                        'title' => $srcPost->title,
+                        'content' => $srcPost->content,
+                        'instruction' => $srcPost->instruction,
+                        'type' => $srcPost->type instanceof BackedEnum ? $srcPost->type->value : (string) $srcPost->type,
+                        'publication_status' => 'draft',
+                        'total_points' => $srcPost->total_points,
+                        'topic_id' => $srcPost->topic_id !== null ? ($topicMap[$srcPost->topic_id] ?? null) : null,
+                        'rubric' => $srcPost->rubric ?? [],
+                        'quiz_questions' => $srcPost->quiz_questions ?? null,
+                        'allow_unsubmit' => (bool) ($srcPost->allow_unsubmit ?? true),
+                    ],
+                    uploadedFiles: [],
+                    defaultFaculty: $faculty,
+                );
+                $postsCloned++;
+            }
+        }
+
+        return response()->json([
+            'message' => "Cloned {$topicsCloned} topic(s) and {$postsCloned} draft post(s) into {$class->subject_code}.",
+            'data' => [
+                'topics_cloned' => $topicsCloned,
+                'posts_cloned' => $postsCloned,
+            ],
+        ], 201);
+    }
+
     public function downloadPostAttachment(
         Request $request,
         Classes $class,
@@ -923,7 +1220,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         return app(ClassPostAttachmentController::class)->downloadPostAttachment($request, $class, $file);
     }
@@ -941,7 +1238,7 @@ final class FacultyClassApiController extends Controller
 
         /** @var User|null $user */
         $user = $request->user();
-        abort_unless($user instanceof User && $user->isFaculty() && $policy->ownsClass($user, $class), 403);
+        abort_unless($user instanceof User && ($user->isFaculty() || $user->canAccessAdminPortal()) && $policy->ownsClass($user, $class), 403);
 
         return app(ClassPostAttachmentController::class)->downloadSubmissionAttachment($request, $class, $post, $file);
     }

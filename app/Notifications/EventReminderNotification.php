@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Notifications;
 
 use App\Models\EventReminder;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -12,6 +13,7 @@ use Illuminate\Notifications\Notification;
 
 final class EventReminderNotification extends Notification implements ShouldQueue
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     /**
@@ -37,7 +39,7 @@ final class EventReminderNotification extends Notification implements ShouldQueu
             $channels[] = 'broadcast'; // For real-time push notifications
         }
 
-        return $channels;
+        return array_values(array_unique(array_merge($channels, $this->realtimeAndPushChannels($notifiable))));
     }
 
     /**
@@ -144,6 +146,22 @@ final class EventReminderNotification extends Notification implements ShouldQueu
     public function toArray(object $notifiable): array
     {
         return $this->toDatabase($notifiable);
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        $base = $this->toDatabase($notifiable);
+
+        return array_merge($base, [
+            'channel_id' => 'ko_announcements',
+            'category' => 'events',
+            'data' => [
+                'event_id' => (string) ($base['event_id'] ?? ''),
+                'reminder_id' => (string) ($base['reminder_id'] ?? ''),
+                'type' => 'event_reminder',
+            ],
+        ]);
     }
 
     /**

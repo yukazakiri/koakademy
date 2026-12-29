@@ -48,6 +48,8 @@ final class FcmPushService
         string $channelId = 'ko_classes',
         array $data = [],
         bool $onlyClassReminderDevices = false,
+        ?string $category = null,
+        bool $bypassQuietHours = false,
     ): array {
         return $this->sendToUsers(
             userIds: [$user->id],
@@ -56,6 +58,8 @@ final class FcmPushService
             data: $data,
             channelId: $channelId,
             onlyClassReminderDevices: $onlyClassReminderDevices,
+            category: $category,
+            bypassQuietHours: $bypassQuietHours,
         );
     }
 
@@ -73,6 +77,8 @@ final class FcmPushService
         array $data = [],
         string $channelId = 'ko_announcements',
         bool $onlyClassReminderDevices = false,
+        ?string $category = null,
+        bool $bypassQuietHours = false,
     ): array {
         if (! $this->isConfigured() || $userIds === []) {
             return ['sent' => 0, 'failed' => 0, 'skipped' => true];
@@ -83,8 +89,39 @@ final class FcmPushService
             $query->where('class_reminders_enabled', true);
         }
 
-        $devices = $query->get();
-        if ($devices->isEmpty()) {
+        $devices = $query->get()->filter(
+            static fn (MobileDeviceToken $device): bool => $device->allowsNotification(
+                channelId: $channelId,
+                category: $category ?? ($data['type'] ?? null),
+                bypassQuietHours: $bypassQuietHours,
+            ),
+        )->values();
+
+        return $this->sendToDevices(
+            devices: $devices,
+            title: $title,
+            body: $body,
+            data: $data,
+            channelId: $channelId,
+        );
+    }
+
+    /**
+     * Send a push notification directly to a pre-filtered collection of mobile devices.
+     *
+     * @param  iterable<int, MobileDeviceToken>  $devices
+     * @param  array<string, string>  $data
+     * @return array{sent: int, failed: int, skipped: bool}
+     */
+    public function sendToDevices(
+        iterable $devices,
+        string $title,
+        string $body,
+        array $data = [],
+        string $channelId = 'ko_announcements',
+    ): array {
+        $deviceCollection = collect($devices)->values();
+        if (! $this->isConfigured() || $deviceCollection->isEmpty()) {
             return ['sent' => 0, 'failed' => 0, 'skipped' => true];
         }
 
@@ -95,7 +132,7 @@ final class FcmPushService
 
         $accessToken = $this->fetchAccessToken($credentials);
         if ($accessToken === null) {
-            return ['sent' => 0, 'failed' => $devices->count(), 'skipped' => false];
+            return ['sent' => 0, 'failed' => $deviceCollection->count(), 'skipped' => false];
         }
 
         $projectId = $credentials['project_id'];
@@ -113,7 +150,7 @@ final class FcmPushService
             array_map(static fn (mixed $v): string => (string) $v, $data),
         );
 
-        foreach ($devices->chunk(25) as $deviceBatch) {
+        foreach ($deviceCollection->chunk(25) as $deviceBatch) {
             $deviceList = $deviceBatch->values();
 
             $responses = Http::pool(static function (Pool $pool) use (

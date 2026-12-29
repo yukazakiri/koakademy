@@ -6,14 +6,17 @@ namespace App\Notifications;
 
 use App\Email\EmailTemplateRenderer;
 use App\Models\User;
+use App\Notifications\Concerns\DeliversRealtimeAndPush;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\Messages\BroadcastMessage;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Carbon;
 
 final class ClassScheduleChangedNotification extends Notification implements ShouldQueue
 {
+    use DeliversRealtimeAndPush;
     use Queueable;
 
     /**
@@ -40,7 +43,7 @@ final class ClassScheduleChangedNotification extends Notification implements Sho
     public function via(object $notifiable): array
     {
         if ($notifiable instanceof User) {
-            return ['database'];
+            return array_values(array_unique(array_merge(['database'], $this->realtimeAndPushChannels($notifiable))));
         }
 
         return ['mail'];
@@ -137,6 +140,24 @@ final class ClassScheduleChangedNotification extends Notification implements Sho
     public function toDatabase(object $notifiable): array
     {
         return $this->toArray($notifiable);
+    }
+
+    public function toBroadcast(object $notifiable): BroadcastMessage
+    {
+        return $this->buildBroadcastPayload($this->toArray($notifiable));
+    }
+
+    /** @return array<string, mixed> */
+    public function toFcm(object $notifiable): array
+    {
+        return array_merge($this->toArray($notifiable), [
+            'channel_id' => 'ko_classes',
+            'category' => 'class_schedule',
+            'data' => [
+                'class_id' => (string) $this->classId,
+                'type' => 'class_schedule_changed',
+            ],
+        ]);
     }
 
     private function greeting(object $notifiable): string

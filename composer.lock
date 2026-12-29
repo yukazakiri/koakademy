@@ -2876,16 +2876,16 @@
         },
         {
             "name": "egulias/email-validator",
-            "version": "4.0.5",
+            "version": "4.0.6",
             "source": {
                 "type": "git",
                 "url": "https://github.com/egulias/EmailValidator.git",
-                "reference": "9bef884e12278a7b89b64adbfb9379c021d3c102"
+                "reference": "521ea038e67fabe7fb21f5892f00c9ff0baf49c7"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/egulias/EmailValidator/zipball/9bef884e12278a7b89b64adbfb9379c021d3c102",
-                "reference": "9bef884e12278a7b89b64adbfb9379c021d3c102",
+                "url": "https://api.github.com/repos/egulias/EmailValidator/zipball/521ea038e67fabe7fb21f5892f00c9ff0baf49c7",
+                "reference": "521ea038e67fabe7fb21f5892f00c9ff0baf49c7",
                 "shasum": ""
             },
             "require": {
@@ -2931,7 +2931,7 @@
             ],
             "support": {
                 "issues": "https://github.com/egulias/EmailValidator/issues",
-                "source": "https://github.com/egulias/EmailValidator/tree/4.0.5"
+                "source": "https://github.com/egulias/EmailValidator/tree/4.0.6"
             },
             "funding": [
                 {
@@ -2939,7 +2939,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-11-22T16:52:20+00:00"
+            "time": "2026-12-28T14:36:35+00:00"
         },
         {
             "name": "endroid/qr-code",
@@ -8863,16 +8863,16 @@
         },
         {
             "name": "livewire/livewire",
-            "version": "v4.4.13",
+            "version": "v4.4.14",
             "source": {
                 "type": "git",
                 "url": "https://github.com/livewire/livewire.git",
-                "reference": "d51410aeccd61d16cf00ec584ca474ceb87195a9"
+                "reference": "bc405ddd36eea5f08a60113ea79d3030ba3b9911"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/livewire/livewire/zipball/d51410aeccd61d16cf00ec584ca474ceb87195a9",
-                "reference": "d51410aeccd61d16cf00ec584ca474ceb87195a9",
+                "url": "https://api.github.com/repos/livewire/livewire/zipball/bc405ddd36eea5f08a60113ea79d3030ba3b9911",
+                "reference": "bc405ddd36eea5f08a60113ea79d3030ba3b9911",
                 "shasum": ""
             },
             "require": {
@@ -8927,7 +8927,7 @@
             "description": "A front-end framework for Laravel.",
             "support": {
                 "issues": "https://github.com/livewire/livewire/issues",
-                "source": "https://github.com/livewire/livewire/tree/v4.4.13"
+                "source": "https://github.com/livewire/livewire/tree/v4.4.14"
             },
             "funding": [
                 {
@@ -8935,7 +8935,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-14T16:10:01+00:00"
+            "time": "2026-12-29T02:38:59+00:00"
         },
         {
             "name": "maatwebsite/excel",
@@ -10113,19 +10113,20 @@
         },
         {
             "name": "nette/php-generator",
-            "version": "v4.2.5",
+            "version": "v4.2.7",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nette/php-generator.git",
-                "reference": "b12e0c7a10124c8695dc5bb5d5714403df62567b"
+                "reference": "0af52e45f94ed9513fef5dae030e306bfbe4a713"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nette/php-generator/zipball/b12e0c7a10124c8695dc5bb5d5714403df62567b",
-                "reference": "b12e0c7a10124c8695dc5bb5d5714403df62567b",
+                "url": "https://api.github.com/repos/nette/php-generator/zipball/0af52e45f94ed9513fef5dae030e306bfbe4a713",
+                "reference": "0af52e45f94ed9513fef5dae030e306bfbe4a713",
                 "shasum": ""
             },
             "require": {
+                "ext-tokenizer": "*",
                 "nette/utils": "^4.0.6",
                 "php": "8.1 - 8.6"
             },
@@ -10178,9 +10179,9 @@
             ],
             "support": {
                 "issues": "https://github.com/nette/php-generator/issues",
-                "source": "https://github.com/nette/php-generator/tree/v4.2.5"
+                "source": "https://github.com/nette/php-generator/tree/v4.2.7"
             },
-            "time": "2026-12-16T17:34:06+00:00"
+            "time": "2026-12-29T10:25:57+00:00"
         },
         {
             "name": "nette/schema",
@@ -10251,16 +10252,16 @@
         },
         {
             "name": "nette/utils",
-            "version": "v4.1.6",
+            "version": "v4.1.7",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nette/utils.git",
-                "reference": "6bf24518accf32cf845bca305e0b92078700fd01"
+                "reference": "08d394957db169a7295fcd455f63af200721610d"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nette/utils/zipball/6bf24518accf32cf845bca305e0b92078700fd01",
-                "reference": "6bf24518accf32cf845bca305e0b92078700fd01",
+                "url": "https://api.github.com/repos/nette/utils/zipball/08d394957db169a7295fcd455f63af200721610d",
+                "reference": "08d394957db169a7295fcd455f63af200721610d",
                 "shasum": ""
             },
             "require": {
@@ -10310,35 +10311,28 @@
                 {
                     "name": "David Grudl",
                     "homepage": "https://davidgrudl.com"
-                },
-                {
-                    "name": "Nette Community",
-                    "homepage": "https://nette.org/contributors"
                 }
             ],
-            "description": "🛠  Nette Utils: lightweight utilities for string & array manipulation, image handling, safe JSON encoding/decoding, validation, slug or strong password generating etc.",
-            "homepage": "https://nette.org",
+            "description": "🛠 Nette Utils: small, well-tested helpers you would otherwise write yourself. Strings and arrays with UTF-8 in mind, safe JSON, images, validators, the file system and more.",
+            "homepage": "https://doc.nette.org/utils",
             "keywords": [
-                "array",
-                "core",
-                "datetime",
+                "arrays",
+                "filesystem",
+                "helpers",
                 "images",
                 "json",
                 "nette",
-                "paginator",
-                "password",
-                "slugify",
-                "string",
-                "unicode",
+                "slug",
+                "strings",
                 "utf-8",
-                "utility",
+                "utilities",
                 "validation"
             ],
             "support": {
                 "issues": "https://github.com/nette/utils/issues",
-                "source": "https://github.com/nette/utils/tree/v4.1.6"
+                "source": "https://github.com/nette/utils/tree/v4.1.7"
             },
-            "time": "2026-10-20T17:07:56+00:00"
+            "time": "2026-12-26T19:58:23+00:00"
         },
         {
             "name": "nikic/php-parser",
@@ -11803,16 +11797,16 @@
         },
         {
             "name": "predis/predis",
-            "version": "v3.8.2",
+            "version": "v3.9.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/predis/predis.git",
-                "reference": "8ff5e849413ea5891fe64582dcb070467adfb748"
+                "reference": "96e4f89bcf20ddb516b124d77f7138b8e9a8e330"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/predis/predis/zipball/8ff5e849413ea5891fe64582dcb070467adfb748",
-                "reference": "8ff5e849413ea5891fe64582dcb070467adfb748",
+                "url": "https://api.github.com/repos/predis/predis/zipball/96e4f89bcf20ddb516b124d77f7138b8e9a8e330",
+                "reference": "96e4f89bcf20ddb516b124d77f7138b8e9a8e330",
                 "shasum": ""
             },
             "require": {
@@ -11826,7 +11820,8 @@
                 "phpunit/phpunit": "^8.0 || ^9.6"
             },
             "suggest": {
-                "ext-relay": "Faster connection with in-memory caching (>=0.6.2)"
+                "ext-relay": "Faster connection with in-memory caching (>=0.6.2)",
+                "open-telemetry/api": "Export client metrics using OpenTelemetry (>=1.1, requires PHP >=8.1)"
             },
             "type": "library",
             "autoload": {
@@ -11854,7 +11849,7 @@
             ],
             "support": {
                 "issues": "https://github.com/predis/predis/issues",
-                "source": "https://github.com/predis/predis/tree/v3.8.2"
+                "source": "https://github.com/predis/predis/tree/v3.9.0"
             },
             "funding": [
                 {
@@ -11862,7 +11857,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-18T20:46:59+00:00"
+            "time": "2026-12-28T18:40:13+00:00"
         },
         {
             "name": "propaganistas/laravel-phone",

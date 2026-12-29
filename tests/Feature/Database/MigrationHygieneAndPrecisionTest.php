@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Casts\GradeDecimalCast;
 use App\Models\AdminTransaction;
 use App\Models\AssessmentRevision;
 use App\Models\ClassEnrollment;
@@ -56,9 +57,7 @@ it('casts money attributes to decimal:2 on financial models', function (): void 
     $subjectEnrollment = new SubjectEnrollment;
     $subjectCasts = $subjectEnrollment->getCasts();
     expect($subjectCasts['lecture_fee'])->toBe('decimal:2')
-        ->and($subjectCasts['laboratory_fee'])->toBe('decimal:2')
-        ->and($subjectCasts['grade'])->toBe('decimal:2')
-        ->and($subjectCasts['grade_quality_points'])->toBe('decimal:2');
+        ->and($subjectCasts['laboratory_fee'])->toBe('decimal:2');
 
     $paymentAllocation = new PaymentAllocation;
     expect($paymentAllocation->getCasts()['amount'])->toBe('decimal:2');
@@ -73,18 +72,31 @@ it('casts money attributes to decimal:2 on financial models', function (): void 
     $adminTx = new AdminTransaction;
     expect($adminTx->getCasts()['amount'])->toBe('decimal:2');
 
-    $classEnrollment = new ClassEnrollment;
-    $classCasts = $classEnrollment->getCasts();
-    expect($classCasts['prelim_grade'])->toBe('decimal:2')
-        ->and($classCasts['midterm_grade'])->toBe('decimal:2')
-        ->and($classCasts['finals_grade'])->toBe('decimal:2')
-        ->and($classCasts['total_average'])->toBe('decimal:2');
-
     $feeSchedule = new FeeScheduleVersion;
     $feeCasts = $feeSchedule->getCasts();
     expect($feeCasts['lecture_rate_per_unit'])->toBe('decimal:2')
         ->and($feeCasts['laboratory_rate_per_unit'])->toBe('decimal:2')
         ->and($feeCasts['miscellaneous_fee'])->toBe('decimal:2');
+});
+
+it('preserves four-decimal grade precision independently of financial precision', function (): void {
+    $subject = new SubjectEnrollment;
+    $class = new ClassEnrollment;
+
+    foreach (['grade', 'grade_quality_points'] as $field) {
+        expect($subject->getCasts()[$field])->toBe(GradeDecimalCast::class);
+        $subject->{$field} = '1.2345';
+        expect($subject->{$field})->toBe('1.2345');
+    }
+
+    foreach (['prelim_grade', 'midterm_grade', 'finals_grade', 'total_average', 'grade_quality_points'] as $field) {
+        expect($class->getCasts()[$field])->toBe(GradeDecimalCast::class);
+        $class->{$field} = '1.2345';
+        expect($class->{$field})->toBe('1.2345');
+    }
+
+    $subject->grade = '1.5';
+    expect($subject->grade)->toBe('1.50');
 });
 
 it('ensures admin_transactions table has status column', function (): void {

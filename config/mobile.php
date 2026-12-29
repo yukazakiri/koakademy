@@ -10,7 +10,10 @@ return [
         : null,
     'android' => [
         'official_package' => (string) env('MOBILE_OFFICIAL_ANDROID_PACKAGE', 'com.koamishin.koakademy'),
-        'official_sha256' => (string) env('MOBILE_OFFICIAL_ANDROID_SHA256', ''),
+        'official_sha256' => (string) env(
+            'MOBILE_OFFICIAL_ANDROID_SHA256',
+            '5A:55:5B:44:80:07:3A:4E:68:89:03:8D:D5:FC:85:98:1A:27:0D:E1:6A:C4:46:C0:4F:12:FA:BB:96:F8:3B:84',
+        ),
         'white_label_package' => (string) env('MOBILE_WHITE_LABEL_PACKAGE', ''),
         'white_label_sha256' => (string) env('MOBILE_WHITE_LABEL_SHA256', ''),
     ],

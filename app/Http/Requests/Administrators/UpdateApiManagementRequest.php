@@ -6,6 +6,8 @@ namespace App\Http\Requests\Administrators;
 
 use App\Models\GeneralSetting;
 use App\Services\GeneralSettingsService;
+use App\Services\MobilePasskeySettingsService;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -52,6 +54,42 @@ final class UpdateApiManagementRequest extends FormRequest
             'school_portal_maintenance' => ['required', 'boolean'],
             'school_portal_title' => ['nullable', 'string', 'max:255'],
             'school_portal_description' => ['nullable', 'string'],
+            'mobile_passkeys' => ['sometimes', 'array'],
+            'mobile_passkeys.mode' => ['required_with:mobile_passkeys', 'string', Rule::in(['auto', 'enabled', 'disabled'])],
+            'mobile_passkeys.include_official_app' => ['required_with:mobile_passkeys', 'boolean'],
+            'mobile_passkeys.official_extra_sha256' => ['nullable', 'array', 'max:10'],
+            'mobile_passkeys.official_extra_sha256.*' => [
+                'string',
+                'max:128',
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_string($value) || MobilePasskeySettingsService::normalizeSha256($value) === null) {
+                        $fail('Each official Android SHA-256 fingerprint must be a valid 64-character hex fingerprint.');
+                    }
+                },
+            ],
+            'mobile_passkeys.white_label_apps' => ['nullable', 'array', 'max:25'],
+            'mobile_passkeys.white_label_apps.*.label' => ['required', 'string', 'max:120'],
+            'mobile_passkeys.white_label_apps.*.package_name' => [
+                'required',
+                'string',
+                'max:180',
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_string($value) || ! MobilePasskeySettingsService::isValidPackageName($value)) {
+                        $fail('Enter a valid reverse-DNS Android package name (e.g. edu.school.hub).');
+                    }
+                },
+            ],
+            'mobile_passkeys.white_label_apps.*.enabled' => ['required', 'boolean'],
+            'mobile_passkeys.white_label_apps.*.sha256_fingerprints' => ['required', 'array', 'min:1', 'max:10'],
+            'mobile_passkeys.white_label_apps.*.sha256_fingerprints.*' => [
+                'string',
+                'max:128',
+                static function (string $attribute, mixed $value, Closure $fail): void {
+                    if (! is_string($value) || MobilePasskeySettingsService::normalizeSha256($value) === null) {
+                        $fail('Each white-label SHA-256 fingerprint must be a valid 64-character hex fingerprint.');
+                    }
+                },
+            ],
         ];
     }
 

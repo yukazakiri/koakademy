@@ -1,18 +1,46 @@
+import { ClassCommentsSection } from "@/components/class/class-comments-section";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { classPostStatusLabels, classPostTypeMeta, formatClassDate, isClassPostOverdue } from "@/lib/classroom";
+import {
+    canStudentSubmit,
+    canStudentUnsubmit,
+    classPostTypeMeta,
+    formatClassDate,
+    formatSubmissionScore,
+    getStudentWorkStatus,
+    isClassPostOverdue,
+    isSubmittablePost,
+} from "@/lib/classroom";
 import { cn } from "@/lib/utils";
-import { ClassPostAttachment, ClassPostEntry } from "@/types/class-detail-types";
-import { Download, EllipsisVertical, ExternalLink, FileText, Pencil, Send, Trash2, UsersRound } from "lucide-react";
+import { ClassPostAttachment, ClassPostEntry, StudentEntry } from "@/types/class-detail-types";
+import { router } from "@inertiajs/react";
+import {
+    ChevronDown,
+    Download,
+    EllipsisVertical,
+    ExternalLink,
+    FileText,
+    History,
+    MessageSquare,
+    Pencil,
+    RotateCcw,
+    Send,
+    Trash2,
+    UsersRound,
+} from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
 
 interface ClassPostCardProps {
     post: ClassPostEntry;
+    classId?: number;
     authorName: string;
     authorAvatar?: string | null;
     viewer: "faculty" | "student";
+    students?: StudentEntry[];
     onEdit?: (post: ClassPostEntry) => void;
     onDelete?: (post: ClassPostEntry) => void;
     onViewSubmissions?: (post: ClassPostEntry) => void;
@@ -32,14 +60,54 @@ function youtubeEmbedUrl(url: string): string | null {
     }
 }
 
-export function ClassPostCard({ post, authorName, authorAvatar, viewer, onEdit, onDelete, onViewSubmissions, onSubmit }: ClassPostCardProps) {
+export function ClassPostCard({
+    post,
+    classId,
+    authorName,
+    authorAvatar,
+    viewer,
+    students = [],
+    onEdit,
+    onDelete,
+    onViewSubmissions,
+    onSubmit,
+}: ClassPostCardProps) {
+    const [commentsOpen, setCommentsOpen] = useState(false);
+    const [attemptsOpen, setAttemptsOpen] = useState(false);
+    const [unsubmitting, setUnsubmitting] = useState(false);
+
     const typeMeta = classPostTypeMeta[post.type] ?? { label: post.type, tone: "bg-muted text-muted-foreground" };
+    const submittable = isSubmittablePost(post);
     const overdue = isClassPostOverdue(post);
     const mediaAttachments = post.attachments.filter(
         (attachment) => isImageAttachment(attachment) || isVideoAttachment(attachment) || Boolean(youtubeEmbedUrl(attachment.url)),
     );
     const fileAttachments = post.attachments.filter((attachment) => !mediaAttachments.includes(attachment));
     const isFaculty = viewer === "faculty";
+    const resolvedClassId = classId ?? post.class_id ?? 0;
+
+    const studentWorkStatus = !isFaculty && submittable ? getStudentWorkStatus(post) : null;
+    const allowSubmit = !isFaculty && canStudentSubmit(post);
+    const allowUnsubmit = !isFaculty && canStudentUnsubmit(post);
+    const mySub = post.my_submission;
+    const isUnsubmitted = mySub?.status === "unsubmitted";
+    const attempts = mySub?.attempts ?? [];
+    const commentCount = post.comments?.length ?? 0;
+
+    const handleUnsubmit = () => {
+        if (!resolvedClassId || unsubmitting) return;
+        setUnsubmitting(true);
+        router.post(
+            `/student/classes/${resolvedClassId}/posts/${post.id}/unsubmit`,
+            {},
+            {
+                preserveScroll: true,
+                onSuccess: () => toast.success("Submission retracted. You can edit and resubmit."),
+                onError: () => toast.error("Could not unsubmit this work."),
+                onFinish: () => setUnsubmitting(false),
+            },
+        );
+    };
 
     return (
         <Card className="border-border/70 overflow-hidden rounded-lg shadow-sm">
@@ -64,7 +132,7 @@ export function ClassPostCard({ post, authorName, authorAvatar, viewer, onEdit, 
                                         </Button>
                                     </DropdownMenuTrigger>
                                     <DropdownMenuContent align="end" className="w-52">
-                                        {post.type === "assignment" && onViewSubmissions && (
+                                        {submittable && onViewSubmissions && (
                                             <DropdownMenuItem onClick={() => onViewSubmissions(post)}>
                                                 <UsersRound className="size-4" />
                                                 View submissions
@@ -96,22 +164,47 @@ export function ClassPostCard({ post, authorName, authorAvatar, viewer, onEdit, 
                         </div>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                             <Badge className={cn("border-0 text-[10px]", typeMeta.tone)}>{typeMeta.label}</Badge>
-                            {post.status && (
-                                <Badge variant="outline" className="text-[10px] font-normal">
-                                    {classPostStatusLabels[post.status] ?? post.status}
+                            {isFaculty && post.publication_status && post.publication_status !== "published" && (
+                                <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 capitalize">
+                                    {post.publication_status}
                                 </Badge>
                             )}
-                            {post.due_date && (
+                            {post.topic_title && (
+                                <Badge variant="secondary" className="text-[10px] font-normal">
+                                    {post.topic_title}
+                                </Badge>
+                            )}
+                            {post.grading_category_label && (
+                                <Badge variant="outline" className="text-[10px] font-normal">
+                                    {post.grading_category_label}
+                                </Badge>
+                            )}
+                            {studentWorkStatus && (
+                                <Badge
+                                    variant={studentWorkStatus.tone === "destructive" ? "destructive" : "outline"}
+                                    className={cn(
+                                        "text-[10px]",
+                                        studentWorkStatus.tone === "success" && "border-emerald-500/40 bg-emerald-500/10 text-emerald-700",
+                                        studentWorkStatus.tone === "warning" && "border-amber-500/40 bg-amber-500/10 text-amber-700",
+                                        studentWorkStatus.tone === "default" && "border-primary/40 bg-primary/10 text-primary",
+                                    )}
+                                >
+                                    {studentWorkStatus.label}
+                                </Badge>
+                            )}
+                            {(post.due_at || post.due_date) && (
                                 <Badge
                                     variant="outline"
                                     className={cn("text-[10px] font-normal", overdue && "border-destructive/40 text-destructive")}
                                 >
-                                    {overdue ? "Overdue" : "Due"} {formatClassDate(post.due_date)}
+                                    {overdue ? "Overdue" : "Due"} {formatClassDate(post.due_at ?? post.due_date, Boolean(post.due_at))}
                                 </Badge>
                             )}
-                            {post.total_points !== null && post.total_points !== undefined && (
+                            {submittable && (
                                 <Badge variant="outline" className="text-[10px] font-normal">
-                                    {post.total_points} points
+                                    {post.total_points !== null && post.total_points !== undefined
+                                        ? `${post.total_points} points`
+                                        : "Ungraded"}
                                 </Badge>
                             )}
                         </div>
@@ -122,15 +215,17 @@ export function ClassPostCard({ post, authorName, authorAvatar, viewer, onEdit, 
                     <h2 className="text-base leading-snug font-semibold">{post.title}</h2>
                     {post.content && <p className="text-muted-foreground mt-2 text-sm leading-6 whitespace-pre-wrap">{post.content}</p>}
 
-                    {post.assignment?.instruction && (
+                    {(post.instruction || post.assignment?.instruction) && (
                         <div className="border-border/70 bg-muted/25 mt-3 rounded-md border px-3 py-3">
-                            <p className="text-sm leading-6 whitespace-pre-wrap">{post.assignment.instruction}</p>
+                            <p className="text-sm leading-6 whitespace-pre-wrap">{post.instruction || post.assignment?.instruction}</p>
                             {isFaculty && (
                                 <p className="text-muted-foreground mt-2 text-xs">
-                                    {post.assignment.audience_mode === "all_students"
+                                    {(post.audience_mode ?? post.assignment?.audience_mode ?? "all_students") === "all_students"
                                         ? "Assigned to all students"
-                                        : `Assigned to ${post.assignment.assigned_student_ids.length} selected students`}
-                                    {post.assignment.rubric.length > 0 ? ` | ${post.assignment.rubric.length} rubric criteria` : ""}
+                                        : `Assigned to ${(post.assigned_student_ids ?? post.assignment?.assigned_student_ids ?? []).length} selected students`}
+                                    {(post.rubric ?? post.assignment?.rubric ?? []).length > 0
+                                        ? ` | ${(post.rubric ?? post.assignment?.rubric ?? []).length} rubric criteria`
+                                        : ""}
                                 </p>
                             )}
                         </div>
@@ -216,29 +311,119 @@ export function ClassPostCard({ post, authorName, authorAvatar, viewer, onEdit, 
                     )}
                 </div>
 
-                {!isFaculty && post.type === "assignment" && (
-                    <footer className="border-border/70 mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                        {post.my_submission ? (
-                            <div>
-                                <p className="text-sm font-medium">{post.my_submission.status === "graded" ? "Graded" : "Submitted"}</p>
-                                <p className="text-muted-foreground text-xs">
-                                    {post.my_submission.status === "graded"
-                                        ? `${post.my_submission.points ?? 0} of ${post.total_points ?? 0} points`
-                                        : `Submitted ${formatClassDate(post.my_submission.submitted_at)}`}
-                                </p>
+                {!isFaculty && submittable && (
+                    <footer className="border-border/70 mt-4 space-y-3 border-t pt-4">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="space-y-1">
+                                {mySub?.is_excused ? (
+                                    <p className="text-sm font-medium">Excused by instructor</p>
+                                ) : mySub && (mySub.status === "graded" || mySub.status === "returned" || mySub.points != null) ? (
+                                    <>
+                                        <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
+                                            {formatSubmissionScore(mySub.points, post.total_points)}
+                                        </p>
+                                        {mySub.feedback && (
+                                            <p className="bg-muted/40 rounded-md border px-2.5 py-1.5 text-xs leading-relaxed">
+                                                <span className="font-semibold">Feedback:</span> {mySub.feedback}
+                                            </p>
+                                        )}
+                                    </>
+                                ) : mySub && mySub.status === "submitted" ? (
+                                    <p className="text-sm font-medium">
+                                        {mySub.is_late ? "Turned in late" : "Turned in"}
+                                        {mySub.submitted_at ? ` · ${formatClassDate(mySub.submitted_at, true)}` : ""}
+                                        {mySub.attempt_number && mySub.attempt_number > 1 ? ` · Attempt #${mySub.attempt_number}` : ""}
+                                    </p>
+                                ) : (
+                                    <p className={cn("text-sm", overdue ? "text-destructive" : "text-muted-foreground")}>
+                                        {isUnsubmitted
+                                            ? "Submission retracted. Ready to resubmit."
+                                            : overdue
+                                              ? "Missing · Past due date."
+                                              : "Assigned · Not turned in yet."}
+                                    </p>
+                                )}
                             </div>
-                        ) : (
-                            <p className={cn("text-sm", overdue ? "text-destructive" : "text-muted-foreground")}>
-                                {overdue ? "This assignment is overdue." : "Your work has not been submitted."}
-                            </p>
-                        )}
-                        {!post.my_submission && onSubmit && (
-                            <Button type="button" className="min-h-10 sm:w-auto" onClick={() => onSubmit(post)}>
-                                <Send className="size-4" />
-                                Submit assignment
-                            </Button>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                                {attempts.length > 0 && (
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="gap-1.5 text-xs"
+                                        onClick={() => setAttemptsOpen((v) => !v)}
+                                    >
+                                        <History className="size-3.5" />
+                                        Attempts ({attempts.length})
+                                    </Button>
+                                )}
+                                {allowUnsubmit && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={unsubmitting}
+                                        onClick={handleUnsubmit}
+                                        className="gap-1.5"
+                                    >
+                                        <RotateCcw className="size-3.5" />
+                                        {unsubmitting ? "Unsubmitting..." : "Unsubmit"}
+                                    </Button>
+                                )}
+                                {allowSubmit && onSubmit && (
+                                    <Button type="button" className="min-h-10 sm:w-auto" onClick={() => onSubmit(post)}>
+                                        <Send className="size-4" />
+                                        {isUnsubmitted ? "Resubmit work" : `Submit ${typeMeta.label.toLowerCase()}`}
+                                    </Button>
+                                )}
+                            </div>
+                        </div>
+
+                        {attemptsOpen && attempts.length > 0 && (
+                            <div className="bg-muted/25 space-y-1.5 rounded-md border p-3 text-xs">
+                                <p className="font-semibold">Attempt History</p>
+                                {attempts.map((attempt) => (
+                                    <div key={attempt.attempt_number} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1.5 first:border-t-0 first:pt-0">
+                                        <span>
+                                            Attempt #{attempt.attempt_number} · {attempt.status}
+                                            {attempt.is_late ? " (Late)" : ""}
+                                        </span>
+                                        <span className="text-muted-foreground">
+                                            {attempt.points != null ? formatSubmissionScore(attempt.points, post.total_points) : formatClassDate(attempt.submitted_at, true)}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
                         )}
                     </footer>
+                )}
+
+                {resolvedClassId > 0 && (
+                    <div className="border-border/70 mt-3 border-t pt-3">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="text-muted-foreground h-8 gap-1.5 px-2 text-xs"
+                            onClick={() => setCommentsOpen((v) => !v)}
+                        >
+                            <MessageSquare className="size-3.5" />
+                            Comments {commentCount > 0 ? `(${commentCount})` : ""}
+                            <ChevronDown className={cn("size-3.5 transition-transform", commentsOpen && "rotate-180")} />
+                        </Button>
+
+                        {commentsOpen && (
+                            <ClassCommentsSection
+                                classId={resolvedClassId}
+                                postId={post.id}
+                                viewer={viewer}
+                                comments={post.comments ?? []}
+                                students={students}
+                                compact
+                            />
+                        )}
+                    </div>
                 )}
             </article>
         </Card>

@@ -64,6 +64,7 @@ final class ClassPostService
 
         return ClassPost::query()->create([
             'class_id' => $class->id,
+            'topic_id' => isset($data['topic_id']) && is_numeric($data['topic_id']) ? (int) $data['topic_id'] : null,
             'title' => (string) $data['title'],
             'content' => $data['content'] ?? null,
             'instruction' => $assignmentPayload['instruction'],
@@ -76,8 +77,11 @@ final class ClassPostService
             'due_date' => $dueDate,
             'due_at' => $dueAt,
             'late_policy' => $latePolicy,
+            'allow_unsubmit' => array_key_exists('allow_unsubmit', $data) ? (bool) $data['allow_unsubmit'] : true,
             'progress_percent' => $progressPercent,
             'total_points' => $data['total_points'] ?? null,
+            'grading_category_id' => isset($data['grading_category_id']) && is_numeric($data['grading_category_id']) ? (int) $data['grading_category_id'] : null,
+            'term_period_key' => isset($data['term_period_key']) && mb_trim((string) $data['term_period_key']) !== '' ? mb_trim((string) $data['term_period_key']) : null,
             'audience_mode' => $assignmentPayload['audience_mode'],
             'assigned_student_ids' => $assignmentPayload['assigned_student_ids'],
             'rubric' => $assignmentPayload['rubric'],
@@ -152,6 +156,19 @@ final class ClassPostService
         }
         if (array_key_exists('total_points', $data)) {
             $attributes['total_points'] = $data['total_points'];
+        }
+        if (array_key_exists('topic_id', $data)) {
+            $attributes['topic_id'] = isset($data['topic_id']) && is_numeric($data['topic_id']) ? (int) $data['topic_id'] : null;
+        }
+        if (array_key_exists('grading_category_id', $data)) {
+            $attributes['grading_category_id'] = isset($data['grading_category_id']) && is_numeric($data['grading_category_id']) ? (int) $data['grading_category_id'] : null;
+        }
+        if (array_key_exists('term_period_key', $data)) {
+            $trimmedTerm = isset($data['term_period_key']) ? mb_trim((string) $data['term_period_key']) : '';
+            $attributes['term_period_key'] = $trimmedTerm !== '' ? $trimmedTerm : null;
+        }
+        if (array_key_exists('allow_unsubmit', $data)) {
+            $attributes['allow_unsubmit'] = (bool) $data['allow_unsubmit'];
         }
         if (array_key_exists('assigned_faculty_id', $data)) {
             $attributes['assigned_faculty_id'] = $data['assigned_faculty_id'];
@@ -574,7 +591,7 @@ final class ClassPostService
                 'instruction' => isset($data['instruction']) && $data['instruction'] !== '' ? (string) $data['instruction'] : null,
                 'audience_mode' => 'all_students',
                 'assigned_student_ids' => [],
-                'rubric' => [],
+                'rubric' => $this->normalizeRubric(is_array($data['rubric'] ?? null) ? $data['rubric'] : []),
             ];
         }
 

@@ -6,17 +6,39 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useForm } from "@inertiajs/react";
-import { AlertCircle, BookOpen, Globe, Loader2, Mail, Palette, Phone, Save, School, Sparkles, Webhook } from "lucide-react";
+import {
+    AlertCircle,
+    BookOpen,
+    Check,
+    Copy,
+    ExternalLink,
+    Globe,
+    KeyRound,
+    Loader2,
+    Mail,
+    Palette,
+    Phone,
+    Plus,
+    Save,
+    School,
+    ShieldCheck,
+    Smartphone,
+    Sparkles,
+    Trash2,
+    Webhook,
+} from "lucide-react";
 import * as React from "react";
+import { toast } from "sonner";
 
 import { submitSystemForm } from "./form-submit";
 import SystemManagementLayout from "./layout";
-import type { PublicApiFieldDefinition, SocialNetworkSettings, SystemManagementPageProps } from "./types";
+import type { MobilePasskeyWhiteLabelApp, PublicApiFieldDefinition, SocialNetworkSettings, SystemManagementPageProps } from "./types";
 
 type EditableFieldKey =
     | "site_name"
@@ -27,6 +49,13 @@ type EditableFieldKey =
     | "school_portal_url"
     | "school_portal_title"
     | "school_portal_description";
+
+interface MobilePasskeysFormState {
+    mode: "auto" | "enabled" | "disabled";
+    include_official_app: boolean;
+    official_extra_sha256: string[];
+    white_label_apps: MobilePasskeyWhiteLabelApp[];
+}
 
 interface ApiManagementFormData {
     public_api_enabled: boolean;
@@ -46,6 +75,38 @@ interface ApiManagementFormData {
     school_portal_maintenance: boolean;
     school_portal_title: string;
     school_portal_description: string;
+    mobile_passkeys: MobilePasskeysFormState;
+}
+
+function normalizeClientSha256(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^[0-9a-fA-F:\-\s]+$/.test(trimmed)) return null;
+    const hex = trimmed.replace(/[^0-9a-fA-F]/g, "").toUpperCase();
+    if (hex.length !== 64) return null;
+    return hex.match(/.{1,2}/g)?.join(":") ?? null;
+}
+
+function splitFingerprintsText(raw: string): string[] {
+    return raw
+        .split(/[\r\n,;]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+}
+
+function sha256ToAndroidOriginClient(normalizedSha256: string): string | null {
+    const normalized = normalizeClientSha256(normalizedSha256);
+    if (!normalized) return null;
+    const hex = normalized.replace(/:/g, "");
+    const bytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) {
+        bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
+    let binary = "";
+    bytes.forEach((b) => {
+        binary += String.fromCharCode(b);
+    });
+    const base64url = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    return `android:apk-key-hash:${base64url}`;
 }
 
 interface EditableFieldConfig {
@@ -201,12 +262,20 @@ function ValueField({
 export default function SystemManagementApiPage({
     user,
     api_management,
+    mobile_passkeys,
     public_api_fields,
     public_api_url,
     mcp_server_url,
     general_settings,
     access,
 }: SystemManagementPageProps) {
+    const initialMobilePasskeys: MobilePasskeysFormState = {
+        mode: mobile_passkeys?.mode ?? "auto",
+        include_official_app: mobile_passkeys?.include_official_app ?? true,
+        official_extra_sha256: mobile_passkeys?.official_extra_sha256 ?? [],
+        white_label_apps: mobile_passkeys?.white_label_apps ?? [],
+    };
+
     const form = useForm<ApiManagementFormData>({
         public_api_enabled: api_management?.public_api_enabled ?? true,
         public_settings_enabled: api_management?.public_settings_enabled ?? true,
@@ -225,7 +294,109 @@ export default function SystemManagementApiPage({
         school_portal_maintenance: general_settings.school_portal_maintenance ?? false,
         school_portal_title: general_settings.school_portal_title ?? "",
         school_portal_description: general_settings.school_portal_description ?? "",
+        mobile_passkeys: initialMobilePasskeys,
     });
+
+    const [officialExtraText, setOfficialExtraText] = React.useState<string>(() =>
+        (mobile_passkeys?.official_extra_sha256 ?? []).join("\n"),
+    );
+    const [whiteLabelFingerprintTexts, setWhiteLabelFingerprintTexts] = React.useState<string[]>(() =>
+        (mobile_passkeys?.white_label_apps ?? []).map((app) => app.sha256_fingerprints.join("\n")),
+    );
+    const [copiedAssetLinks, setCopiedAssetLinks] = React.useState<string | null>(null);
+
+    const updateMobilePasskeys = (patch: Partial<MobilePasskeysFormState>) => {
+        form.setData("mobile_passkeys", {
+            ...form.data.mobile_passkeys,
+            ...patch,
+        });
+    };
+
+    const addWhiteLabelApp = () => {
+        const nextApps: MobilePasskeyWhiteLabelApp[] = [
+            ...form.data.mobile_passkeys.white_label_apps,
+            {
+                label: "",
+                package_name: "",
+                sha256_fingerprints: [],
+                enabled: true,
+            },
+        ];
+        setWhiteLabelFingerprintTexts((prev) => [...prev, ""]);
+        updateMobilePasskeys({ white_label_apps: nextApps });
+    };
+
+    const removeWhiteLabelApp = (index: number) => {
+        const nextApps = form.data.mobile_passkeys.white_label_apps.filter((_, idx) => idx !== index);
+        setWhiteLabelFingerprintTexts((prev) => prev.filter((_, idx) => idx !== index));
+        updateMobilePasskeys({ white_label_apps: nextApps });
+    };
+
+    const updateWhiteLabelApp = (index: number, patch: Partial<MobilePasskeyWhiteLabelApp>) => {
+        const nextApps = form.data.mobile_passkeys.white_label_apps.map((app, idx) =>
+            idx === index ? { ...app, ...patch } : app,
+        );
+        updateMobilePasskeys({ white_label_apps: nextApps });
+    };
+
+    const liveAssetLinksStatements = React.useMemo(() => {
+        const byPackage = new Map<string, string[]>();
+        const merge = (pkg: string, fps: string[]) => {
+            const cleanPkg = pkg.trim();
+            if (!cleanPkg || !/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(cleanPkg)) return;
+            const normalized = fps.map(normalizeClientSha256).filter((fp): fp is string => Boolean(fp));
+            if (normalized.length === 0) return;
+            const existing = byPackage.get(cleanPkg) ?? [];
+            byPackage.set(cleanPkg, Array.from(new Set([...existing, ...normalized])));
+        };
+
+        if (form.data.mobile_passkeys.include_official_app) {
+            merge(mobile_passkeys?.env_official_package || "com.koamishin.koakademy", [
+                ...(mobile_passkeys?.env_official_sha256 ?? []),
+                ...form.data.mobile_passkeys.official_extra_sha256,
+            ]);
+        }
+        if (mobile_passkeys?.env_white_label_package) {
+            merge(mobile_passkeys.env_white_label_package, mobile_passkeys.env_white_label_sha256 ?? []);
+        }
+        form.data.mobile_passkeys.white_label_apps.forEach((app) => {
+            if (app.enabled) {
+                merge(app.package_name, app.sha256_fingerprints);
+            }
+        });
+
+        return Array.from(byPackage.entries()).map(([packageName, fingerprints]) => ({
+            relation: ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
+            target: {
+                namespace: "android_app",
+                package_name: packageName,
+                sha256_cert_fingerprints: fingerprints,
+            },
+        }));
+    }, [form.data.mobile_passkeys, mobile_passkeys]);
+
+    const liveAndroidOrigins = React.useMemo(() => {
+        const allFps = liveAssetLinksStatements.flatMap((statement) => statement.target.sha256_cert_fingerprints);
+        return Array.from(
+            new Set(allFps.map(sha256ToAndroidOriginClient).filter((origin): origin is string => Boolean(origin))),
+        );
+    }, [liveAssetLinksStatements]);
+
+    const mobilePasskeysEffectiveEnabled = React.useMemo(() => {
+        if (typeof mobile_passkeys?.env_passkeys_enabled === "boolean") {
+            return mobile_passkeys.env_passkeys_enabled;
+        }
+        if (form.data.mobile_passkeys.mode === "disabled") return false;
+        if (form.data.mobile_passkeys.mode === "enabled") return true;
+        return liveAndroidOrigins.length > 0;
+    }, [form.data.mobile_passkeys.mode, liveAndroidOrigins.length, mobile_passkeys?.env_passkeys_enabled]);
+
+    const copyText = (key: string, text: string, label: string) => {
+        navigator.clipboard?.writeText(text);
+        setCopiedAssetLinks(key);
+        toast.success(`${label} copied.`);
+        setTimeout(() => setCopiedAssetLinks(null), 2000);
+    };
 
     const toggleField = (fieldKey: string, checked: boolean) => {
         const nextFields = checked
@@ -311,6 +482,9 @@ export default function SystemManagementApiPage({
                     </TabsTrigger>
                     <TabsTrigger value="mcp" className="justify-center rounded-lg px-3 py-2 sm:justify-start">
                         Model Context Protocol (MCP)
+                    </TabsTrigger>
+                    <TabsTrigger value="mobile_passkeys" className="justify-center rounded-lg px-3 py-2 sm:justify-start">
+                        Mobile & Passkeys
                     </TabsTrigger>
                     <TabsTrigger value="values" className="justify-center rounded-lg px-3 py-2 sm:justify-start">
                         Website Values
@@ -483,6 +657,360 @@ export default function SystemManagementApiPage({
                                         <div className="font-semibold text-foreground">verify_enrollment_requirement (Mutation)</div>
                                         <div>Requires `mcp:write` token ability, Update:StudentEnrollment permission, and an idempotency key.</div>
                                     </div>
+                                </div>
+                            </div>
+                        </CardContent>
+                    </Card>
+                </TabsContent>
+
+                <TabsContent value="mobile_passkeys" className="min-w-0 space-y-6">
+                    <Card>
+                        <CardHeader>
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div>
+                                    <CardTitle className="flex items-center gap-2">
+                                        <KeyRound className="h-5 w-5 text-primary" />
+                                        Mobile App Passkeys & Android Digital Asset Links
+                                    </CardTitle>
+                                    <CardDescription className="mt-1">
+                                        Authorize official KoAkademy Mobile and institutional white-label Android apps to share web passkeys
+                                        through Android Credential Manager and <code>/.well-known/assetlinks.json</code>.
+                                    </CardDescription>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Badge variant={mobilePasskeysEffectiveEnabled ? "default" : "secondary"}>
+                                        {mobilePasskeysEffectiveEnabled ? "Mobile Passkeys Active" : "Mobile Passkeys Off"}
+                                    </Badge>
+                                    <Badge variant="outline">
+                                        {liveAssetLinksStatements.length} {liveAssetLinksStatements.length === 1 ? "app" : "apps"} trusted
+                                    </Badge>
+                                </div>
+                            </div>
+                        </CardHeader>
+                        <CardContent className="space-y-6">
+                            {(mobile_passkeys?.diagnostics?.warnings ?? []).length > 0 ? (
+                                <Alert>
+                                    <AlertCircle className="h-4 w-4" />
+                                    <AlertTitle>Passkey readiness notices</AlertTitle>
+                                    <AlertDescription>
+                                        <ul className="mt-1 list-disc space-y-1 pl-4 text-xs">
+                                            {(mobile_passkeys?.diagnostics?.warnings ?? []).map((warning, idx) => (
+                                                <li key={idx}>{warning}</li>
+                                            ))}
+                                        </ul>
+                                    </AlertDescription>
+                                </Alert>
+                            ) : null}
+
+                            <div className="grid gap-4 md:grid-cols-2">
+                                <div className="rounded-2xl border p-5 space-y-3">
+                                    <div>
+                                        <Label htmlFor="mobile-passkey-mode" className="font-medium">
+                                            Mobile Passkey Mode
+                                        </Label>
+                                        <p className="text-muted-foreground mt-1 text-xs">
+                                            Auto enables mobile passkeys whenever at least one Android signing fingerprint is configured.
+                                        </p>
+                                    </div>
+                                    <Select
+                                        value={form.data.mobile_passkeys.mode}
+                                        onValueChange={(value) =>
+                                            updateMobilePasskeys({ mode: value as MobilePasskeysFormState["mode"] })
+                                        }
+                                    >
+                                        <SelectTrigger id="mobile-passkey-mode">
+                                            <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="auto">Automatic (recommended)</SelectItem>
+                                            <SelectItem value="enabled">Force enabled</SelectItem>
+                                            <SelectItem value="disabled">Disabled on mobile</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+
+                                <div className="rounded-2xl border p-5 space-y-3">
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div>
+                                            <Label className="font-medium">Trust Official KoAkademy Mobile</Label>
+                                            <p className="text-muted-foreground mt-1 text-xs">
+                                                Package <code>{mobile_passkeys?.env_official_package || "com.koamishin.koakademy"}</code>
+                                            </p>
+                                        </div>
+                                        <Switch
+                                            checked={form.data.mobile_passkeys.include_official_app}
+                                            onCheckedChange={(checked) =>
+                                                updateMobilePasskeys({ include_official_app: checked })
+                                            }
+                                        />
+                                    </div>
+                                    {(mobile_passkeys?.env_official_sha256 ?? []).length > 0 ? (
+                                        <div className="rounded-lg bg-muted/40 p-2.5 text-[11px]">
+                                            <div className="font-medium text-foreground">Built-in / .env SHA-256</div>
+                                            {(mobile_passkeys?.env_official_sha256 ?? []).map((fp) => (
+                                                <code key={fp} className="mt-1 block break-all text-muted-foreground">
+                                                    {fp}
+                                                </code>
+                                            ))}
+                                        </div>
+                                    ) : null}
+                                    <div className="space-y-1.5">
+                                        <Label htmlFor="official-extra-sha256" className="text-xs font-medium">
+                                            Additional Official SHA-256 Fingerprints (optional)
+                                        </Label>
+                                        <Textarea
+                                            id="official-extra-sha256"
+                                            rows={2}
+                                            value={officialExtraText}
+                                            onChange={(e) => {
+                                                const next = e.target.value;
+                                                setOfficialExtraText(next);
+                                                updateMobilePasskeys({
+                                                    official_extra_sha256: splitFingerprintsText(next),
+                                                });
+                                            }}
+                                            placeholder="Add Google Play App Signing or debug SHA-256 (one per line)"
+                                            className="font-mono text-xs"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* White-Label Android Apps */}
+                            <div className="space-y-4 rounded-2xl border p-5">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                        <div className="flex items-center gap-2 font-medium">
+                                            <Smartphone className="h-4 w-4 text-primary" />
+                                            White-Label Android Apps
+                                        </div>
+                                        <p className="text-muted-foreground mt-1 text-xs">
+                                            Register your school&apos;s branded Android app(s) (e.g. DCCP Hub). Paste the Package ID and SHA-256
+                                            certificate fingerprint(s) from your build summary or the app&apos;s About / Passkeys screen.
+                                        </p>
+                                    </div>
+                                    <Button type="button" variant="outline" size="sm" onClick={addWhiteLabelApp}>
+                                        <Plus className="mr-1.5 h-4 w-4" />
+                                        Add white-label app
+                                    </Button>
+                                </div>
+
+                                {mobile_passkeys?.env_white_label_package ? (
+                                    <div className="rounded-xl border border-dashed bg-muted/30 p-3 text-xs">
+                                        <div className="flex items-center gap-2 font-medium">
+                                            <Badge variant="outline">.env</Badge>
+                                            <span>{mobile_passkeys.env_white_label_package}</span>
+                                        </div>
+                                        <div className="mt-1 space-y-0.5 font-mono text-[11px] text-muted-foreground">
+                                            {(mobile_passkeys.env_white_label_sha256 ?? []).map((fp) => (
+                                                <div key={fp} className="break-all">
+                                                    {fp}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ) : null}
+
+                                {form.data.mobile_passkeys.white_label_apps.length === 0 ? (
+                                    <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+                                        No white-label Android apps added yet. Click &ldquo;Add white-label app&rdquo; to authorize a branded APK/AAB.
+                                    </div>
+                                ) : (
+                                    <div className="space-y-4">
+                                        {form.data.mobile_passkeys.white_label_apps.map((app, index) => (
+                                            <div key={index} className="rounded-xl border bg-background p-4 space-y-4">
+                                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                                    <div className="flex items-center gap-2">
+                                                        <Badge variant={app.enabled ? "default" : "secondary"}>
+                                                            {app.enabled ? "Trusted" : "Paused"}
+                                                        </Badge>
+                                                        <span className="text-sm font-medium">
+                                                            {app.label || app.package_name || `White-label app #${index + 1}`}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="flex items-center gap-2">
+                                                            <Label className="text-xs text-muted-foreground">Enabled</Label>
+                                                            <Switch
+                                                                checked={app.enabled}
+                                                                onCheckedChange={(checked) =>
+                                                                    updateWhiteLabelApp(index, { enabled: checked })
+                                                                }
+                                                            />
+                                                        </div>
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            className="text-destructive hover:text-destructive"
+                                                            onClick={() => removeWhiteLabelApp(index)}
+                                                        >
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </Button>
+                                                    </div>
+                                                </div>
+
+                                                <div className="grid gap-4 md:grid-cols-2">
+                                                    <div className="space-y-1.5">
+                                                        <Label className="text-xs font-medium">App Display Label</Label>
+                                                        <Input
+                                                            value={app.label}
+                                                            onChange={(e) => updateWhiteLabelApp(index, { label: e.target.value })}
+                                                            placeholder="e.g. DCCP Hub"
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1.5">
+                                                        <Label className="text-xs font-medium">Android Package ID</Label>
+                                                        <Input
+                                                            value={app.package_name}
+                                                            onChange={(e) =>
+                                                                updateWhiteLabelApp(index, { package_name: e.target.value })
+                                                            }
+                                                            placeholder="e.g. edu.dccp.hub"
+                                                            className="font-mono text-xs"
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                <div className="space-y-1.5">
+                                                    <Label className="text-xs font-medium">
+                                                        Signing Certificate SHA-256 Fingerprint(s)
+                                                    </Label>
+                                                    <Textarea
+                                                        rows={2}
+                                                        value={whiteLabelFingerprintTexts[index] ?? app.sha256_fingerprints.join("\n")}
+                                                        onChange={(e) => {
+                                                            const raw = e.target.value;
+                                                            setWhiteLabelFingerprintTexts((prev) =>
+                                                                prev.map((val, idx) => (idx === index ? raw : val)),
+                                                            );
+                                                            updateWhiteLabelApp(index, {
+                                                                sha256_fingerprints: splitFingerprintsText(raw),
+                                                            });
+                                                        }}
+                                                        placeholder="Paste direct APK keystore SHA-256 and/or Google Play App Signing SHA-256 (one per line)"
+                                                        className="font-mono text-xs"
+                                                    />
+                                                    <p className="text-[11px] text-muted-foreground">
+                                                        Accepts uppercase, lowercase, colon-separated, or plain 64-char hex. Automatically normalized to
+                                                        Android&apos;s uppercase <code>AA:BB:...</code> format on save.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* Live Diagnostics & AssetLinks Preview */}
+                            <div className="grid gap-6 xl:grid-cols-2">
+                                <div className="rounded-2xl border p-5 space-y-4">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2 font-medium text-sm">
+                                            <ShieldCheck className="h-4 w-4 text-primary" />
+                                            Verification & WebAuthn Origins
+                                        </div>
+                                        <Badge variant={mobile_passkeys?.diagnostics?.is_https ? "default" : "secondary"}>
+                                            {mobile_passkeys?.diagnostics?.is_https ? "HTTPS Ready" : "HTTPS Required"}
+                                        </Badge>
+                                    </div>
+
+                                    <div className="space-y-2 text-xs">
+                                        <div className="rounded-lg bg-muted/40 p-3">
+                                            <div className="text-muted-foreground">Relying Party ID (rpId)</div>
+                                            <code className="mt-0.5 block font-mono text-foreground">
+                                                {mobile_passkeys?.diagnostics?.relying_party_id || "localhost"}
+                                            </code>
+                                        </div>
+                                        <div className="rounded-lg bg-muted/40 p-3">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-muted-foreground">Digital Asset Links Endpoint</span>
+                                                <div className="flex items-center gap-1">
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="h-6 px-2 text-xs"
+                                                        onClick={() =>
+                                                            copyText(
+                                                                "assetlinks_url",
+                                                                mobile_passkeys?.diagnostics?.assetlinks_url ||
+                                                                    `${window.location.origin}/.well-known/assetlinks.json`,
+                                                                "AssetLinks URL",
+                                                            )
+                                                        }
+                                                    >
+                                                        {copiedAssetLinks === "assetlinks_url" ? (
+                                                            <Check className="mr-1 h-3 w-3" />
+                                                        ) : (
+                                                            <Copy className="mr-1 h-3 w-3" />
+                                                        )}
+                                                        Copy
+                                                    </Button>
+                                                    <a
+                                                        href={
+                                                            mobile_passkeys?.diagnostics?.assetlinks_url ||
+                                                            "/.well-known/assetlinks.json"
+                                                        }
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="inline-flex h-6 items-center gap-1 rounded px-2 text-xs text-primary hover:underline"
+                                                    >
+                                                        Open <ExternalLink className="h-3 w-3" />
+                                                    </a>
+                                                </div>
+                                            </div>
+                                            <code className="mt-0.5 block break-all font-mono text-foreground">
+                                                {mobile_passkeys?.diagnostics?.assetlinks_url ||
+                                                    `${typeof window !== "undefined" ? window.location.origin : ""}/.well-known/assetlinks.json`}
+                                            </code>
+                                        </div>
+                                        <div className="rounded-lg bg-muted/40 p-3">
+                                            <div className="text-muted-foreground">
+                                                Allowed Android WebAuthn Origins ({liveAndroidOrigins.length})
+                                            </div>
+                                            {liveAndroidOrigins.length > 0 ? (
+                                                <div className="mt-1 space-y-1 font-mono text-[11px] text-foreground">
+                                                    {liveAndroidOrigins.map((origin) => (
+                                                        <div key={origin} className="break-all">
+                                                            {origin}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : (
+                                                <p className="mt-1 text-muted-foreground">No Android origins derived yet.</p>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="rounded-2xl border p-5 space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="font-medium text-sm">Live /.well-known/assetlinks.json Preview</div>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="h-7 text-xs"
+                                            onClick={() =>
+                                                copyText(
+                                                    "assetlinks_json",
+                                                    JSON.stringify(liveAssetLinksStatements, null, 2),
+                                                    "assetlinks.json",
+                                                )
+                                            }
+                                        >
+                                            {copiedAssetLinks === "assetlinks_json" ? (
+                                                <Check className="mr-1 h-3 w-3" />
+                                            ) : (
+                                                <Copy className="mr-1 h-3 w-3" />
+                                            )}
+                                            Copy JSON
+                                        </Button>
+                                    </div>
+                                    <pre className="max-h-72 overflow-auto rounded-xl bg-slate-950 p-4 text-[11px] leading-5 text-slate-100">
+                                        {JSON.stringify(liveAssetLinksStatements, null, 2)}
+                                    </pre>
                                 </div>
                             </div>
                         </CardContent>

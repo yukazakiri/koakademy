@@ -1,6 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { classPostTypeMeta, formatClassDate, parseClassDate } from "@/lib/classroom";
+import { classPostTypeMeta, formatClassDate, isSubmittablePost, parseClassDate } from "@/lib/classroom";
 import { ClassPostEntry } from "@/types/class-detail-types";
 import { ArrowRight, CalendarClock } from "lucide-react";
 import { useMemo } from "react";
@@ -17,8 +17,19 @@ export function ClassroomUpcoming({ posts, onViewClasswork, studentView = false 
         startOfToday.setHours(0, 0, 0, 0);
 
         return posts
-            .filter((post) => post.type !== "announcement" && post.due_date && (!studentView || !post.my_submission))
-            .map((post) => ({ post, due: parseClassDate(post.due_date) }))
+            .filter((post) => {
+                if (!isSubmittablePost(post)) return false;
+                if (!(post.due_at || post.due_date)) return false;
+                if (studentView) {
+                    const sub = post.my_submission;
+                    const activelyDone = Boolean(
+                        sub && (sub.status === "submitted" || sub.status === "graded" || sub.status === "returned" || sub.is_excused),
+                    );
+                    if (activelyDone) return false;
+                }
+                return true;
+            })
+            .map((post) => ({ post, due: parseClassDate(post.due_at ?? post.due_date) }))
             .filter((item): item is { post: ClassPostEntry; due: Date } => Boolean(item.due && item.due.getTime() >= startOfToday.getTime()))
             .sort((left, right) => left.due.getTime() - right.due.getTime())
             .slice(0, 3);
@@ -43,7 +54,9 @@ export function ClassroomUpcoming({ posts, onViewClasswork, studentView = false 
                             <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
                                     <p className="truncate text-sm font-medium">{post.title}</p>
-                                    <p className="text-muted-foreground mt-0.5 text-xs">Due {formatClassDate(post.due_date)}</p>
+                                    <p className="text-muted-foreground mt-0.5 text-xs">
+                                        Due {formatClassDate(post.due_at ?? post.due_date, Boolean(post.due_at))}
+                                    </p>
                                 </div>
                                 <Badge variant="secondary" className="shrink-0 text-[10px]">
                                     {classPostTypeMeta[post.type]?.label ?? post.type}

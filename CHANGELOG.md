@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.39.0](https://github.com/yukazakiri/koakademy/compare/v1.38.1...v1.39.0) (2026-12-28)
+
+
+**Upgrade note:** Existing installations applying the LMS publication migration for the first time must use the coordinated maintenance window in the deployment documentation. Do not perform a start-first rolling update against the incompatible schema.
+
+### Features
+
+* **api:** add student and faculty classroom LMS endpoints, lms.classroom capability, and Pest regression tests ([f7d3dca](https://github.com/yukazakiri/koakademy/commit/f7d3dcab57de561689fd3ae293fb2615403fe3c5))
+* **lms:** dynamic grading sheets, classroom UX modernization, and Phase 2 LMS ([#864](https://github.com/yukazakiri/koakademy/issues/864)) ([60b8698](https://github.com/yukazakiri/koakademy/commit/60b8698ef6a9822a21ef2bde716c52ac39a2ba27))
+* **mobile:** enable mobile & white-label passkeys with Admin AssetLinks UI ([#865](https://github.com/yukazakiri/koakademy/issues/865)) ([af7f240](https://github.com/yukazakiri/koakademy/commit/af7f240c878ad05e842b3039b3bea8b30897b1a6))
+
+
+### Bug Fixes
+
+* **security:** patch Composer advisories and document the LMS migration maintenance window ([#863](https://github.com/yukazakiri/koakademy/issues/863)) ([45bd75f](https://github.com/yukazakiri/koakademy/commit/45bd75f45d76583ca9dc3aebb1e9a79790134eb9))
+* **deployment:** fail closed on unsafe backups and authenticate Redis health checks ([#851](https://github.com/yukazakiri/koakademy/issues/851)) ([c1cad40](https://github.com/yukazakiri/koakademy/commit/c1cad40194a99feb0fe7e0d63b7709c8c9de8203))
+* **docs:** unify public and built-in documentation navigation ([#853](https://github.com/yukazakiri/koakademy/issues/853)) ([1998f97](https://github.com/yukazakiri/koakademy/commit/1998f979d038dc5912d9cfcd926954e8d4148d73))
+* **finance:** enforce configured payment reference requirements ([#857](https://github.com/yukazakiri/koakademy/issues/857)) ([6c9aa27](https://github.com/yukazakiri/koakademy/commit/6c9aa2743c708286664d2a99c77c4278abb7819d))
+* **lms:** unify class post lifecycle, grading validation, and attachment authorization across web, API, AI, and MCP ([f6de7c4](https://github.com/yukazakiri/koakademy/commit/f6de7c4824c98935b26dbdb4193b841f752edaa1))
+* **mcp:** reject hidden handlers before dispatch ([#852](https://github.com/yukazakiri/koakademy/issues/852)) ([0c1e02f](https://github.com/yukazakiri/koakademy/commit/0c1e02f8261eeb861976161eb0bfd3ce72c85fa7))
+
+
+### Documentation
+
+* **academics:** align prerequisite, grading and waitlist workflows with code ([#858](https://github.com/yukazakiri/koakademy/issues/858)) ([845e4f2](https://github.com/yukazakiri/koakademy/commit/845e4f28d3d43d8396750076e02d12899ecfda55))
+* **adr:** propose explicit school context and settings isolation ([#859](https://github.com/yukazakiri/koakademy/issues/859)) ([f8b5ca2](https://github.com/yukazakiri/koakademy/commit/f8b5ca2b468f96e895ba9bfc9d7e4f952c907ddc))
+
+
+### Code Refactoring
+
+* **lms:** establish shared Learning services, publication states, and school-scoped policy ([103438b](https://github.com/yukazakiri/koakademy/commit/103438b70f94d4a5284fd7cd47bff0aeca9e306e))
+
+
+### Tests
+
+* **docs:** validate canonical documentation page links ([#860](https://github.com/yukazakiri/koakademy/issues/860)) ([0d6b5b6](https://github.com/yukazakiri/koakademy/commit/0d6b5b682e3f896f3417769e1dfebf95dda1ce09))
+
 ## [1.38.1](https://github.com/yukazakiri/koakademy/compare/v1.38.0...v1.38.1) (2026-12-26)
 
 

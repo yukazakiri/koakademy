@@ -1,0 +1,11 @@
+diff --git a/resources/mcp/skills/library-operations/SKILL.md b/resources/mcp/skills/library-operations/SKILL.md
+--- a/resources/mcp/skills/library-operations/SKILL.md
++++ b/resources/mcp/skills/library-operations/SKILL.md
+@@ -1,6 +1,6 @@
+ ---
+ name: library-operations
+-description: Role-scoped guide for LibrarySystem MCP tools: catalog search, patron accounts, circulation desk, holds, fines, reading lists, and research integrity.
++description: "Role-scoped guide for LibrarySystem MCP tools: catalog search, patron accounts, circulation desk, holds, fines, reading lists, and research integrity."
+ ---
+ 
+ # LibrarySystem MCP Workflow

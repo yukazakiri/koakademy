@@ -119,11 +119,6 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
 
     // Relationships
 
-    /**
-     * Get the indexable data array for the model.
-     *
-     * @return array<string, mixed>
-     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -144,6 +139,11 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
             ->useLogName('faculty');
     }
 
+    /**
+     * Get the indexable data array for the model.
+     *
+     * @return array<string, mixed>
+     */
     public function toSearchableArray(): array
     {
         if (config('scout.driver') === 'database') {

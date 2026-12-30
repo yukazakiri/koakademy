@@ -15,7 +15,7 @@ The central activity log records business model events and explicit actions, not
 |---|---|---|
 | Class, schedule, class enrollment | Explicit logged fields, bulk grade finalization service, MCP schedule paths | Inventory remaining raw writes and cascades |
 | LMS post, topic, comments, submission/attempt, grading config/categories | Model events, selected bulk paths | Other bulk/quiet paths; guarded content revision access |
-| Attendance | Model events and individual session record deletion | Bulk prefill/import and cascades |
+| Attendance | Model events, bulk prefill and individual session record deletion | Other imports and cascades |
 | Student profile | Model events and explicit web/API related-field history | Import/sync paths and direct DB writes |
 | Enrollment | Model events and existing domain workflow events | Unified workflow-event queries and queues |
 | Financial payments | Explicit cashier activity plus existing ledger/revisions | Adjustment/void/reversal and other finance entry points; unified ledger view |

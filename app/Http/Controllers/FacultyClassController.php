@@ -1387,7 +1387,11 @@ final class FacultyClassController extends Controller
             ->all();
 
         if ($records !== []) {
-            ClassAttendanceRecord::insert($records);
+            DB::transaction(function () use ($records): void {
+                foreach ($records as $record) {
+                    (new ClassAttendanceRecord)->forceFill($record)->save();
+                }
+            });
         }
 
         $this->updateSessionSummary($session->fresh(['records']));

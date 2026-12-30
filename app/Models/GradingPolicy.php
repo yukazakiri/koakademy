@@ -26,7 +26,6 @@ final class GradingPolicy extends Model
         'created_by',
     ];
 
-    /** @return BelongsTo<School, $this> */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -41,6 +40,7 @@ final class GradingPolicy extends Model
             ->useLogName('grading_policies');
     }
 
+    /** @return BelongsTo<School, $this> */
     public function school(): BelongsTo
     {
         return $this->belongsTo(School::class);

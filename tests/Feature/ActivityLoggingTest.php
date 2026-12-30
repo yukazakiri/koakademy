@@ -28,7 +28,7 @@ it('logs activity when a class is created', function (): void {
         'classification' => 'college',
     ]);
 
-    $activity = Activity::latest()->first();
+    $activity = Activity::where('log_name', 'classes')->latest('id')->first();
 
     expect($activity)->not()->toBeNull()
         ->and($activity->log_name)->toBe('classes')
@@ -144,7 +144,7 @@ it('only logs dirty attributes when class is updated', function (): void {
     // Update only the section
     $class->update(['section' => 'B1']);
 
-    $activity = Activity::latest()->first();
+    $activity = Activity::where('log_name', 'classes')->latest('id')->first();
 
     expect($activity)->not()->toBeNull()
         ->and($activity->attribute_changes->get('attributes'))->toHaveKey('section')

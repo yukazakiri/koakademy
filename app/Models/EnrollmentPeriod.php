@@ -67,9 +67,6 @@ final class EnrollmentPeriod extends Model
         'updated_by',
     ];
 
-    /**
-     * @return BelongsTo<User, $this>
-     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -94,6 +91,9 @@ final class EnrollmentPeriod extends Model
             ->useLogName('enrollment_periods');
     }
 
+    /**
+     * @return BelongsTo<User, $this>
+     */
     public function updatedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'updated_by');

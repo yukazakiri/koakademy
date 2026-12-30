@@ -50,6 +50,9 @@ final class QueryAuditLogsTool extends Tool
         }
 
         $school = $this->school();
+        if (! AuditAccess::canAccessSchool($user, $school->id)) {
+            throw new AuthorizationException('You are not permitted to query this school’s audit logs.');
+        }
 
         $validated = $request->validate([
             'source' => ['nullable', 'string', 'in:mcp,activity,both'],

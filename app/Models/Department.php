@@ -91,9 +91,6 @@ final class Department extends Model
     #[Override]
     protected $primaryKey = 'id';
 
-    /**
-     * Get the school that this department belongs to
-     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -111,6 +108,9 @@ final class Department extends Model
             ->useLogName('departments');
     }
 
+    /**
+     * Get the school that this department belongs to
+     */
     public function school(): BelongsTo
     {
         return $this->belongsTo(School::class, 'school_id', 'id');

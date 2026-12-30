@@ -98,9 +98,6 @@ final class School extends Model
     #[Override]
     protected $primaryKey = 'id';
 
-    /**
-     * Get all departments belonging to this school
-     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -120,6 +117,9 @@ final class School extends Model
             ->useLogName('schools');
     }
 
+    /**
+     * Get all departments belonging to this school
+     */
     public function departments(): HasMany
     {
         return $this->hasMany(Department::class, 'school_id', 'id');

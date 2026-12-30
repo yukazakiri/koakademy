@@ -99,11 +99,6 @@ final class StudentEnrollment extends Model
     #[Override]
     protected $casts = ['deleted_at' => 'datetime'];
 
-    /**
-     * Get the indexable data array for the model.
-     *
-     * @return array<string, mixed>
-     */
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -127,6 +122,11 @@ final class StudentEnrollment extends Model
             ->useLogName('student_enrollments');
     }
 
+    /**
+     * Get the indexable data array for the model.
+     *
+     * @return array<string, mixed>
+     */
     public function toSearchableArray(): array
     {
         if (config('scout.driver') === 'database') {

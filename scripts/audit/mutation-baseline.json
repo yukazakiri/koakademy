@@ -212,7 +212,7 @@
     "savequietly": 2
   },
   "app/Services/ClassAssignmentService.php": {
-    "update": 2
+    "update": 1
   },
   "app/Services/EnrollmentLoadChangeService.php": {
     "delete": 1,

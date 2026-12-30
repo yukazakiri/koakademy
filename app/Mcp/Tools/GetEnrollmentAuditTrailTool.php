@@ -7,6 +7,7 @@ namespace App\Mcp\Tools;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\EnrollmentWorkflowEvent;
 use App\Models\StudentEnrollment;
+use App\Services\Audit\SensitiveAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -74,6 +75,8 @@ final class GetEnrollmentAuditTrailTool extends Tool
             })
             ->values()
             ->all();
+
+        SensitiveAccess::record($user, 'enrollment_audit_viewed', $enrollment, ['tool_name' => 'get-enrollment-audit-trail-tool']);
 
         return Response::structured([
             'enrollment_id' => $enrollment->id,

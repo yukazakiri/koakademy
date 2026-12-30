@@ -102,7 +102,7 @@ final class AuditMcpRequests
         try {
             $this->record($request, $response, $startedAt);
         } catch (Throwable $e) {
-            Log::warning('mcp.audit_log_failed', ['error' => $e->getMessage()]);
+            Log::warning('mcp.audit_log_failed', ['exception_type' => $e::class]);
         }
 
         return $response;

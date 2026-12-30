@@ -57,3 +57,6 @@ This is per-row tamper detection, not an append-only ledger, and does not detect
 ## Sensitive access
 
 An explicit allowlist of named web/API routes records successful sensitive HTTP responses (student profiles, enrollment, finance, signatures, document dossiers/files, class-list exports and regulatory reports). A selected response is evidence of the server responding, not proof the client saved, viewed or printed the bytes. Audit targets are scoped model IDs where resolvable; no record contents, search terms, query strings, tokens, or raw file paths are copied. Unresolved report targets are action-level evidence. Successful cached 304 responses and HEAD requests are not treated as deliveries. This is a first allowlist, not coverage of every sensitive read. Audit write failures are reported to operational logs rather than changing an already-delivered response.
+
+
+Selected MCP student profile, finance, statement of account, enrollment investigation, subject/grade, schedule and enrollment-audit reads produce central sensitive-access events after authorization and successful data preparation. The resolved model is the subject, rather than an ambiguous student number or free-text search. Existing MCP invocation records provide the request correlation and outcome separately.

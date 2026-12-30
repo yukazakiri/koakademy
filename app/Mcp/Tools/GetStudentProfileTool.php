@@ -7,6 +7,7 @@ namespace App\Mcp\Tools;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\Faculty;
 use App\Models\Student;
+use App\Services\Audit\SensitiveAccess;
 use BackedEnum;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -62,6 +63,8 @@ final class GetStudentProfileTool extends Tool
 
             $student->loadMissing(['Course:id,code,title']);
 
+            SensitiveAccess::record($user, 'student_profile_viewed', $student, ['access_scope' => 'faculty_advising', 'tool_name' => 'get-student-profile-tool']);
+
             return Response::structured([
                 'id' => $student->id,
                 'student_number' => (string) $student->student_id,
@@ -87,6 +90,8 @@ final class GetStudentProfileTool extends Tool
             'studentEducationInfo',
             'personalInfo',
         ]);
+
+        SensitiveAccess::record($user, 'student_profile_viewed', $student, ['tool_name' => 'get-student-profile-tool']);
 
         return Response::structured([
             'id' => $student->id,

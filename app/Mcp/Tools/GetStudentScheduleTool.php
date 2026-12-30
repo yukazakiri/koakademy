@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
+use App\Services\Audit\SensitiveAccess;
 use App\Services\StudentScheduleService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -51,6 +52,8 @@ final class GetStudentScheduleTool extends Tool
 
         $student = $this->resolveStudentForCaller($user, $studentId);
         $schedule = $this->schedules->build($student);
+
+        SensitiveAccess::record($user, 'student_schedule_viewed', $student, ['tool_name' => 'get-student-schedule-tool']);
 
         return Response::structured([
             'student' => [

@@ -12,6 +12,7 @@ use App\Models\School;
 use App\Models\User;
 use App\Services\Audit\AuditAccess;
 use App\Services\Audit\AuditEventContext;
+use App\Services\Audit\AuditIntegrity;
 use App\Services\Audit\AuditJobContext;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
@@ -54,6 +55,28 @@ it('attributes a queued mutation to its initiating user without authenticating t
         ->toThrow(RuntimeException::class);
     expect($job->jobId())->toBeNull()
         ->and($job->actorId())->toBeNull();
+});
+
+it('verifies sealed events and detects altered evidence without signing old rows', function (): void {
+    $school = School::factory()->create();
+    $legacy = activity('audit-test')->performedOn($school)->event('legacy')->log('Unsigned event');
+    config(['activitylog.integrity_key' => str_repeat('a', 64)]);
+    $event = activity('audit-test')->performedOn($school)->event('sealed')
+        ->withProperties(['nested' => ['z' => 2, 'a' => 1]])
+        ->withChanges(['old' => ['name' => 'Before'], 'attributes' => ['name' => 'After']])
+        ->log('Signed event');
+
+    expect(AuditIntegrity::status($legacy->refresh()))->toBe('unsigned')
+        ->and(AuditIntegrity::status($event->refresh()))->toBe('verified');
+    $this->artisan('audit:verify-integrity', ['--from-id' => $event->id, '--require-signed' => true])->assertSuccessful();
+
+    // Retention holds are separately authorized, mutable operational metadata.
+    DB::table('activity_log')->where('id', $event->id)->update(['retention_hold' => true]);
+    expect(AuditIntegrity::status($event->refresh()))->toBe('verified');
+
+    DB::table('activity_log')->where('id', $event->id)->update(['description' => 'Altered event']);
+    expect(AuditIntegrity::status($event->refresh()))->toBe('invalid');
+    $this->artisan('audit:verify-integrity', ['--from-id' => $event->id])->assertFailed();
 });
 
 it('records UUID faculty identity without storing it in the numeric morph id', function (): void {

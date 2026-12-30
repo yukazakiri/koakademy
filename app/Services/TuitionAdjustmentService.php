@@ -541,6 +541,19 @@ final readonly class TuitionAdjustmentService
 
                 $revision->update(['tuition_adjustment_id' => $adjustment->id]);
 
+                // Keep the general audit evidence limited to financial fields; the
+                // full domain snapshots and free-text reason remain on the adjustment.
+                $auditFields = array_flip([
+                    'gross_lecture', 'discount_amount', 'lecture', 'laboratory', 'miscellaneous',
+                    'modular_or_other', 'additional_fees', 'assessment_adjustment', 'discount',
+                    'required_downpayment', 'total_fees', 'paid', 'active_revision_id',
+                    'needs_finance_review', 'balance_due', 'installments',
+                ]);
+                activity('finance')->causedBy($actor)->performedOn($enrollment)->event('tuition_adjusted')
+                    ->withProperties(['adjustment_id' => $adjustment->id, 'tuition_id' => $tuition->id, 'revision_id' => $revision->id, 'source' => $source])
+                    ->withChanges(['old' => array_intersect_key($before, $auditFields), 'attributes' => array_intersect_key($after, $auditFields)])
+                    ->log('Tuition assessment adjusted');
+
                 $hasCurrentAssessment = Resource::query()
                     ->where('resourceable_id', $enrollment->id)
                     ->where('resourceable_type', StudentEnrollment::class)

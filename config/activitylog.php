@@ -10,6 +10,10 @@ return [
     // Optional application-held HMAC key; do not store it in the audit database.
     'integrity_key' => env('AUDIT_INTEGRITY_KEY'),
 
+    // Opt in only after provisioning a dedicated worker with separate DB credentials.
+    'isolated_retention' => env('AUDIT_ISOLATED_RETENTION', false),
+    'retention_worker' => env('AUDIT_RETENTION_WORKER', false),
+
     'enabled' => env('ACTIVITY_LOGGER_ENABLED', env('ACTIVITY_LOG_ENABLED', true)),
 
     /*

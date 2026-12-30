@@ -20,7 +20,7 @@ use Spatie\Activitylog\Models\Activity;
 use Spatie\Activitylog\Support\ActivityLogStatus;
 
 beforeEach(function (): void {
-    config(['activitylog.enabled' => true]);
+    config(['activitylog.enabled' => true, 'activitylog.integrity_key' => null]);
     app(ActivityLogStatus::class)->enable();
 });
 
@@ -136,7 +136,7 @@ it('audits API authorization denials with verified actor and no credential value
 
     $event = Activity::query()->where('log_name', 'security-request')->where('event', 'request_denied')->sole();
     expect($event->causer_id)->toBe($cashier->id)
-        ->and($event->getAttribute('request_id'))->not->toBeNull()
+        ->and($event->getAttribute('audit_request_id'))->not->toBeNull()
         ->and(AuditEventContext::read($event)['source'])->toBe('api')
         ->and($event->properties->get('http_status'))->toBe(403)
         ->and($event->toJson())->not->toContain('should-not-be-logged');
@@ -153,7 +153,7 @@ it('audits pre-authentication MCP failures without storing arguments or guessed 
     $event = Activity::query()->where('log_name', 'security-request')->where('event', 'request_denied')->sole();
     expect($event->causer_id)->toBeNull()
         ->and($event->getAttribute('school_id'))->toBeNull()
-        ->and($event->getAttribute('request_id'))->not->toBeNull()
+        ->and($event->getAttribute('audit_request_id'))->not->toBeNull()
         ->and(AuditEventContext::read($event)['source'])->toBe('mcp')
         ->and($event->properties->get('http_status'))->toBe(401)
         ->and($event->toJson())->not->toContain('never-copy-this-value');
@@ -170,6 +170,7 @@ it('returns only historical selected school evidence through API and MCP', funct
     $response = $this->getJson('/api/v1/admin/audit-logs?log_name=audit-test&range=all')->assertOk();
     expect(collect($response->json('data'))->pluck('description')->all())->toBe(['Visible test evidence']);
 
+    $admin->createToken('Audit test', ['mcp:read']);
     KoAkademyServer::actingAs($admin)
         ->tool(QueryAuditLogsTool::class, ['source' => 'activity', 'log_name' => 'audit-test'])
         ->assertOk()

@@ -129,7 +129,7 @@ final class QueryAuditLogsTool extends Tool
                     }
                 }))
                 ->when(isset($validated['event']), fn ($q) => $q->where('event', $validated['event']))
-                ->when(isset($validated['request_id']), fn ($q) => $q->where('request_id', $validated['request_id']))
+                ->when(isset($validated['request_id']), fn ($q) => $q->where('audit_request_id', $validated['request_id']))
                 ->when(isset($validated['from']), fn ($q) => $q->whereDate('created_at', '>=', $validated['from']))
                 ->when(isset($validated['to']), fn ($q) => $q->whereDate('created_at', '<=', $validated['to']));
 
@@ -151,7 +151,7 @@ final class QueryAuditLogsTool extends Tool
                     'subject_id' => $a->getAttribute('audit_subject_key') ?? $a->subject_id,
                     'class_id' => $a->getAttribute('audit_class_id'),
                     'school_id' => $a->getAttribute('school_id'),
-                    'request_id' => $a->getAttribute('request_id'),
+                    'request_id' => $a->getAttribute('audit_request_id'),
                     'context' => AuditEventContext::read($a),
                     'changes' => AuditChanges::forDisplay($a),
                     'metadata' => AuditChanges::metadata($a),

@@ -22,12 +22,12 @@ final class AuditIntegrity
             $activity->setCreatedAt($activity->freshTimestamp());
         }
 
-        $activity->setAttribute('integrity_hash', self::digest($activity, $key));
+        $activity->setAttribute('audit_integrity_hash', self::digest($activity, $key));
     }
 
     public static function status(Activity $activity): string
     {
-        $hash = $activity->getAttribute('integrity_hash');
+        $hash = $activity->getAttribute('audit_integrity_hash');
         if (! is_string($hash) || $hash === '') {
             return 'unsigned';
         }
@@ -57,7 +57,7 @@ final class AuditIntegrity
         $payload = ['version' => 1];
         foreach ([
             'log_name', 'event', 'description', 'causer_type', 'causer_id', 'subject_type',
-            'subject_id', 'audit_subject_key', 'school_id', 'audit_class_id', 'request_id', 'ip_address',
+            'subject_id', 'audit_subject_key', 'school_id', 'audit_class_id', 'audit_request_id', 'audit_ip_address',
         ] as $field) {
             $value = $activity->getAttribute($field);
             $payload[$field] = $value === null ? null : (string) $value;

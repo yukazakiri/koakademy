@@ -216,7 +216,7 @@ final class AdministratorAuditLogController extends Controller
                         $this->sanitizeCsvCell($this->resolveIpAddress($activity) ?? ''),
                         (string) $activity->getAttribute('school_id'),
                         (string) $activity->getAttribute('audit_class_id'),
-                        $this->sanitizeCsvCell((string) $activity->getAttribute('request_id')),
+                        $this->sanitizeCsvCell((string) $activity->getAttribute('audit_request_id')),
                         $this->sanitizeCsvCell(json_encode(AuditEventContext::read($activity), JSON_THROW_ON_ERROR)),
                         $this->sanitizeCsvCell(json_encode(AuditChanges::forDisplay($activity), JSON_THROW_ON_ERROR)),
                         $this->sanitizeCsvCell(json_encode(AuditChanges::metadata($activity), JSON_THROW_ON_ERROR)),
@@ -246,7 +246,7 @@ final class AdministratorAuditLogController extends Controller
             'properties' => AuditChanges::forDisplay($activity),
             'school_id' => $activity->getAttribute('school_id'),
             'class_id' => $activity->getAttribute('audit_class_id'),
-            'request_id' => $activity->getAttribute('request_id'),
+            'request_id' => $activity->getAttribute('audit_request_id'),
             'context' => AuditEventContext::read($activity),
             'metadata' => AuditChanges::metadata($activity),
             'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
@@ -372,7 +372,7 @@ final class AdministratorAuditLogController extends Controller
                 }
             }))
             ->when($filters['class_id'] !== null, fn (Builder $q) => $q->where('audit_class_id', $filters['class_id']))
-            ->when($filters['request_id'] !== null, fn (Builder $q) => $q->where('request_id', $filters['request_id']))
+            ->when($filters['request_id'] !== null, fn (Builder $q) => $q->where('audit_request_id', $filters['request_id']))
             ->when($causerId !== null && $causerId !== 'all', fn (Builder $q) => $q->where('causer_id', $causerId));
 
         $this->applyDateBounds($query, $filters);
@@ -457,7 +457,7 @@ final class AdministratorAuditLogController extends Controller
 
     private function resolveIpAddress(Activity $activity): ?string
     {
-        $columnIp = $activity->getAttribute('ip_address');
+        $columnIp = $activity->getAttribute('audit_ip_address') ?? $activity->getAttribute('ip_address');
         if (is_string($columnIp) && mb_trim($columnIp) !== '') {
             return mb_trim($columnIp);
         }

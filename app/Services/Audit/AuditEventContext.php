@@ -116,8 +116,8 @@ final class AuditEventContext
             ? $request->session()->get('impersonator_id')
             : null;
 
-        $activity->setAttribute('request_id', $isHttp || $mcpActor instanceof User ? self::requestId($request) : null);
-        $activity->setAttribute('ip_address', $isHttp ? $request->ip() : null);
+        $activity->setAttribute('audit_request_id', $isHttp || $mcpActor instanceof User ? self::requestId($request) : null);
+        $activity->setAttribute('audit_ip_address', $isHttp ? $request->ip() : null);
         $activity->setAttribute('audit_context', json_encode([
             'actor_id' => $job->jobId() !== null ? $job->actorId() : $activity->causer_id,
             'job_id' => $job->jobId(),

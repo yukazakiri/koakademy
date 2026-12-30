@@ -154,6 +154,7 @@ final class QueryAuditLogsTool extends Tool
                     'request_id' => $a->getAttribute('request_id'),
                     'context' => AuditEventContext::read($a),
                     'changes' => AuditChanges::forDisplay($a),
+                    'metadata' => AuditChanges::metadata($a),
                     'created_at' => $a->created_at?->toIso8601String(),
                 ])
                 ->values()

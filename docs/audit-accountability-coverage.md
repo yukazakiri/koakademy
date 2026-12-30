@@ -45,3 +45,10 @@ The global HTTP outcome middleware records denied and rate-limited API/MCP reque
 
 
 Queued single and bulk section transfers attach the initiating user ID and job ID to business audit events without authenticating the worker. Where the user no longer exists, the original numeric ID remains in historical context; identity and role are resolved at execution time, not captured at dispatch. The former class also receives a transfer-out event for investigation. Other queues and cross-class mutations still require equivalent contracts.
+
+
+## Optional event integrity verification
+
+Set `AUDIT_INTEGRITY_KEY` to a dedicated random secret (at least 32 characters) in the application environment, using your secret manager; keep a protected copy separate from database backups. New application-generated activity entries are HMAC-SHA-256 sealed into the existing `integrity_hash` column. The viewer, REST, CSV and MCP expose a consistent integrity status. Run `php artisan audit:verify-integrity` to verify signed events read-only, or `php artisan audit:verify-integrity --from-id=FIRST_SIGNED_ID --require-signed` to also fail on unsigned events in the selected range. Legacy entries remain unsigned; do not retroactively certify them. Retention hold is deliberately mutable and excluded from the signature.
+
+This is per-row tamper detection, not an append-only ledger, and does not detect every deleted or replayed signed row. Do not rotate the key without an explicit archival/key-versioning procedure; old signatures need the original secret. Keep the key outside the database. A compromised application with the key can forge events. For production database protection, provision a non-owner runtime role with only SELECT/INSERT on audit evidence, a separately authorized maintenance role for retention/holds, and a migration owner. Validate retention and migrations in staging before revoking grants; never give the runtime role superuser, ownership, or TRUNCATE privileges. External immutable exports/checkpoints remain necessary to detect row removal.

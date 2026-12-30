@@ -128,5 +128,7 @@ final class AuditEventContext
             'route' => $isHttp ? $request->route()?->getName() : null,
             'method' => $isHttp ? $request->method() : null,
         ], JSON_THROW_ON_ERROR));
+
+        AuditIntegrity::seal($activity);
     }
 }

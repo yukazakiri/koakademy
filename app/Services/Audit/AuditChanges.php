@@ -20,6 +20,19 @@ final class AuditChanges
         return is_array($changes) ? self::redact($changes) : [];
     }
 
+    /** @return array<string, mixed> */
+    public static function metadata(Activity $activity): array
+    {
+        return [
+            ...($activity->properties?->only([
+                'action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id',
+                'adjustment_id', 'class_enrollment_id', 'tuition_id', 'revision_id', 'source', 'http_status',
+                'duration_ms', 'updated_count', 'skipped_count',
+            ])->all() ?? []),
+            'integrity_status' => AuditIntegrity::status($activity),
+        ];
+    }
+
     /** @param array<string, mixed> $values @return array<string, mixed> */
     public static function redact(array $values): array
     {

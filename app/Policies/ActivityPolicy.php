@@ -58,11 +58,11 @@ final class ActivityPolicy
 
     public function replicate(AuthUser $authUser): bool
     {
-        return $authUser->can('Replicate:Activity');
+        return false;
     }
 
     public function reorder(AuthUser $authUser): bool
     {
-        return $authUser->can('Reorder:Activity');
+        return false;
     }
 }

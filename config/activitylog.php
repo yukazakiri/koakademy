@@ -7,6 +7,9 @@ return [
     /*
      * If set to false, no activities will be saved to the database.
      */
+    // Optional application-held HMAC key; do not store it in the audit database.
+    'integrity_key' => env('AUDIT_INTEGRITY_KEY'),
+
     'enabled' => env('ACTIVITY_LOGGER_ENABLED', env('ACTIVITY_LOG_ENABLED', true)),
 
     /*

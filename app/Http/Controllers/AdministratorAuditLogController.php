@@ -198,6 +198,7 @@ final class AdministratorAuditLogController extends Controller
                 'request_id',
                 'actor_context',
                 'changes',
+                'metadata',
             ]);
 
             $query->chunk(500, function ($activities) use ($handle): void {
@@ -218,6 +219,7 @@ final class AdministratorAuditLogController extends Controller
                         $this->sanitizeCsvCell((string) $activity->getAttribute('request_id')),
                         $this->sanitizeCsvCell(json_encode(AuditEventContext::read($activity), JSON_THROW_ON_ERROR)),
                         $this->sanitizeCsvCell(json_encode(AuditChanges::forDisplay($activity), JSON_THROW_ON_ERROR)),
+                        $this->sanitizeCsvCell(json_encode(AuditChanges::metadata($activity), JSON_THROW_ON_ERROR)),
                     ]);
                 }
             });
@@ -246,7 +248,7 @@ final class AdministratorAuditLogController extends Controller
             'class_id' => $activity->getAttribute('audit_class_id'),
             'request_id' => $activity->getAttribute('request_id'),
             'context' => AuditEventContext::read($activity),
-            'metadata' => $activity->properties?->only(['action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id', 'adjustment_id', 'class_enrollment_id', 'tuition_id', 'revision_id', 'source', 'http_status', 'duration_ms', 'updated_count', 'skipped_count'])->all() ?? [],
+            'metadata' => AuditChanges::metadata($activity),
             'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
             'causer' => $activity->causer_id !== null ? [
                 'id' => $activity->causer_id,

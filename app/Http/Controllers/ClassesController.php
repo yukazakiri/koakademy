@@ -369,7 +369,7 @@ final class ClassesController extends Controller
         // Update schedules
         if (isset($validated['schedules'])) {
             // Delete existing schedules
-            $class->schedules()->delete();
+            $class->schedules()->get()->each(fn ($schedule) => $schedule->delete());
 
             // Create new schedules
             foreach ($validated['schedules'] as $scheduleData) {

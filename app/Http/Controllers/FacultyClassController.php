@@ -732,14 +732,7 @@ final class FacultyClassController extends Controller
         $term = $validated['term'] ?? null;
 
         if ($term === null || in_array($term, ['final', 'finals'], true)) {
-            DB::transaction(function () use ($class): void {
-                ClassEnrollment::acquireGradeWriteLock();
-
-                $class->class_enrollments()
-                    ->whereNotNull('grading_policy_version_id')
-                    ->lockForUpdate()
-                    ->update(['is_grades_finalized' => true]);
-            });
+            app(\App\Services\Audit\AuditedGradeFinalization::class)->finalize($class, excludeVerified: false);
         }
 
         $message = $term ? ucfirst((string) $term).' grades submitted successfully.' : 'Grades submitted successfully.';
@@ -1595,7 +1588,7 @@ final class FacultyClassController extends Controller
 
         $class->schedules()
             ->whereNotIn('id', $keptIds)
-            ->delete();
+            ->get()->each(fn (\App\Models\Schedule $schedule) => $schedule->delete());
 
         $class->unsetRelation('schedules');
         $class->unsetRelation('Schedule');

@@ -226,6 +226,10 @@ final class Classes extends Model
                 'grade_level',
                 'shs_track_id',
                 'shs_strand_id',
+                'start_date',
+                'schedule_id',
+                'settings',
+                'school_id',
             ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()

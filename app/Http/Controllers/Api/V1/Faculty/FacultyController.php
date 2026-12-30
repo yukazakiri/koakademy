@@ -1597,15 +1597,7 @@ final class FacultyController extends Controller
         $finalizedCount = 0;
 
         if ($term === null || in_array($term, ['final', 'finals'], true)) {
-            $finalizedCount = DB::transaction(function () use ($class): int {
-                ClassEnrollment::acquireGradeWriteLock();
-
-                return (int) $class->class_enrollments()
-                    ->whereNotNull('grading_policy_version_id')
-                    ->where('is_grades_verified', false)
-                    ->lockForUpdate()
-                    ->update(['is_grades_finalized' => true]);
-            });
+            $finalizedCount = app(\App\Services\Audit\AuditedGradeFinalization::class)->finalize($class, excludeVerified: true);
         }
 
         $message = $term ? ucfirst((string) $term).' grades submitted successfully.' : 'Grades submitted successfully.';

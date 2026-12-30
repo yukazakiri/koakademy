@@ -71,6 +71,7 @@ final class Schedule extends Model
                 'status',
                 'component_type',
                 'subject_id',
+                'pattern_group_id',
             ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()

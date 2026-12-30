@@ -402,6 +402,11 @@ final readonly class RecordFinancePayment
             ]);
         }
 
+        activity('finance')->performedOn($student)->causedBy($cashier)->event('payment_recorded')
+            ->withProperties(['transaction_id' => $transaction->id, 'student_transaction_id' => $studentTx->id])
+            ->withChanges(['attributes' => ['amount' => $total, 'payment_method' => $paymentMethod, 'status' => 'paid']])
+            ->log('Cashier payment recorded');
+
         return new RecordedFinancePayment($transaction, false);
     }
 

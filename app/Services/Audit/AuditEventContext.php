@@ -53,7 +53,11 @@ final class AuditEventContext
             $schoolId = DB::table('classes')->where('id', $classId)->value('school_id');
         }
 
-        $schoolId ??= app(TenantContext::class)->getCurrentSchoolId();
+        if ($subject instanceof \Spatie\Permission\Models\Role || $subject instanceof \Spatie\Permission\Models\Permission) {
+            $schoolId = null; // Role/permission definitions are instance-wide.
+        } else {
+            $schoolId ??= app(TenantContext::class)->getCurrentSchoolId();
+        }
         // The legacy morph ID column is numeric, while faculty IDs are UUIDs.
         // Preserve the typed subject key without truncation or schema-wide casts.
         $subjectKey = $subject instanceof Model ? $subject->getKey() : $activity->getAttribute('subject_id');

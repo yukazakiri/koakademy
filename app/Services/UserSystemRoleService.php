@@ -43,6 +43,7 @@ final class UserSystemRoleService
         $previousRole = $user->role;
 
         DB::transaction(function () use ($user, $role, $additionalRoleIds): void {
+            $before = $user->roles()->orderBy('name')->pluck('name')->all();
             $extras = $additionalRoleIds === null
                 ? $user->roles()->get()
                 : Role::query()->whereIn('id', $additionalRoleIds)->get();
@@ -56,6 +57,12 @@ final class UserSystemRoleService
             DB::table('users')->where('id', $user->id)->update(['role' => $role->value]);
             $user->setRawAttributes(array_replace($user->getAttributes(), ['role' => $role->value]), true);
             $user->unsetRelation('roles');
+            $after = $user->roles()->orderBy('name')->pluck('name')->all();
+            if ($before !== $after) {
+                activity('access-control')->performedOn($user)->event('roles_changed')
+                    ->withChanges(['old' => ['roles' => $before], 'attributes' => ['roles' => $after]])
+                    ->log('User role assignments changed');
+            }
         });
 
         if ($previousRole !== $role) {

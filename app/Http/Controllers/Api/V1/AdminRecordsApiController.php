@@ -1374,7 +1374,7 @@ final class AdminRecordsApiController extends Controller
                     'special_skills' => ['special_skills'],
                 ];
                 $this->applyColumnMappedUpdates($personal, 'students_personal_info', $personalInput, $map);
-                $personal->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $personal);
                 $studentUpdates['student_personal_id'] = $personal->id;
             }
 
@@ -1397,7 +1397,7 @@ final class AdminRecordsApiController extends Controller
                 if (Schema::hasColumn('student_contacts', 'student_id') && empty($contact->student_id)) {
                     $contact->student_id = $student->id;
                 }
-                $contact->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $contact);
                 $studentUpdates['student_contact_id'] = $contact->id;
             }
 
@@ -1426,7 +1426,7 @@ final class AdminRecordsApiController extends Controller
                     'family_address' => ['family_address'],
                 ];
                 $this->applyColumnMappedUpdates($parents, 'student_parents_info', $parentInput, $map);
-                $parents->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $parents);
                 $studentUpdates['student_parent_info'] = $parents->id;
             }
 
@@ -1451,7 +1451,7 @@ final class AdminRecordsApiController extends Controller
                     'college_year_graduated' => ['college_year_graduated'],
                 ];
                 $this->applyColumnMappedUpdates($edu, 'student_education_info', $eduInput, $map);
-                $edu->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $edu);
                 $studentUpdates['student_education_id'] = $edu->id;
             }
 

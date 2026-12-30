@@ -204,14 +204,18 @@ final class AdministratorRolesController extends Controller
             }
         }
 
-        $role->update([
-            'name' => $validated['name'],
-        ]);
-
-        if (isset($validated['permissions'])) {
-            $permissions = Permission::whereIn('name', $validated['permissions'])->get();
-            $role->syncPermissions($permissions);
-        }
+        DB::transaction(function () use ($role, $validated): void {
+            $before = ['name' => $role->name, 'permissions' => $role->permissions()->orderBy('name')->pluck('name')->all()];
+            $role->update(['name' => $validated['name']]);
+            if (isset($validated['permissions'])) {
+                $role->syncPermissions(Permission::whereIn('name', $validated['permissions'])->get());
+            }
+            $after = ['name' => $role->name, 'permissions' => $role->permissions()->orderBy('name')->pluck('name')->all()];
+            if ($before !== $after) {
+                activity('access-control')->performedOn($role)->event('role_updated')
+                    ->withChanges(['old' => $before, 'attributes' => $after])->log('Role permissions changed');
+            }
+        });
 
         return redirect()->route('administrators.roles.index')
             ->with('success', 'Role updated successfully.');

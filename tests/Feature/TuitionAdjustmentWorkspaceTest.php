@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
+use Spatie\Activitylog\Models\Activity;
 use Spatie\Permission\Models\Permission;
 
 function tuitionAdjustmentUser(): User
@@ -194,6 +195,12 @@ it('records a reconciled adjustment, installments, audit, and student notificati
         ->toBe([4500.0, 4500.0, 5950.0])
         ->and(TuitionAdjustment::query()->sole()->reason)->toBe('Reconciled against the signed tuition ledger.');
 
+    $event = Activity::query()->where('event', 'tuition_adjusted')->where('subject_id', $enrollment->id)->sole();
+    expect($event->causer_id)->toBe($actor->id)
+        ->and((float) data_get($event->attribute_changes, 'old.total_fees'))->toBe(18000.0)
+        ->and((float) data_get($event->attribute_changes, 'attributes.total_fees'))->toBe(18450.0)
+        ->and(data_get($event->attribute_changes, 'attributes.student_name'))->toBeNull();
+
     Notification::assertSentTo($studentUser, StudentTuitionAdjustedNotification::class);
     Notification::assertSentOnDemand(StudentTuitionAdjustedNotification::class);
 
@@ -202,6 +209,7 @@ it('records a reconciled adjustment, installments, audit, and student notificati
     $this->actingAs($actor)
         ->postJson(portalUrlForAdministrators('/administrators/finance/tuition-adjustments/batch'), $payload)
         ->assertJsonPath('rows.0.status', 'duplicate');
+    expect(Activity::query()->where('event', 'tuition_adjusted')->where('subject_id', $enrollment->id)->count())->toBe(1);
 });
 
 it('silently refreshes the current assessment PDF after a finance adjustment', function (): void {

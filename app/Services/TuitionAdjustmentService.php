@@ -551,7 +551,7 @@ final readonly class TuitionAdjustmentService
                 ]);
                 activity('finance')->causedBy($actor)->performedOn($enrollment)->event('tuition_adjusted')
                     ->withProperties(['adjustment_id' => $adjustment->id, 'tuition_id' => $tuition->id, 'revision_id' => $revision->id, 'source' => $source])
-                    ->withChanges(['old' => array_intersect_key($before, $auditFields), 'attributes' => array_intersect_key($after, $auditFields)])
+                    ->withChanges(['old' => array_intersect_key($before, $auditFields), 'attributes' => array_intersect_key([...$after, 'active_revision_id' => $revision->id], $auditFields)])
                     ->log('Tuition assessment adjusted');
 
                 $hasCurrentAssessment = Resource::query()

@@ -246,7 +246,7 @@ final class AdministratorAuditLogController extends Controller
             'class_id' => $activity->getAttribute('audit_class_id'),
             'request_id' => $activity->getAttribute('request_id'),
             'context' => AuditEventContext::read($activity),
-            'metadata' => $activity->properties?->only(['action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id', 'updated_count', 'skipped_count'])->all() ?? [],
+            'metadata' => $activity->properties?->only(['action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id', 'adjustment_id', 'tuition_id', 'revision_id', 'source', 'updated_count', 'skipped_count'])->all() ?? [],
             'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
             'causer' => $activity->causer_id !== null ? [
                 'id' => $activity->causer_id,

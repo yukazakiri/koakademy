@@ -18,7 +18,7 @@ The central activity log records business model events and explicit actions, not
 | Attendance | Model events, bulk prefill and individual session record deletion | Other imports and cascades |
 | Student profile | Model events and explicit web/API related-field history | Import/sync paths and direct DB writes |
 | Enrollment | Model events and existing domain workflow events | Unified workflow-event queries and queues |
-| Financial payments | Explicit cashier and tuition adjustment activity plus existing ledger/revisions | Void/reversal and other finance entry points; unified ledger view |
+| Financial payments | Explicit cashier, tuition adjustment and enrollment payment/reversal activity plus existing ledger/revisions | Other refund/void paths and financial entry points; unified ledger view |
 | Curriculum, faculty, rooms, departments, schools | Explicit model fields | Bulk operations, custom fields, SHS-specific models |
 | Account role assignments | Shared role service and web role/permission lifecycle events | Other grant APIs, Filament actions, setup and module-provisioning paths |
 | MCP and AI module bridge | Invocation and data event request correlation, selected bulk fixes | Every mutation tool and external module contract |

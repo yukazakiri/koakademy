@@ -341,7 +341,7 @@ final readonly class EnrollmentTransitionEngine
 
             $fromStepKey = $locked->current_step_key;
             $studentStateReversal = $this->reverseStudentSynchronization($locked, (string) $fromStepKey);
-            $reversal = $this->reversePaymentsForReopen($locked);
+            $reversal = $this->reversePaymentsForReopen($locked, $actor);
             $restoredDedupKey = $this->resolveAvailableDeduplicationKey($locked);
             $locked->update([
                 'current_step_key' => $target['key'],
@@ -508,7 +508,7 @@ final readonly class EnrollmentTransitionEngine
     }
 
     /** @return array<string, mixed> */
-    private function reversePaymentsForReopen(StudentEnrollment $enrollment): array
+    private function reversePaymentsForReopen(StudentEnrollment $enrollment, User $actor): array
     {
         $terminalEvent = EnrollmentWorkflowEvent::query()
             ->where('student_enrollment_id', $enrollment->id)
@@ -527,7 +527,7 @@ final readonly class EnrollmentTransitionEngine
             ];
         }
 
-        return $this->payments->reverseLinked($enrollment);
+        return $this->payments->reverseLinked($enrollment, $actor);
     }
 
     /** @return array<string, mixed> */

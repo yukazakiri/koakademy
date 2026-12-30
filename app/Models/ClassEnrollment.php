@@ -483,6 +483,7 @@ final class ClassEnrollment extends Model implements RecordsActivity
     {
         return LogOptions::defaults()
             ->logOnly([
+                'deleted_at',
                 'class_id',       // Track when student moves to different class/section
                 'student_id',     // Track which student
                 'prelim_grade',

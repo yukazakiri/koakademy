@@ -210,6 +210,7 @@ final class Classes extends Model
     {
         return LogOptions::defaults()
             ->logOnly([
+                'deleted_at',
                 'faculty_id',
                 'section',
                 'semester',
@@ -612,16 +613,24 @@ final class Classes extends Model
         });
 
         self::deleting(function ($model): void {
-            $model->Schedule()->delete();
-            $model->ClassStudents()->delete();
+            if ($model->isForceDeleting()) {
+                // Some children are removed by database cascades before the
+                // forceDeleted callback. Retain their identities first.
+                activity('class-lifecycle')->performedOn($model)->event('class_dependents_force_deleted')
+                    ->withChanges(['old' => [
+                        'schedule_ids' => $model->Schedule()->withTrashed()->pluck('id')->all(),
+                        'class_enrollment_ids' => $model->ClassStudents()->withTrashed()->pluck('id')->all(),
+                    ]])->log('Class dependent record identities captured before permanent deletion');
+            }
+
+            $model->Schedule()->eachById(fn (Schedule $schedule) => $schedule->delete(), 200);
+            $model->ClassStudents()->eachById(fn (ClassEnrollment $enrollment) => $enrollment->delete(), 200);
         });
 
-        // Archiving a class archives the records that depend on it. Restoring the
-        // class has to bring them back too, otherwise a restored class would come
-        // back empty — no schedule blocks and no enrolments.
+        // Restore the archived children individually to preserve their events.
         self::restored(function ($model): void {
-            $model->Schedule()->restore();
-            $model->ClassStudents()->restore();
+            $model->Schedule()->onlyTrashed()->eachById(fn (Schedule $schedule) => $schedule->restore(), 200);
+            $model->ClassStudents()->onlyTrashed()->eachById(fn (ClassEnrollment $enrollment) => $enrollment->restore(), 200);
         });
 
         // A permanent delete has to remove the archived dependents as well. The

@@ -13,7 +13,7 @@ The central activity log records business model events and explicit actions, not
 
 | Mutation family | Current mechanism | Remaining work |
 |---|---|---|
-| Class, schedule, class enrollment | Explicit logged fields, bulk grade finalization service, MCP schedule paths | Inventory remaining raw writes and cascades |
+| Class, schedule, class enrollment | Explicit logged fields, bulk grade finalization, AI/MCP schedule paths, bulk faculty assignments, class archive/restore child events and permanent-deletion child identifiers | Inventory remaining raw writes and cascades (including LMS/attendance hard-deletion evidence) |
 | LMS post, topic, comments, submission/attempt, grading config/categories | Model events, selected bulk paths | Other bulk/quiet paths; guarded content revision access |
 | Attendance | Model events, bulk prefill and individual session record deletion | Other imports and cascades |
 | Student profile | Model events and explicit web/API related-field history | Import/sync paths and direct DB writes |

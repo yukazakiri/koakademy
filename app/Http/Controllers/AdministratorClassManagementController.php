@@ -809,7 +809,7 @@ final class AdministratorClassManagementController extends Controller
     {
         $this->authorizeClassAction('Delete:Classes');
 
-        $class->delete();
+        DB::transaction(fn () => $class->delete());
 
         return redirect()->route('administrators.classes.index')->with('flash', [
             'type' => 'success',
@@ -833,7 +833,7 @@ final class AdministratorClassManagementController extends Controller
             ]);
         }
 
-        $classModel->restore();
+        DB::transaction(fn () => $classModel->restore());
 
         return redirect()->route('administrators.classes.index')->with('flash', [
             'type' => 'success',
@@ -850,7 +850,7 @@ final class AdministratorClassManagementController extends Controller
 
         $classModel = Classes::withTrashed()->findOrFail($class);
 
-        $classModel->forceDelete();
+        DB::transaction(fn () => $classModel->forceDelete());
 
         return redirect()->route('administrators.classes.index')->with('flash', [
             'type' => 'success',

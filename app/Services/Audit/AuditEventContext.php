@@ -15,6 +15,7 @@ use App\Models\Student;
 use App\Models\StudentClearance;
 use App\Models\User;
 use App\Services\TenantContext;
+use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -36,6 +37,24 @@ final class AuditEventContext
         return $id;
     }
 
+    /** Attribution for trusted in-process AI tools; never grants authorization. */
+    public static function withAiTool(string $tool, Closure $action): mixed
+    {
+        $attributes = request()->attributes;
+        $previous = $attributes->get('koakademy_ai_audit_tool');
+        try {
+            $attributes->set('koakademy_ai_audit_tool', $tool);
+
+            return $action();
+        } finally {
+            if ($previous === null) {
+                $attributes->remove('koakademy_ai_audit_tool');
+            } else {
+                $attributes->set('koakademy_ai_audit_tool', $previous);
+            }
+        }
+    }
+
     /** @return array<string, mixed> */
     public static function read(Activity $activity): array
     {
@@ -50,6 +69,7 @@ final class AuditEventContext
         $actor = $activity->causer;
         $request = request();
         $mcpActor = $request->attributes->get('koakademy_mcp_audit_actor');
+        $aiTool = $request->attributes->get('koakademy_ai_audit_tool');
         $job = app(AuditJobContext::class);
         if ($job->jobId() !== null) {
             $actor = $job->actor();
@@ -132,7 +152,7 @@ final class AuditEventContext
             ? $request->session()->get('impersonator_id')
             : null;
 
-        $activity->setAttribute('audit_request_id', $isHttp || $mcpActor instanceof User ? self::requestId($request) : null);
+        $activity->setAttribute('audit_request_id', $isHttp || $mcpActor instanceof User || is_string($aiTool) ? self::requestId($request) : null);
         $activity->setAttribute('audit_ip_address', $isHttp ? $request->ip() : null);
         $activity->setAttribute('audit_context', json_encode([
             'actor_id' => $job->jobId() !== null ? $job->actorId() : $activity->causer_id,
@@ -141,7 +161,15 @@ final class AuditEventContext
             'actor_name' => $actor instanceof User ? $actor->name : null,
             'actor_role' => $actor instanceof User ? $actor->role?->value : null,
             'impersonator_id' => $impersonator,
-            'source' => $job->jobId() !== null ? 'job' : ($mcpActor instanceof User || $request->is('mcp', 'mcp/*') ? 'mcp' : (! $isHttp ? 'system' : ($request->is('api/*') ? 'api' : 'web'))),
+            'source' => match (true) {
+                $job->jobId() !== null => 'job',
+                is_string($aiTool) => 'ai',
+                $mcpActor instanceof User || $request->is('mcp', 'mcp/*') => 'mcp',
+                ! $isHttp => 'system',
+                $request->is('api/*') => 'api',
+                default => 'web',
+            },
+            'ai_tool' => is_string($aiTool) ? $aiTool : null,
             'route' => $isHttp ? $request->route()?->getName() : null,
             'method' => $isHttp ? $request->method() : null,
         ], JSON_THROW_ON_ERROR));

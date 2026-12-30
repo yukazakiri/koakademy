@@ -306,6 +306,9 @@ it('audits each AI clearance change and rejects mixed-school clearance batches a
     expect($denied['error'])->toBeTrue()
         ->and($first->refresh()->is_cleared)->toBeFalse()
         ->and($second->refresh()->is_cleared)->toBeFalse();
+    $deniedEvent = Activity::query()->where('event', 'clearance_batch_denied')->sole();
+    expect(AuditEventContext::read($deniedEvent)['source'])->toBe('ai')
+        ->and($deniedEvent->causer_id)->toBe($admin->id);
 
     $result = json_decode((string) $tool->handle(new AiRequest(['clearance_ids' => [$first->id], 'remarks' => 'revised-private-remarks'])), true);
     expect($result['cleared_records_count'])->toBe(1)
@@ -315,6 +318,9 @@ it('audits each AI clearance change and rejects mixed-school clearance batches a
     expect($event->causer_id)->toBe($admin->id)
         ->and((int) $event->getAttribute('school_id'))->toBe($school->id)
         ->and(AuditEventContext::read($event)['student_id'])->toBe($student->id)
+        ->and(AuditEventContext::read($event)['source'])->toBe('ai')
+        ->and(AuditEventContext::read($event)['ai_tool'])->toBe(BatchUpdateClearanceTool::class)
+        ->and($event->getAttribute('audit_request_id'))->not->toBeNull()
         ->and(data_get($event->attribute_changes, 'old.is_cleared'))->toBeFalse()
         ->and(data_get($event->attribute_changes, 'attributes.is_cleared'))->toBeTrue()
         ->and($event->toJson())->not->toContain('original-private-remarks', 'revised-private-remarks');

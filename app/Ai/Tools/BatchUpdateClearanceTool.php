@@ -6,6 +6,7 @@ namespace App\Ai\Tools;
 
 use App\Models\Student;
 use App\Models\StudentClearance;
+use App\Services\Audit\AuditEventContext;
 use App\Services\TenantContext;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Auth;
@@ -49,7 +50,7 @@ final class BatchUpdateClearanceTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'Select an authorized school before clearing student records.'], JSON_PRETTY_PRINT);
         }
 
-        $updatedCount = DB::transaction(function () use ($validated, $schoolId, $user): ?int {
+        $updatedCount = AuditEventContext::withAiTool(self::class, fn () => DB::transaction(function () use ($validated, $schoolId, $user): ?int {
             // Lock the students first, then their clearances. Every requested
             // record must belong to the active school; partial batches are refused.
             $studentIds = Student::query()->where('school_id', $schoolId)
@@ -58,6 +59,10 @@ final class BatchUpdateClearanceTool implements Approvable, Tool
             $clearances = StudentClearance::query()->whereIn('id', $validated['clearance_ids'])
                 ->whereIn('student_id', $studentIds)->lockForUpdate()->get();
             if ($clearances->count() !== count($validated['clearance_ids'])) {
+                activity('ai-action')->causedBy($user)->event('clearance_batch_denied')
+                    ->withProperties(['outcome' => 'denied', 'requested_count' => count($validated['clearance_ids'])])
+                    ->log('AI clearance batch refused outside authorized school scope');
+
                 return null;
             }
 
@@ -66,7 +71,7 @@ final class BatchUpdateClearanceTool implements Approvable, Tool
             }
 
             return $clearances->count();
-        });
+        }));
 
         if ($updatedCount === null) {
             return json_encode(['error' => true, 'message' => 'One or more clearance records are unavailable in the selected school. No records were changed.'], JSON_PRETTY_PRINT);

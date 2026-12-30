@@ -74,7 +74,11 @@ final class AuditEventContext
             $schoolId = DB::table('classes')->where('id', $classId)->value('school_id');
         }
 
-        if ($subject instanceof Role || $subject instanceof Permission) {
+        if ($activity->log_name === 'security-request') {
+            // Only the verified tenant middleware can establish ownership of a
+            // rejected request, never an untrusted header or stale tenant state.
+            $schoolId = $request->attributes->get('koakademy_security_school_id');
+        } elseif ($subject instanceof Role || $subject instanceof Permission) {
             $schoolId = null; // Role/permission definitions are instance-wide.
         } else {
             $schoolId ??= app(TenantContext::class)->getCurrentSchoolId();
@@ -99,7 +103,7 @@ final class AuditEventContext
         $activity->setAttribute('school_id', $schoolId);
         $activity->setAttribute('audit_class_id', $classId);
 
-        $isHttp = $request->route() !== null;
+        $isHttp = $request->route() !== null || $activity->log_name === 'security-request';
         $impersonator = $isHttp && $request->hasSession()
             ? $request->session()->get('impersonator_id')
             : null;

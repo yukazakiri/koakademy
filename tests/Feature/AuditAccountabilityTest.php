@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Ai\Tools\BatchUpdateClearanceTool;
 use App\Enums\UserRole;
 use App\Mcp\Servers\KoAkademyServer;
 use App\Mcp\Tools\Admin\QueryAuditLogsTool;
@@ -12,13 +13,16 @@ use App\Models\Course;
 use App\Models\Faculty;
 use App\Models\School;
 use App\Models\Student;
+use App\Models\StudentClearance;
 use App\Models\User;
 use App\Services\Audit\AuditAccess;
 use App\Services\Audit\AuditEventContext;
 use App\Services\Audit\AuditIntegrity;
 use App\Services\Audit\AuditJobContext;
+use App\Services\GradeReleaseService;
 use App\Services\TenantContext;
 use Illuminate\Support\Facades\DB;
+use Laravel\Ai\Tools\Request as AiRequest;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Activitylog\Models\Activity;
 use Spatie\Activitylog\Support\ActivityLogStatus;
@@ -275,4 +279,61 @@ it('records an audit CSV request with a frozen evidence boundary and never copie
     $generated = Activity::query()->where('log_name', 'audit-access')->where('event', 'audit_export_generated')->sole();
     expect($generated->properties->get('returned_count'))->toBe(1)
         ->and($generated->properties->get('evidence_upper_id'))->toBe($event->id);
+});
+
+it('audits each AI clearance change and rejects mixed-school clearance batches atomically', function (): void {
+    $school = School::factory()->create();
+    $other = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    Permission::findOrCreate('manage_clearance', 'web');
+    $admin->givePermissionTo('manage_clearance');
+
+    $student = Student::factory()->create(['school_id' => $school->id, 'institution_id' => $school->id]);
+    $otherStudent = Student::factory()->create(['school_id' => $other->id, 'institution_id' => $other->id]);
+    $first = StudentClearance::query()->create([
+        'student_id' => $student->id, 'academic_year' => '2026 - 2027', 'semester' => 1,
+        'is_cleared' => false, 'remarks' => 'original-private-remarks',
+    ]);
+    $second = StudentClearance::query()->create([
+        'student_id' => $otherStudent->id, 'academic_year' => '2026 - 2027', 'semester' => 1, 'is_cleared' => false,
+    ]);
+
+    $this->actingAs($admin);
+    app(TenantContext::class)->setCurrentSchool($school);
+
+    $tool = new BatchUpdateClearanceTool;
+    $denied = json_decode((string) $tool->handle(new AiRequest(['clearance_ids' => [$first->id, $second->id]])), true);
+    expect($denied['error'])->toBeTrue()
+        ->and($first->refresh()->is_cleared)->toBeFalse()
+        ->and($second->refresh()->is_cleared)->toBeFalse();
+
+    $result = json_decode((string) $tool->handle(new AiRequest(['clearance_ids' => [$first->id], 'remarks' => 'revised-private-remarks'])), true);
+    expect($result['cleared_records_count'])->toBe(1)
+        ->and($first->refresh()->is_cleared)->toBeTrue();
+
+    $event = Activity::query()->where('log_name', 'student_clearances')->where('subject_id', $first->id)->where('event', 'updated')->sole();
+    expect($event->causer_id)->toBe($admin->id)
+        ->and((int) $event->getAttribute('school_id'))->toBe($school->id)
+        ->and(AuditEventContext::read($event)['student_id'])->toBe($student->id)
+        ->and(data_get($event->attribute_changes, 'old.is_cleared'))->toBeFalse()
+        ->and(data_get($event->attribute_changes, 'attributes.is_cleared'))->toBeTrue()
+        ->and($event->toJson())->not->toContain('original-private-remarks', 'revised-private-remarks');
+});
+
+it('captures grade-release clearance before and after without exposing private remarks', function (): void {
+    $school = School::factory()->create();
+    $actor = User::factory()->create(['role' => UserRole::Registrar, 'school_id' => $school->id]);
+    $student = Student::factory()->create(['school_id' => $school->id, 'institution_id' => $school->id]);
+
+    $this->actingAs($actor);
+    $service = app(GradeReleaseService::class);
+    $service->updateClearance($student, '2026 - 2027', 1, true, 'private-approval-note', $actor);
+    $service->updateClearance($student, '2026 - 2027', 1, false, 'private-revocation-note', $actor);
+
+    $event = Activity::query()->where('event', 'grade_clearance_revoked')->where('subject_id', $student->id)->sole();
+    expect($event->causer_id)->toBe($actor->id)
+        ->and(data_get($event->attribute_changes, 'old.is_cleared'))->toBeTrue()
+        ->and(data_get($event->attribute_changes, 'attributes.is_cleared'))->toBeFalse()
+        ->and($event->properties->get('remarks_changed'))->toBeTrue()
+        ->and($event->toJson())->not->toContain('private-approval-note', 'private-revocation-note');
 });

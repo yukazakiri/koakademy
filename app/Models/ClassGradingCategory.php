@@ -14,9 +14,8 @@ use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassGradingCategory extends Model
 {
-    use LogsActivity;
-
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [

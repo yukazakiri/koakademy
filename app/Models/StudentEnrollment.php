@@ -60,11 +60,10 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class StudentEnrollment extends Model
 {
-    use LogsActivity;
-
     use BelongsToSchool;
     use HasAcademicPeriodScope;
     use HasFactory;
+    use LogsActivity;
     use Searchable;
     use SoftDeletes;
 

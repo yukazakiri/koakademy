@@ -70,9 +70,7 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class School extends Model
 {
-    use LogsActivity;
-
-    use HasFactory, SoftDeletes;
+    use HasFactory, LogsActivity, SoftDeletes;
 
     #[Override]
     protected $table = 'schools';

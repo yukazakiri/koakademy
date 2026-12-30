@@ -15,9 +15,8 @@ use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassTopic extends Model
 {
-    use LogsActivity;
-
     use HasFactory;
+    use LogsActivity;
     use SoftDeletes;
 
     #[Override]

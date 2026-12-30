@@ -33,10 +33,9 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class Room extends Model
 {
-    use LogsActivity;
-
     use BelongsToSchool;
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $table = 'rooms';

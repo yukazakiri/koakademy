@@ -14,9 +14,8 @@ use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassComment extends Model
 {
-    use LogsActivity;
-
     use HasFactory;
+    use LogsActivity;
     use SoftDeletes;
 
     #[Override]

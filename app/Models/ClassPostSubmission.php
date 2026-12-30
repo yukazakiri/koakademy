@@ -15,9 +15,8 @@ use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassPostSubmission extends Model
 {
-    use LogsActivity;
-
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [

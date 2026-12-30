@@ -21,9 +21,8 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class ClassAttendanceRecord extends Model
 {
-    use LogsActivity;
-
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [

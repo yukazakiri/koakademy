@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace App\Services\Audit;
 
+use App\Models\ClassAttendanceRecord;
+use App\Models\ClassComment;
 use App\Models\Classes;
+use App\Models\ClassPost;
+use App\Models\ClassPostSubmission;
+use App\Models\ClassPostSubmissionAttempt;
 use App\Models\School;
+use App\Models\Student;
 use App\Models\User;
 use App\Services\TenantContext;
 use Illuminate\Database\Eloquent\Model;
@@ -13,6 +19,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
 
 final class AuditEventContext
 {
@@ -25,6 +33,14 @@ final class AuditEventContext
         }
 
         return $id;
+    }
+
+    /** @return array<string, mixed> */
+    public static function read(Activity $activity): array
+    {
+        $context = $activity->getAttribute('audit_context');
+
+        return is_string($context) ? (json_decode($context, true) ?: []) : (is_array($context) ? $context : []);
     }
 
     public function capture(Activity $activity): void
@@ -43,7 +59,7 @@ final class AuditEventContext
 
         if ($classId === null && $subject instanceof Model) {
             $postId = $subject->getAttribute('class_post_id');
-            if ($postId === null && $subject instanceof \App\Models\ClassPostSubmissionAttempt) {
+            if ($postId === null && $subject instanceof ClassPostSubmissionAttempt) {
                 $postId = DB::table('class_post_submissions')->where('id', $subject->getAttribute('submission_id'))->value('class_post_id');
             }
             if ($postId !== null) {
@@ -58,7 +74,7 @@ final class AuditEventContext
             $schoolId = DB::table('classes')->where('id', $classId)->value('school_id');
         }
 
-        if ($subject instanceof \Spatie\Permission\Models\Role || $subject instanceof \Spatie\Permission\Models\Permission) {
+        if ($subject instanceof Role || $subject instanceof Permission) {
             $schoolId = null; // Role/permission definitions are instance-wide.
         } else {
             $schoolId ??= app(TenantContext::class)->getCurrentSchoolId();
@@ -71,12 +87,12 @@ final class AuditEventContext
             $activity->setAttribute('subject_id', null);
         }
 
-        if ($subject instanceof \App\Models\Student
-            || $subject instanceof \App\Models\ClassPost
-            || $subject instanceof \App\Models\ClassPostSubmission
-            || $subject instanceof \App\Models\ClassPostSubmissionAttempt
-            || $subject instanceof \App\Models\ClassComment
-            || $subject instanceof \App\Models\ClassAttendanceRecord) {
+        if ($subject instanceof Student
+            || $subject instanceof ClassPost
+            || $subject instanceof ClassPostSubmission
+            || $subject instanceof ClassPostSubmissionAttempt
+            || $subject instanceof ClassComment
+            || $subject instanceof ClassAttendanceRecord) {
             $activity->attribute_changes = collect(AuditChanges::forDisplay($activity));
         }
         // Do not guess tenant ownership from the actor's current membership.
@@ -99,13 +115,5 @@ final class AuditEventContext
             'route' => $isHttp ? $request->route()?->getName() : null,
             'method' => $isHttp ? $request->method() : null,
         ], JSON_THROW_ON_ERROR));
-    }
-
-    /** @return array<string, mixed> */
-    public static function read(Activity $activity): array
-    {
-        $context = $activity->getAttribute('audit_context');
-
-        return is_string($context) ? (json_decode($context, true) ?: []) : (is_array($context) ? $context : []);
     }
 }

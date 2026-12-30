@@ -53,11 +53,10 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
 {
-    use LogsActivity;
-
     use BelongsToSchool;
     use HasFactory;
     use HasUuids;
+    use LogsActivity;
     use Notifiable;
     use Searchable;
 

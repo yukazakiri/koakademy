@@ -41,9 +41,8 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class EnrollmentPeriod extends Model
 {
-    use LogsActivity;
-
     use BelongsToSchool;
+    use LogsActivity;
 
     #[Override]
     protected $table = 'enrollment_periods';

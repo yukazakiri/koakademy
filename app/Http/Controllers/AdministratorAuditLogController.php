@@ -164,36 +164,6 @@ final class AdministratorAuditLogController extends Controller
         return response()->json($logs)->header('Cache-Control', 'no-store');
     }
 
-    /** @return array<string, mixed> */
-    private function present(Activity $activity): array
-    {
-        return [
-            'id' => $activity->id,
-            'description' => $activity->description,
-            'event' => $activity->event,
-            'log_name' => $activity->log_name,
-            'subject_type' => $activity->subject_type ? class_basename($activity->subject_type) : null,
-            'subject_id' => $activity->getAttribute('audit_subject_key') ?? $activity->subject_id,
-            'subject_url' => $this->resolveSubjectUrl($activity),
-            'ip_address' => $this->resolveIpAddress($activity),
-            'properties' => AuditChanges::forDisplay($activity),
-            'school_id' => $activity->getAttribute('school_id'),
-            'class_id' => $activity->getAttribute('audit_class_id'),
-            'request_id' => $activity->getAttribute('request_id'),
-            'context' => AuditEventContext::read($activity),
-            'metadata' => $activity->properties?->only(['action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id', 'updated_count', 'skipped_count'])->all() ?? [],
-            'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
-            'causer' => $activity->causer_id !== null ? [
-                'id' => $activity->causer_id,
-                'name' => AuditEventContext::read($activity)['actor_name'] ?? $activity->causer?->name ?? 'Unknown actor',
-                'email' => null,
-                'avatar' => $activity->causer?->avatar_url,
-            ] : null,
-            'created_at' => format_timestamp($activity->created_at),
-            'created_at_human' => $activity->created_at?->shiftTimezone(config('app.timezone'))->diffForHumans() ?? '',
-        ];
-    }
-
     public function export(Request $request): StreamedResponse
     {
         $filters = $this->extractFilters($request);
@@ -257,6 +227,36 @@ final class AdministratorAuditLogController extends Controller
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Cache-Control' => 'no-store, no-cache',
         ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function present(Activity $activity): array
+    {
+        return [
+            'id' => $activity->id,
+            'description' => $activity->description,
+            'event' => $activity->event,
+            'log_name' => $activity->log_name,
+            'subject_type' => $activity->subject_type ? class_basename($activity->subject_type) : null,
+            'subject_id' => $activity->getAttribute('audit_subject_key') ?? $activity->subject_id,
+            'subject_url' => $this->resolveSubjectUrl($activity),
+            'ip_address' => $this->resolveIpAddress($activity),
+            'properties' => AuditChanges::forDisplay($activity),
+            'school_id' => $activity->getAttribute('school_id'),
+            'class_id' => $activity->getAttribute('audit_class_id'),
+            'request_id' => $activity->getAttribute('request_id'),
+            'context' => AuditEventContext::read($activity),
+            'metadata' => $activity->properties?->only(['action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id', 'updated_count', 'skipped_count'])->all() ?? [],
+            'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
+            'causer' => $activity->causer_id !== null ? [
+                'id' => $activity->causer_id,
+                'name' => AuditEventContext::read($activity)['actor_name'] ?? $activity->causer?->name ?? 'Unknown actor',
+                'email' => null,
+                'avatar' => $activity->causer?->avatar_url,
+            ] : null,
+            'created_at' => format_timestamp($activity->created_at),
+            'created_at_human' => $activity->created_at?->shiftTimezone(config('app.timezone'))->diffForHumans() ?? '',
+        ];
     }
 
     /**

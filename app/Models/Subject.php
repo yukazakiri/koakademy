@@ -44,10 +44,9 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class Subject extends Model
 {
-    use LogsActivity;
-
     use BelongsToSchool;
     use HasFactory;
+    use LogsActivity;
     use Searchable;
 
     #[Override]
@@ -69,29 +68,6 @@ final class Subject extends Model
         'group',
         'is_credited',
     ];
-
-    public function getActivitylogOptions(): LogOptions
-    {
-        return LogOptions::defaults()
-            ->logOnly([
-                'classification',
-                'code',
-                'title',
-                'units',
-                'lecture',
-                'laboratory',
-                'pre_riquisite',
-                'academic_year',
-                'semester',
-                'course_id',
-                'school_id',
-                'group',
-                'is_credited',
-            ])
-            ->logOnlyDirty()
-            ->dontLogEmptyChanges()
-            ->useLogName('curriculum_subjects');
-    }
 
     public static function getSubjectsDetailsByYear($subjects, $year)
     {
@@ -128,6 +104,29 @@ final class Subject extends Model
         }
 
         return $builder->pluck('code', 'id');
+    }
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'classification',
+                'code',
+                'title',
+                'units',
+                'lecture',
+                'laboratory',
+                'pre_riquisite',
+                'academic_year',
+                'semester',
+                'course_id',
+                'school_id',
+                'group',
+                'is_credited',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('curriculum_subjects');
     }
 
     /**

@@ -10,7 +10,10 @@ use Illuminate\Support\Facades\DB;
 
 final class RelatedStudentAudit
 {
-    /** @param array<string, mixed> $attributes @return array<string, mixed> */
+    /**
+     * @param  array<string, mixed>  $attributes
+     * @return array<string, mixed>
+     */
     public static function before(string $table, int $id, array $attributes): array
     {
         $row = DB::table($table)->where('id', $id)->lockForUpdate()->first();
@@ -18,7 +21,10 @@ final class RelatedStudentAudit
         return $row !== null ? array_intersect_key((array) $row, $attributes) : [];
     }
 
-    /** @param array<string, mixed> $old @param array<string, mixed> $new */
+    /**
+     * @param  array<string, mixed>  $old
+     * @param  array<string, mixed>  $new
+     */
     public static function record(Student $student, string $table, int $id, array $old, array $new, bool $created = false): void
     {
         $changed = [];
@@ -26,7 +32,7 @@ final class RelatedStudentAudit
             if (in_array($field, ['id', 'created_at', 'updated_at'], true)) {
                 continue;
             }
-            if ($created || ! array_key_exists($field, $old) || $old[$field] != $value) {
+            if ($created || ! array_key_exists($field, $old) || $old[$field] !== $value) {
                 // Related profiles contain guardian, contact and personal information.
                 // Preserve which field changed, not a second copy of its private value.
                 $changed[$field] = '[PROTECTED]';

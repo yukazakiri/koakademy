@@ -22,9 +22,8 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class ClassAttendanceSession extends Model
 {
-    use LogsActivity;
-
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [

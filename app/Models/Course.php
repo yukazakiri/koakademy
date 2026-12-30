@@ -74,10 +74,9 @@ use Spatie\Activitylog\Support\LogOptions;
  */
 final class Course extends Model
 {
-    use LogsActivity;
-
     use BelongsToSchool;
     use HasFactory;
+    use LogsActivity;
     use Searchable;
 
     #[Override]
@@ -140,6 +139,34 @@ final class Course extends Model
     #[Override]
     protected $primaryKey = 'id';
 
+    public static function getCourseDetails($courseId): string
+    {
+        $course = self::query()->with('department')->find($courseId);
+
+        return $course ? sprintf('%s (Code: %s, Department: %s)', $course->title, $course->code, $course->department?->code ?? 'N/A') : 'Course details not available';
+    }
+
+    /**
+     * Get all courses with their student counts
+     */
+    public static function getCoursesWithStudentCount()
+    {
+        return self::query()->select([
+            'courses.id',
+            'courses.code',
+            'courses.title',
+            'courses.department_id',
+            DB::raw('COUNT(students.id) as student_count'),
+        ])
+            ->leftJoin('students', function ($join): void {
+                $join->on('courses.id', '=', 'students.course_id')
+                    ->whereNull('students.deleted_at');
+            })
+            ->groupBy('courses.id', 'courses.code', 'courses.title', 'courses.department_id')
+            ->orderBy('courses.code')
+            ->get();
+    }
+
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
@@ -171,34 +198,6 @@ final class Course extends Model
             ->logOnlyDirty()
             ->dontLogEmptyChanges()
             ->useLogName('curriculum_programs');
-    }
-
-    public static function getCourseDetails($courseId): string
-    {
-        $course = self::query()->with('department')->find($courseId);
-
-        return $course ? sprintf('%s (Code: %s, Department: %s)', $course->title, $course->code, $course->department?->code ?? 'N/A') : 'Course details not available';
-    }
-
-    /**
-     * Get all courses with their student counts
-     */
-    public static function getCoursesWithStudentCount()
-    {
-        return self::query()->select([
-            'courses.id',
-            'courses.code',
-            'courses.title',
-            'courses.department_id',
-            DB::raw('COUNT(students.id) as student_count'),
-        ])
-            ->leftJoin('students', function ($join): void {
-                $join->on('courses.id', '=', 'students.course_id')
-                    ->whereNull('students.deleted_at');
-            })
-            ->groupBy('courses.id', 'courses.code', 'courses.title', 'courses.department_id')
-            ->orderBy('courses.code')
-            ->get();
     }
 
     /**

@@ -174,8 +174,12 @@ it('returns only historical selected school evidence through API and MCP', funct
     Sanctum::actingAs($admin, ['*']);
     $response = $this->getJson('/api/v1/admin/audit-logs?log_name=audit-test&range=all')->assertOk();
     expect(collect($response->json('data'))->pluck('description')->all())->toBe(['Visible test evidence']);
+    $queryEvent = Activity::query()->where('log_name', 'audit-access')->where('event', 'audit_logs_queried')->sole();
+    expect($queryEvent->causer_id)->toBe($admin->id)
+        ->and((int) $queryEvent->getAttribute('school_id'))->toBe($school->id)
+        ->and($queryEvent->properties->get('returned_count'))->toBe(1);
 
-    $admin->createToken('Audit test', ['mcp:read']);
+    $admin->withAccessToken($admin->createToken('Audit test', ['mcp:read'])->accessToken);
     KoAkademyServer::actingAs($admin)
         ->tool(QueryAuditLogsTool::class, ['source' => 'activity', 'log_name' => 'audit-test'])
         ->assertOk()
@@ -183,6 +187,11 @@ it('returns only historical selected school evidence through API and MCP', funct
             ->where('activity_logs_count', 1)
             ->where('activity_logs.0.description', 'Visible test evidence')
             ->etc());
+
+    $mcpEvent = Activity::query()->where('log_name', 'audit-access')->where('event', 'audit_logs_queried')->latest('id')->firstOrFail();
+    expect($mcpEvent->id)->not->toBe($queryEvent->id)
+        ->and(AuditEventContext::read($mcpEvent)['source'])->toBe('mcp')
+        ->and($mcpEvent->properties->get('query_source'))->toBe('activity');
 });
 
 it('captures authorized API student access without recording the search or profile content', function (): void {
@@ -241,4 +250,24 @@ it('does not certify database privileges on unsupported connections', function (
     $this->artisan('audit:check-db-privileges')
         ->expectsOutputToContain('PostgreSQL privilege verification unavailable')
         ->assertFailed();
+});
+
+it('records an audit CSV request with a frozen evidence boundary and never copies raw searches', function (): void {
+    $school = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $event = activity('audit-test')->performedOn($school)->causedBy($admin)->log('Evidence marker');
+    Sanctum::actingAs($admin, ['*']);
+
+    $this->getJson('/api/v1/admin/audit-logs?range=all&search=private-filter-marker')->assertOk();
+    $query = Activity::query()->where('log_name', 'audit-access')->where('event', 'audit_logs_queried')->sole();
+    expect($query->properties->get('filter_names'))->toContain('search')
+        ->and($query->toJson())->not->toContain('private-filter-marker');
+
+    $response = $this->get('/api/v1/admin/audit-logs/export?log_name=audit-test&range=all')->assertOk();
+    $export = Activity::query()->where('log_name', 'audit-access')->where('event', 'audit_export_requested')->sole();
+    expect($export->causer_id)->toBe($admin->id)
+        ->and((int) $export->getAttribute('school_id'))->toBe($school->id)
+        ->and($export->properties->get('evidence_upper_id'))->toBe($event->id)
+        ->and($response->streamedContent())->toContain('Evidence marker')
+        ->not->toContain('Audit CSV export requested');
 });

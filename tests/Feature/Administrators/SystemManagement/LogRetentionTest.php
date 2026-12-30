@@ -11,6 +11,7 @@ use App\Services\LogRetentionService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Inertia\Testing\AssertableInertia;
 use Spatie\Permission\Models\Permission;
 
@@ -508,4 +509,33 @@ it('preserves post-queue Laralyze activity upserted into the active aggregate bu
     } finally {
         Illuminate\Support\Facades\Date::setTestNow();
     }
+});
+
+it('routes isolated activity retention to a dedicated persistent queue and rejects ordinary workers', function (): void {
+    Queue::fake();
+    config([
+        'activitylog.isolated_retention' => true,
+        'activitylog.retention_worker' => false,
+        'queue.default' => 'database',
+    ]);
+
+    $retention = app(LogRetentionService::class);
+    $run = $retention->queue('activity', 'prune');
+
+    Queue::assertPushedOn(CleanSystemLogs::AUDIT_QUEUE, CleanSystemLogs::class, fn (CleanSystemLogs $job): bool => $job->runId === $run->id);
+    expect((new CleanSystemLogs($run->id, 'telescope'))->queue)->toBeNull()
+        ->and(fn () => (new CleanSystemLogs($run->id, 'activity'))->handle($retention))->toThrow(RuntimeException::class)
+        ->and(fn () => $retention->processBatch($run))->toThrow(RuntimeException::class)
+        ->and($run->refresh()->status)->toBe('queued');
+
+    config(['activitylog.retention_worker' => true]);
+    (new CleanSystemLogs($run->id, 'activity'))->handle($retention);
+    expect($run->refresh()->status)->toBe('completed');
+});
+
+it('does not enqueue isolated audit cleanup on a synchronous queue', function (): void {
+    config(['activitylog.isolated_retention' => true, 'queue.default' => 'sync']);
+
+    expect(fn () => app(LogRetentionService::class)->queue('activity', 'prune'))->toThrow(ValidationException::class)
+        ->and(LogCleanupRun::query()->where('source', 'activity')->exists())->toBeFalse();
 });

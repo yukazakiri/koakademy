@@ -182,12 +182,12 @@ final class EncodeAndSubmitClassGradesTool extends Tool
                         ->where('student_id', $row['student_id'])
                         ->whereIn('school_year', $this->gradeRelease->yearVariants((string) $class->school_year))
                         ->where('semester', (int) $class->semester)
-                        ->update([
+                        ->lockForUpdate()->get()->each(fn (SubjectEnrollment $enrollment) => $enrollment->update([
                             'grade' => $row['total_average'],
                             'grade_symbol' => $row['grade_symbol'],
                             'grade_outcome' => $row['grade_outcome'],
                             'grade_quality_points' => $row['grade_quality_points'],
-                        ]);
+                        ]));
                 }
             }
 

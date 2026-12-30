@@ -63,6 +63,7 @@ final class QueryAuditLogsTool extends Tool
             'subject_id' => ['nullable', 'string', 'max:64'],
             'class_id' => ['nullable', 'integer', 'min:1'],
             'event' => ['nullable', 'string', 'max:100'],
+            'request_id' => ['nullable', 'string', 'max:100'],
             'from' => ['nullable', 'date_format:Y-m-d'],
             'to' => ['nullable', 'date_format:Y-m-d'],
         ]);
@@ -74,6 +75,7 @@ final class QueryAuditLogsTool extends Tool
         if (in_array($source, ['mcp', 'both'], true) && Schema::hasTable('mcp_audit_logs')) {
             $mcpQuery = McpAuditLog::query()
                 ->where('school_id', $school->id)
+                ->when(isset($validated['request_id']), fn ($q) => $q->where('request_id', $validated['request_id']))
                 ->with('user:id,name,email');
 
             if (filled($validated['tool_name'] ?? null)) {
@@ -101,6 +103,7 @@ final class QueryAuditLogsTool extends Tool
                     'rpc_method' => $log->rpc_method,
                     'tool_name' => $log->tool_name,
                     'module_name' => $log->module_name,
+                    'request_id' => $log->request_id,
                     'status' => $log->status,
                     'http_status' => $log->http_status,
                     'duration_ms' => $log->duration_ms,
@@ -123,6 +126,7 @@ final class QueryAuditLogsTool extends Tool
                     }
                 }))
                 ->when(isset($validated['event']), fn ($q) => $q->where('event', $validated['event']))
+                ->when(isset($validated['request_id']), fn ($q) => $q->where('request_id', $validated['request_id']))
                 ->when(isset($validated['from']), fn ($q) => $q->whereDate('created_at', '>=', $validated['from']))
                 ->when(isset($validated['to']), fn ($q) => $q->whereDate('created_at', '<=', $validated['to']));
 
@@ -173,6 +177,7 @@ final class QueryAuditLogsTool extends Tool
             'outcome' => $schema->string()->enum(['ok', 'success', 'error', 'denied'])->description('Filter MCP audit logs by status (ok/success, error, or denied).'),
             'actor_user_id' => $schema->integer()->min(1)->description('Filter by acting user ID within the active school.'),
             'log_name' => $schema->string()->max(80)->description('Filter Spatie activity logs by log_name.'),
+            'request_id' => $schema->string()->max(100)->description('Correlation ID across MCP and activity logs.'),
             'class_id' => $schema->integer()->min(1)->description('Historical parent class ID, activity source only.'),
             'subject_type' => $schema->string()->max(255)->description('Fully qualified model type, activity source only.'),
             'subject_id' => $schema->string()->max(64)->description('Record ID, activity source only.'),

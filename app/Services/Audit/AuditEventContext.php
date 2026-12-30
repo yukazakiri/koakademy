@@ -32,6 +32,11 @@ final class AuditEventContext
         $subject = $activity->subject;
         $actor = $activity->causer;
         $request = request();
+        $mcpActor = $request->attributes->get('koakademy_mcp_audit_actor');
+        if ($actor === null && $mcpActor instanceof User) {
+            $activity->causer()->associate($mcpActor);
+            $actor = $mcpActor;
+        }
         $classId = $subject instanceof Classes
             ? $subject->getKey()
             : ($subject instanceof Model ? $subject->getAttribute('class_id') : null);
@@ -83,14 +88,14 @@ final class AuditEventContext
             ? $request->session()->get('impersonator_id')
             : null;
 
-        $activity->setAttribute('request_id', $isHttp ? self::requestId($request) : null);
+        $activity->setAttribute('request_id', $isHttp || $mcpActor instanceof User ? self::requestId($request) : null);
         $activity->setAttribute('ip_address', $isHttp ? $request->ip() : null);
         $activity->setAttribute('audit_context', json_encode([
             'actor_id' => $activity->causer_id,
             'actor_name' => $actor instanceof User ? $actor->name : null,
             'actor_role' => $actor instanceof User ? $actor->role?->value : null,
             'impersonator_id' => $impersonator,
-            'source' => ! $isHttp ? 'system' : ($request->is('api/*') ? 'api' : ($request->is('mcp', 'mcp/*') ? 'mcp' : 'web')),
+            'source' => $mcpActor instanceof User || $request->is('mcp', 'mcp/*') ? 'mcp' : (! $isHttp ? 'system' : ($request->is('api/*') ? 'api' : 'web')),
             'route' => $isHttp ? $request->route()?->getName() : null,
             'method' => $isHttp ? $request->method() : null,
         ], JSON_THROW_ON_ERROR));

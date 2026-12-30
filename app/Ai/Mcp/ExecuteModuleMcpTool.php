@@ -306,6 +306,7 @@ final class ExecuteModuleMcpTool implements Approvable, Tool
                 'http_status' => $status === 'ok' ? 200 : ($status === 'denied' ? 403 : 500),
                 'duration_ms' => max(0, (int) round((microtime(true) - $startedAt) * 1000)),
                 'ip_address' => request()->ip(),
+                'request_id' => \App\Services\Audit\AuditEventContext::requestId(request()),
                 'created_at' => now(),
             ];
 

@@ -184,6 +184,7 @@ final class AuditMcpRequests
             'http_status' => $httpStatus,
             'duration_ms' => max(0, $durationMs),
             'ip_address' => $request->ip(),
+            'request_id' => \App\Services\Audit\AuditEventContext::requestId($request),
             'created_at' => now(),
         ];
 

@@ -359,7 +359,7 @@ final class ManageSubjectEnrollmentTool extends Tool
                 ClassEnrollment::query()
                     ->where('student_id', $studentId)
                     ->where('class_id', $classId)
-                    ->delete();
+                    ->lockForUpdate()->get()->each(fn (ClassEnrollment $item) => $item->delete());
             }
 
             $record->delete();
@@ -681,7 +681,7 @@ final class ManageSubjectEnrollmentTool extends Tool
                 ClassEnrollment::query()
                     ->where('student_id', $oldStudentId)
                     ->where('class_id', $classId)
-                    ->update(['student_id' => $target->id]);
+                    ->lockForUpdate()->get()->each(fn (ClassEnrollment $item) => $item->update(['student_id' => $target->id]));
             }
 
             if ($oldEnrollment instanceof StudentEnrollment) {
@@ -745,7 +745,7 @@ final class ManageSubjectEnrollmentTool extends Tool
                 ClassEnrollment::query()
                     ->where('student_id', $studentId)
                     ->where('class_id', $classId)
-                    ->delete();
+                    ->lockForUpdate()->get()->each(fn (ClassEnrollment $item) => $item->delete());
             }
 
             $recordId = $record->id;

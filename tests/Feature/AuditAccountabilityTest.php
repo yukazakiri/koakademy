@@ -12,6 +12,7 @@ use App\Models\School;
 use App\Models\User;
 use App\Services\Audit\AuditAccess;
 use App\Services\Audit\AuditEventContext;
+use App\Services\Audit\AuditJobContext;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Activitylog\Models\Activity;
@@ -35,6 +36,24 @@ it('keeps audit ownership and actor identity historical even after a transfer', 
         ->and(AuditEventContext::read($event)['actor_name'])->toBe($admin->name)
         ->and(AuditAccess::query($admin, $other->id)->whereKey($event->id)->exists())->toBeFalse()
         ->and(AuditAccess::query($admin, $school->id)->whereKey($event->id)->exists())->toBeTrue();
+});
+
+it('attributes a queued mutation to its initiating user without authenticating the worker', function (): void {
+    $school = School::factory()->create();
+    $actor = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $job = app(AuditJobContext::class);
+
+    $event = $job->run($actor->id, 'section-transfer-test', fn () => activity('audit-test')
+        ->performedOn($school)->event('job_test')->log('Queued mutation'));
+    expect($event->causer_id)->toBe($actor->id)
+        ->and(AuditEventContext::read($event)['job_id'])->toBe('section-transfer-test')
+        ->and(AuditEventContext::read($event)['source'])->toBe('job')
+        ->and(auth()->id())->toBeNull();
+
+    expect(fn () => $job->run($actor->id, 'failed-transfer', fn () => throw new RuntimeException('test failure')))
+        ->toThrow(RuntimeException::class);
+    expect($job->jobId())->toBeNull()
+        ->and($job->actorId())->toBeNull();
 });
 
 it('records UUID faculty identity without storing it in the numeric morph id', function (): void {

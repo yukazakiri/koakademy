@@ -84,7 +84,7 @@ final class MoveStudentToSectionJob implements ShouldQueue
 
             // Perform the transfer
             $result = app(AuditJobContext::class)->run(
-                    $this->initiatedByUserId,
+                $this->initiatedByUserId,
                 $this->jobId,
                 fn () => $studentSectionTransferService->transferStudent($classEnrollment, $this->newClassId),
             );

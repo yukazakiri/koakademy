@@ -487,7 +487,6 @@ it('allows updating profile in Filament user editor without Assign:Role when rol
     expect($target->fresh()->role)->toBe(UserRole::Instructor);
 });
 
-
 it('records role creation and deletion with historical permissions', function (): void {
     $actor = User::factory()->create(['role' => UserRole::Admin]);
     $actor->givePermissionTo(['Create:Role', 'Delete:Role', 'some_privileged_perm']);

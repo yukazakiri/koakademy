@@ -76,3 +76,8 @@ Audit investigation reads through the web viewer, REST and MCP now produce `audi
 ### Automated integrity monitoring
 
 After the signing cutover has been verified and the initial signed activity ID recorded independently, set `AUDIT_INTEGRITY_MONITOR_FROM_ID` to that positive ID. The scheduler runs the read-only verifier daily at 03:15 in the application scheduler's timezone, using a fixed upper ID captured at the start of the verification run. A failed check emits the critical operational event `audit.integrity_monitor_failed`; alert on this event in the school's independent monitoring system. The monitor is off by default and an invalid configured ID is reported. Manual verification also accepts `--to-id` for a bounded investigation and rejects an empty range when `--require-signed` is set. Individual event HMACs do not prove that rows have not been deleted, replayed or omitted; independent external checkpoints/backups and evidence reconciliation remain necessary.
+
+
+### Student-clearance audit gap
+
+The legacy `StudentClearance` model now logs creates, updates and deletes with student ownership resolved at event time, previous/current clearance state, academic period and actor. Private remarks are redacted before storage. The AI batch-clearance tool no longer performs an event-bypassing update: it requires a verified active school, locks the student and clearance rows, rejects an entire batch containing unavailable or out-of-school IDs, and records each successful model mutation. The existing approval requirement is unchanged. The disabled legacy Filament bulk-clearance page and the student-data transfer/purge bulk paths still require review before claiming full clearance coverage.

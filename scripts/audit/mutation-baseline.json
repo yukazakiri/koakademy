@@ -1,7 +1,4 @@
 {
-  "app/Ai/Tools/BatchUpdateClearanceTool.php": {
-    "update": 1
-  },
   "app/Ai/Tools/ManageClassScheduleTool.php": {
     "delete": 1,
     "update": 1

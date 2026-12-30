@@ -12,6 +12,7 @@ use App\Models\ClassPostSubmission;
 use App\Models\ClassPostSubmissionAttempt;
 use App\Models\School;
 use App\Models\Student;
+use App\Models\StudentClearance;
 use App\Models\User;
 use App\Services\TenantContext;
 use Illuminate\Database\Eloquent\Model;
@@ -82,7 +83,11 @@ final class AuditEventContext
             $schoolId = DB::table('classes')->where('id', $classId)->value('school_id');
         }
 
-        if ($activity->log_name === 'security-request') {
+        if ($subject instanceof StudentClearance) {
+            // A clearance has no school_id of its own. Capture its student's
+            // persisted ownership rather than using the investigator's tenant.
+            $schoolId = DB::table('students')->where('id', $subject->student_id)->value('school_id');
+        } elseif ($activity->log_name === 'security-request') {
             // Only the verified tenant middleware can establish ownership of a
             // rejected request, never an untrusted header or stale tenant state.
             $schoolId = $request->attributes->get('koakademy_security_school_id');
@@ -102,7 +107,15 @@ final class AuditEventContext
             $activity->setAttribute('subject_id', null);
         }
 
-        if ($subject instanceof Student
+        if ($subject instanceof StudentClearance) {
+            $changes = AuditChanges::forDisplay($activity);
+            foreach (['old', 'attributes'] as $side) {
+                if (isset($changes[$side]) && array_key_exists('remarks', $changes[$side])) {
+                    $changes[$side]['remarks'] = '[REDACTED]';
+                }
+            }
+            $activity->attribute_changes = collect($changes);
+        } elseif ($subject instanceof Student
             || $subject instanceof ClassPost
             || $subject instanceof ClassPostSubmission
             || $subject instanceof ClassPostSubmissionAttempt
@@ -123,6 +136,7 @@ final class AuditEventContext
         $activity->setAttribute('audit_ip_address', $isHttp ? $request->ip() : null);
         $activity->setAttribute('audit_context', json_encode([
             'actor_id' => $job->jobId() !== null ? $job->actorId() : $activity->causer_id,
+            'student_id' => $subject instanceof StudentClearance ? $subject->student_id : ($subject instanceof Student ? $subject->id : null),
             'job_id' => $job->jobId(),
             'actor_name' => $actor instanceof User ? $actor->name : null,
             'actor_role' => $actor instanceof User ? $actor->role?->value : null,

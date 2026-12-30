@@ -42,3 +42,6 @@ The baseline is an inventory, not an approval or proof of coverage. The heuristi
 ## Failed request evidence
 
 The global HTTP outcome middleware records denied and rate-limited API/MCP requests, server errors, and other unsuccessful HTTP mutations in the central `security-request` log. It observes the final response even when authentication, tenant selection, throttling or validation stops dispatch. It records only the status, duration, authenticated actor (if known), verified tenant (if established), route name, method, source and server-generated request ID. It never copies bodies, credentials, URLs, headers or exception text. Unattributed events are instance-only. JSON-RPC tool failures returned with HTTP 200 remain in the MCP invocation log; use the shared request ID for correlation. This is not an audit of every successful read.
+
+
+Queued single and bulk section transfers attach the initiating user ID and job ID to business audit events without authenticating the worker. Where the user no longer exists, the original numeric ID remains in historical context; identity and role are resolved at execution time, not captured at dispatch. The former class also receives a transfer-out event for investigation. Other queues and cross-class mutations still require equivalent contracts.

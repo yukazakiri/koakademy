@@ -49,7 +49,15 @@ final class AuditEventContext
         $actor = $activity->causer;
         $request = request();
         $mcpActor = $request->attributes->get('koakademy_mcp_audit_actor');
-        if ($actor === null && $mcpActor instanceof User) {
+        $job = app(AuditJobContext::class);
+        if ($job->jobId() !== null) {
+            $actor = $job->actor();
+            if ($actor instanceof User) {
+                $activity->causer()->associate($actor);
+            } else {
+                $activity->causer()->dissociate();
+            }
+        } elseif ($actor === null && $mcpActor instanceof User) {
             $activity->causer()->associate($mcpActor);
             $actor = $mcpActor;
         }
@@ -111,11 +119,12 @@ final class AuditEventContext
         $activity->setAttribute('request_id', $isHttp || $mcpActor instanceof User ? self::requestId($request) : null);
         $activity->setAttribute('ip_address', $isHttp ? $request->ip() : null);
         $activity->setAttribute('audit_context', json_encode([
-            'actor_id' => $activity->causer_id,
+            'actor_id' => $job->jobId() !== null ? $job->actorId() : $activity->causer_id,
+            'job_id' => $job->jobId(),
             'actor_name' => $actor instanceof User ? $actor->name : null,
             'actor_role' => $actor instanceof User ? $actor->role?->value : null,
             'impersonator_id' => $impersonator,
-            'source' => $mcpActor instanceof User || $request->is('mcp', 'mcp/*') ? 'mcp' : (! $isHttp ? 'system' : ($request->is('api/*') ? 'api' : 'web')),
+            'source' => $job->jobId() !== null ? 'job' : ($mcpActor instanceof User || $request->is('mcp', 'mcp/*') ? 'mcp' : (! $isHttp ? 'system' : ($request->is('api/*') ? 'api' : 'web'))),
             'route' => $isHttp ? $request->route()?->getName() : null,
             'method' => $isHttp ? $request->method() : null,
         ], JSON_THROW_ON_ERROR));

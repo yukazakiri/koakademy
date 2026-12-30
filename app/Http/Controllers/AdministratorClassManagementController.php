@@ -2525,43 +2525,10 @@ final class AdministratorClassManagementController extends Controller
         $dossierActivity = [];
         if (Schema::hasTable('activity_log')) {
             $classId = (int) $class->id;
-            $hasPostsTable = Schema::hasTable('class_posts');
-
             $activities = Activity::query()
                 ->with('causer')
-                ->where(function (Builder $query) use ($classId, $hasPostsTable): void {
-                    $query->where(function (Builder $q) use ($classId): void {
-                        $q->where('subject_type', Classes::class)
-                            ->where('subject_id', $classId);
-                    })
-                        ->orWhere(function (Builder $q) use ($classId): void {
-                            $q->where('subject_type', Schedule::class)
-                                ->whereIn('subject_id', function ($subQuery) use ($classId): void {
-                                    $subQuery->select('id')
-                                        ->from('schedule')
-                                        ->where('class_id', $classId);
-                                });
-                        })
-                        ->orWhere(function (Builder $q) use ($classId): void {
-                            $q->where('subject_type', ClassEnrollment::class)
-                                ->whereIn('subject_id', function ($subQuery) use ($classId): void {
-                                    $subQuery->select('id')
-                                        ->from('class_enrollments')
-                                        ->where('class_id', $classId);
-                                });
-                        });
-
-                    if ($hasPostsTable) {
-                        $query->orWhere(function (Builder $q) use ($classId): void {
-                            $q->where('subject_type', ClassPost::class)
-                                ->whereIn('subject_id', function ($subQuery) use ($classId): void {
-                                    $subQuery->select('id')
-                                        ->from('class_posts')
-                                        ->where('class_id', $classId);
-                                });
-                        });
-                    }
-                })
+                ->where('school_id', $class->school_id)
+                ->where('audit_class_id', $classId)
                 ->latest('created_at')
                 ->limit(30)
                 ->get();

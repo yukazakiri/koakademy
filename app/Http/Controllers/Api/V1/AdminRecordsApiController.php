@@ -2233,25 +2233,11 @@ final class AdminRecordsApiController extends Controller
 
         try {
             if (Schema::hasTable('activity_log')) {
-                $scheduleIds = Schedule::withTrashed()
-                    ->where('class_id', $cls->id)
-                    ->pluck('id')
-                    ->all();
-
                 $activities = Activity::query()
                     ->with('causer:id,name,email')
-                    ->where(static function (Builder $q) use ($cls, $scheduleIds): void {
-                        $q->where(static function (Builder $sub) use ($cls): void {
-                            $sub->where('subject_type', Classes::class)
-                                ->where('subject_id', $cls->id);
-                        });
-                        if ($scheduleIds !== []) {
-                            $q->orWhere(static function (Builder $sub) use ($scheduleIds): void {
-                                $sub->where('subject_type', Schedule::class)
-                                    ->whereIn('subject_id', $scheduleIds);
-                            });
-                        }
-                    })
+                    ->where('school_id', $cls->school_id)
+                    ->where('audit_class_id', $cls->id)
+                    ->whereIn('subject_type', [Classes::class, Schedule::class])
                     ->latest('created_at')
                     ->limit(15)
                     ->get();

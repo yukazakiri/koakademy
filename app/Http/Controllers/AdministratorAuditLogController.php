@@ -129,6 +129,7 @@ final class AdministratorAuditLogController extends Controller
                 'subject_type' => $filters['subject_type'],
                 'subject_id' => $filters['subject_id'],
                 'class_id' => $filters['class_id'],
+                'request_id' => $filters['request_id'],
                 'causer_id' => $filters['causer_id'],
                 'range' => $filters['range'],
                 'from' => $filters['from'],
@@ -180,6 +181,7 @@ final class AdministratorAuditLogController extends Controller
             'class_id' => $activity->getAttribute('audit_class_id'),
             'request_id' => $activity->getAttribute('request_id'),
             'context' => AuditEventContext::read($activity),
+            'metadata' => $activity->properties?->only(['action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id', 'updated_count', 'skipped_count'])->all() ?? [],
             'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
             'causer' => $activity->causer_id !== null ? [
                 'id' => $activity->causer_id,
@@ -277,6 +279,7 @@ final class AdministratorAuditLogController extends Controller
      *     subject_type_qualified: string|null,
      *     subject_id: string|null,
      *     class_id: string|null,
+     *     request_id: string|null,
      *     causer_id: string|null,
      *     range: string,
      *     from: string|null,
@@ -292,6 +295,7 @@ final class AdministratorAuditLogController extends Controller
             'subject_type' => ['nullable', 'string', 'max:255'],
             'subject_id' => ['nullable', 'string', 'max:64'],
             'class_id' => ['nullable', 'integer', 'min:1'],
+            'request_id' => ['nullable', 'string', 'max:100'],
             'causer_id' => ['nullable', 'string', 'max:64'],
             'range' => ['nullable', 'in:7d,30d,90d,all'],
             'from' => ['nullable', 'date_format:Y-m-d'],
@@ -323,6 +327,7 @@ final class AdministratorAuditLogController extends Controller
             'subject_type_qualified' => $subjectTypeQualified,
             'subject_id' => $subjectId,
             'class_id' => $request->filled('class_id') ? (string) $request->input('class_id') : null,
+            'request_id' => $request->filled('request_id') ? (string) $request->input('request_id') : null,
             'causer_id' => $causerId !== null && (string) $causerId !== '' ? (string) $causerId : null,
             'range' => $dateRange,
             'from' => $from,
@@ -365,6 +370,7 @@ final class AdministratorAuditLogController extends Controller
                 }
             }))
             ->when($filters['class_id'] !== null, fn (Builder $q) => $q->where('audit_class_id', $filters['class_id']))
+            ->when($filters['request_id'] !== null, fn (Builder $q) => $q->where('request_id', $filters['request_id']))
             ->when($causerId !== null && $causerId !== 'all', fn (Builder $q) => $q->where('causer_id', $causerId));
 
         $this->applyDateBounds($query, $filters);

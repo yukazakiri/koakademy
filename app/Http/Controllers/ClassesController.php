@@ -399,31 +399,9 @@ final class ClassesController extends Controller
 
         // Query activities for this class and related entities
         $activities = \Spatie\Activitylog\Models\Activity::query()
-            ->where(function ($query) use ($id): void {
-                // Activities on the class itself
-                $query->where(function ($q) use ($id): void {
-                    $q->where('subject_type', Classes::class)
-                        ->where('subject_id', $id);
-                })
-                    // Activities on class posts
-                    ->orWhere(function ($q) use ($id): void {
-                        $q->where('subject_type', \App\Models\ClassPost::class)
-                            ->whereIn('subject_id', function ($subQuery) use ($id): void {
-                                $subQuery->select('id')
-                                    ->from('class_posts')
-                                    ->where('class_id', $id);
-                            });
-                    })
-                    // Activities on class enrollments
-                    ->orWhere(function ($q) use ($id): void {
-                        $q->where('subject_type', \App\Models\ClassEnrollment::class)
-                            ->whereIn('subject_id', function ($subQuery) use ($id): void {
-                                $subQuery->select('id')
-                                    ->from('class_enrollments')
-                                    ->where('class_id', $id);
-                            });
-                    });
-            })
+            ->where('school_id', $class->school_id)
+            ->where('audit_class_id', $class->id)
+            ->with('causer')
             ->latest()
             ->take(50)
             ->get();
@@ -435,6 +413,7 @@ final class ClassesController extends Controller
             'details' => $this->formatActivityDetails($activity),
             'time' => $activity->created_at?->shiftTimezone(config('app.timezone'))?->diffForHumans() ?? '',
             'timestamp' => format_timestamp($activity->created_at),
+            'actor' => \App\Services\Audit\AuditEventContext::read($activity)['actor_name'] ?? $activity->causer?->name ?? 'Unknown actor',
             'event' => $activity->event,
             'type' => class_basename($activity->subject_type),
         ]);

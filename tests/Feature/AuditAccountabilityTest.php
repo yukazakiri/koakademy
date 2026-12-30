@@ -73,7 +73,8 @@ it('verifies sealed events and detects altered evidence without signing old rows
 
     expect(AuditIntegrity::status($legacy->refresh()))->toBe('unsigned')
         ->and(AuditIntegrity::status($event->refresh()))->toBe('verified');
-    $this->artisan('audit:verify-integrity', ['--from-id' => $event->id, '--require-signed' => true])->assertSuccessful();
+    $this->artisan('audit:verify-integrity', ['--from-id' => $event->id, '--to-id' => $event->id, '--require-signed' => true])->assertSuccessful();
+    $this->artisan('audit:verify-integrity', ['--from-id' => $event->id + 1, '--require-signed' => true])->assertFailed();
 
     // Retention holds are separately authorized, mutable operational metadata.
     DB::table('activity_log')->where('id', $event->id)->update(['retention_hold' => true]);

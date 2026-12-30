@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function (): void {
@@ -50,6 +51,21 @@ Schedule::command('system-logs:prune-due')
     ->everyMinute()
     ->onOneServer()
     ->withoutOverlapping();
+
+// Enable only after a verified signing cutover; never certify legacy evidence.
+$integrityMonitorStart = config('activitylog.integrity_monitor_from_id');
+if ($integrityMonitorStart !== null) {
+    $firstSignedId = filter_var($integrityMonitorStart, FILTER_VALIDATE_INT);
+    if ($firstSignedId !== false && $firstSignedId > 0) {
+        Schedule::command('audit:verify-integrity', ['--from-id' => $firstSignedId, '--require-signed' => true])
+            ->dailyAt('03:15')
+            ->onOneServer()
+            ->withoutOverlapping()
+            ->onFailure(static fn () => Log::critical('audit.integrity_monitor_failed', ['from_id' => $firstSignedId]));
+    } else {
+        Log::critical('audit.integrity_monitor_invalid_configuration');
+    }
+}
 
 Schedule::command('sessions:prune')
     ->daily()

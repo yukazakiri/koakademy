@@ -23,37 +23,37 @@ final class ActivityPolicy
 
     public function create(AuthUser $authUser): bool
     {
-        return $authUser->can('Create:Activity');
+        return false;
     }
 
     public function update(AuthUser $authUser): bool
     {
-        return $authUser->can('Update:Activity');
+        return false;
     }
 
     public function delete(AuthUser $authUser): bool
     {
-        return $authUser->can('Delete:Activity');
+        return false;
     }
 
     public function restore(AuthUser $authUser): bool
     {
-        return $authUser->can('Restore:Activity');
+        return false;
     }
 
     public function forceDelete(AuthUser $authUser): bool
     {
-        return $authUser->can('ForceDelete:Activity');
+        return false;
     }
 
     public function forceDeleteAny(AuthUser $authUser): bool
     {
-        return $authUser->can('ForceDeleteAny:Activity');
+        return false;
     }
 
     public function restoreAny(AuthUser $authUser): bool
     {
-        return $authUser->can('RestoreAny:Activity');
+        return false;
     }
 
     public function replicate(AuthUser $authUser): bool

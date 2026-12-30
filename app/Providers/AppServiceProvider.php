@@ -166,6 +166,10 @@ final class AppServiceProvider extends ServiceProvider
     {
         $this->guardAgainstUnpatchedRuntime();
 
+        \Spatie\Activitylog\Models\Activity::creating(
+            static fn (\Spatie\Activitylog\Models\Activity $activity) => app(\App\Services\Audit\AuditEventContext::class)->capture($activity)
+        );
+
         PasswordRule::defaults(function (): PasswordRule {
             return $this->app->isProduction()
                 ? PasswordRule::min(12)->letters()->mixedCase()->numbers()->symbols()

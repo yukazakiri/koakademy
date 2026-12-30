@@ -573,7 +573,8 @@ final class LogRetentionService
         }
 
         if ($source === 'activity') {
-            $query->where(fn (Builder $query) => $query->whereNull('log_name')->orWhere('log_name', '!=', 'system-log-maintenance'));
+            $query->where(fn (Builder $query) => $query->whereNull('log_name')->orWhere('log_name', '!=', 'system-log-maintenance'))
+                ->where('retention_hold', false);
         }
 
         if ($source === 'laralyze' && $table['name'] === 'laralyze_values') {

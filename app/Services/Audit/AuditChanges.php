@@ -28,6 +28,9 @@ final class AuditChanges
                 'action', 'outcome', 'related_table', 'related_id', 'transaction_id', 'student_transaction_id',
                 'adjustment_id', 'class_enrollment_id', 'tuition_id', 'revision_id', 'source', 'http_status',
                 'duration_ms', 'financial_document_id', 'tool_name', 'access_scope', 'updated_count', 'skipped_count',
+                'scope_school_id', 'filter_names', 'returned_count', 'match_count', 'evidence_upper_id',
+                'filter_subject_id', 'filter_class_id', 'filter_causer_id', 'filter_actor_user_id',
+                'filter_from', 'filter_to', 'filter_range', 'query_source',
             ])->all() ?? []),
             'integrity_status' => AuditIntegrity::status($activity),
         ];

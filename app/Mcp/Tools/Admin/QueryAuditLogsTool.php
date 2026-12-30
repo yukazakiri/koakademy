@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Audit\AuditAccess;
 use App\Services\Audit\AuditChanges;
 use App\Services\Audit\AuditEventContext;
+use App\Services\Audit\AuditInvestigationAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -160,6 +161,8 @@ final class QueryAuditLogsTool extends Tool
                 ->values()
                 ->all();
         }
+
+        AuditInvestigationAccess::record($user, 'audit_logs_queried', [...$validated, 'source' => $source], $school->id, count($activityLogs) + count($mcpLogs));
 
         return Response::structured([
             'school_id' => $school->id,

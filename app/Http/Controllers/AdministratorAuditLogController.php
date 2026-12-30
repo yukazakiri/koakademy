@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\Audit\AuditAccess;
 use App\Services\Audit\AuditChanges;
 use App\Services\Audit\AuditEventContext;
+use App\Services\Audit\AuditInvestigationAccess;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Database\Eloquent\Builder;
@@ -119,6 +120,10 @@ final class AdministratorAuditLogController extends Controller
             'last_updated_at' => format_timestamp_now(),
         ];
 
+        /** @var User $actor */
+        $actor = $request->user();
+        AuditInvestigationAccess::record($actor, 'audit_logs_queried', $filters, returnedCount: $logs->count(), matchCount: $filteredCount);
+
         return Inertia::render('administrators/audit-logs/index', [
             'user' => $this->getUserProps(),
             'logs' => $logs,
@@ -161,6 +166,10 @@ final class AdministratorAuditLogController extends Controller
             ->withQueryString()
             ->through(fn (Activity $activity): array => $this->present($activity));
 
+        /** @var User $actor */
+        $actor = $request->user();
+        AuditInvestigationAccess::record($actor, 'audit_logs_queried', $filters, returnedCount: $logs->count(), matchCount: $logs->total());
+
         return response()->json($logs)->header('Cache-Control', 'no-store');
     }
 
@@ -173,9 +182,11 @@ final class AdministratorAuditLogController extends Controller
             ->latest('id');
 
         // Freeze the evidence boundary before recording the export itself.
-        $query->where('id', '<=', (clone $query)->reorder()->max('id') ?? 0);
-        activity('audit-access')->event('audit_export_requested')
-            ->causedBy($request->user())->log('Audit CSV export requested');
+        $upperId = (int) ((clone $query)->reorder()->max('id') ?? 0);
+        $query->where('id', '<=', $upperId);
+        /** @var User $actor */
+        $actor = $request->user();
+        AuditInvestigationAccess::record($actor, 'audit_export_requested', $filters, upperId: $upperId);
 
         $filename = sprintf('audit-logs-%s.csv', now()->format('Y-m-d'));
 

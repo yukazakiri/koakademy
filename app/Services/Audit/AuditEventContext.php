@@ -86,6 +86,9 @@ final class AuditEventContext
             // Only the verified tenant middleware can establish ownership of a
             // rejected request, never an untrusted header or stale tenant state.
             $schoolId = $request->attributes->get('koakademy_security_school_id');
+        } elseif ($activity->log_name === 'audit-access') {
+            // Investigation events use the independently authorized query scope.
+            $schoolId = $activity->properties?->get('scope_school_id');
         } elseif ($subject instanceof Role || $subject instanceof Permission) {
             $schoolId = null; // Role/permission definitions are instance-wide.
         } else {

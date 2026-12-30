@@ -33,6 +33,7 @@ use Illuminate\Support\Facades\Notification as NotificationFacade;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Pennant\Feature;
 use Laravel\Sanctum\Sanctum;
+use Spatie\Activitylog\Models\Activity;
 use Spatie\Permission\Models\Permission;
 
 beforeEach(function (): void {
@@ -1399,6 +1400,7 @@ it('keeps preserved payments and shared class seats when a cancellation is undon
         ->and(Transaction::query()->count())->toBe(1)
         ->and(data_get(EnrollmentWorkflowEvent::query()->where('event_type', 'reopened')->latest('id')->value('result'), 'payment_reversal.skipped'))
         ->toBeTrue();
+    expect(Activity::query()->where('event', 'enrollment_payment_reversed')->where('subject_id', $enrollment->id)->exists())->toBeFalse();
 });
 
 it('still reverses payments when reopening a completed transition', function (): void {
@@ -1418,7 +1420,20 @@ it('still reverses payments when reopening a completed transition', function ():
     ], 'undo-completed-payment');
     $this->actor->givePermissionTo(Permission::findOrCreate('Reopen:StudentEnrollment', 'web'));
 
+    $record = Activity::query()->where('event', 'enrollment_payment_recorded')->where('subject_id', $enrollment->id)->sole();
+    $transactionId = $record->properties->get('transaction_id');
+    expect($record->causer_id)->toBe($this->actor->id)
+        ->and((float) data_get($record->attribute_changes, 'attributes.amount'))->toBe(500.0);
+
     $coordinator->reopen($enrollment->refresh(), $this->actor, null, 'Cashier correction.', 'undo-completed-reopen-1');
+
+    $reversal = Activity::query()->where('event', 'enrollment_payment_reversed')->where('subject_id', $enrollment->id)->sole();
+    expect($reversal->causer_id)->toBe($this->actor->id)
+        ->and((int) $reversal->getAttribute('school_id'))->toBe($school->id)
+        ->and((float) data_get($reversal->attribute_changes, 'old.linked_amount'))->toBe(500.0)
+        ->and(data_get($reversal->attribute_changes, 'attributes.deleted_transaction_ids'))->toContain($transactionId)
+        ->and(data_get($reversal->attribute_changes, 'attributes.payment_links'))->toBe([])
+        ->and($reversal->toJson())->not->toContain('INV-UNDO-COMPLETED');
 
     expect(StudentTransaction::query()->where('student_enrollment_id', $enrollment->id)->exists())->toBeFalse()
         ->and(Transaction::query()->count())->toBe(0)

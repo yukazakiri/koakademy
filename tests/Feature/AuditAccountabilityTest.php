@@ -85,6 +85,38 @@ it('rejects global investigation access from staff without an audit grant on web
     $this->getJson('/api/v1/admin/audit-logs/export')->assertForbidden();
 });
 
+it('audits API authorization denials with verified actor and no credential values', function (): void {
+    $school = School::factory()->create();
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
+    Sanctum::actingAs($cashier, ['mobile:read']);
+
+    $this->getJson('/api/v1/admin/audit-logs?secret=should-not-be-logged')->assertForbidden();
+
+    $event = Activity::query()->where('log_name', 'security-request')->where('event', 'request_denied')->sole();
+    expect($event->causer_id)->toBe($cashier->id)
+        ->and($event->getAttribute('request_id'))->not->toBeNull()
+        ->and(AuditEventContext::read($event)['source'])->toBe('api')
+        ->and($event->properties->get('http_status'))->toBe(403)
+        ->and($event->toJson())->not->toContain('should-not-be-logged');
+});
+
+it('audits pre-authentication MCP failures without storing arguments or guessed tenant', function (): void {
+    $this->postJson('/mcp/koakademy', [
+        'jsonrpc' => '2.0',
+        'id' => 1,
+        'method' => 'tools/call',
+        'params' => ['name' => 'get-my-context-tool', 'arguments' => ['password' => 'never-copy-this-value']],
+    ])->assertUnauthorized();
+
+    $event = Activity::query()->where('log_name', 'security-request')->where('event', 'request_denied')->sole();
+    expect($event->causer_id)->toBeNull()
+        ->and($event->getAttribute('school_id'))->toBeNull()
+        ->and($event->getAttribute('request_id'))->not->toBeNull()
+        ->and(AuditEventContext::read($event)['source'])->toBe('mcp')
+        ->and($event->properties->get('http_status'))->toBe(401)
+        ->and($event->toJson())->not->toContain('never-copy-this-value');
+});
+
 it('returns only historical selected school evidence through API and MCP', function (): void {
     $school = School::factory()->create();
     $other = School::factory()->create();

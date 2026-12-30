@@ -5,22 +5,27 @@ declare(strict_types=1);
 use App\Enums\UserRole;
 use App\Mcp\Servers\KoAkademyServer;
 use App\Mcp\Tools\Admin\QueryAuditLogsTool;
+use App\Mcp\Tools\GetStudentProfileTool;
 use App\Models\Classes;
 use App\Models\ClassPost;
+use App\Models\Course;
 use App\Models\Faculty;
 use App\Models\School;
+use App\Models\Student;
 use App\Models\User;
 use App\Services\Audit\AuditAccess;
 use App\Services\Audit\AuditEventContext;
 use App\Services\Audit\AuditIntegrity;
 use App\Services\Audit\AuditJobContext;
+use App\Services\TenantContext;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Activitylog\Models\Activity;
 use Spatie\Activitylog\Support\ActivityLogStatus;
+use Spatie\Permission\Models\Permission;
 
 beforeEach(function (): void {
-    config(['activitylog.enabled' => true, 'activitylog.integrity_key' => null]);
+    config(['activitylog.enabled' => true, 'activitylog.integrity_key' => null, 'api.mcp.enabled' => true]);
     app(ActivityLogStatus::class)->enable();
 });
 
@@ -178,4 +183,57 @@ it('returns only historical selected school evidence through API and MCP', funct
             ->where('activity_logs_count', 1)
             ->where('activity_logs.0.description', 'Visible test evidence')
             ->etc());
+});
+
+
+it('captures authorized API student access without recording the search or profile content', function (): void {
+    $school = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $student = Student::factory()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'course_id' => Course::factory()->create(['school_id' => $school->id])->id,
+        'email' => 'private-profile@example.test',
+    ]);
+
+    $this->getJson("/api/v1/admin/records/students/{$student->id}")->assertUnauthorized();
+    expect(Activity::query()->where('log_name', 'sensitive-access')->exists())->toBeFalse();
+
+    Sanctum::actingAs($admin, ['*']);
+    $this->getJson("/api/v1/admin/records/students/{$student->id}?search=private-search-marker")->assertOk();
+
+    $event = Activity::query()->where('log_name', 'sensitive-access')->where('event', 'student_profile_viewed')
+        ->where('subject_id', $student->id)->sole();
+    expect($event->causer_id)->toBe($admin->id)
+        ->and((int) $event->getAttribute('school_id'))->toBe($school->id)
+        ->and($event->getAttribute('audit_request_id'))->not->toBeNull()
+        ->and(AuditEventContext::read($event)['source'])->toBe('api')
+        ->and($event->properties->get('http_status'))->toBe(200)
+        ->and($event->toJson())->not->toContain('private-search-marker', 'private-profile@example.test');
+});
+
+it('captures MCP student reads against the resolved subject with the authenticated actor', function (): void {
+    $school = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    Permission::findOrCreate('View:Student', 'web');
+    $admin->givePermissionTo('View:Student');
+    $admin->createToken('Audit test', ['mcp:read']);
+    app(TenantContext::class)->setCurrentSchool($school);
+    $student = Student::factory()->create([
+        'school_id' => $school->id,
+        'institution_id' => $school->id,
+        'course_id' => Course::factory()->create(['school_id' => $school->id])->id,
+        'email' => 'private-mcp-profile@example.test',
+    ]);
+
+    KoAkademyServer::actingAs($admin)->tool(GetStudentProfileTool::class, ['student_id' => $student->id])->assertOk();
+
+    $event = Activity::query()->where('log_name', 'sensitive-access')->where('event', 'student_profile_viewed')
+        ->where('subject_id', $student->id)->sole();
+    expect($event->causer_id)->toBe($admin->id)
+        ->and((int) $event->getAttribute('school_id'))->toBe($school->id)
+        ->and($event->getAttribute('audit_request_id'))->not->toBeNull()
+        ->and(AuditEventContext::read($event)['source'])->toBe('mcp')
+        ->and($event->properties->get('tool_name'))->toBe('get-student-profile-tool')
+        ->and($event->toJson())->not->toContain('private-mcp-profile@example.test');
 });

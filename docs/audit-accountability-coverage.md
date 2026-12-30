@@ -30,3 +30,10 @@ Sensitive related profile changes identify fields and record IDs, not their priv
 ## Required regression checks
 
 Test cross-school visibility and transfer, UUID subjects, actor snapshots, class deletion/moves, raw/bulk updates, redaction, role escalation, retention hold, web/API/MCP access parity and correlation. Run the existing PHP and frontend CI before deploying. A failed audit log write should roll back high-risk operations that are recorded within the same transaction; independently configured log database connections need explicit transactional design.
+
+
+## CI mutation candidate guard
+
+`python3 scripts/audit/check-mutation-coverage.py --report` lists potentially event-bypassing PHP calls across application, routes and bundled module source (including API and MCP). CI compares per-file/method candidate counts to `scripts/audit/mutation-baseline.json`. An increase or reduction requires an explicit baseline adjustment: inspect the exact mutation, supply a business audit event or document its reason for exclusion, add a regression test for sensitive changes, then regenerate the baseline with `--write-baseline`. Review the baseline diff as part of code review.
+
+The baseline is an inventory, not an approval or proof of coverage. The heuristic can miss dynamic calls, aliases, raw SQL, cascades, external modules, and data changes hidden behind variables; it can also flag operations already covered by explicit domain events. Counts can conceal same-file substitutions. Runtime evidence, manual reviews and database protections remain necessary.

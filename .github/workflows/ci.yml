@@ -289,6 +289,9 @@ jobs:
           mkdir -p "${HOME}/.cache/pint"
           vendor/bin/pint --test --parallel --cache-file="${HOME}/.cache/pint/pint.cache"
 
+      - name: Check audit mutation coverage inventory
+        run: python3 scripts/audit/check-mutation-coverage.py
+
       - name: Exercise stable and edge installer fixtures
         run: |
           bash tests/installer-release.sh stable

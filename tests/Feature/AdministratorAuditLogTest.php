@@ -6,7 +6,6 @@ use App\Enums\UserRole;
 use App\Models\User;
 use Illuminate\Support\Facades\Schema;
 use Inertia\Testing\AssertableInertia;
-use Spatie\Activitylog\Models\Activity;
 
 it('shows audit logs for administrators', function (): void {
     if (! Schema::hasTable('activity_log')) {
@@ -29,6 +28,6 @@ it('shows audit logs for administrators', function (): void {
             ->component('administrators/audit-logs/index', false)
             ->has('logs.data')
             ->has('analytics')
-            ->where('analytics.total', Activity::count())
+            ->where('analytics.total', \App\Services\Audit\AuditAccess::query($admin)->count())
         );
 });

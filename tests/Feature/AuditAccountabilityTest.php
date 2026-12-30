@@ -1,0 +1,106 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Enums\UserRole;
+use App\Mcp\Servers\KoAkademyServer;
+use App\Mcp\Tools\Admin\QueryAuditLogsTool;
+use App\Models\Classes;
+use App\Models\ClassPost;
+use App\Models\Faculty;
+use App\Models\School;
+use App\Models\User;
+use App\Services\Audit\AuditAccess;
+use App\Services\Audit\AuditEventContext;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
+use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
+
+beforeEach(function (): void {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
+});
+
+it('keeps audit ownership and actor identity historical even after a transfer', function (): void {
+    $school = School::factory()->create();
+    $other = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    $this->actingAs($admin);
+    $event = activity('audit-test')->performedOn($school)->causedBy($admin)->event('changed')->log('Historical school event');
+    DB::table('users')->where('id', $admin->id)->update(['school_id' => $other->id, 'name' => 'Renamed actor']);
+
+    $event->refresh();
+    expect((int) $event->getAttribute('school_id'))->toBe($school->id)
+        ->and(AuditEventContext::read($event)['actor_name'])->toBe($admin->name)
+        ->and(AuditAccess::query($admin, $other->id)->whereKey($event->id)->exists())->toBeFalse()
+        ->and(AuditAccess::query($admin, $school->id)->whereKey($event->id)->exists())->toBeTrue();
+});
+
+it('records UUID faculty identity without storing it in the numeric morph id', function (): void {
+    $school = School::factory()->create();
+    $faculty = Faculty::factory()->create(['school_id' => $school->id]);
+    $event = Activity::query()->where('log_name', 'faculty')
+        ->where('audit_subject_key', $faculty->id)->where('event', 'created')->sole();
+
+    expect($event->subject_id)->toBeNull()
+        ->and($event->getAttribute('audit_subject_key'))->toBe($faculty->id)
+        ->and((int) $event->getAttribute('school_id'))->toBe($school->id);
+});
+
+it('preserves class history and redacts LMS content values', function (): void {
+    $school = School::factory()->create();
+    $class = Classes::query()->create([
+        'school_id' => $school->id,
+        'subject_code' => 'CS-101',
+        'section' => 'A',
+        'school_year' => '2026-2027',
+        'semester' => 1,
+        'classification' => 'college',
+        'maximum_slots' => 30,
+    ]);
+    $post = ClassPost::query()->create([
+        'class_id' => $class->id, 'title' => 'Assignment', 'type' => 'assignment', 'content' => 'Private draft',
+    ]);
+    $post->update(['content' => 'Private revised draft', 'title' => 'Revised assignment']);
+    $event = Activity::query()->where('subject_type', ClassPost::class)
+        ->where('subject_id', $post->id)->where('event', 'updated')->sole();
+    $post->delete();
+
+    expect((int) $event->getAttribute('audit_class_id'))->toBe($class->id)
+        ->and((int) $event->getAttribute('school_id'))->toBe($school->id)
+        ->and(data_get($event->attribute_changes, 'old.content'))->toBe('[REDACTED]')
+        ->and(data_get($event->attribute_changes, 'attributes.content'))->toBe('[REDACTED]')
+        ->and(data_get($event->attribute_changes, 'attributes.title'))->toBe('Revised assignment')
+        ->and(Activity::query()->where('audit_class_id', $class->id)->where('id', $event->id)->exists())->toBeTrue();
+});
+
+it('rejects global investigation access from staff without an audit grant on web and API', function (): void {
+    $school = School::factory()->create();
+    $cashier = User::factory()->create(['role' => UserRole::Cashier, 'school_id' => $school->id]);
+    $this->actingAs($cashier)
+        ->get(portalUrlForAdministrators('/administrators/audit-logs'))->assertForbidden();
+    Sanctum::actingAs($cashier, ['*']);
+    $this->getJson('/api/v1/admin/audit-logs')->assertForbidden();
+    $this->getJson('/api/v1/admin/audit-logs/export')->assertForbidden();
+});
+
+it('returns only historical selected school evidence through API and MCP', function (): void {
+    $school = School::factory()->create();
+    $other = School::factory()->create();
+    $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);
+    activity('audit-test')->performedOn($school)->causedBy($admin)->log('Visible test evidence');
+    activity('audit-test')->performedOn($other)->causedBy($admin)->log('Other school evidence');
+
+    Sanctum::actingAs($admin, ['*']);
+    $response = $this->getJson('/api/v1/admin/audit-logs?log_name=audit-test&range=all')->assertOk();
+    expect(collect($response->json('data'))->pluck('description')->all())->toBe(['Visible test evidence']);
+
+    KoAkademyServer::actingAs($admin)
+        ->tool(QueryAuditLogsTool::class, ['source' => 'activity', 'log_name' => 'audit-test'])
+        ->assertOk()
+        ->assertStructuredContent(fn ($json) => $json
+            ->where('activity_logs_count', 1)
+            ->where('activity_logs.0.description', 'Visible test evidence')
+            ->etc());
+});

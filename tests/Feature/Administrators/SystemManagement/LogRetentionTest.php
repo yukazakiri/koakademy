@@ -226,12 +226,14 @@ it('protects its own cleanup audit trail from activity log purges', function ():
     $user = logRetentionAdministrator();
     activity('default')->causedBy($user)->log('Enrolled a student');
     activity('system-log-maintenance')->causedBy($user)->log('Purged telescope logs');
+    $held = activity('default')->causedBy($user)->log('Preserved investigation evidence');
+    DB::table('activity_log')->where('id', $held->id)->update(['retention_hold' => true]);
 
     $run = runLogCleanup(app(LogRetentionService::class), 'activity', 'purge');
 
     expect($run->status)->toBe('completed')
         ->and(DB::table((string) config('activitylog.database.table', 'activity_log'))->pluck('description')->all())
-        ->toContain('Purged telescope logs')
+        ->toContain('Purged telescope logs', 'Preserved investigation evidence')
         ->not->toContain('Enrolled a student');
 });
 

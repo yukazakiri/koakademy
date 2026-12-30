@@ -1,0 +1,32 @@
+# Audit accountability coverage
+
+The central activity log records business model events and explicit actions, not raw HTTP bodies. Web, REST, and MCP investigators use the same authorization and event-time school boundary. Instance administrators can inspect unclassified legacy events only in all-school context; no school is inferred from a present-day relationship. A legacy event with unknown ownership must not be assigned a school by guessing.
+
+## Investigation
+
+* Web: Administration → Audit Logs. Filter by exact record, historical parent class, actor, request ID, action and date.
+* REST: `GET /api/v1/admin/audit-logs` and `GET /api/v1/admin/audit-logs/export`, with the same query fields and access rules.
+* MCP: `query-audit-logs-tool` accepts activity record type/key, class ID, event, dates, actor and request ID. Invocation logs and data changes share a request ID where HTTP context exists.
+* UUID subjects preserve their key in `audit_subject_key`; the legacy numeric morph ID is null. The viewer should use the historical key.
+
+## Coverage registry (initial)
+
+| Mutation family | Current mechanism | Remaining work |
+|---|---|---|
+| Class, schedule, class enrollment | Explicit logged fields, bulk grade finalization service, MCP schedule paths | Inventory remaining raw writes and cascades |
+| LMS post, topic, comments, submission/attempt, grading config/categories | Model events, selected bulk paths | Other bulk/quiet paths; guarded content revision access |
+| Attendance | Model events and individual session record deletion | Bulk prefill/import and cascades |
+| Student profile | Model events and explicit web/API related-field history | Import/sync paths and direct DB writes |
+| Enrollment | Model events and existing domain workflow events | Unified workflow-event queries and queues |
+| Financial payments | Explicit cashier activity plus existing ledger/revisions | Adjustment/void/reversal and other finance entry points; unified ledger view |
+| Curriculum, faculty, rooms, departments, schools | Explicit model fields | Bulk operations, custom fields, SHS-specific models |
+| Account role assignments | Shared role service, role permission update events | Remaining permission creation/deletion, other grant APIs, Filament actions |
+| MCP and AI module bridge | Invocation and data event request correlation, selected bulk fixes | Every mutation tool and external module contract |
+| System settings, jobs, imports | Existing scattered domain logs | Coverage inventory and initiating actor propagation |
+| Evidence integrity | Retention holds in application cleanup; write operations denied by policy | Database-level append-only grants, cryptographic integrity verification, archive and recovery policy |
+
+Sensitive related profile changes identify fields and record IDs, not their private values. LMS content and answers are redacted in the general audit log; the relevant domain records remain the source of authorized content/revisions. This is not a compliance certification or a guarantee of complete mutation coverage. Database-level writes outside the application and unclassified historical records still require separate controls.
+
+## Required regression checks
+
+Test cross-school visibility and transfer, UUID subjects, actor snapshots, class deletion/moves, raw/bulk updates, redaction, role escalation, retention hold, web/API/MCP access parity and correlation. Run the existing PHP and frontend CI before deploying. A failed audit log write should roll back high-risk operations that are recorded within the same transaction; independently configured log database connections need explicit transactional design.

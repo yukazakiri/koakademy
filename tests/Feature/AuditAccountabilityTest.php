@@ -237,3 +237,9 @@ it('captures MCP student reads against the resolved subject with the authenticat
         ->and($event->properties->get('tool_name'))->toBe('get-student-profile-tool')
         ->and($event->toJson())->not->toContain('private-mcp-profile@example.test');
 });
+
+it('does not certify database privileges on unsupported connections', function (): void {
+    $this->artisan('audit:check-db-privileges')
+        ->expectsOutputToContain('PostgreSQL privilege verification unavailable')
+        ->assertFailed();
+});

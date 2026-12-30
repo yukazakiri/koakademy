@@ -60,3 +60,9 @@ An explicit allowlist of named web/API routes records successful sensitive HTTP 
 
 
 Selected MCP student profile, finance, statement of account, enrollment investigation, subject/grade, schedule and enrollment-audit reads produce central sensitive-access events after authorization and successful data preparation. The resolved model is the subject, rather than an ambiguous student number or free-text search. Existing MCP invocation records provide the request correlation and outcome separately.
+
+### Database privilege preflight
+
+Run `php artisan audit:check-db-privileges` from **each ordinary production runtime environment** (web, REST/MCP and ordinary queue workers), after migrations. The command inspects effective PostgreSQL privileges for both audit tables, without writing records or changing permissions. It fails on non-PostgreSQL connections, missing relations, missing read/insert permissions, ownership or membership in the owning role, superuser or role-creation authority, and update/delete/truncate/trigger grants. A passing check is not proof against privileged stored procedures, indirect role escalation, infrastructure compromise, missing sequence privileges or event deletion by an authorized maintenance role.
+
+Use distinct migration-owner, application runtime, and narrowly scoped audit-maintenance credentials. Never grant audit-table ownership to the runtime role. Keep automated activity cleanup disabled until an isolated retention worker and approved retention policy are configured; normal runtime credentials must never delete audit data. Do not run privilege changes against an existing production database without staging verification and a rollback plan.

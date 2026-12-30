@@ -319,6 +319,8 @@ final class GradeReleaseService
                 ->whereIn('school_year', $this->yearVariants($year))->where('semester', $semester)
                 ->orderByDesc('updated_at')->orderByDesc('id')->lockForUpdate()->first()
                 ?? new GradeReleaseClearance(['student_id' => $student->id, 'school_year' => $year, 'semester' => $semester]);
+            $before = $clearance->only(['is_cleared', 'cleared_by', 'cleared_at']);
+            $remarksChanged = $clearance->remarks !== $remarks;
             $clearance->fill([
                 'is_cleared' => $cleared, 'remarks' => $remarks,
                 'cleared_by' => $cleared ? $actor->id : null, 'cleared_at' => $cleared ? now() : null,
@@ -338,13 +340,15 @@ final class GradeReleaseService
                     'school_year' => $year,
                     'semester' => $semester,
                     'is_cleared' => $cleared,
-                    'remarks' => $remarks,
+                    'remarks_changed' => $remarksChanged,
+                ])
+                ->withChanges([
+                    'old' => $before,
+                    'attributes' => $clearance->only(['is_cleared', 'cleared_by', 'cleared_at']),
                 ])
                 ->log(
                     ($cleared ? 'Approved grade-release clearance' : 'Revoked grade-release clearance')
-                    ." for SY {$year}, Sem {$semester}"
-                    .(filled($remarks) ? " — Remarks: {$remarks}" : '')
-                    .'.'
+                    ." for SY {$year}, Sem {$semester}."
                 );
 
             unset($this->clearanceCache[$student->id]);

@@ -30,7 +30,8 @@ final class AuditChanges
                 'duration_ms', 'financial_document_id', 'tool_name', 'access_scope', 'updated_count', 'skipped_count',
                 'scope_school_id', 'filter_names', 'returned_count', 'match_count', 'evidence_upper_id',
                 'filter_subject_type', 'filter_subject_id', 'filter_class_id', 'filter_causer_id', 'filter_actor_user_id',
-                'filter_from', 'filter_to', 'filter_range', 'query_source',
+                'filter_from', 'filter_to', 'filter_range', 'query_source', 'school_year', 'semester',
+                'is_cleared', 'remarks_changed',
             ])->all() ?? []),
             'integrity_status' => AuditIntegrity::status($activity),
         ];

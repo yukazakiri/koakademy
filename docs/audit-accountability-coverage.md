@@ -81,3 +81,5 @@ After the signing cutover has been verified and the initial signed activity ID r
 ### Student-clearance audit gap
 
 The legacy `StudentClearance` model now logs creates, updates and deletes with student ownership resolved at event time, previous/current clearance state, academic period and actor. Private remarks are redacted before storage. The AI batch-clearance tool no longer performs an event-bypassing update: it requires a verified active school, locks the student and clearance rows, rejects an entire batch containing unavailable or out-of-school IDs, and records each successful model mutation. The existing approval requirement is unchanged. The disabled legacy Filament bulk-clearance page and the student-data transfer/purge bulk paths still require review before claiming full clearance coverage.
+
+Grade-release clearance is a distinct workflow. Its central audit event now includes the previous and resulting clearance status, approving actor and time, and a flag indicating remarks changed. Private remarks remain in the existing grade-release domain record for authorized access, not the general audit event description or properties.

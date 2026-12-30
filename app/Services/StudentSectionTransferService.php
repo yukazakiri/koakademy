@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Models\ClassAttendanceRecord;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Student;
@@ -89,9 +90,10 @@ final readonly class StudentSectionTransferService
             $classEnrollment->enrollment_status = ClassEnrollment::STATUS_ENROLLED;
             $classEnrollment->save();
 
-            \App\Models\ClassAttendanceRecord::query()
+            ClassAttendanceRecord::query()
                 ->where('class_enrollment_id', $classEnrollment->id)
-                ->update(['class_id' => $newClassId]);
+                ->lockForUpdate()->get()
+                ->each(fn (ClassAttendanceRecord $record) => $record->update(['class_id' => $newClassId]));
 
             // Update the corresponding subject enrollment
             $subjectEnrollment = $this->updateSubjectEnrollment(
@@ -102,6 +104,13 @@ final readonly class StudentSectionTransferService
                 $targetSemester,
                 (string) $oldClass->subject_code
             );
+
+            activity('class-lifecycle')->performedOn($oldClass)->event('student_transferred_out')
+                ->withProperties(['class_enrollment_id' => $classEnrollment->id])
+                ->withChanges([
+                    'old' => ['class_id' => $oldClassId],
+                    'attributes' => ['class_id' => $newClassId],
+                ])->log('Student transferred to another class');
 
             DB::commit();
 

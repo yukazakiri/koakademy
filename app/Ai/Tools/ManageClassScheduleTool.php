@@ -639,8 +639,13 @@ final class ManageClassScheduleTool implements Approvable, Tool
             return json_encode(['error' => true, 'message' => 'No room reference supplied. Pass room_id or room_name.']);
         }
 
-        $class->update(['room_id' => $room->id]);
-        Schedule::query()->where('class_id', $class->id)->where('delivery_mode', Classes::DELIVERY_FACE_TO_FACE)->update(['room_id' => $room->id]);
+        DB::transaction(function () use ($class, $room): void {
+            $class->update(['room_id' => $room->id]);
+            Schedule::query()->where('class_id', $class->id)
+                ->where('delivery_mode', Classes::DELIVERY_FACE_TO_FACE)
+                ->lockForUpdate()->get()
+                ->each(fn (Schedule $schedule) => $schedule->update(['room_id' => $room->id]));
+        });
 
         return json_encode([
             'success' => true,
@@ -672,8 +677,11 @@ final class ManageClassScheduleTool implements Approvable, Tool
         $sec = $class->section;
         $code = $class->subject_code;
 
-        Schedule::query()->where('class_id', $class->id)->delete();
-        $class->delete();
+        DB::transaction(function () use ($class): void {
+            Schedule::query()->where('class_id', $class->id)->lockForUpdate()->get()
+                ->each(fn (Schedule $schedule) => $schedule->delete());
+            $class->delete();
+        });
 
         return json_encode([
             'success' => true,

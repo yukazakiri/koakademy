@@ -1248,6 +1248,7 @@ final class ProfileController extends Controller
     private function syncStudentProfileRelations(Student $student, array $validated): void
     {
         $studentContactId = $this->upsertProfileRelatedRecord(
+            $student,
             'student_contacts',
             $student->student_contact_id,
             $this->studentContactAttributes($student, $validated),
@@ -1258,6 +1259,7 @@ final class ProfileController extends Controller
         }
 
         $studentEducationInfoId = $this->upsertProfileRelatedRecord(
+            $student,
             'student_education_info',
             $student->student_education_id,
             $this->studentEducationAttributes($validated),
@@ -1268,6 +1270,7 @@ final class ProfileController extends Controller
         }
 
         $studentParentInfoId = $this->upsertProfileRelatedRecord(
+            $student,
             'student_parents_info',
             $student->student_parent_info,
             $this->studentParentAttributes($validated),
@@ -1278,6 +1281,7 @@ final class ProfileController extends Controller
         }
 
         $studentPersonalInfoId = $this->upsertProfileRelatedRecord(
+            $student,
             'students_personal_info',
             $student->student_personal_id,
             $this->studentPersonalInfoAttributes($validated),
@@ -1295,7 +1299,7 @@ final class ProfileController extends Controller
     /**
      * @param  array<string, mixed>  $attributes
      */
-    private function upsertProfileRelatedRecord(string $table, ?int $id, array $attributes): ?int
+    private function upsertProfileRelatedRecord(Student $student, string $table, ?int $id, array $attributes): ?int
     {
         $attributes = $this->existingColumnAttributes($table, $attributes);
 
@@ -1305,7 +1309,11 @@ final class ProfileController extends Controller
                     $attributes['updated_at'] = now();
                 }
 
+                $before = \App\Services\Audit\RelatedStudentAudit::before($table, $id, $attributes);
                 DB::table($table)->where('id', $id)->update($attributes);
+                if ($before !== []) {
+                    \App\Services\Audit\RelatedStudentAudit::record($student, $table, $id, $before, $attributes);
+                }
             }
 
             return $id;
@@ -1325,7 +1333,10 @@ final class ProfileController extends Controller
             $attributes['updated_at'] = now();
         }
 
-        return (int) DB::table($table)->insertGetId($attributes);
+        $relatedId = (int) DB::table($table)->insertGetId($attributes);
+        \App\Services\Audit\RelatedStudentAudit::record($student, $table, $relatedId, [], $attributes, created: true);
+
+        return $relatedId;
     }
 
     /**

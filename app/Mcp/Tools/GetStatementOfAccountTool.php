@@ -7,6 +7,7 @@ namespace App\Mcp\Tools;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\StudentEnrollment;
 use App\Models\User;
+use App\Services\Audit\SensitiveAccess;
 use App\Services\EnrollmentBillingService;
 use App\Services\StudentFinanceAccessService;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -109,6 +110,8 @@ final class GetStatementOfAccountTool extends Tool
             $enrollment->studentTuition,
             (float) $enrollment->additionalFees->sum('amount'),
         );
+
+        SensitiveAccess::record($user, 'statement_of_account_response', $enrollment, ['tool_name' => 'get-statement-of-account-tool']);
 
         return Response::structured([
             'enrollment_id' => $enrollment->id,

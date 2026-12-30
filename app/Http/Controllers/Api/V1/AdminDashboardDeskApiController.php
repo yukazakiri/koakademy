@@ -24,6 +24,7 @@ use App\Models\StudentTuition;
 use App\Models\StudentTuitionUpdateRequest;
 use App\Models\SubjectEnrollment;
 use App\Models\User;
+use App\Services\Audit\AuditAccess;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeReleaseService;
 use App\Services\ObservabilityToolsSettingsService;
@@ -39,7 +40,6 @@ use Illuminate\Support\Str;
 use Modules\EnterpriseReporting\Services\ConsolidatedEnrollmentReport;
 use Modules\Inventory\Models\InventoryBorrowing;
 use Modules\Inventory\Models\InventoryProduct;
-use Spatie\Activitylog\Models\Activity;
 use Throwable;
 
 final class AdminDashboardDeskApiController extends Controller
@@ -1490,7 +1490,7 @@ final class AdminDashboardDeskApiController extends Controller
                 return [];
             }
 
-            $activities = Activity::query()
+            $activities = AuditAccess::query(auth()->user())
                 ->with('causer:id,name')
                 ->latest('created_at')
                 ->limit(15)

@@ -147,15 +147,21 @@ final class AdministratorRolesController extends Controller
             }
         }
 
-        $role = Role::create([
-            'name' => $validated['name'],
-            'guard_name' => 'web',
-        ]);
+        DB::transaction(function () use ($validated): void {
+            $role = Role::create([
+                'name' => $validated['name'],
+                'guard_name' => 'web',
+            ]);
 
-        if (! empty($validated['permissions'])) {
-            $permissions = Permission::whereIn('name', $validated['permissions'])->get();
-            $role->syncPermissions($permissions);
-        }
+            if (! empty($validated['permissions'])) {
+                $permissions = Permission::whereIn('name', $validated['permissions'])->get();
+                $role->syncPermissions($permissions);
+            }
+
+            activity('access-control')->performedOn($role)->event('role_created')
+                ->withChanges(['attributes' => ['name' => $role->name, 'guard_name' => $role->guard_name, 'permissions' => $role->permissions()->orderBy('name')->pluck('name')->all()]])
+                ->log('Role created');
+        });
 
         return redirect()->route('administrators.roles.index')
             ->with('success', 'Role created successfully.');
@@ -204,14 +210,18 @@ final class AdministratorRolesController extends Controller
             }
         }
 
-        $role->update([
-            'name' => $validated['name'],
-        ]);
-
-        if (isset($validated['permissions'])) {
-            $permissions = Permission::whereIn('name', $validated['permissions'])->get();
-            $role->syncPermissions($permissions);
-        }
+        DB::transaction(function () use ($role, $validated): void {
+            $before = ['name' => $role->name, 'permissions' => $role->permissions()->orderBy('name')->pluck('name')->all()];
+            $role->update(['name' => $validated['name']]);
+            if (isset($validated['permissions'])) {
+                $role->syncPermissions(Permission::whereIn('name', $validated['permissions'])->get());
+            }
+            $after = ['name' => $role->name, 'permissions' => $role->permissions()->orderBy('name')->pluck('name')->all()];
+            if ($before !== $after) {
+                activity('access-control')->performedOn($role)->event('role_updated')
+                    ->withChanges(['old' => $before, 'attributes' => $after])->log('Role permissions changed');
+            }
+        });
 
         return redirect()->route('administrators.roles.index')
             ->with('success', 'Role updated successfully.');
@@ -323,7 +333,12 @@ final class AdministratorRolesController extends Controller
                 ->with('error', "Cannot delete role '{$role->name}' because it has {$usersCount} user(s) assigned to it.");
         }
 
-        $role->delete();
+        DB::transaction(function () use ($role): void {
+            $before = ['name' => $role->name, 'guard_name' => $role->guard_name, 'permissions' => $role->permissions()->orderBy('name')->pluck('name')->all()];
+            $role->delete();
+            activity('access-control')->performedOn($role)->event('role_deleted')
+                ->withChanges(['old' => $before])->log('Role deleted');
+        });
 
         return redirect()->route('administrators.roles.index')
             ->with('success', 'Role deleted successfully.');
@@ -354,14 +369,17 @@ final class AdministratorRolesController extends Controller
         $systemRole = UserSystemRoleService::fromName($role->name);
         if ($systemRole instanceof UserRole) {
             abort_unless($actor->role !== null && in_array($systemRole, $actor->role->getManageableRoles(), true), 403);
-            app(UserSystemRoleService::class)->assign($user, $systemRole);
             if ($role->name !== $systemRole->value) {
                 foreach ($role->permissions as $permission) {
                     abort_unless($this->userHasAnyPermission($actor, $permission->name), 403);
                 }
-                $user->assignRole($role);
-                $user->unsetRelation('roles');
             }
+            DB::transaction(function () use ($user, $role, $systemRole): void {
+                app(UserSystemRoleService::class)->assign($user, $systemRole);
+                if ($role->name !== $systemRole->value) {
+                    $this->auditAdditionalRoleAssignment($user, fn () => $user->assignRole($role));
+                }
+            });
         } else {
             foreach ($role->permissions as $permission) {
                 abort_unless($this->userHasAnyPermission($actor, $permission->name), 403);
@@ -370,7 +388,7 @@ final class AdministratorRolesController extends Controller
             if ($user->role !== null) {
                 app(UserSystemRoleService::class)->assign($user, $user->role, [$role->id]);
             } else {
-                $user->syncRoles([$role]);
+                $this->auditAdditionalRoleAssignment($user, fn () => $user->syncRoles([$role]));
             }
         }
 
@@ -390,10 +408,15 @@ final class AdministratorRolesController extends Controller
             'guard_name' => ['nullable', 'string', 'max:255'],
         ]);
 
-        Permission::create([
-            'name' => $validated['name'],
-            'guard_name' => $validated['guard_name'] ?? 'web',
-        ]);
+        DB::transaction(function () use ($validated): void {
+            $permission = Permission::create([
+                'name' => $validated['name'],
+                'guard_name' => $validated['guard_name'] ?? 'web',
+            ]);
+            activity('access-control')->performedOn($permission)->event('permission_created')
+                ->withChanges(['attributes' => ['name' => $permission->name, 'guard_name' => $permission->guard_name]])
+                ->log('Permission created');
+        });
 
         return redirect()->route('administrators.roles.index')
             ->with('success', 'Permission created successfully.');
@@ -406,10 +429,35 @@ final class AdministratorRolesController extends Controller
     {
         $this->authorizeRolesAccess('Delete:Permission');
 
-        $permission->delete();
+        DB::transaction(function () use ($permission): void {
+            $before = [
+                'name' => $permission->name,
+                'guard_name' => $permission->guard_name,
+                'roles' => $permission->roles()->orderBy('name')->pluck('name')->all(),
+                'direct_grants' => DB::table('model_has_permissions')->where('permission_id', $permission->id)->get(['model_type', 'model_id'])->map(fn ($grant): array => (array) $grant)->all(),
+            ];
+            $permission->delete();
+            activity('access-control')->performedOn($permission)->event('permission_deleted')
+                ->withChanges(['old' => $before])->log('Permission deleted');
+        });
 
         return redirect()->route('administrators.roles.index')
             ->with('success', 'Permission deleted successfully.');
+    }
+
+    private function auditAdditionalRoleAssignment(User $user, callable $mutation): void
+    {
+        DB::transaction(function () use ($user, $mutation): void {
+            $before = $user->roles()->orderBy('name')->pluck('name')->all();
+            $mutation();
+            $user->unsetRelation('roles');
+            $after = $user->roles()->orderBy('name')->pluck('name')->all();
+            if ($before !== $after) {
+                activity('access-control')->performedOn($user)->event('roles_changed')
+                    ->withChanges(['old' => ['roles' => $before], 'attributes' => ['roles' => $after]])
+                    ->log('User role assignments changed');
+            }
+        });
     }
 
     /**

@@ -7,6 +7,7 @@ namespace App\Jobs;
 use App\Models\ClassEnrollment;
 use App\Models\StudentEnrollment;
 use App\Models\User;
+use App\Services\Audit\AuditJobContext;
 use App\Services\StudentSectionTransferService;
 use App\Services\StudentTransferEmailService;
 use Exception;
@@ -82,7 +83,11 @@ final class MoveStudentToSectionJob implements ShouldQueue
             }
 
             // Perform the transfer
-            $result = $studentSectionTransferService->transferStudent($classEnrollment, $this->newClassId);
+            $result = app(AuditJobContext::class)->run(
+                $this->initiatedByUserId,
+                $this->jobId,
+                fn () => $studentSectionTransferService->transferStudent($classEnrollment, $this->newClassId),
+            );
 
             // Send email notifications
             $emailResults = $studentTransferEmailService->sendTransferNotifications($result, $this->notifyStudent);

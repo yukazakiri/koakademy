@@ -6,6 +6,7 @@ namespace App\Mcp\Tools;
 
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\Student;
+use App\Services\Audit\SensitiveAccess;
 use App\Services\StudentInvestigationService;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -52,6 +53,8 @@ final class InvestigateStudentFinancesTool extends Tool
         $semester = $request->get('semester') ? (int) $request->get('semester') : null;
 
         $report = $this->investigationService->investigateFinances($student, $schoolYear, $semester);
+
+        SensitiveAccess::record($user, 'student_finance_viewed', $student, ['tool_name' => 'investigate-student-finances-tool']);
 
         return Response::structured($report);
     }

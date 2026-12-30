@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Contracts\RecordsActivity;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * @property-read string $formatted_semester
@@ -20,8 +23,10 @@ use Override;
  *
  * @mixin \Eloquent
  */
-final class StudentClearance extends Model
+final class StudentClearance extends Model implements RecordsActivity
 {
+    use LogsActivity;
+
     #[Override]
     protected $fillable = [
         'student_id',
@@ -48,6 +53,15 @@ final class StudentClearance extends Model
             'semester' => $generalSetting->semester,
             'is_cleared' => false,
         ]);
+    }
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->useLogName('student_clearances')
+            ->logOnly(['student_id', 'academic_year', 'semester', 'is_cleared', 'remarks', 'cleared_by', 'cleared_at'])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges();
     }
 
     /**

@@ -30,6 +30,7 @@ final class McpAuditLog extends Model
         'http_status',
         'duration_ms',
         'ip_address',
+        'request_id',
         'created_at',
     ];
 

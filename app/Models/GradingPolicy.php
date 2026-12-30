@@ -9,10 +9,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class GradingPolicy extends Model
 {
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [
@@ -21,6 +24,20 @@ final class GradingPolicy extends Model
         'active_version_id',
         'created_by',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'school_id',
+                'name',
+                'active_version_id',
+                'created_by',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('grading_policies');
+    }
 
     /** @return BelongsTo<School, $this> */
     public function school(): BelongsTo

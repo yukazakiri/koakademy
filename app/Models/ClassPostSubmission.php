@@ -10,10 +10,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassPostSubmission extends Model
 {
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [
@@ -33,6 +36,31 @@ final class ClassPostSubmission extends Model
         'unsubmitted_at',
         'graded_at',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_post_id',
+                'student_id',
+                'points',
+                'rubric_scores',
+                'status',
+                'attempt_number',
+                'is_late',
+                'is_excused',
+                'submitted_at',
+                'unsubmitted_at',
+                'graded_at',
+                'content',
+                'attachments',
+                'feedback',
+                'quiz_answers',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('class_submissions');
+    }
 
     public function classPost(): BelongsTo
     {

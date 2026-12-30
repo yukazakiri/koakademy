@@ -98,6 +98,7 @@ it('records redacted MCP audit logs for every /mcp/koakademy call', function ():
     expect($log)->not->toBeNull()
         ->and($log->user_id)->toBe($admin->id)
         ->and($log->rpc_method)->toBe('tools/call')
+        ->and($log->request_id)->not->toBeNull()
         ->and($log->tool_name)->toBe('get-my-context-tool')
         ->and($log->status)->toBe('ok')
         ->and($log->http_status)->toBe(200)

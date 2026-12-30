@@ -580,8 +580,13 @@ final class ManageClassScheduleTool extends Tool
             ]);
         }
 
-        $class->update(['room_id' => $room->id]);
-        Schedule::query()->where('class_id', $class->id)->where('delivery_mode', Classes::DELIVERY_FACE_TO_FACE)->update(['room_id' => $room->id]);
+        DB::transaction(function () use ($class, $room): void {
+            $class->update(['room_id' => $room->id]);
+            Schedule::query()->where('class_id', $class->id)
+                ->where('delivery_mode', Classes::DELIVERY_FACE_TO_FACE)
+                ->lockForUpdate()->get()
+                ->each(fn (Schedule $schedule) => $schedule->update(['room_id' => $room->id]));
+        });
 
         return Response::structured([
             'success' => true,
@@ -626,7 +631,8 @@ final class ManageClassScheduleTool extends Tool
         $classId = $class->id;
 
         DB::transaction(function () use ($class): void {
-            Schedule::query()->where('class_id', $class->id)->delete();
+            Schedule::query()->where('class_id', $class->id)->lockForUpdate()->get()
+                ->each(fn (Schedule $schedule) => $schedule->delete());
             $class->delete();
         });
 

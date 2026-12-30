@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * @property AttendanceStatus $status
@@ -20,6 +22,7 @@ use Override;
 final class ClassAttendanceRecord extends Model
 {
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [
@@ -39,6 +42,30 @@ final class ClassAttendanceRecord extends Model
         'marked_by',
         'marked_at',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_attendance_session_id',
+                'class_enrollment_id',
+                'class_id',
+                'student_id',
+                'status',
+                'excuse_status',
+                'excuse_submitted_at',
+                'excuse_reviewed_at',
+                'excuse_reviewed_by',
+                'marked_by',
+                'marked_at',
+                'excuse_reason',
+                'excuse_review_note',
+                'excuse_attachment_path',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('attendance_records');
+    }
 
     public function session(): BelongsTo
     {

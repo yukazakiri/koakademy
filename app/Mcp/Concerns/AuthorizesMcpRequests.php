@@ -43,6 +43,7 @@ trait AuthorizesMcpRequests
         }
 
         $this->currentCaller = $user;
+        request()->attributes->set('koakademy_mcp_audit_actor', $user);
 
         // MCP HTTP requests arrive with a Sanctum or Passport token. The testing
         // harness authenticates the user directly, so only tests may resolve

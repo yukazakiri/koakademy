@@ -8,6 +8,7 @@ use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\User;
 use App\Services\Ai\InstitutionEntityResolver;
 use App\Services\Ai\StudentFinancialSummaryService;
+use App\Services\Audit\SensitiveAccess;
 use App\Services\StudentFinanceAccessService;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -107,6 +108,8 @@ final class GetStudentFinancialSummaryTool extends Tool
             includePayments: (bool) ($validated['include_payments'] ?? true),
             paymentLimit: (int) ($validated['payment_limit'] ?? 10),
         );
+
+        SensitiveAccess::record($user, 'student_finance_viewed', $student, ['tool_name' => 'get-student-financial-summary-tool']);
 
         return Response::structured($summary);
     }

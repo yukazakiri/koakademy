@@ -5,10 +5,14 @@ declare(strict_types=1);
 use App\Enums\UserRole;
 use App\Models\User;
 use App\Services\UserSystemRoleService;
+use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
 beforeEach(function (): void {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
     Permission::findOrCreate('ViewAny:User', 'web');
     Permission::findOrCreate('Update:User', 'web');
     Permission::findOrCreate('ViewAny:Role', 'web');
@@ -281,6 +285,10 @@ it('allows assigning a custom role when actor holds all its permissions', functi
         ])
         ->assertRedirect(route('administrators.roles.index'));
 
+    $event = Activity::query()->where('event', 'roles_changed')->where('subject_id', $target->id)->latest('id')->firstOrFail();
+    expect($event->causer_id)->toBe($actor->id)
+        ->and(data_get($event->attribute_changes, 'attributes.roles'))->toContain('allowed_custom_role');
+
     expect($target->fresh()->hasRole('allowed_custom_role'))->toBeTrue();
     expect($target->fresh()->role)->toBe(UserRole::Student);
 });
@@ -480,4 +488,26 @@ it('allows updating profile in Filament user editor without Assign:Role when rol
 
     expect($target->fresh()->name)->toBe('Updated Instructor Name');
     expect($target->fresh()->role)->toBe(UserRole::Instructor);
+});
+
+it('records role creation and deletion with historical permissions', function (): void {
+    $actor = User::factory()->create(['role' => UserRole::Admin]);
+    $actor->givePermissionTo(['Create:Role', 'Delete:Role', 'some_privileged_perm']);
+
+    $this->actingAs($actor)->post(portalUrlForAdministrators('/administrators/roles'), [
+        'name' => 'audit_lifecycle_role',
+        'permissions' => ['some_privileged_perm'],
+    ])->assertRedirect(route('administrators.roles.index'));
+
+    $role = Role::query()->where('name', 'audit_lifecycle_role')->firstOrFail();
+    $created = Activity::query()->where('event', 'role_created')->where('subject_id', $role->id)->sole();
+    expect($created->causer_id)->toBe($actor->id)
+        ->and(data_get($created->attribute_changes, 'attributes.permissions'))->toContain('some_privileged_perm');
+
+    $this->actingAs($actor)->delete(portalUrlForAdministrators('/administrators/roles/'.$role->id))
+        ->assertRedirect(route('administrators.roles.index'));
+
+    $deleted = Activity::query()->where('event', 'role_deleted')->where('subject_id', $role->id)->sole();
+    expect($deleted->causer_id)->toBe($actor->id)
+        ->and(data_get($deleted->attribute_changes, 'old.permissions'))->toContain('some_privileged_perm');
 });

@@ -114,7 +114,7 @@ final class ClassTopicService
             ClassPost::query()
                 ->where('class_id', $class->id)
                 ->where('topic_id', $topic->id)
-                ->update(['topic_id' => null]);
+                ->get()->each(fn (ClassPost $post) => $post->update(['topic_id' => null]));
 
             $topic->delete();
         });
@@ -152,14 +152,14 @@ final class ClassTopicService
                 ClassTopic::query()
                     ->where('class_id', $class->id)
                     ->where('id', $topicId)
-                    ->update(['sort_order' => $order++]);
+                    ->firstOrFail()->update(['sort_order' => $order++]);
             }
 
             foreach (array_diff($ownedTopicIds, $normalizedIds) as $remainingId) {
                 ClassTopic::query()
                     ->where('class_id', $class->id)
                     ->where('id', $remainingId)
-                    ->update(['sort_order' => $order++]);
+                    ->firstOrFail()->update(['sort_order' => $order++]);
             }
         });
 

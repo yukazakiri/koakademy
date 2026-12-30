@@ -1,0 +1,289 @@
+{
+  "app/Ai/Tools/ManageClassScheduleTool.php": {
+    "delete": 1,
+    "update": 1
+  },
+  "app/Ai/Tools/ManageSubjectEnrollmentTool.php": {
+    "delete": 2,
+    "update": 1
+  },
+  "app/Console/Commands/BackfillClassSubjectCodes.php": {
+    "savequietly": 1
+  },
+  "app/Console/Commands/NormalizeStudentGenderCommand.php": {
+    "update": 1
+  },
+  "app/Console/Commands/PennantActivateScheduledFeatures.php": {
+    "update": 1,
+    "updateorinsert": 1
+  },
+  "app/Console/Commands/PruneNotificationsCommand.php": {
+    "delete": 1
+  },
+  "app/Console/Commands/PruneSessionsCommand.php": {
+    "delete": 1
+  },
+  "app/Console/Commands/ReconcileUserSystemRoles.php": {
+    "update": 1
+  },
+  "app/Console/Commands/SetDatabaseTimezone.php": {
+    "statement": 2
+  },
+  "app/Enrollment/EnrollmentAssignmentService.php": {
+    "savequietly": 1
+  },
+  "app/Enrollment/EnrollmentPaymentService.php": {
+    "delete": 3
+  },
+  "app/Enrollment/EnrollmentPolicyManager.php": {
+    "update": 1
+  },
+  "app/Enrollment/LegacyEnrollmentWorkflowAdapter.php": {
+    "delete": 4
+  },
+  "app/Enterprise/EntitlementService.php": {
+    "insertorignore": 2,
+    "update": 1
+  },
+  "app/Filament/Pages/ManageStudentClearances.php": {
+    "insert": 2,
+    "update": 1
+  },
+  "app/Http/Controllers/AdministratorAiController.php": {
+    "delete": 1
+  },
+  "app/Http/Controllers/AdministratorClassManagementController.php": {
+    "update": 1
+  },
+  "app/Http/Controllers/AdministratorEnrollmentManagementController.php": {
+    "delete": 3,
+    "deletequietly": 1,
+    "savequietly": 2,
+    "update": 3
+  },
+  "app/Http/Controllers/AdministratorFacultyManagementController.php": {
+    "update": 1
+  },
+  "app/Http/Controllers/AdministratorFeatureToggleController.php": {
+    "delete": 1,
+    "insert": 1,
+    "insertgetid": 1,
+    "update": 1
+  },
+  "app/Http/Controllers/AdministratorSchedulingAnalyticsController.php": {
+    "update": 1
+  },
+  "app/Http/Controllers/AdministratorSchoolCapabilityController.php": {
+    "upsert": 1
+  },
+  "app/Http/Controllers/AdministratorStudentManagementController.php": {
+    "delete": 8,
+    "forcedelete": 11,
+    "insertgetid": 1,
+    "update": 2,
+    "upsert": 1
+  },
+  "app/Http/Controllers/AdministratorSystemManagementController.php": {
+    "delete": 2,
+    "insert": 1,
+    "update": 3
+  },
+  "app/Http/Controllers/Api/V1/AdminEnrollmentManagementApiController.php": {
+    "delete": 3,
+    "deletequietly": 1,
+    "restore": 1,
+    "savequietly": 2,
+    "update": 3
+  },
+  "app/Http/Controllers/Api/V1/AdminRecordsApiController.php": {
+    "insert": 1
+  },
+  "app/Http/Controllers/Api/V1/AdminStudentIdCardApiController.php": {
+    "insertgetid": 1,
+    "updateorinsert": 1
+  },
+  "app/Http/Controllers/Api/V1/ClassEnrollmentController.php": {
+    "upsert": 1
+  },
+  "app/Http/Controllers/Api/V1/GuardianCompanionApiController.php": {
+    "savequietly": 1
+  },
+  "app/Http/Controllers/Api/V1/NotificationApiController.php": {
+    "delete": 1
+  },
+  "app/Http/Controllers/Api/V1/ProfileController.php": {
+    "insertgetid": 1,
+    "update": 1
+  },
+  "app/Http/Controllers/Api/V1/StudentAlumniController.php": {
+    "savequietly": 1
+  },
+  "app/Http/Controllers/Api/V1/StudentPortalController.php": {
+    "savequietly": 1
+  },
+  "app/Http/Controllers/EnrollmentRegistrationController.php": {
+    "insertgetid": 4
+  },
+  "app/Http/Controllers/FacultyClassController.php": {
+    "savequietly": 1
+  },
+  "app/Http/Controllers/GoogleCalendarController.php": {
+    "delete": 1,
+    "insert": 2
+  },
+  "app/Http/Controllers/ProfileController.php": {
+    "insertgetid": 1,
+    "update": 1
+  },
+  "app/Http/Controllers/SetupController.php": {
+    "update": 1
+  },
+  "app/Http/Middleware/EnsureSystemIsSetup.php": {
+    "update": 1
+  },
+  "app/Jobs/CleanSystemLogs.php": {
+    "update": 1
+  },
+  "app/Jobs/GenerateBulkAssessmentsJob.php": {
+    "insert": 1
+  },
+  "app/Jobs/GenerateStudentSoaPdfJob.php": {
+    "update": 3
+  },
+  "app/Jobs/SendEventReminder.php": {
+    "increment": 1
+  },
+  "app/Jobs/SendFinancialDocumentJob.php": {
+    "update": 2
+  },
+  "app/Jobs/SendTransactionReceiptJob.php": {
+    "update": 2
+  },
+  "app/Learning/ClassGradingService.php": {
+    "delete": 1
+  },
+  "app/Learning/ClassTopicService.php": {
+    "update": 3
+  },
+  "app/Mcp/Tools/Faculty/EncodeAndSubmitClassGradesTool.php": {
+    "update": 1
+  },
+  "app/Mcp/Tools/ManageClassScheduleTool.php": {
+    "delete": 1,
+    "update": 1
+  },
+  "app/Mcp/Tools/ManageSubjectEnrollmentTool.php": {
+    "delete": 2,
+    "update": 1
+  },
+  "app/Models/Classes.php": {
+    "savequietly": 1
+  },
+  "app/Models/Department.php": {
+    "update": 1
+  },
+  "app/Models/Student.php": {
+    "delete": 1,
+    "forcedelete": 1
+  },
+  "app/Models/StudentEnrollment.php": {
+    "savequietly": 1
+  },
+  "app/Modules/ModulePermissionService.php": {
+    "insert": 1
+  },
+  "app/Modules/ModuleStateRepository.php": {
+    "upsert": 3
+  },
+  "app/Services/Ai/AiChatRunService.php": {
+    "update": 1
+  },
+  "app/Services/Ai/SectionTransferService.php": {
+    "delete": 1
+  },
+  "app/Services/Auth/AccountEmailChangeService.php": {
+    "delete": 1,
+    "update": 6
+  },
+  "app/Services/CalendarFeedService.php": {
+    "savequietly": 2
+  },
+  "app/Services/ClassAssignmentService.php": {
+    "update": 1
+  },
+  "app/Services/EnrollmentLoadChangeService.php": {
+    "delete": 1,
+    "update": 2
+  },
+  "app/Services/EnrollmentTransferService.php": {
+    "delete": 1,
+    "savequietly": 2,
+    "update": 3
+  },
+  "app/Services/EnrollmentWaitlistService.php": {
+    "savequietly": 1,
+    "update": 2
+  },
+  "app/Services/FeatureManagementService.php": {
+    "delete": 1,
+    "insert": 1,
+    "update": 1,
+    "upsert": 1
+  },
+  "app/Services/FeatureToggleService.php": {
+    "delete": 1,
+    "insert": 1,
+    "update": 1
+  },
+  "app/Services/GradeReleaseNotificationService.php": {
+    "update": 1
+  },
+  "app/Services/LegalNoticeSettingsService.php": {
+    "truncate": 5
+  },
+  "app/Services/LogRetentionService.php": {
+    "increment": 3
+  },
+  "app/Services/OnlineUserPresenceService.php": {
+    "insert": 1,
+    "update": 2
+  },
+  "app/Services/Push/AdminPushBroadcastService.php": {
+    "insert": 1
+  },
+  "app/Services/RegistrarStudentProfileImportService.php": {
+    "insertgetid": 1,
+    "update": 1
+  },
+  "app/Services/Scheduling/SchedulingService.php": {
+    "delete": 1,
+    "update": 1
+  },
+  "app/Services/StudentConfigurationService.php": {
+    "upsert": 1
+  },
+  "app/Services/StudentCredentialRequestService.php": {
+    "savequietly": 1
+  },
+  "app/Services/StudentDataTransferService.php": {
+    "update": 5
+  },
+  "app/Services/StudentOrganizationAssignmentService.php": {
+    "update": 1
+  },
+  "app/Services/StudentSectionTransferService.php": {
+    "update": 1
+  },
+  "app/Services/StudentTuitionUpdateRequestService.php": {
+    "update": 1
+  },
+  "app/Services/TransactionAcademicPeriodReconciliationService.php": {
+    "update": 2
+  },
+  "app/Services/UserSecurityActivityService.php": {
+    "update": 1
+  },
+  "app/Services/UserSystemRoleService.php": {
+    "update": 1
+  }
+}

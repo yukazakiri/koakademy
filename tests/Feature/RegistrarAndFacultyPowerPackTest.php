@@ -20,6 +20,7 @@ use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
 use Laravel\Pennant\Feature;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Permission\Models\Permission;
 
 beforeEach(function (): void {
     GeneralSetting::factory()->create([
@@ -411,6 +412,9 @@ it('filters audit logs by subject_id and custom date range, scopes by tenant, an
         'role' => UserRole::Registrar,
         'school_id' => $schoolB->id,
     ]);
+
+    Permission::findOrCreate('view_audit_logs', 'web');
+    $registrarA->givePermissionTo('view_audit_logs');
 
     app(TenantContext::class)->setCurrentSchool($schoolA);
 

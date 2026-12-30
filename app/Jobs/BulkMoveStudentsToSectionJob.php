@@ -7,6 +7,7 @@ namespace App\Jobs;
 use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\User;
+use App\Services\Audit\AuditJobContext;
 use App\Services\StudentSectionTransferService;
 use App\Services\StudentTransferEmailService;
 use Exception;
@@ -342,7 +343,11 @@ final class BulkMoveStudentsToSectionJob implements ShouldQueue
             }
 
             try {
-                $transferResult = $studentSectionTransferService->transferStudent($classEnrollment, $newClassId);
+                $transferResult = app(AuditJobContext::class)->run(
+                    $this->initiatedByUserId,
+                    $this->jobId,
+                    fn () => $studentSectionTransferService->transferStudent($classEnrollment, $newClassId),
+                );
                 $results['successful_transfers'][] = $transferResult;
                 $results['success_count']++;
 

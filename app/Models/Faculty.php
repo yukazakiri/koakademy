@@ -29,6 +29,8 @@ use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class Faculty
@@ -54,6 +56,7 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
     use BelongsToSchool;
     use HasFactory;
     use HasUuids;
+    use LogsActivity;
     use Notifiable;
     use Searchable;
 
@@ -114,6 +117,26 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
     private string $guard = 'faculty';
 
     // Relationships
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'faculty_id_number',
+                'first_name',
+                'last_name',
+                'middle_name',
+                'department_id',
+                'position',
+                'office_hours',
+                'date_employed',
+                'status',
+                'school_id',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('faculty');
+    }
 
     /**
      * Get the indexable data array for the model.

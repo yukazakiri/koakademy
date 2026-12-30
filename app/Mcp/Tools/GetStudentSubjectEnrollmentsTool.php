@@ -7,6 +7,7 @@ namespace App\Mcp\Tools;
 use App\Mcp\Concerns\AuthorizesMcpRequests;
 use App\Models\StudentEnrollment;
 use App\Models\SubjectEnrollment;
+use App\Services\Audit\SensitiveAccess;
 use App\Services\GeneralSettingsService;
 use App\Services\GradeReleaseService;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -122,6 +123,8 @@ final class GetStudentSubjectEnrollmentsTool extends Tool
                 'is_modular' => (bool) $se->is_modular,
             ];
         })->values()->all();
+
+        SensitiveAccess::record($user, 'student_subjects_viewed', $enrollment ?? $student, ['tool_name' => 'get-student-subject-enrollments-tool']);
 
         return Response::structured([
             'student' => $student === null ? null : [

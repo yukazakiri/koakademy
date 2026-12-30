@@ -102,7 +102,7 @@ final class AuditMcpRequests
         try {
             $this->record($request, $response, $startedAt);
         } catch (Throwable $e) {
-            Log::warning('mcp.audit_log_failed', ['error' => $e->getMessage()]);
+            Log::warning('mcp.audit_log_failed', ['exception_type' => $e::class]);
         }
 
         return $response;
@@ -184,6 +184,7 @@ final class AuditMcpRequests
             'http_status' => $httpStatus,
             'duration_ms' => max(0, $durationMs),
             'ip_address' => $request->ip(),
+            'request_id' => \App\Services\Audit\AuditEventContext::requestId($request),
             'created_at' => now(),
         ];
 

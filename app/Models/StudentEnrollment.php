@@ -26,6 +26,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class StudentEnrollment
@@ -61,6 +63,7 @@ final class StudentEnrollment extends Model
     use BelongsToSchool;
     use HasAcademicPeriodScope;
     use HasFactory;
+    use LogsActivity;
     use Searchable;
     use SoftDeletes;
 
@@ -94,6 +97,29 @@ final class StudentEnrollment extends Model
 
     #[Override]
     protected $casts = ['deleted_at' => 'datetime'];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'student_id',
+                'course_id',
+                'status',
+                'semester',
+                'academic_year',
+                'school_year',
+                'downpayment',
+                'school_id',
+                'enrollment_policy_snapshot_id',
+                'current_step_key',
+                'terminal_outcome',
+                'submission_channel',
+                'intake_category',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('student_enrollments');
+    }
 
     /**
      * Get the indexable data array for the model.

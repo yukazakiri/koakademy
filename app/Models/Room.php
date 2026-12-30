@@ -14,6 +14,8 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class Room
@@ -33,6 +35,7 @@ final class Room extends Model
 {
     use BelongsToSchool;
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $table = 'rooms';
@@ -47,6 +50,23 @@ final class Room extends Model
         'is_active',
         'school_id',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'name',
+                'class_code',
+                'capacity',
+                'type',
+                'building',
+                'is_active',
+                'school_id',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('rooms');
+    }
 
     public function classes()
     {

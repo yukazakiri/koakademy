@@ -732,14 +732,7 @@ final class FacultyClassController extends Controller
         $term = $validated['term'] ?? null;
 
         if ($term === null || in_array($term, ['final', 'finals'], true)) {
-            DB::transaction(function () use ($class): void {
-                ClassEnrollment::acquireGradeWriteLock();
-
-                $class->class_enrollments()
-                    ->whereNotNull('grading_policy_version_id')
-                    ->lockForUpdate()
-                    ->update(['is_grades_finalized' => true]);
-            });
+            app(\App\Services\Audit\AuditedGradeFinalization::class)->finalize($class, excludeVerified: false);
         }
 
         $message = $term ? ucfirst((string) $term).' grades submitted successfully.' : 'Grades submitted successfully.';
@@ -1394,7 +1387,11 @@ final class FacultyClassController extends Controller
             ->all();
 
         if ($records !== []) {
-            ClassAttendanceRecord::insert($records);
+            DB::transaction(function () use ($records): void {
+                foreach ($records as $record) {
+                    (new ClassAttendanceRecord)->forceFill($record)->save();
+                }
+            });
         }
 
         $this->updateSessionSummary($session->fresh(['records']));
@@ -1479,8 +1476,10 @@ final class FacultyClassController extends Controller
         $this->assertFacultyOwnsClass($class);
         $this->assertSessionBelongsToClass($class, $session);
 
-        $session->records()->delete();
-        $session->delete();
+        DB::transaction(function () use ($session): void {
+            $session->records()->get()->each(fn (ClassAttendanceRecord $record) => $record->delete());
+            $session->delete();
+        });
 
         return redirect()
             ->back()
@@ -1595,7 +1594,7 @@ final class FacultyClassController extends Controller
 
         $class->schedules()
             ->whereNotIn('id', $keptIds)
-            ->delete();
+            ->get()->each(fn (\App\Models\Schedule $schedule) => $schedule->delete());
 
         $class->unsetRelation('schedules');
         $class->unsetRelation('Schedule');

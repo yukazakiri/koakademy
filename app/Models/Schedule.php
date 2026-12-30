@@ -62,6 +62,7 @@ final class Schedule extends Model
     {
         return LogOptions::defaults()
             ->logOnly([
+                'deleted_at',
                 'class_id',
                 'day_of_week',
                 'start_time',
@@ -71,6 +72,7 @@ final class Schedule extends Model
                 'status',
                 'component_type',
                 'subject_id',
+                'pattern_group_id',
             ])
             ->logOnlyDirty()
             ->dontLogEmptyChanges()

@@ -285,6 +285,7 @@ final class ProfileController extends Controller
 
             if ($contactUpdates !== []) {
                 $contactId = $this->upsertRelatedRecord(
+                    $student,
                     'student_contacts',
                     $student->student_contact_id,
                     $contactUpdates,
@@ -297,6 +298,7 @@ final class ProfileController extends Controller
             $educationUpdates = $this->extractEducationUpdates($validated);
             if ($educationUpdates !== []) {
                 $educationId = $this->upsertRelatedRecord(
+                    $student,
                     'student_education_info',
                     $student->student_education_id,
                     $educationUpdates,
@@ -309,6 +311,7 @@ final class ProfileController extends Controller
             $parentUpdates = $this->extractParentUpdates($validated);
             if ($parentUpdates !== []) {
                 $parentId = $this->upsertRelatedRecord(
+                    $student,
                     'student_parents_info',
                     $student->student_parent_info,
                     $parentUpdates,
@@ -870,7 +873,7 @@ final class ProfileController extends Controller
     /**
      * @param  array<string, mixed>  $attributes
      */
-    private function upsertRelatedRecord(string $table, ?int $id, array $attributes): ?int
+    private function upsertRelatedRecord(Student $student, string $table, ?int $id, array $attributes): ?int
     {
         $columns = array_flip(Schema::getColumnListing($table));
         $filtered = [];
@@ -887,7 +890,11 @@ final class ProfileController extends Controller
                     $filtered['updated_at'] = now();
                 }
 
+                $before = \App\Services\Audit\RelatedStudentAudit::before($table, $id, $filtered);
                 DB::table($table)->where('id', $id)->update($filtered);
+                if ($before !== []) {
+                    \App\Services\Audit\RelatedStudentAudit::record($student, $table, $id, $before, $filtered);
+                }
             }
 
             return $id;
@@ -910,7 +917,10 @@ final class ProfileController extends Controller
             $nonBlank['updated_at'] = now();
         }
 
-        return (int) DB::table($table)->insertGetId($nonBlank);
+        $relatedId = (int) DB::table($table)->insertGetId($nonBlank);
+        \App\Services\Audit\RelatedStudentAudit::record($student, $table, $relatedId, [], $nonBlank, created: true);
+
+        return $relatedId;
     }
 
     private function resolvePublicAssetUrl(?string $value): ?string

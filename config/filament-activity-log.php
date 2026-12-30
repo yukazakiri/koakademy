@@ -126,13 +126,13 @@ return [
         'actions' => [
             'timeline' => true,
             'view' => true,
-            'revert' => true,
-            'restore' => true,
-            'delete' => true,
-            'export' => true,
+            'revert' => false,
+            'restore' => false,
+            'delete' => false,
+            'export' => false,
         ],
         'bulk_actions' => [
-            'delete' => true,
+            'delete' => false,
         ],
     ],
 
@@ -210,7 +210,7 @@ return [
          * Example: fn($user) => $user->hasRole('super_admin')
          * Example: 'App\Support\ActivityLogAuthorization' (class with __invoke method)
          */
-        'custom_authorization' => null,
+        'custom_authorization' => App\Services\Audit\FilamentAuditAuthorization::class,
 
         'view_any' => 'view_any_activity',
         'view' => 'view_activity',

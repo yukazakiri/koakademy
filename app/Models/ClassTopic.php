@@ -10,10 +10,13 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassTopic extends Model
 {
     use HasFactory;
+    use LogsActivity;
     use SoftDeletes;
 
     #[Override]
@@ -24,6 +27,21 @@ final class ClassTopic extends Model
         'sort_order',
         'is_collapsed',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_id',
+                'title',
+                'description',
+                'sort_order',
+                'is_collapsed',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('class_topics');
+    }
 
     public function class(): BelongsTo
     {

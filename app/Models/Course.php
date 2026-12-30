@@ -19,6 +19,8 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class Course
@@ -74,6 +76,7 @@ final class Course extends Model
 {
     use BelongsToSchool;
     use HasFactory;
+    use LogsActivity;
     use Searchable;
 
     #[Override]
@@ -162,6 +165,39 @@ final class Course extends Model
             ->groupBy('courses.id', 'courses.code', 'courses.title', 'courses.department_id')
             ->orderBy('courses.code')
             ->get();
+    }
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'code',
+                'title',
+                'department_id',
+                'course_type_id',
+                'units',
+                'lec_per_unit',
+                'lab_per_unit',
+                'year_level',
+                'semester',
+                'school_year',
+                'curriculum_year',
+                'ched_program_code',
+                'ched_major',
+                'ched_major_code',
+                'ched_program_status',
+                'ched_year_implemented',
+                'ched_delivery_mode',
+                'ched_normal_length_years',
+                'ched_program_credit_units',
+                'ched_tuition_per_unit',
+                'ched_program_fee',
+                'is_active',
+                'school_id',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('curriculum_programs');
     }
 
     /**

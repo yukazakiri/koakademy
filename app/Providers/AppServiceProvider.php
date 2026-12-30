@@ -32,6 +32,7 @@ use App\Modules\Runtime\SafeZipExtractor;
 use App\Modules\VersionConstraint;
 use App\Observers\StudentTransactionObserver;
 use App\Scout\TermDatabaseEngine;
+use App\Services\Audit\AuditJobContext;
 use App\Services\ChangelogService;
 use App\Services\GeneralSettingsService;
 use App\Services\LaravelAssessmentFormPdfRenderer;
@@ -95,6 +96,7 @@ final class AppServiceProvider extends ServiceProvider
             ->give(fn () => Auth::guard(config('passport.guard', 'web')));
 
         $this->app->scoped(GeneralSettingsService::class);
+        $this->app->scoped(AuditJobContext::class);
         $this->app->scoped(\App\Services\GradeReleaseService::class);
         $this->app->singleton(DisconnectSqliteConnections::class);
         $this->app->singleton(ExportFailureHandler::class);
@@ -165,6 +167,10 @@ final class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->guardAgainstUnpatchedRuntime();
+
+        \Spatie\Activitylog\Models\Activity::creating(
+            static fn (\Spatie\Activitylog\Models\Activity $activity) => app(\App\Services\Audit\AuditEventContext::class)->capture($activity)
+        );
 
         PasswordRule::defaults(function (): PasswordRule {
             return $this->app->isProduction()

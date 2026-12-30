@@ -9,10 +9,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassGradingCategory extends Model
 {
     use HasFactory;
+    use LogsActivity;
 
     #[Override]
     protected $fillable = [
@@ -23,6 +26,22 @@ final class ClassGradingCategory extends Model
         'drop_lowest_count',
         'sort_order',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_id',
+                'key',
+                'label',
+                'weight',
+                'drop_lowest_count',
+                'sort_order',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('class_grading_categories');
+    }
 
     public function class(): BelongsTo
     {

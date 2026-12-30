@@ -10,10 +10,14 @@ use App\Models\Schedule;
 use App\Models\Student;
 use App\Models\User;
 use Inertia\Testing\AssertableInertia;
+use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
 use Spatie\Permission\Models\Permission;
 
 function classArchiveAdmin(): User
 {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
     $admin = User::factory()->create(['role' => UserRole::Admin]);
 
     return $admin;
@@ -69,6 +73,12 @@ it('archives the schedules and enrolments of an archived class', function (): vo
 
     $this->assertSoftDeleted('schedule', ['id' => $schedule->id]);
     $this->assertSoftDeleted('class_enrollments', ['id' => $enrollment->id]);
+
+    foreach ([Schedule::class => $schedule->id, ClassEnrollment::class => $enrollment->id] as $type => $id) {
+        $event = Activity::query()->where('subject_type', $type)->where('subject_id', $id)->where('event', 'deleted')->sole();
+        expect($event->causer_id)->toBe($admin->id)
+            ->and((int) $event->getAttribute('audit_class_id'))->toBe($class->id);
+    }
 });
 
 it('restores an archived class with its schedules and enrolments', function (): void {
@@ -94,6 +104,14 @@ it('restores an archived class with its schedules and enrolments', function (): 
     $this->assertNotSoftDeleted('classes', ['id' => $class->id]);
     $this->assertNotSoftDeleted('schedule', ['id' => $schedule->id]);
     $this->assertNotSoftDeleted('class_enrollments', ['id' => $enrollment->id]);
+
+    foreach ([Schedule::class => $schedule->id, ClassEnrollment::class => $enrollment->id] as $type => $id) {
+        $events = Activity::query()->where('subject_type', $type)->where('subject_id', $id)
+            ->whereIn('event', ['updated', 'restored'])->get();
+        expect($events->contains(fn (Activity $event): bool => $event->causer_id === $admin->id
+            && (int) $event->getAttribute('audit_class_id') === $class->id
+            && (data_get($event->attribute_changes, 'old.deleted_at') !== null || $event->event === 'restored')))->toBeTrue();
+    }
 });
 
 it('lists archived classes when the deleted view is requested', function (): void {

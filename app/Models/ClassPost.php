@@ -66,8 +66,15 @@ final class ClassPost extends Model
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['title', 'type', 'class_id'])
+            ->logOnly([
+                'class_id', 'topic_id', 'title', 'content', 'instruction', 'type',
+                'publication_status', 'published_at', 'status', 'priority', 'start_date',
+                'due_date', 'due_at', 'late_policy', 'allow_unsubmit', 'progress_percent',
+                'total_points', 'grading_category_id', 'term_period_key', 'audience_mode',
+                'assigned_student_ids', 'rubric', 'quiz_questions', 'assigned_faculty_id', 'attachments',
+            ])
             ->logOnlyDirty()
+            ->dontLogEmptyChanges()
             ->setDescriptionForEvent(fn (string $eventName): string => "Post '{$this->title}' was {$eventName}")
             ->useLogName('class_posts');
     }

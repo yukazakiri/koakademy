@@ -1374,7 +1374,7 @@ final class AdminRecordsApiController extends Controller
                     'special_skills' => ['special_skills'],
                 ];
                 $this->applyColumnMappedUpdates($personal, 'students_personal_info', $personalInput, $map);
-                $personal->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $personal);
                 $studentUpdates['student_personal_id'] = $personal->id;
             }
 
@@ -1397,7 +1397,7 @@ final class AdminRecordsApiController extends Controller
                 if (Schema::hasColumn('student_contacts', 'student_id') && empty($contact->student_id)) {
                     $contact->student_id = $student->id;
                 }
-                $contact->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $contact);
                 $studentUpdates['student_contact_id'] = $contact->id;
             }
 
@@ -1426,7 +1426,7 @@ final class AdminRecordsApiController extends Controller
                     'family_address' => ['family_address'],
                 ];
                 $this->applyColumnMappedUpdates($parents, 'student_parents_info', $parentInput, $map);
-                $parents->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $parents);
                 $studentUpdates['student_parent_info'] = $parents->id;
             }
 
@@ -1451,7 +1451,7 @@ final class AdminRecordsApiController extends Controller
                     'college_year_graduated' => ['college_year_graduated'],
                 ];
                 $this->applyColumnMappedUpdates($edu, 'student_education_info', $eduInput, $map);
-                $edu->save();
+                \App\Services\Audit\RelatedStudentAudit::save($student, $edu);
                 $studentUpdates['student_education_id'] = $edu->id;
             }
 
@@ -2233,25 +2233,11 @@ final class AdminRecordsApiController extends Controller
 
         try {
             if (Schema::hasTable('activity_log')) {
-                $scheduleIds = Schedule::withTrashed()
-                    ->where('class_id', $cls->id)
-                    ->pluck('id')
-                    ->all();
-
                 $activities = Activity::query()
                     ->with('causer:id,name,email')
-                    ->where(static function (Builder $q) use ($cls, $scheduleIds): void {
-                        $q->where(static function (Builder $sub) use ($cls): void {
-                            $sub->where('subject_type', Classes::class)
-                                ->where('subject_id', $cls->id);
-                        });
-                        if ($scheduleIds !== []) {
-                            $q->orWhere(static function (Builder $sub) use ($scheduleIds): void {
-                                $sub->where('subject_type', Schedule::class)
-                                    ->whereIn('subject_id', $scheduleIds);
-                            });
-                        }
-                    })
+                    ->where('school_id', $cls->school_id)
+                    ->where('audit_class_id', $cls->id)
+                    ->whereIn('subject_type', [Classes::class, Schedule::class])
                     ->latest('created_at')
                     ->limit(15)
                     ->get();

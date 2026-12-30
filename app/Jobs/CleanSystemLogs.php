@@ -9,11 +9,14 @@ use App\Services\LogRetentionService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
+use RuntimeException;
 use Throwable;
 
 final class CleanSystemLogs implements ShouldQueue
 {
     use Queueable;
+
+    public const string AUDIT_QUEUE = 'audit-maintenance';
 
     public int $timeout = 60;
 
@@ -21,7 +24,12 @@ final class CleanSystemLogs implements ShouldQueue
 
     public int $backoff = 15;
 
-    public function __construct(public int $runId, public string $source) {}
+    public function __construct(public int $runId, public string $source)
+    {
+        if ($source === 'activity' && config('activitylog.isolated_retention')) {
+            $this->onQueue(self::AUDIT_QUEUE);
+        }
+    }
 
     public function middleware(): array
     {
@@ -31,6 +39,13 @@ final class CleanSystemLogs implements ShouldQueue
     public function handle(LogRetentionService $retention): void
     {
         $run = LogCleanupRun::query()->findOrFail($this->runId);
+        if ($run->source !== $this->source) {
+            throw new RuntimeException('Log cleanup source does not match its durable run.');
+        }
+        if ($this->source === 'activity' && config('activitylog.isolated_retention')
+            && ($this->queue !== self::AUDIT_QUEUE || config('activitylog.retention_worker') !== true)) {
+            throw new RuntimeException('Activity retention requires the isolated maintenance worker.');
+        }
         if (in_array($run->status, ['completed', 'failed'], true)) {
             return;
         }

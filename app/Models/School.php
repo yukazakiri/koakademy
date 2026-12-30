@@ -16,6 +16,8 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * @property int $id
@@ -68,7 +70,7 @@ use Override;
  */
 final class School extends Model
 {
-    use HasFactory, SoftDeletes;
+    use HasFactory, LogsActivity, SoftDeletes;
 
     #[Override]
     protected $table = 'schools';
@@ -93,6 +95,25 @@ final class School extends Model
 
     #[Override]
     protected $primaryKey = 'id';
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'name',
+                'code',
+                'country_code',
+                'school_level',
+                'curriculum_framework',
+                'curriculum_reference',
+                'description',
+                'location',
+                'is_active',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('schools');
+    }
 
     /**
      * Get all departments belonging to this school

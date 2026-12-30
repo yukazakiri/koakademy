@@ -12,6 +12,7 @@ use App\Models\PaymentAllocation;
 use App\Models\StudentEnrollment;
 use App\Models\StudentTransaction;
 use App\Models\Transaction;
+use App\Models\User;
 use App\Services\EnrollmentBillingService;
 use App\Services\FinancialDocumentService;
 use App\Services\PaymentMethodSettingsService;
@@ -153,7 +154,7 @@ final readonly class EnrollmentPaymentService
             if (! $link instanceof StudentTransaction) {
                 $link = $this->createLinkedTransaction(
                     enrollment: $enrollment,
-                    actorId: $context->actor->id,
+                    actor: $context->actor,
                     description: "Payment for {$fee->fee_name}",
                     adminDescription: 'Enrollment additional fee payment',
                     paymentMethod: $paymentMethod,
@@ -187,7 +188,7 @@ final readonly class EnrollmentPaymentService
         if (! $studentTransaction instanceof StudentTransaction) {
             $studentTransaction = $this->createLinkedTransaction(
                 enrollment: $enrollment,
-                actorId: $context->actor->id,
+                actor: $context->actor,
                 description: (string) ($configuration['description'] ?? 'Enrollment tuition payment'),
                 adminDescription: 'Enrollment tuition payment',
                 paymentMethod: $paymentMethod,
@@ -226,11 +227,20 @@ final readonly class EnrollmentPaymentService
     }
 
     /** @return array{transactions:int, amount:float, documents_revoked:int} */
-    public function reverseLinked(StudentEnrollment $enrollment): array
+    public function reverseLinked(StudentEnrollment $enrollment, User $actor): array
     {
         $links = $enrollment->enrollmentTransactions()->lockForUpdate()->get();
         $amount = (float) $links->sum('amount');
         $transactionIds = $links->pluck('transaction_id')->filter()->unique()->values();
+        // Capture identities and amounts before the ledger rows disappear.
+        $previousLinks = $links->map(fn (StudentTransaction $link): array => [
+            'student_transaction_id' => $link->id,
+            'transaction_id' => $link->transaction_id,
+            'amount' => (float) $link->amount,
+            'status' => $link->status,
+        ])->all();
+        $deletedTransactionIds = [];
+        $retainedTransactionIds = [];
         $documentsRevoked = $this->financialDocuments->revokeForTransactions(
             $transactionIds,
             'The related enrollment payment was reversed.',
@@ -239,11 +249,14 @@ final readonly class EnrollmentPaymentService
         $links->each->delete();
         foreach ($transactionIds as $transactionId) {
             if (StudentTransaction::query()->where('transaction_id', $transactionId)->exists()) {
+                $retainedTransactionIds[] = $transactionId;
+
                 continue;
             }
             PaymentAllocation::query()->where('transaction_id', $transactionId)->delete();
             AdminTransaction::query()->where('transaction_id', $transactionId)->delete();
             Transaction::query()->whereKey($transactionId)->delete();
+            $deletedTransactionIds[] = $transactionId;
         }
 
         if ($enrollment->studentTuition) {
@@ -253,6 +266,20 @@ final readonly class EnrollmentPaymentService
             ->where('is_separate_transaction', true)
             ->whereNotNull('transaction_number')
             ->update(['transaction_number' => null]);
+
+        if ($previousLinks !== []) {
+            activity('finance')->causedBy($actor)->performedOn($enrollment)->event('enrollment_payment_reversed')
+                ->withChanges([
+                    'old' => ['payment_links' => $previousLinks, 'linked_amount' => $amount],
+                    'attributes' => [
+                        'payment_links' => [],
+                        'linked_amount' => 0,
+                        'deleted_transaction_ids' => $deletedTransactionIds,
+                        'retained_transaction_ids' => $retainedTransactionIds,
+                        'documents_revoked' => $documentsRevoked,
+                    ],
+                ])->log('Enrollment-linked payments reversed');
+        }
 
         return [
             'transactions' => $transactionIds->count(),
@@ -266,7 +293,7 @@ final readonly class EnrollmentPaymentService
      */
     private function createLinkedTransaction(
         StudentEnrollment $enrollment,
-        int $actorId,
+        User $actor,
         string $description,
         string $adminDescription,
         string $paymentMethod,
@@ -287,7 +314,7 @@ final readonly class EnrollmentPaymentService
             'academic_period_source' => Transaction::PERIOD_SOURCE_ENROLLMENT,
             'invoicenumber' => $invoiceNumber === '' ? null : $invoiceNumber,
             'signature' => $signature,
-            'user_id' => $actorId,
+            'user_id' => $actor->id,
         ]);
         $amount = (float) collect($settlements)
             ->map(fn (mixed $value): float => (float) $value)
@@ -303,13 +330,21 @@ final readonly class EnrollmentPaymentService
             'idempotency_key' => $idempotencyKey,
         ]);
         AdminTransaction::query()->create([
-            'admin_id' => $actorId,
+            'admin_id' => $actor->id,
             'transaction_id' => $transaction->id,
             'amount' => $amount,
             'type' => 'credit',
             'description' => $adminDescription,
             'status' => $transaction->status,
         ]);
+
+        activity('finance')->causedBy($actor)->performedOn($enrollment)->event('enrollment_payment_recorded')
+            ->withProperties(['transaction_id' => $transaction->id, 'student_transaction_id' => $studentTransaction->id])
+            ->withChanges(['attributes' => [
+                'amount' => $amount,
+                'payment_method' => $paymentMethod,
+                'status' => $transaction->status,
+            ]])->log('Enrollment-linked payment recorded');
 
         return $studentTransaction->setRelation('transaction', $transaction);
     }

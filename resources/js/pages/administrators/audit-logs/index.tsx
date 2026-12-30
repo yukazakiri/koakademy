@@ -40,6 +40,12 @@ interface AuditLogEntry {
     subject_id: number | string | null;
     subject_url: string | null;
     ip_address?: string | null;
+    school_id?: number | null;
+    class_id?: number | null;
+    request_id?: string | null;
+    retention_hold?: boolean;
+    context?: { actor_id?: number | null; actor_name?: string | null; actor_role?: string | null; impersonator_id?: number | null; source?: string; route?: string | null; method?: string | null };
+    metadata?: Record<string, unknown>;
     properties: Record<string, any> | null;
     causer: {
         id: number;
@@ -82,6 +88,8 @@ interface AuditLogIndexProps {
         log_name: string | null;
         subject_type: string | null;
         subject_id: string | null;
+        class_id: string | null;
+        request_id: string | null;
         causer_id: string | null;
         range: string | null;
         from: string | null;
@@ -117,7 +125,7 @@ export default function AdministratorAuditLogsIndex({ user, logs, filters, optio
     }, 300);
 
     const handleFilterChange = (key: string, value: string | null) => {
-        const normalized = !value || value === "all" ? null : value;
+        const normalized = !value || (value === "all" && key !== "range") ? null : value;
         const nextFilters: Record<string, string | null> = { ...filters, [key]: normalized };
         if (key === "range" && normalized !== null) {
             nextFilters.from = null;
@@ -173,8 +181,8 @@ export default function AdministratorAuditLogsIndex({ user, logs, filters, optio
         const allFields = new Set([...Object.keys(attributes), ...Object.keys(oldValues)]);
 
         return Array.from(allFields).map((field) => {
-            const oldValue = oldValues[field] ?? "-";
-            const newValue = attributes[field] ?? "-";
+            const oldValue = Object.hasOwn(oldValues, field) ? oldValues[field] : "Not present";
+            const newValue = Object.hasOwn(attributes, field) ? attributes[field] : "Not present";
 
             return {
                 field,
@@ -185,7 +193,8 @@ export default function AdministratorAuditLogsIndex({ user, logs, filters, optio
     };
 
     const formatValue = (value: unknown): string => {
-        if (value === null || value === undefined) return "-";
+        if (value === null) return "null";
+        if (value === undefined) return "Not recorded";
         if (typeof value === "string") return value;
         if (typeof value === "number" || typeof value === "boolean") return String(value);
         return JSON.stringify(value);
@@ -368,6 +377,18 @@ export default function AdministratorAuditLogsIndex({ user, logs, filters, optio
                                         }}
                                         aria-label="Filter by Subject ID"
                                     />
+                                </div>
+                                <div className="w-full lg:w-[130px]">
+                                    <Input key={filters.class_id ?? "empty-class"} defaultValue={filters.class_id ?? ""}
+                                        placeholder="Class ID" aria-label="Historical class ID" inputMode="numeric"
+                                        onBlur={(event) => handleFilterChange("class_id", event.target.value.trim() || null)}
+                                        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
+                                </div>
+                                <div className="w-full lg:w-[200px]">
+                                    <Input key={filters.request_id ?? "empty-request"} defaultValue={filters.request_id ?? ""}
+                                        placeholder="Request ID" aria-label="Correlated request ID"
+                                        onBlur={(event) => handleFilterChange("request_id", event.target.value.trim() || null)}
+                                        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                     <Input
@@ -662,7 +683,17 @@ export default function AdministratorAuditLogsIndex({ user, logs, filters, optio
                                     )}
                                 </p>
                                 <p>Actor: {selectedLog?.causer?.name ?? "System"}</p>
-                                <p>Actor Email: {selectedLog?.causer?.email ?? "-"}</p>
+                                <p>Actor ID: {selectedLog?.context?.actor_id ?? selectedLog?.causer?.id ?? "Unknown"}</p>
+                                <p>Actor role at event: {selectedLog?.context?.actor_role ?? "Not recorded"}</p>
+                                <p>Impersonator ID: {selectedLog?.context?.impersonator_id ?? "None recorded"}</p>
+                                <p>School ID: {selectedLog?.school_id ?? "Unknown / instance-wide"}</p>
+                                <p>Source: {selectedLog?.context?.source ?? "Legacy / unknown"}</p>
+                                <p>Route: {selectedLog?.context?.method} {selectedLog?.context?.route ?? "Not recorded"}</p>
+                                <p>When: {selectedLog?.created_at ? new Date(selectedLog.created_at).toLocaleString() : "Unknown"}</p>
+                                {selectedLog?.class_id && <p>Class: <Link href={route("administrators.audit-logs.index", { class_id: selectedLog.class_id, range: "all" })} className="text-primary underline">#{selectedLog.class_id} history</Link></p>}
+                                {selectedLog?.request_id && <p className="break-all">Request: <Link href={route("administrators.audit-logs.index", { request_id: selectedLog.request_id, range: "all" })} className="text-primary underline">{selectedLog.request_id}</Link></p>}
+                                {selectedLog?.retention_hold && <Badge variant="secondary">Retention hold</Badge>}
+                                {selectedLog?.metadata && Object.entries(selectedLog.metadata).map(([key, value]) => <p key={key}>{key}: {formatValue(value)}</p>)}
                                 {selectedLog?.ip_address && <p>IP Address: {selectedLog.ip_address}</p>}
                             </div>
                         </div>

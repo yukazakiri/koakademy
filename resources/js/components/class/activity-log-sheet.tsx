@@ -12,6 +12,7 @@ interface Activity {
     details: string;
     time: string;
     timestamp: string;
+    actor?: string;
     event: string;
     type: string;
 }
@@ -135,7 +136,7 @@ export function ActivityLogSheet({ open, onOpenChange, classId, className }: Act
                                                 {getEventBadge(activity.event)}
                                             </div>
                                             {activity.details && <p className="text-muted-foreground mt-0.5 truncate text-xs">{activity.details}</p>}
-                                            <p className="text-muted-foreground/70 mt-1 text-[10px]">{activity.time}</p>
+                                            <p className="text-muted-foreground/70 mt-1 text-[10px]">{activity.actor ?? "Unknown actor"} · {activity.time}</p>
                                         </div>
                                     </div>
                                 ))}

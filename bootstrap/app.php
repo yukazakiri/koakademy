@@ -27,6 +27,7 @@ if (is_link(__DIR__.'/../vendor')) {
     }, true, true);
 }
 
+use App\Http\Middleware\AuditRequestOutcome;
 use App\Http\Middleware\EnsureAdministrativePortalAccess;
 use App\Http\Middleware\EnsureApiEnabled;
 use App\Http\Middleware\EnsureMcpEnabled;
@@ -69,6 +70,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
 
         // Runs after TrustProxies so the immediate peer is already verified.
         $middleware->append(TrustCloudflareProxy::class);
+        $middleware->append(AuditRequestOutcome::class);
 
         $middleware->web(append: [
             App\Http\Middleware\EnsureModuleEnabled::class,

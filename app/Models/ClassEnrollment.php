@@ -483,6 +483,7 @@ final class ClassEnrollment extends Model implements RecordsActivity
     {
         return LogOptions::defaults()
             ->logOnly([
+                'deleted_at',
                 'class_id',       // Track when student moves to different class/section
                 'student_id',     // Track which student
                 'prelim_grade',
@@ -492,8 +493,25 @@ final class ClassEnrollment extends Model implements RecordsActivity
                 'status',
                 'enrollment_status',
                 'status_reason',
+                'total_average',
+                'grading_policy_version_id',
+                'grading_components',
+                'grade_symbol',
+                'grade_outcome',
+                'grade_quality_points',
+                'is_grades_verified',
+                'verified_by',
+                'verified_at',
+                'verification_notes',
+                'is_prelim_submitted',
+                'is_midterms_submitted',
+                'is_finals_submitted',
+                'completion_date',
+                'remarks',
+                'school_id',
             ])
             ->logOnlyDirty()
+            ->dontLogEmptyChanges()
             ->setDescriptionForEvent(fn (string $eventName): string => "Enrollment was {$eventName}")
             ->useLogName('class_enrollments');
     }

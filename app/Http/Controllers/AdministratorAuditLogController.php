@@ -4,22 +4,24 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Models\Classes;
-use App\Models\Faculty;
 use App\Models\Schedule;
-use App\Models\Student;
-use App\Models\StudentEnrollment;
 use App\Models\User;
-use App\Services\TenantContext;
+use App\Services\Audit\AuditAccess;
+use App\Services\Audit\AuditChanges;
+use App\Services\Audit\AuditEventContext;
+use App\Services\Audit\AuditInvestigationAccess;
 use Carbon\Carbon;
 use Exception;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
 use Spatie\Activitylog\Models\Activity;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 final class AdministratorAuditLogController extends Controller
 {
@@ -36,25 +38,7 @@ final class AdministratorAuditLogController extends Controller
             ->paginate(30)
             ->withQueryString();
 
-        $logs->through(fn (Activity $activity): array => [
-            'id' => $activity->id,
-            'description' => $activity->description,
-            'event' => $activity->event,
-            'log_name' => $activity->log_name,
-            'subject_type' => $activity->subject_type ? class_basename($activity->subject_type) : null,
-            'subject_id' => $activity->subject_id,
-            'subject_url' => $this->resolveSubjectUrl($activity),
-            'ip_address' => $this->resolveIpAddress($activity),
-            'properties' => $activity->attribute_changes,
-            'causer' => $activity->causer ? [
-                'id' => $activity->causer->id,
-                'name' => $activity->causer->name ?? 'System',
-                'email' => $activity->causer->email ?? null,
-                'avatar' => $activity->causer->avatar_url ?? null,
-            ] : null,
-            'created_at' => format_timestamp($activity->created_at),
-            'created_at_human' => $activity->created_at?->shiftTimezone(config('app.timezone'))->diffForHumans() ?? '',
-        ]);
+        $logs->through(fn (Activity $activity): array => $this->present($activity));
 
         $totalCount = (clone $scopedBase)->count();
         $filteredCount = $logs->total();
@@ -138,6 +122,10 @@ final class AdministratorAuditLogController extends Controller
             'last_updated_at' => format_timestamp_now(),
         ];
 
+        /** @var User $actor */
+        $actor = $request->user();
+        AuditInvestigationAccess::record($actor, 'audit_logs_queried', $filters, returnedCount: $logs->count(), matchCount: $filteredCount);
+
         return Inertia::render('administrators/audit-logs/index', [
             'user' => $this->getUserProps(),
             'logs' => $logs,
@@ -147,13 +135,15 @@ final class AdministratorAuditLogController extends Controller
                 'log_name' => $filters['log_name'],
                 'subject_type' => $filters['subject_type'],
                 'subject_id' => $filters['subject_id'],
+                'class_id' => $filters['class_id'],
+                'request_id' => $filters['request_id'],
                 'causer_id' => $filters['causer_id'],
                 'range' => $filters['range'],
                 'from' => $filters['from'],
                 'to' => $filters['to'],
             ],
             'options' => [
-                'events' => ['created', 'updated', 'deleted', 'restored', 'impersonated'],
+                'events' => (clone $scopedBase)->whereNotNull('event')->distinct()->orderBy('event')->pluck('event')->all(),
                 'log_names' => $logNames,
                 'subject_types' => $subjectTypes,
                 'causers' => $causers,
@@ -168,6 +158,23 @@ final class AdministratorAuditLogController extends Controller
         ]);
     }
 
+    public function apiIndex(Request $request): JsonResponse
+    {
+        $filters = $this->extractFilters($request);
+        $logs = $this->applyFilters($this->scopedBaseQuery(), $filters)
+            ->with('causer')
+            ->latest('id')
+            ->paginate(30)
+            ->withQueryString()
+            ->through(fn (Activity $activity): array => $this->present($activity));
+
+        /** @var User $actor */
+        $actor = $request->user();
+        AuditInvestigationAccess::record($actor, 'audit_logs_queried', $filters, returnedCount: $logs->count(), matchCount: $logs->total());
+
+        return response()->json($logs)->header('Cache-Control', 'no-store');
+    }
+
     public function export(Request $request): StreamedResponse
     {
         $filters = $this->extractFilters($request);
@@ -176,15 +183,22 @@ final class AdministratorAuditLogController extends Controller
             ->with(['causer'])
             ->latest('id');
 
+        // Freeze the evidence boundary before recording the export itself.
+        $upperId = (int) ((clone $query)->reorder()->max('id') ?? 0);
+        $query->where('id', '<=', $upperId);
+        /** @var User $actor */
+        $actor = $request->user();
+        AuditInvestigationAccess::record($actor, 'audit_export_requested', $filters, upperId: $upperId);
+
         $filename = sprintf('audit-logs-%s.csv', now()->format('Y-m-d'));
 
-        return response()->streamDownload(function () use ($query): void {
+        return response()->streamDownload(function () use ($query, $actor, $filters, $upperId): void {
             $handle = fopen('php://output', 'wb');
             if ($handle === false) {
                 return;
             }
 
-            fputcsv($handle, [
+            $headerWritten = fputcsv($handle, [
                 'timestamp',
                 'event',
                 'description',
@@ -192,32 +206,94 @@ final class AdministratorAuditLogController extends Controller
                 'subject_type',
                 'subject_id',
                 'ip_address',
+                'school_id',
+                'class_id',
+                'request_id',
+                'actor_context',
+                'changes',
+                'metadata',
             ]);
 
-            $query->chunk(500, function ($activities) use ($handle): void {
+            if ($headerWritten === false) {
+                fclose($handle);
+
+                return;
+            }
+
+            $rows = 0;
+            $complete = $query->chunkByIdDesc(500, function ($activities) use ($handle, &$rows): bool {
                 foreach ($activities as $activity) {
                     /** @var Activity $activity */
-                    $causerLabel = $activity->causer
-                        ? mb_trim(($activity->causer->name ?? 'System').($activity->causer->email ? " ({$activity->causer->email})" : ''))
-                        : 'System';
+                    $causerLabel = AuditEventContext::read($activity)['actor_name'] ?? $activity->causer?->name ?? 'Unknown actor';
 
-                    fputcsv($handle, [
+                    $written = fputcsv($handle, [
                         $this->sanitizeCsvCell($activity->created_at?->toIso8601String() ?? ''),
                         $this->sanitizeCsvCell($activity->event ?? ''),
                         $this->sanitizeCsvCell($activity->description ?? ''),
                         $this->sanitizeCsvCell($causerLabel),
                         $this->sanitizeCsvCell($activity->subject_type ? class_basename($activity->subject_type) : ''),
-                        $this->sanitizeCsvCell($activity->subject_id !== null ? (string) $activity->subject_id : ''),
+                        $this->sanitizeCsvCell((string) ($activity->getAttribute('audit_subject_key') ?? $activity->subject_id)),
                         $this->sanitizeCsvCell($this->resolveIpAddress($activity) ?? ''),
+                        (string) $activity->getAttribute('school_id'),
+                        (string) $activity->getAttribute('audit_class_id'),
+                        $this->sanitizeCsvCell((string) $activity->getAttribute('audit_request_id')),
+                        $this->sanitizeCsvCell(json_encode(AuditEventContext::read($activity), JSON_THROW_ON_ERROR)),
+                        $this->sanitizeCsvCell(json_encode(AuditChanges::forDisplay($activity), JSON_THROW_ON_ERROR)),
+                        $this->sanitizeCsvCell(json_encode(AuditChanges::metadata($activity), JSON_THROW_ON_ERROR)),
                     ]);
+                    if ($written === false) {
+                        return false;
+                    }
+                    $rows++;
                 }
+
+                return true;
             });
 
             fclose($handle);
+
+            if ($complete && ! connection_aborted()) {
+                try {
+                    AuditInvestigationAccess::record($actor, 'audit_export_generated', $filters, returnedCount: $rows, upperId: $upperId);
+                } catch (Throwable $exception) {
+                    // Streaming may already have reached the client; alert operations.
+                    Log::warning('audit.export_completion_log_failed', ['exception_type' => $exception::class]);
+                }
+            }
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Cache-Control' => 'no-store, no-cache',
         ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function present(Activity $activity): array
+    {
+        return [
+            'id' => $activity->id,
+            'description' => $activity->description,
+            'event' => $activity->event,
+            'log_name' => $activity->log_name,
+            'subject_type' => $activity->subject_type ? class_basename($activity->subject_type) : null,
+            'subject_id' => $activity->getAttribute('audit_subject_key') ?? $activity->subject_id,
+            'subject_url' => $this->resolveSubjectUrl($activity),
+            'ip_address' => $this->resolveIpAddress($activity),
+            'properties' => AuditChanges::forDisplay($activity),
+            'school_id' => $activity->getAttribute('school_id'),
+            'class_id' => $activity->getAttribute('audit_class_id'),
+            'request_id' => $activity->getAttribute('audit_request_id'),
+            'context' => AuditEventContext::read($activity),
+            'metadata' => AuditChanges::metadata($activity),
+            'retention_hold' => (bool) $activity->getAttribute('retention_hold'),
+            'causer' => $activity->causer_id !== null ? [
+                'id' => $activity->causer_id,
+                'name' => AuditEventContext::read($activity)['actor_name'] ?? $activity->causer?->name ?? 'Unknown actor',
+                'email' => null,
+                'avatar' => $activity->causer?->avatar_url,
+            ] : null,
+            'created_at' => format_timestamp($activity->created_at),
+            'created_at_human' => $activity->created_at?->shiftTimezone(config('app.timezone'))->diffForHumans() ?? '',
+        ];
     }
 
     /**
@@ -225,76 +301,10 @@ final class AdministratorAuditLogController extends Controller
      */
     private function scopedBaseQuery(): Builder
     {
-        $query = Activity::query();
+        $user = request()->user();
+        abort_unless($user instanceof User && AuditAccess::canView($user), 403);
 
-        $tenantContext = app(TenantContext::class);
-        $schoolId = $tenantContext->getCurrentSchoolId();
-        $isPlatformAdmin = $tenantContext->canAccessAllOrganizations();
-
-        if ($schoolId === null) {
-            if (! $isPlatformAdmin) {
-                $userId = request()->user()?->id;
-
-                return $userId
-                    ? $query->where('causer_type', User::class)->where('causer_id', $userId)
-                    : $query->whereRaw('1 = 0');
-            }
-
-            return $query;
-        }
-
-        $usersTable = (new User)->getTable();
-        $studentsTable = (new Student)->getTable();
-        $enrollmentsTable = (new StudentEnrollment)->getTable();
-        $facultyTable = (new Faculty)->getTable();
-        $classesTable = (new Classes)->getTable();
-        $scheduleTable = (new Schedule)->getTable();
-
-        return $query->where(function (Builder $scoped) use ($schoolId, $usersTable, $studentsTable, $enrollmentsTable, $facultyTable, $classesTable, $scheduleTable): void {
-            $scoped->where(function (Builder $causerQuery) use ($schoolId, $usersTable): void {
-                $causerQuery->where('causer_type', User::class)
-                    ->where(function (Builder $userMatch) use ($schoolId, $usersTable): void {
-                        $userMatch->whereIn('causer_id', function ($sub) use ($schoolId, $usersTable): void {
-                            $sub->select('id')->from($usersTable)->where('school_id', $schoolId);
-                        })->orWhereIn('causer_id', function ($sub) use ($schoolId): void {
-                            $sub->select('user_id')->from('organization_user')->where('school_id', $schoolId);
-                        });
-                    });
-            })->orWhere(function (Builder $subjectStudent) use ($schoolId, $studentsTable): void {
-                $subjectStudent->where('subject_type', Student::class)
-                    ->whereIn('subject_id', function ($sub) use ($schoolId, $studentsTable): void {
-                        $sub->select('id')->from($studentsTable)->where('school_id', $schoolId);
-                    });
-            })->orWhere(function (Builder $subjectEnrollment) use ($schoolId, $enrollmentsTable): void {
-                $subjectEnrollment->where('subject_type', StudentEnrollment::class)
-                    ->whereIn('subject_id', function ($sub) use ($schoolId, $enrollmentsTable): void {
-                        $sub->select('id')->from($enrollmentsTable)->where('school_id', $schoolId);
-                    });
-            })->orWhere(function (Builder $subjectFaculty) use ($schoolId, $facultyTable): void {
-                $subjectFaculty->where('subject_type', Faculty::class)
-                    ->whereIn('subject_id', function ($sub) use ($schoolId, $facultyTable): void {
-                        $sub->select('id')->from($facultyTable)->where('school_id', $schoolId);
-                    });
-            })->orWhere(function (Builder $subjectClass) use ($schoolId, $classesTable): void {
-                $subjectClass->where('subject_type', Classes::class)
-                    ->whereIn('subject_id', function ($sub) use ($schoolId, $classesTable): void {
-                        $sub->select('id')->from($classesTable)->where('school_id', $schoolId);
-                    });
-            })->orWhere(function (Builder $subjectSchedule) use ($schoolId, $classesTable, $scheduleTable): void {
-                $subjectSchedule->where('subject_type', Schedule::class)
-                    ->whereIn('subject_id', function ($sub) use ($schoolId, $classesTable, $scheduleTable): void {
-                        $sub->select("{$scheduleTable}.id")
-                            ->from($scheduleTable)
-                            ->join($classesTable, "{$classesTable}.id", '=', "{$scheduleTable}.class_id")
-                            ->where("{$classesTable}.school_id", $schoolId);
-                    });
-            })->orWhere(function (Builder $subjectUser) use ($schoolId, $usersTable): void {
-                $subjectUser->where('subject_type', User::class)
-                    ->whereIn('subject_id', function ($sub) use ($schoolId, $usersTable): void {
-                        $sub->select('id')->from($usersTable)->where('school_id', $schoolId);
-                    });
-            })->orWhere('properties->school_id', $schoolId);
-        });
+        return AuditAccess::query($user);
     }
 
     /**
@@ -305,6 +315,8 @@ final class AdministratorAuditLogController extends Controller
      *     subject_type: string|null,
      *     subject_type_qualified: string|null,
      *     subject_id: string|null,
+     *     class_id: string|null,
+     *     request_id: string|null,
      *     causer_id: string|null,
      *     range: string,
      *     from: string|null,
@@ -313,12 +325,25 @@ final class AdministratorAuditLogController extends Controller
      */
     private function extractFilters(Request $request): array
     {
+        $request->validate([
+            'search' => ['nullable', 'string', 'max:200'],
+            'event' => ['nullable', 'string', 'max:100'],
+            'log_name' => ['nullable', 'string', 'max:100'],
+            'subject_type' => ['nullable', 'string', 'max:255'],
+            'subject_id' => ['nullable', 'string', 'max:64'],
+            'class_id' => ['nullable', 'integer', 'min:1'],
+            'request_id' => ['nullable', 'string', 'max:100'],
+            'causer_id' => ['nullable', 'string', 'max:64'],
+            'range' => ['nullable', 'in:7d,30d,90d,all'],
+            'from' => ['nullable', 'date_format:Y-m-d'],
+            'to' => ['nullable', 'date_format:Y-m-d'],
+        ]);
         $search = $request->input('search');
         $event = $request->input('event');
         $logName = $request->input('log_name');
         $subjectType = $request->input('subject_type');
         $subjectTypeQualified = is_string($subjectType) && $subjectType !== '' && $subjectType !== 'all'
-            ? (Str::startsWith($subjectType, 'App\\') ? $subjectType : 'App\\Models\\'.Str::studly($subjectType))
+            ? (str_contains($subjectType, '\\') ? $subjectType : 'App\\Models\\'.Str::studly($subjectType))
             : null;
         $subjectIdRaw = $request->input('subject_id');
         $subjectId = $subjectIdRaw !== null && mb_trim((string) $subjectIdRaw) !== ''
@@ -338,6 +363,8 @@ final class AdministratorAuditLogController extends Controller
             'subject_type' => is_string($subjectType) && $subjectType !== '' ? $subjectType : null,
             'subject_type_qualified' => $subjectTypeQualified,
             'subject_id' => $subjectId,
+            'class_id' => $request->filled('class_id') ? (string) $request->input('class_id') : null,
+            'request_id' => $request->filled('request_id') ? (string) $request->input('request_id') : null,
             'causer_id' => $causerId !== null && (string) $causerId !== '' ? (string) $causerId : null,
             'range' => $dateRange,
             'from' => $from,
@@ -373,7 +400,14 @@ final class AdministratorAuditLogController extends Controller
             ->when($event !== null && $event !== 'all', fn (Builder $q) => $q->where('event', $event))
             ->when($logName !== null && $logName !== 'all', fn (Builder $q) => $q->where('log_name', $logName))
             ->when($subjectTypeQualified !== null, fn (Builder $q) => $q->where('subject_type', $subjectTypeQualified))
-            ->when($subjectId !== null, fn (Builder $q) => $q->where('subject_id', $subjectId))
+            ->when($subjectId !== null, fn (Builder $q) => $q->where(function (Builder $subject) use ($subjectId): void {
+                $subject->where('audit_subject_key', $subjectId);
+                if (ctype_digit($subjectId)) {
+                    $subject->orWhere('subject_id', $subjectId);
+                }
+            }))
+            ->when($filters['class_id'] !== null, fn (Builder $q) => $q->where('audit_class_id', $filters['class_id']))
+            ->when($filters['request_id'] !== null, fn (Builder $q) => $q->where('audit_request_id', $filters['request_id']))
             ->when($causerId !== null && $causerId !== 'all', fn (Builder $q) => $q->where('causer_id', $causerId));
 
         $this->applyDateBounds($query, $filters);
@@ -433,11 +467,11 @@ final class AdministratorAuditLogController extends Controller
 
     private function resolveSubjectUrl(Activity $activity): ?string
     {
-        if (! $activity->subject_type || $activity->subject_id === null) {
+        if (! $activity->subject_type || ($activity->subject_id === null && $activity->getAttribute('audit_subject_key') === null)) {
             return null;
         }
 
-        $id = $activity->subject_id;
+        $id = $activity->getAttribute('audit_subject_key') ?? $activity->subject_id;
 
         return match (class_basename($activity->subject_type)) {
             'Student' => "/administrators/students/{$id}",
@@ -445,8 +479,8 @@ final class AdministratorAuditLogController extends Controller
             'Faculty' => "/administrators/faculties/{$id}",
             'User' => "/administrators/users/{$id}",
             'Classes' => "/administrators/classes/{$id}",
-            'Schedule' => (function () use ($id): ?string {
-                $classId = Schedule::withTrashed()->whereKey($id)->value('class_id');
+            'Schedule' => (function () use ($id, $activity): ?string {
+                $classId = $activity->getAttribute('audit_class_id') ?? Schedule::withTrashed()->whereKey($id)->value('class_id');
 
                 return $classId !== null ? "/administrators/classes/{$classId}" : null;
             })(),
@@ -458,7 +492,7 @@ final class AdministratorAuditLogController extends Controller
 
     private function resolveIpAddress(Activity $activity): ?string
     {
-        $columnIp = $activity->getAttribute('ip_address');
+        $columnIp = $activity->getAttribute('audit_ip_address') ?? $activity->getAttribute('ip_address');
         if (is_string($columnIp) && mb_trim($columnIp) !== '') {
             return mb_trim($columnIp);
         }

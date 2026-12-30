@@ -7,6 +7,7 @@ namespace App\Services;
 use App\Models\Classes;
 use Exception;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 final class ClassAssignmentService
@@ -43,8 +44,12 @@ final class ClassAssignmentService
                 return 0;
             }
 
-            Classes::query()->whereIn('id', $classIds)
-                ->update(['faculty_id' => $facultyId]);
+            DB::transaction(function () use ($classIds, $facultyId): void {
+                Classes::query()->whereIn('id', $classIds)->lockForUpdate()->eachById(
+                    fn (Classes $class) => $class->update(['faculty_id' => $facultyId]),
+                    200,
+                );
+            });
 
             Log::info('Classes assigned to faculty successfully', [
                 'faculty_id' => $facultyId,
@@ -79,13 +84,15 @@ final class ClassAssignmentService
 
             $facultyCount = $facultyMembers->count();
 
-            foreach ($classIds as $index => $classId) {
-                $facultyIndex = $index % $facultyCount;
-                $facultyId = (string) $facultyMembers[$facultyIndex]['id'];
+            DB::transaction(function () use ($classIds, $facultyMembers, $facultyCount): void {
+                foreach ($classIds as $index => $classId) {
+                    $facultyIndex = $index % $facultyCount;
+                    $facultyId = (string) $facultyMembers[$facultyIndex]['id'];
 
-                Classes::query()->where('id', $classId)
-                    ->update(['faculty_id' => $facultyId]);
-            }
+                    $class = Classes::query()->whereKey($classId)->lockForUpdate()->first();
+                    $class?->update(['faculty_id' => $facultyId]);
+                }
+            });
 
             Log::info('Classes distributed among faculty successfully', [
                 'class_count' => count($classIds),

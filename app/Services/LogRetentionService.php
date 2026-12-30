@@ -154,6 +154,13 @@ final class LogRetentionService
             throw ValidationException::withMessages(['source' => 'Select a supported log source and cleanup mode.']);
         }
 
+        if ($source === 'activity' && config('activitylog.isolated_retention')) {
+            $driver = config('queue.connections.'.config('queue.default').'.driver');
+            if (! in_array($driver, ['database', 'redis', 'sqs', 'beanstalkd'], true)) {
+                throw ValidationException::withMessages(['source' => 'Isolated activity retention requires a persistent asynchronous queue.']);
+            }
+        }
+
         return Cache::lock('system-log-cleanup:enqueue:'.$source, 15)->block(5, function () use ($source, $mode, $actor, $scheduled): LogCleanupRun {
             if (! $this->available($source) || ! DB::connection()->getSchemaBuilder()->hasTable('log_cleanup_runs')) {
                 throw ValidationException::withMessages(['source' => 'Log storage is unavailable. Run migrations and verify its connection first.']);
@@ -217,6 +224,9 @@ final class LogRetentionService
     public function processBatch(LogCleanupRun $run): bool
     {
         $source = $run->source;
+        if ($source === 'activity' && config('activitylog.isolated_retention') && ! config('activitylog.retention_worker')) {
+            throw new RuntimeException('Activity retention requires the isolated maintenance worker.');
+        }
         if (! $this->available($source)) {
             throw new RuntimeException('Log storage is unavailable.');
         }
@@ -573,7 +583,8 @@ final class LogRetentionService
         }
 
         if ($source === 'activity') {
-            $query->where(fn (Builder $query) => $query->whereNull('log_name')->orWhere('log_name', '!=', 'system-log-maintenance'));
+            $query->where(fn (Builder $query) => $query->whereNull('log_name')->orWhere('log_name', '!=', 'system-log-maintenance'))
+                ->where('retention_hold', false);
         }
 
         if ($source === 'laralyze' && $table['name'] === 'laralyze_values') {

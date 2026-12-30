@@ -488,7 +488,7 @@ final class AdminPortalController extends Controller
         $auditLogs = [];
         try {
             if (Schema::hasTable('activity_log')) {
-                $activities = Activity::query()
+                $activities = \App\Services\Audit\AuditAccess::query(auth()->user())
                     ->with('causer:id,name')
                     ->latest('created_at')
                     ->limit(15)

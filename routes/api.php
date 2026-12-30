@@ -214,6 +214,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
     });
 
     Route::middleware(['auth:sanctum', 'api.ability', 'throttle:300,1'])->prefix('admin')->name('admin.')->group(function (): void {
+        Route::get('/audit-logs', [\App\Http\Controllers\AdministratorAuditLogController::class, 'apiIndex'])->name('audit-logs.index');
+        Route::get('/audit-logs/export', [\App\Http\Controllers\AdministratorAuditLogController::class, 'export'])->name('audit-logs.export');
         Route::get('/organizations', [DesktopBootstrapController::class, 'organizations'])->middleware('api.etag')->name('organizations.index');
         Route::put('/context', [DesktopBootstrapController::class, 'updateContext'])->name('context.update');
         Route::get('/desks', [AdminDashboardDeskApiController::class, 'index'])->middleware('api.etag')->name('desks.index');

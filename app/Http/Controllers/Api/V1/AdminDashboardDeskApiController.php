@@ -1490,7 +1490,7 @@ final class AdminDashboardDeskApiController extends Controller
                 return [];
             }
 
-            $activities = Activity::query()
+            $activities = \App\Services\Audit\AuditAccess::query(auth()->user())
                 ->with('causer:id,name')
                 ->latest('created_at')
                 ->limit(15)

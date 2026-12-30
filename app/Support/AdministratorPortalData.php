@@ -432,7 +432,7 @@ final class AdministratorPortalData
      */
     private static function getRecentActivity(): array
     {
-        $activities = Activity::query()
+        $activities = \App\Services\Audit\AuditAccess::query(auth()->user())
             ->with(['causer'])
             ->latest('id')
             ->limit(10)
@@ -531,7 +531,7 @@ final class AdministratorPortalData
                 ],
                 [
                     'label' => 'Audit review',
-                    'value' => Activity::query()->where('created_at', '>=', now()->subDay())->count(),
+                    'value' => \App\Services\Audit\AuditAccess::query(auth()->user())->where('created_at', '>=', now()->subDay())->count(),
                     'description' => 'System events recorded in the last 24 hours.',
                     'href' => route('administrators.audit-logs.index'),
                     'tone' => 'neutral',

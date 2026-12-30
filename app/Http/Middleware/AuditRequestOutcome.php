@@ -7,6 +7,7 @@ namespace App\Http\Middleware;
 use App\Models\School;
 use App\Models\User;
 use App\Services\Audit\AuditEventContext;
+use App\Services\Audit\SensitiveAccess;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -32,6 +33,8 @@ final class AuditRequestOutcome
 
     public function terminate(Request $request, Response $response): void
     {
+        SensitiveAccess::recordHttp($request, $response);
+
         $started = $request->attributes->get('koakademy_audit_request_started');
         $status = $response->getStatusCode();
         if (! is_float($started) || $status < 400

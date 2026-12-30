@@ -34,6 +34,7 @@ use Illuminate\Support\Facades\Queue;
 use Laravel\Pennant\Feature;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
 use Spatie\Permission\Models\Permission;
 
 beforeEach(function (): void {
@@ -1404,6 +1405,8 @@ it('keeps preserved payments and shared class seats when a cancellation is undon
 });
 
 it('still reverses payments when reopening a completed transition', function (): void {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
     Queue::fake();
     $school = School::factory()->create();
     $course = App\Models\Course::factory()->create(['school_id' => $school->id]);

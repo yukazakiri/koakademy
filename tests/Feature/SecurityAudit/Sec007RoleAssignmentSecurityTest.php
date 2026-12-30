@@ -6,10 +6,13 @@ use App\Enums\UserRole;
 use App\Models\User;
 use App\Services\UserSystemRoleService;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
 beforeEach(function (): void {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
     Permission::findOrCreate('ViewAny:User', 'web');
     Permission::findOrCreate('Update:User', 'web');
     Permission::findOrCreate('ViewAny:Role', 'web');

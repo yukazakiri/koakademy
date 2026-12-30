@@ -19,10 +19,13 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
 use Spatie\Permission\Models\Permission;
 
 function tuitionAdjustmentUser(): User
 {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
     $school = School::query()->first() ?? School::factory()->create();
     $user = User::factory()->create(['role' => UserRole::AccountingOfficer, 'school_id' => $school->id]);
     foreach (['view_tuition_fees', 'manage_tuition_fees'] as $permission) {

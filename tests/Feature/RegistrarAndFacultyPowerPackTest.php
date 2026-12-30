@@ -412,6 +412,9 @@ it('filters audit logs by subject_id and custom date range, scopes by tenant, an
         'school_id' => $schoolB->id,
     ]);
 
+    \Spatie\Permission\Models\Permission::findOrCreate('view_audit_logs', 'web');
+    $registrarA->givePermissionTo('view_audit_logs');
+
     app(TenantContext::class)->setCurrentSchool($schoolA);
 
     $studentA = Student::factory()->create(['school_id' => $schoolA->id]);

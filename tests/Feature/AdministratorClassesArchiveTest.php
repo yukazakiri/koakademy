@@ -11,10 +11,13 @@ use App\Models\Student;
 use App\Models\User;
 use Inertia\Testing\AssertableInertia;
 use Spatie\Activitylog\Models\Activity;
+use Spatie\Activitylog\Support\ActivityLogStatus;
 use Spatie\Permission\Models\Permission;
 
 function classArchiveAdmin(): User
 {
+    config(['activitylog.enabled' => true]);
+    app(ActivityLogStatus::class)->enable();
     $admin = User::factory()->create(['role' => UserRole::Admin]);
 
     return $admin;

@@ -15,11 +15,13 @@ use Exception;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
 use Spatie\Activitylog\Models\Activity;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 final class AdministratorAuditLogController extends Controller
 {
@@ -190,13 +192,13 @@ final class AdministratorAuditLogController extends Controller
 
         $filename = sprintf('audit-logs-%s.csv', now()->format('Y-m-d'));
 
-        return response()->streamDownload(function () use ($query): void {
+        return response()->streamDownload(function () use ($query, $actor, $filters, $upperId): void {
             $handle = fopen('php://output', 'wb');
             if ($handle === false) {
                 return;
             }
 
-            fputcsv($handle, [
+            $headerWritten = fputcsv($handle, [
                 'timestamp',
                 'event',
                 'description',
@@ -212,12 +214,19 @@ final class AdministratorAuditLogController extends Controller
                 'metadata',
             ]);
 
-            $query->chunk(500, function ($activities) use ($handle): void {
+            if ($headerWritten === false) {
+                fclose($handle);
+
+                return;
+            }
+
+            $rows = 0;
+            $complete = $query->chunkByIdDesc(500, function ($activities) use ($handle, &$rows): bool {
                 foreach ($activities as $activity) {
                     /** @var Activity $activity */
                     $causerLabel = AuditEventContext::read($activity)['actor_name'] ?? $activity->causer?->name ?? 'Unknown actor';
 
-                    fputcsv($handle, [
+                    $written = fputcsv($handle, [
                         $this->sanitizeCsvCell($activity->created_at?->toIso8601String() ?? ''),
                         $this->sanitizeCsvCell($activity->event ?? ''),
                         $this->sanitizeCsvCell($activity->description ?? ''),
@@ -232,10 +241,25 @@ final class AdministratorAuditLogController extends Controller
                         $this->sanitizeCsvCell(json_encode(AuditChanges::forDisplay($activity), JSON_THROW_ON_ERROR)),
                         $this->sanitizeCsvCell(json_encode(AuditChanges::metadata($activity), JSON_THROW_ON_ERROR)),
                     ]);
+                    if ($written === false) {
+                        return false;
+                    }
+                    $rows++;
                 }
+
+                return true;
             });
 
             fclose($handle);
+
+            if ($complete && ! connection_aborted()) {
+                try {
+                    AuditInvestigationAccess::record($actor, 'audit_export_generated', $filters, returnedCount: $rows, upperId: $upperId);
+                } catch (Throwable $exception) {
+                    // Streaming may already have reached the client; alert operations.
+                    Log::warning('audit.export_completion_log_failed', ['exception_type' => $exception::class]);
+                }
+            }
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
             'Cache-Control' => 'no-store, no-cache',

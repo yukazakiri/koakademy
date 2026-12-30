@@ -270,5 +270,9 @@ it('records an audit CSV request with a frozen evidence boundary and never copie
         ->and((int) $export->getAttribute('school_id'))->toBe($school->id)
         ->and($export->properties->get('evidence_upper_id'))->toBe($event->id)
         ->and($response->streamedContent())->toContain('Evidence marker')
-        ->not->toContain('Audit CSV export requested');
+        ->not->toContain('Audit CSV export requested', 'Audit CSV generated');
+
+    $generated = Activity::query()->where('log_name', 'audit-access')->where('event', 'audit_export_generated')->sole();
+    expect($generated->properties->get('returned_count'))->toBe(1)
+        ->and($generated->properties->get('evidence_upper_id'))->toBe($event->id);
 });

@@ -39,6 +39,13 @@ final class AuditInvestigationAccess
                 $metadata['filter_'.$key] = (string) $value;
             }
         }
+        $subjectType = $filters['subject_type'] ?? null;
+        if (is_string($subjectType)) {
+            $subjectType = class_basename($subjectType);
+            if (in_array($subjectType, ['Student', 'Classes', 'ClassEnrollment', 'StudentEnrollment', 'Faculty', 'User', 'Subject', 'Schedule', 'Course', 'Department', 'School'], true)) {
+                $metadata['filter_subject_type'] = $subjectType;
+            }
+        }
         foreach (['from', 'to'] as $key) {
             $value = $filters[$key] ?? null;
             if (is_string($value) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)) {

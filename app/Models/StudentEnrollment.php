@@ -26,6 +26,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class StudentEnrollment
@@ -58,6 +60,8 @@ use Override;
  */
 final class StudentEnrollment extends Model
 {
+    use LogsActivity;
+
     use BelongsToSchool;
     use HasAcademicPeriodScope;
     use HasFactory;
@@ -100,6 +104,29 @@ final class StudentEnrollment extends Model
      *
      * @return array<string, mixed>
      */
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'student_id',
+                'course_id',
+                'status',
+                'semester',
+                'academic_year',
+                'school_year',
+                'downpayment',
+                'school_id',
+                'enrollment_policy_snapshot_id',
+                'current_step_key',
+                'terminal_outcome',
+                'submission_channel',
+                'intake_category',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('student_enrollments');
+    }
+
     public function toSearchableArray(): array
     {
         if (config('scout.driver') === 'database') {

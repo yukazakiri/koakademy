@@ -1472,8 +1472,10 @@ final class FacultyClassController extends Controller
         $this->assertFacultyOwnsClass($class);
         $this->assertSessionBelongsToClass($class, $session);
 
-        $session->records()->delete();
-        $session->delete();
+        DB::transaction(function () use ($session): void {
+            $session->records()->get()->each(fn (ClassAttendanceRecord $record) => $record->delete());
+            $session->delete();
+        });
 
         return redirect()
             ->back()

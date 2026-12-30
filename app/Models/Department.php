@@ -60,9 +60,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  */
 use Illuminate\Support\Carbon;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class Department extends Model
 {
+    use LogsActivity;
+
     use BelongsToSchool;
     use HasFactory;
 
@@ -90,6 +94,23 @@ final class Department extends Model
     /**
      * Get the school that this department belongs to
      */
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'school_id',
+                'name',
+                'code',
+                'description',
+                'head_name',
+                'location',
+                'is_active',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('departments');
+    }
+
     public function school(): BelongsTo
     {
         return $this->belongsTo(School::class, 'school_id', 'id');

@@ -172,7 +172,7 @@ final class AdministratorAuditLogController extends Controller
             'event' => $activity->event,
             'log_name' => $activity->log_name,
             'subject_type' => $activity->subject_type ? class_basename($activity->subject_type) : null,
-            'subject_id' => $activity->subject_id,
+            'subject_id' => $activity->getAttribute('audit_subject_key') ?? $activity->subject_id,
             'subject_url' => $this->resolveSubjectUrl($activity),
             'ip_address' => $this->resolveIpAddress($activity),
             'properties' => AuditChanges::forDisplay($activity),
@@ -239,7 +239,7 @@ final class AdministratorAuditLogController extends Controller
                         $this->sanitizeCsvCell($activity->description ?? ''),
                         $this->sanitizeCsvCell($causerLabel),
                         $this->sanitizeCsvCell($activity->subject_type ? class_basename($activity->subject_type) : ''),
-                        $this->sanitizeCsvCell($activity->subject_id !== null ? (string) $activity->subject_id : ''),
+                        $this->sanitizeCsvCell((string) ($activity->getAttribute('audit_subject_key') ?? $activity->subject_id)),
                         $this->sanitizeCsvCell($this->resolveIpAddress($activity) ?? ''),
                         (string) $activity->getAttribute('school_id'),
                         (string) $activity->getAttribute('audit_class_id'),
@@ -358,7 +358,12 @@ final class AdministratorAuditLogController extends Controller
             ->when($event !== null && $event !== 'all', fn (Builder $q) => $q->where('event', $event))
             ->when($logName !== null && $logName !== 'all', fn (Builder $q) => $q->where('log_name', $logName))
             ->when($subjectTypeQualified !== null, fn (Builder $q) => $q->where('subject_type', $subjectTypeQualified))
-            ->when($subjectId !== null, fn (Builder $q) => $q->where('subject_id', $subjectId))
+            ->when($subjectId !== null, fn (Builder $q) => $q->where(function (Builder $subject) use ($subjectId): void {
+                $subject->where('audit_subject_key', $subjectId);
+                if (ctype_digit($subjectId)) {
+                    $subject->orWhere('subject_id', $subjectId);
+                }
+            }))
             ->when($filters['class_id'] !== null, fn (Builder $q) => $q->where('audit_class_id', $filters['class_id']))
             ->when($causerId !== null && $causerId !== 'all', fn (Builder $q) => $q->where('causer_id', $causerId));
 
@@ -419,11 +424,11 @@ final class AdministratorAuditLogController extends Controller
 
     private function resolveSubjectUrl(Activity $activity): ?string
     {
-        if (! $activity->subject_type || $activity->subject_id === null) {
+        if (! $activity->subject_type || ($activity->subject_id === null && $activity->getAttribute('audit_subject_key') === null)) {
             return null;
         }
 
-        $id = $activity->subject_id;
+        $id = $activity->getAttribute('audit_subject_key') ?? $activity->subject_id;
 
         return match (class_basename($activity->subject_type)) {
             'Student' => "/administrators/students/{$id}",

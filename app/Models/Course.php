@@ -19,6 +19,8 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class Course
@@ -72,6 +74,8 @@ use Override;
  */
 final class Course extends Model
 {
+    use LogsActivity;
+
     use BelongsToSchool;
     use HasFactory;
     use Searchable;
@@ -135,6 +139,39 @@ final class Course extends Model
 
     #[Override]
     protected $primaryKey = 'id';
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'code',
+                'title',
+                'department_id',
+                'course_type_id',
+                'units',
+                'lec_per_unit',
+                'lab_per_unit',
+                'year_level',
+                'semester',
+                'school_year',
+                'curriculum_year',
+                'ched_program_code',
+                'ched_major',
+                'ched_major_code',
+                'ched_program_status',
+                'ched_year_implemented',
+                'ched_delivery_mode',
+                'ched_normal_length_years',
+                'ched_program_credit_units',
+                'ched_tuition_per_unit',
+                'ched_program_fee',
+                'is_active',
+                'school_id',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('curriculum_programs');
+    }
 
     public static function getCourseDetails($courseId): string
     {

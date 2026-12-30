@@ -310,7 +310,7 @@ final class ClassGradingService
             ClassGradingCategory::query()
                 ->where('class_id', $class->id)
                 ->whereNotIn('id', $retainedIds)
-                ->delete();
+                ->get()->each(fn (ClassGradingCategory $category) => $category->delete());
         });
 
         return $this->getSetup($class);

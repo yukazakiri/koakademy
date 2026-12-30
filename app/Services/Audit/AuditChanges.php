@@ -14,7 +14,7 @@ final class AuditChanges
     {
         $changes = $activity->attribute_changes;
         if ($changes instanceof Collection) {
-            $changes = $changes->all();
+            $changes = $changes->toArray();
         }
 
         return is_array($changes) ? self::redact($changes) : [];
@@ -24,7 +24,7 @@ final class AuditChanges
     public static function redact(array $values): array
     {
         foreach ($values as $key => $value) {
-            if (is_string($key) && preg_match('/password|secret|token|session_id|recovery_code|api_key|authorization|(^|[_.])(lrn|birth_date|birthplace|religion|ethnicity|address|email|phone|contacts?|signature|medical|quiz_questions|rubric|content|instruction|feedback|attachments)([_.]|$)/i', $key)) {
+            if (is_string($key) && preg_match('/password|secret|token|session_id|recovery_code|api_key|authorization|(^|[_.])(lrn|birth_date|birthplace|religion|ethnicity|address|email|phone|contacts?|signature|medical|quiz_questions|quiz_answers|rubric|content|instruction|feedback|attachments|body|profile_details|emergency_contact|excuse_reason|excuse_review_note|excuse_attachment_path|pwd_type|family_income_bracket|father_income_bracket|mother_income_bracket|indigenous_group)([_.]|$)/i', $key)) {
                 $values[$key] = '[REDACTED]';
             } elseif (is_array($value)) {
                 $values[$key] = self::redact($value);

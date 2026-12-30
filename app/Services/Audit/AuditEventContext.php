@@ -36,6 +36,16 @@ final class AuditEventContext
             ? $subject->getKey()
             : ($subject instanceof Model ? $subject->getAttribute('class_id') : null);
 
+        if ($classId === null && $subject instanceof Model) {
+            $postId = $subject->getAttribute('class_post_id');
+            if ($postId === null && $subject instanceof \App\Models\ClassPostSubmissionAttempt) {
+                $postId = DB::table('class_post_submissions')->where('id', $subject->getAttribute('submission_id'))->value('class_post_id');
+            }
+            if ($postId !== null) {
+                $classId = DB::table('class_posts')->where('id', $postId)->value('class_id');
+            }
+        }
+
         $schoolId = $subject instanceof School
             ? $subject->getKey()
             : ($subject instanceof Model ? $subject->getAttribute('school_id') : null);
@@ -44,6 +54,22 @@ final class AuditEventContext
         }
 
         $schoolId ??= app(TenantContext::class)->getCurrentSchoolId();
+        // The legacy morph ID column is numeric, while faculty IDs are UUIDs.
+        // Preserve the typed subject key without truncation or schema-wide casts.
+        $subjectKey = $subject instanceof Model ? $subject->getKey() : $activity->getAttribute('subject_id');
+        $activity->setAttribute('audit_subject_key', $subjectKey !== null ? (string) $subjectKey : null);
+        if ($subjectKey !== null && ! ctype_digit((string) $subjectKey)) {
+            $activity->setAttribute('subject_id', null);
+        }
+
+        if ($subject instanceof \App\Models\Student
+            || $subject instanceof \App\Models\ClassPost
+            || $subject instanceof \App\Models\ClassPostSubmission
+            || $subject instanceof \App\Models\ClassPostSubmissionAttempt
+            || $subject instanceof \App\Models\ClassComment
+            || $subject instanceof \App\Models\ClassAttendanceRecord) {
+            $activity->attribute_changes = collect(AuditChanges::forDisplay($activity));
+        }
         // Do not guess tenant ownership from the actor's current membership.
         $activity->setAttribute('school_id', $schoolId);
         $activity->setAttribute('audit_class_id', $classId);

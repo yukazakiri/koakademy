@@ -116,7 +116,12 @@ final class QueryAuditLogsTool extends Tool
             $actQuery = AuditAccess::query($user, $school->id)
                 ->when(isset($validated['class_id']), fn ($q) => $q->where('audit_class_id', $validated['class_id']))
                 ->when(isset($validated['subject_type']), fn ($q) => $q->where('subject_type', $validated['subject_type']))
-                ->when(isset($validated['subject_id']), fn ($q) => $q->where('subject_id', $validated['subject_id']))
+                ->when(isset($validated['subject_id']), fn ($q) => $q->where(function ($subject) use ($validated): void {
+                    $subject->where('audit_subject_key', $validated['subject_id']);
+                    if (ctype_digit($validated['subject_id'])) {
+                        $subject->orWhere('subject_id', $validated['subject_id']);
+                    }
+                }))
                 ->when(isset($validated['event']), fn ($q) => $q->where('event', $validated['event']))
                 ->when(isset($validated['from']), fn ($q) => $q->whereDate('created_at', '>=', $validated['from']))
                 ->when(isset($validated['to']), fn ($q) => $q->whereDate('created_at', '<=', $validated['to']));
@@ -136,7 +141,7 @@ final class QueryAuditLogsTool extends Tool
                     'description' => $a->description,
                     'causer_id' => $a->causer_id,
                     'subject_type' => $a->subject_type,
-                    'subject_id' => $a->subject_id,
+                    'subject_id' => $a->getAttribute('audit_subject_key') ?? $a->subject_id,
                     'class_id' => $a->getAttribute('audit_class_id'),
                     'school_id' => $a->getAttribute('school_id'),
                     'request_id' => $a->getAttribute('request_id'),

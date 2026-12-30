@@ -18,6 +18,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class Subject
@@ -42,6 +44,8 @@ use Override;
  */
 final class Subject extends Model
 {
+    use LogsActivity;
+
     use BelongsToSchool;
     use HasFactory;
     use Searchable;
@@ -65,6 +69,29 @@ final class Subject extends Model
         'group',
         'is_credited',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'classification',
+                'code',
+                'title',
+                'units',
+                'lecture',
+                'laboratory',
+                'pre_riquisite',
+                'academic_year',
+                'semester',
+                'course_id',
+                'school_id',
+                'group',
+                'is_credited',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('curriculum_subjects');
+    }
 
     public static function getSubjectsDetailsByYear($subjects, $year)
     {

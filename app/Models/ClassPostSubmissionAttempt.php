@@ -9,9 +9,13 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassPostSubmissionAttempt extends Model
 {
+    use LogsActivity;
+
     use HasFactory;
 
     #[Override]
@@ -29,6 +33,28 @@ final class ClassPostSubmissionAttempt extends Model
         'unsubmitted_at',
         'graded_at',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'submission_id',
+                'attempt_number',
+                'status',
+                'is_late',
+                'points',
+                'rubric_scores',
+                'submitted_at',
+                'unsubmitted_at',
+                'graded_at',
+                'content',
+                'attachments',
+                'feedback',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('class_submission_attempts');
+    }
 
     public function submission(): BelongsTo
     {

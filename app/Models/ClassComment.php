@@ -9,9 +9,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassComment extends Model
 {
+    use LogsActivity;
+
     use HasFactory;
     use SoftDeletes;
 
@@ -24,6 +28,22 @@ final class ClassComment extends Model
         'visibility',
         'body',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_id',
+                'class_post_id',
+                'user_id',
+                'student_id',
+                'visibility',
+                'body',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('class_comments');
+    }
 
     public function class(): BelongsTo
     {

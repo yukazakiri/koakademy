@@ -9,9 +9,13 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 final class ClassGradingConfig extends Model
 {
+    use LogsActivity;
+
     use HasFactory;
 
     #[Override]
@@ -26,6 +30,25 @@ final class ClassGradingConfig extends Model
         'allow_excused',
         'updated_by',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_id',
+                'preset_key',
+                'score_entry_mode',
+                'transmutation_enabled',
+                'transmutation_table',
+                'drop_lowest_enabled',
+                'treat_missing_as_zero',
+                'allow_excused',
+                'updated_by',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('class_grading_config');
+    }
 
     public function class(): BelongsTo
     {

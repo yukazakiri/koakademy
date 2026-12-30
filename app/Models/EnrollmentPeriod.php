@@ -9,6 +9,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Configures registration, late-enrollment, and add/drop windows for a term.
@@ -39,6 +41,8 @@ use Override;
  */
 final class EnrollmentPeriod extends Model
 {
+    use LogsActivity;
+
     use BelongsToSchool;
 
     #[Override]
@@ -66,6 +70,30 @@ final class EnrollmentPeriod extends Model
     /**
      * @return BelongsTo<User, $this>
      */
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'school_id',
+                'school_year',
+                'semester',
+                'regular_starts_at',
+                'regular_ends_at',
+                'late_starts_at',
+                'late_ends_at',
+                'add_drop_deadline_at',
+                'late_fee_amount',
+                'late_fee_label',
+                'auto_apply_late_fee',
+                'enforce_windows',
+                'is_manually_closed',
+                'updated_by',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('enrollment_periods');
+    }
+
     public function updatedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'updated_by');

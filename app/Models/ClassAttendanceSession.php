@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * @property-read Classes $class
@@ -20,6 +22,8 @@ use Override;
  */
 final class ClassAttendanceSession extends Model
 {
+    use LogsActivity;
+
     use HasFactory;
 
     #[Override]
@@ -38,6 +42,26 @@ final class ClassAttendanceSession extends Model
         'no_meeting_reason',
         'summary',
     ];
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'class_id',
+                'schedule_id',
+                'session_date',
+                'starts_at',
+                'ends_at',
+                'taken_by',
+                'topic',
+                'is_locked',
+                'locked_at',
+                'is_no_meeting',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('attendance_sessions');
+    }
 
     public function class(): BelongsTo
     {

@@ -29,6 +29,8 @@ use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Scout\Searchable;
 use Override;
+use Spatie\Activitylog\Models\Concerns\LogsActivity;
+use Spatie\Activitylog\Support\LogOptions;
 
 /**
  * Class Faculty
@@ -51,6 +53,8 @@ use Override;
  */
 final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
 {
+    use LogsActivity;
+
     use BelongsToSchool;
     use HasFactory;
     use HasUuids;
@@ -120,6 +124,26 @@ final class Faculty extends Authenticatable implements FilamentUser, HasAvatar
      *
      * @return array<string, mixed>
      */
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly([
+                'faculty_id_number',
+                'first_name',
+                'last_name',
+                'middle_name',
+                'department_id',
+                'position',
+                'office_hours',
+                'date_employed',
+                'status',
+                'school_id',
+            ])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges()
+            ->useLogName('faculty');
+    }
+
     public function toSearchableArray(): array
     {
         if (config('scout.driver') === 'database') {

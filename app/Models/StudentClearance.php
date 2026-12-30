@@ -38,15 +38,6 @@ final class StudentClearance extends Model implements RecordsActivity
         'cleared_at',
     ];
 
-    public function getActivitylogOptions(): LogOptions
-    {
-        return LogOptions::defaults()
-            ->useLogName('student_clearances')
-            ->logOnly(['student_id', 'academic_year', 'semester', 'is_cleared', 'remarks', 'cleared_by', 'cleared_at'])
-            ->logOnlyDirty()
-            ->dontLogEmptyChanges();
-    }
-
     /**
      * Create a new clearance record for the current semester.
      *
@@ -62,6 +53,15 @@ final class StudentClearance extends Model implements RecordsActivity
             'semester' => $generalSetting->semester,
             'is_cleared' => false,
         ]);
+    }
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->useLogName('student_clearances')
+            ->logOnly(['student_id', 'academic_year', 'semester', 'is_cleared', 'remarks', 'cleared_by', 'cleared_at'])
+            ->logOnlyDirty()
+            ->dontLogEmptyChanges();
     }
 
     /**

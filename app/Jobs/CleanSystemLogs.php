@@ -16,13 +16,13 @@ final class CleanSystemLogs implements ShouldQueue
 {
     use Queueable;
 
+    public const string AUDIT_QUEUE = 'audit-maintenance';
+
     public int $timeout = 60;
 
     public int $tries = 5;
 
     public int $backoff = 15;
-
-    public const string AUDIT_QUEUE = 'audit-maintenance';
 
     public function __construct(public int $runId, public string $source)
     {
@@ -43,7 +43,7 @@ final class CleanSystemLogs implements ShouldQueue
             throw new RuntimeException('Log cleanup source does not match its durable run.');
         }
         if ($this->source === 'activity' && config('activitylog.isolated_retention')
-            && ($this->queue !== self::AUDIT_QUEUE || ! config('activitylog.retention_worker'))) {
+            && ($this->queue !== self::AUDIT_QUEUE || config('activitylog.retention_worker') !== true)) {
             throw new RuntimeException('Activity retention requires the isolated maintenance worker.');
         }
         if (in_array($run->status, ['completed', 'failed'], true)) {

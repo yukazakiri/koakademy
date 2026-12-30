@@ -185,7 +185,6 @@ it('returns only historical selected school evidence through API and MCP', funct
             ->etc());
 });
 
-
 it('captures authorized API student access without recording the search or profile content', function (): void {
     $school = School::factory()->create();
     $admin = User::factory()->create(['role' => UserRole::Admin, 'school_id' => $school->id]);

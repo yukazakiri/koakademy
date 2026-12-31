@@ -10,6 +10,7 @@ use App\Models\ClassEnrollment;
 use App\Models\Classes;
 use App\Models\Course;
 use App\Models\Faculty;
+use App\Models\HelpTicket;
 use App\Models\Schedule;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
@@ -50,7 +51,7 @@ final class GlobalSearchService
     public const int EXPANDED_RESULT_LIMIT = 20;
 
     /** @var list<string> */
-    public const array ADMINISTRATOR_GROUPS = ['students', 'classes', 'users', 'faculty', 'enrollments', 'courses', 'subjects', 'schedule'];
+    public const array ADMINISTRATOR_GROUPS = ['students', 'classes', 'users', 'faculty', 'enrollments', 'courses', 'subjects', 'schedule', 'tickets'];
 
     /** @var list<string> */
     public const array FACULTY_GROUPS = ['classes', 'students'];
@@ -115,9 +116,10 @@ final class GlobalSearchService
     }
 
     /**
+     * @param  list<string>|null  $allowedGroups
      * @return array<string, list<array<string, mixed>>>
      */
-    public function searchAdministrator(?string $query, string $type): array
+    public function searchAdministrator(?string $query, string $type, ?array $allowedGroups = null): array
     {
         $results = $this->emptyPayload(self::ADMINISTRATOR_GROUPS);
 
@@ -125,9 +127,12 @@ final class GlobalSearchService
             return $results;
         }
 
+        $canSearch = static fn (string $group): bool => ($type === 'all' || $type === $group)
+            && ($allowedGroups === null || in_array($group, $allowedGroups, true));
+
         $limit = $this->limitFor($type);
 
-        if ($type === 'all' || $type === 'students') {
+        if ($canSearch('students')) {
             $results['students'] = Student::search($query)
                 ->query($this->administratorStudentScope())
                 ->take($limit)
@@ -137,7 +142,7 @@ final class GlobalSearchService
                 ->all();
         }
 
-        if ($type === 'all' || $type === 'classes') {
+        if ($canSearch('classes')) {
             $results['classes'] = $this->classResults(
                 $query,
                 $limit,
@@ -146,7 +151,7 @@ final class GlobalSearchService
             );
         }
 
-        if ($type === 'all' || $type === 'users') {
+        if ($canSearch('users')) {
             $results['users'] = User::search($query)
                 ->take($limit)
                 ->get()
@@ -155,7 +160,7 @@ final class GlobalSearchService
                 ->all();
         }
 
-        if ($type === 'all' || $type === 'faculty') {
+        if ($canSearch('faculty')) {
             $results['faculty'] = Faculty::search($query)
                 ->take($limit)
                 ->get()
@@ -164,11 +169,11 @@ final class GlobalSearchService
                 ->all();
         }
 
-        if ($type === 'all' || $type === 'enrollments') {
+        if ($canSearch('enrollments')) {
             $results['enrollments'] = $this->administratorEnrollments($query, $limit);
         }
 
-        if ($type === 'all' || $type === 'courses') {
+        if ($canSearch('courses')) {
             $results['courses'] = Course::search($query)
                 ->take($limit)
                 ->get()
@@ -177,7 +182,7 @@ final class GlobalSearchService
                 ->all();
         }
 
-        if ($type === 'all' || $type === 'subjects') {
+        if ($canSearch('subjects')) {
             $results['subjects'] = Subject::search($query)
                 ->query(fn (Builder $builder): Builder => $builder->with('course'))
                 ->take($limit)
@@ -187,11 +192,15 @@ final class GlobalSearchService
                 ->all();
         }
 
-        if ($type === 'all' || $type === 'schedule') {
+        if ($canSearch('schedule')) {
             $results['schedule'] = $this->administratorScheduleQuery($query)
                 ->limit($limit)->get()
                 ->map(fn (Schedule $schedule): array => $this->administratorScheduleRow($schedule))
                 ->values()->all();
+        }
+
+        if ($canSearch('tickets')) {
+            $results['tickets'] = $this->administratorTickets($query, $limit);
         }
 
         return $results;
@@ -235,6 +244,7 @@ final class GlobalSearchService
                 ->through(fn (Subject $subject): array => $this->administratorSubjectRow($subject)),
             'schedule' => $this->administratorScheduleQuery($query)->paginate($perPage)
                 ->through(fn (Schedule $schedule): array => $this->administratorScheduleRow($schedule)),
+            'tickets' => $this->paginateAdministratorTickets($query, $perPage),
             default => $this->emptyPaginator($perPage),
         };
     }
@@ -515,6 +525,73 @@ final class GlobalSearchService
             ->map(fn (StudentEnrollment $enrollment): array => $this->administratorEnrollmentRow($enrollment))
             ->values()
             ->all();
+    }
+
+    /**
+     * @return Builder<HelpTicket>
+     */
+    private function administratorTicketsQuery(string $query): Builder
+    {
+        $like = '%'.mb_strtolower($query).'%';
+
+        return HelpTicket::query()
+            ->with('user:id,name,email')
+            ->withCount('replies')
+            ->where(static function (Builder $nested) use ($like): void {
+                $nested->whereRaw('LOWER(subject) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(message) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(type) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(status) LIKE ?', [$like])
+                    ->orWhereHas('user', static function (Builder $userQuery) use ($like): void {
+                        $userQuery->where(static function (Builder $u) use ($like): void {
+                            $u->whereRaw('LOWER(name) LIKE ?', [$like])
+                                ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
+                        });
+                    });
+            })
+            ->latest('id');
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function administratorTickets(string $query, int $limit): array
+    {
+        return array_values(
+            $this->administratorTicketsQuery($query)
+                ->limit($limit)
+                ->get()
+                ->map(fn (HelpTicket $ticket): array => $this->administratorTicketRow($ticket))
+                ->all(),
+        );
+    }
+
+    /**
+     * @return LengthAwarePaginator<int, array<string, mixed>>
+     */
+    private function paginateAdministratorTickets(string $query, int $perPage): LengthAwarePaginator
+    {
+        return $this->administratorTicketsQuery($query)
+            ->paginate($perPage)
+            ->through(fn (HelpTicket $ticket): array => $this->administratorTicketRow($ticket));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function administratorTicketRow(HelpTicket $ticket): array
+    {
+        return [
+            'id' => $ticket->id,
+            'subject' => (string) $ticket->subject,
+            'status' => (string) ($ticket->status ?? 'open'),
+            'priority' => (string) ($ticket->priority ?? 'normal'),
+            'type' => (string) ($ticket->type ?? 'general'),
+            'reporter_name' => (string) ($ticket->user?->name ?? 'Campus User'),
+            'reporter_email' => (string) ($ticket->user?->email ?? ''),
+            'replies_count' => (int) ($ticket->replies_count ?? 0),
+            'url' => route('administrators.help-tickets.show', $ticket),
+        ];
     }
 
     /**

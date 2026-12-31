@@ -311,7 +311,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
             }
             $invoiceNumber = mb_trim((string) $invoice);
             if ($invoiceNumber === '') {
-                throw new Exception('Invoice number is required.');
+                throw new EnrollmentTransitionException('Invoice number is required.');
             }
 
             if (empty($settlements['tuition_fee'])) {
@@ -343,7 +343,7 @@ final readonly class LegacyEnrollmentWorkflowAdapter
                 $transactionNumber = mb_trim((string) $reference);
 
                 if ($transactionNumber === '') {
-                    throw new Exception('Transaction number is required for '.$separateTransactionFee->fee_name);
+                    throw new EnrollmentTransitionException('Transaction number is required for '.$separateTransactionFee->fee_name.'.');
                 }
 
                 // Create separate transaction for this fee

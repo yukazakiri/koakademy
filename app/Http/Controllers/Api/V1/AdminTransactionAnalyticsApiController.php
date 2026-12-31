@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Dashboards\DashboardContext;
 use App\Dashboards\DashboardRegistry;
+use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Models\FinancialDocumentIssuance;
 use App\Models\GeneralSetting;
@@ -923,7 +924,18 @@ final class AdminTransactionAnalyticsApiController extends Controller
         if (! $user instanceof User) {
             return null;
         }
-        if ($user->role?->canAccessAdminPortal()) {
+        if (
+            ($user->role?->isFinance() ?? false)
+            || in_array($user->role, [
+                UserRole::Developer,
+                UserRole::SuperAdmin,
+                UserRole::Admin,
+                UserRole::President,
+                UserRole::VicePresident,
+            ], true)
+            || $user->can('view_tuition_fees')
+            || $user->can('manage_tuition_fees')
+        ) {
             return $user;
         }
 

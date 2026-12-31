@@ -256,6 +256,8 @@ Route::prefix('v1')->name('api.v1.')->group(function (): void {
         Route::post('/users/{targetUser}/revoke-sessions', [AdminPortalController::class, 'revokeUserSessions'])->whereNumber('targetUser')->name('users.revoke-sessions');
         Route::post('/users/{targetUser}/send-password-reset', [AdminPortalController::class, 'sendPasswordReset'])->whereNumber('targetUser')->name('users.password-reset');
         Route::post('/users/{targetUser}/verify-email', [AdminPortalController::class, 'verifyUserEmail'])->whereNumber('targetUser')->name('users.verify-email');
+        Route::get('/tickets', [AdminPortalController::class, 'tickets'])->name('tickets.index');
+        Route::get('/tickets/{ticket}', [AdminPortalController::class, 'showTicket'])->whereNumber('ticket')->name('tickets.show');
         Route::post('/tickets/{ticket}/reply', [AdminPortalController::class, 'replyTicket'])->whereNumber('ticket')->name('tickets.reply');
         Route::patch('/tickets/{ticket}/status', [AdminPortalController::class, 'updateTicketStatus'])->whereNumber('ticket')->name('tickets.status');
         Route::patch('/feature-toggles', [AdminPortalController::class, 'updateFeatureToggle'])->name('feature-toggles.update');

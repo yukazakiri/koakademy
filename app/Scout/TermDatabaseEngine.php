@@ -71,10 +71,16 @@ final class TermDatabaseEngine extends DatabaseEngine
         $relations = $model->searchableRelations();
 
         foreach ($relations as $relation => $columns) {
+            if ($columns === []) {
+                continue;
+            }
+
             $query->orWhereHas($relation, function (EloquentBuilder $related) use ($columns, $term): void {
-                foreach ($columns as $column) {
-                    $related->orWhere($column, 'like', '%'.$term.'%');
-                }
+                $related->where(function (EloquentBuilder $nested) use ($columns, $term): void {
+                    foreach ($columns as $column) {
+                        $nested->orWhere($column, 'like', '%'.$term.'%');
+                    }
+                });
             });
         }
     }

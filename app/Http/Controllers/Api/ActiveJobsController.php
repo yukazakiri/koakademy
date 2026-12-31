@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api;
 
+use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Jobs\GenerateBulkAssessmentsJob;
 use App\Jobs\GenerateRegulatoryReportExportJob;
 use App\Models\AssessmentExport;
+use App\Models\User;
 use App\Services\AssessmentExportCoordinator;
 use App\Services\AssessmentExportPayloadService;
 use App\Services\TenantContext;
@@ -28,6 +30,18 @@ final class ActiveJobsController extends Controller
     {
         $user = $request->user();
         if ($user === null) {
+            return response()->json(['jobs' => [], 'count' => 0, 'has_active' => false]);
+        }
+
+        if (! $this->canManageExports($user)) {
+            if ($request->is('api/v1/admin/*')) {
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Export job permissions are required.',
+                    'code' => 'FORBIDDEN',
+                ], 403);
+            }
+
             return response()->json(['jobs' => [], 'count' => 0, 'has_active' => false]);
         }
 
@@ -191,13 +205,24 @@ final class ActiveJobsController extends Controller
         $user = $request->user();
         $schoolId = $this->tenants->getCurrentSchoolId();
         abort_unless(
-            $user !== null
-            && $user->canAccessAdminPortal()
+            $user instanceof User
+            && $this->canManageExports($user)
             && (int) $export->user_id === (int) $user->id
             && $schoolId !== null
             && (int) $export->school_id === $schoolId,
             404,
         );
+    }
+
+    private function canManageExports(User $user): bool
+    {
+        return ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [
+                UserRole::Registrar,
+                UserRole::AssistantRegistrar,
+                UserRole::ITSupport,
+            ], true)
+            || ($user->role?->isFinance() ?? false);
     }
 
     private function isRegulatoryExport(AssessmentExport $export): bool

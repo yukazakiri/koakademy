@@ -773,7 +773,7 @@ final class RolesSeeder extends Seeder
     private function getStudentAffairsPermissions(array $all): array
     {
         return $this->filterPermissions($all, [
-            'Student', 'Enrollment', 'Event', 'Announcement',
+            'Student', 'ViewAny:Enrollment', 'View:Enrollment', 'Event', 'Announcement',
             'ViewIdCard', 'VerifyIdCard',
             'ViewClearance', 'ManageClearance',
             'ViewDashboard',

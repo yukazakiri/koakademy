@@ -19,12 +19,12 @@ it('counts the enrollments per month and student type with a single statement', 
 
     $collegeEnrollment = StudentEnrollment::factory()->create([
         'student_id' => $college->id,
-        'created_at' => now()->subMonths(2)->startOfMonth()->addHours(2),
+        'created_at' => now()->startOfMonth()->subMonths(2)->addHours(2),
     ]);
 
     $shsEnrollment = StudentEnrollment::factory()->create([
         'student_id' => $shs->id,
-        'created_at' => now()->subMonth()->startOfMonth()->addHours(2),
+        'created_at' => now()->startOfMonth()->subMonth()->addHours(2),
     ]);
 
     $queries = 0;

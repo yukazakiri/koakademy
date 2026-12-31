@@ -193,15 +193,15 @@ final class StudentEnrollmentByTypeChart extends ChartWidget
 
         switch ($this->filter) {
             case 'last_3_months':
-                $startDate = now()->subMonths(3)->startOfMonth();
+                $startDate = now()->startOfMonth()->subMonths(3);
                 $endDate = now()->endOfMonth();
                 break;
             case 'last_6_months':
-                $startDate = now()->subMonths(6)->startOfMonth();
+                $startDate = now()->startOfMonth()->subMonths(6);
                 $endDate = now()->endOfMonth();
                 break;
             case 'last_12_months':
-                $startDate = now()->subMonths(12)->startOfMonth();
+                $startDate = now()->startOfMonth()->subMonths(12);
                 $endDate = now()->endOfMonth();
                 break;
             case 'this_year':
@@ -209,7 +209,7 @@ final class StudentEnrollmentByTypeChart extends ChartWidget
                 $endDate = now()->endOfYear();
                 break;
             default:
-                $startDate = now()->subMonths(6)->startOfMonth();
+                $startDate = now()->startOfMonth()->subMonths(6);
                 $endDate = now()->endOfMonth();
         }
 

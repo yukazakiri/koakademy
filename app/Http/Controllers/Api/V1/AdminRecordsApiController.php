@@ -80,28 +80,36 @@ final class AdminRecordsApiController extends Controller
             return $this->forbidden();
         }
 
+        $canStudents = $this->canViewStudentDirectory($admin);
+        $canFaculty = $this->canViewFacultyDirectory($admin);
+        $canEnrollments = $this->canViewEnrollments($admin);
+        $canAcademic = $this->hasAcademicOrRegistrarAuthority($admin);
+        $canHolds = $this->canManageHolds($admin);
+        $canFinance = $this->canViewFinance($admin);
+        $canUsers = $this->canViewUsers($admin);
+
         return response()->json([
             'data' => [
                 'counts' => [
-                    'students' => $this->safeCount(static fn (): int => Student::query()->count()),
-                    'faculty' => $this->safeCount(static fn (): int => Faculty::query()->count()),
-                    'departments' => $this->safeCount(static fn (): int => Department::query()->count()),
-                    'courses' => $this->safeCount(static fn (): int => Course::query()->count()),
+                    'students' => $canStudents ? $this->safeCount(static fn (): int => Student::query()->count()) : 0,
+                    'faculty' => $canFaculty ? $this->safeCount(static fn (): int => Faculty::query()->count()) : 0,
+                    'departments' => $canAcademic ? $this->safeCount(static fn (): int => Department::query()->count()) : 0,
+                    'courses' => $canAcademic ? $this->safeCount(static fn (): int => Course::query()->count()) : 0,
                     'rooms' => $this->safeCount(static fn (): int => Room::query()->count()),
                     'events' => $this->safeCount(static fn (): int => Event::query()->count()),
-                    'enrollments' => $this->safeCount(static fn (): int => StudentEnrollment::query()->count()),
-                    'pending_applicants' => $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
+                    'enrollments' => $canEnrollments ? $this->safeCount(static fn (): int => StudentEnrollment::query()->count()) : 0,
+                    'pending_applicants' => $canAcademic ? $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
                         $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
-                    })->count()),
-                    'pending_documents' => $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
+                    })->count()) : 0,
+                    'pending_documents' => $canAcademic ? $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
                         ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
-                        : 0),
-                    'open_credential_requests' => $this->safeCount(static fn (): int => Schema::hasTable('student_credential_requests')
+                        : 0) : 0,
+                    'open_credential_requests' => $canAcademic ? $this->safeCount(static fn (): int => Schema::hasTable('student_credential_requests')
                         ? StudentCredentialRequest::query()->open()->count()
-                        : 0),
-                    'active_holds' => $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count()),
-                    'payments_today' => $this->safeCount(static fn (): int => StudentTransaction::query()->whereDate('created_at', now()->toDateString())->count()),
-                    'users' => $this->safeCount(static fn (): int => User::query()->count()),
+                        : 0) : 0,
+                    'active_holds' => $canHolds ? $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count()) : 0,
+                    'payments_today' => $canFinance ? $this->safeCount(static fn (): int => StudentTransaction::query()->whereDate('created_at', now()->toDateString())->count()) : 0,
+                    'users' => $canUsers ? $this->safeCount(static fn (): int => User::query()->count()) : 0,
                 ],
                 'maintenance_mode' => (bool) (GeneralSetting::query()->first()?->school_portal_maintenance ?? false),
             ],
@@ -111,8 +119,8 @@ final class AdminRecordsApiController extends Controller
     public function faculty(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->canViewFacultyDirectory($admin)) {
+            return $this->forbidden('Academic, registrar, or HR permissions are required to view faculty records.');
         }
 
         $q = mb_trim($request->string('q')->toString());
@@ -194,8 +202,8 @@ final class AdminRecordsApiController extends Controller
     public function departments(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbidden('Academic or registrar administrator permissions are required to view departments.');
         }
 
         $q = mb_trim($request->string('q')->toString());
@@ -328,8 +336,8 @@ final class AdminRecordsApiController extends Controller
     public function courses(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbidden('Academic or registrar administrator permissions are required to view courses.');
         }
 
         $q = mb_trim($request->string('q')->toString());
@@ -467,8 +475,8 @@ final class AdminRecordsApiController extends Controller
     public function enrollments(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->canViewEnrollments($admin)) {
+            return $this->forbidden('Academic, registrar, finance, or enrollment view permissions are required.');
         }
 
         $q = mb_trim($request->string('q')->toString());
@@ -520,8 +528,8 @@ final class AdminRecordsApiController extends Controller
     public function documents(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbidden('Registrar or academic administrator permissions are required to view student documents.');
         }
 
         if (! Schema::hasTable('student_document_records')) {
@@ -622,8 +630,8 @@ final class AdminRecordsApiController extends Controller
     public function holds(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->canManageHolds($admin)) {
+            return $this->forbidden('Hold management permissions are required to view student holds.');
         }
 
         $office = mb_trim($request->string('office')->toString());
@@ -683,8 +691,15 @@ final class AdminRecordsApiController extends Controller
     public function releaseHold(Request $request, StudentHold $hold): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->canManageHolds($admin)) {
+            return $this->forbidden('Hold management permissions are required to release student holds.');
+        }
+
+        if (
+            in_array(mb_strtolower(mb_trim((string) $hold->office)), ['accounting', 'finance', 'bursar', 'cashier'], true)
+            && ! $this->hasFinanceAuthority($admin)
+        ) {
+            return $this->forbidden('Finance or system administrator permissions are required to release financial holds.');
         }
 
         $validated = $request->validate([
@@ -712,8 +727,8 @@ final class AdminRecordsApiController extends Controller
     public function payments(Request $request, TransactionOriginResolver $originResolver): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->canViewFinance($admin)) {
+            return $this->forbidden('Finance permissions are required to view payment records.');
         }
 
         $q = mb_trim($request->string('q')->toString());
@@ -1111,8 +1126,8 @@ final class AdminRecordsApiController extends Controller
     public function studentDetail(Request $request, Student $student): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->canViewStudentDirectory($admin)) {
+            return $this->forbidden('Student directory permissions are required to view student details.');
         }
 
         $data = $this->serializeStudentDetail($student, $admin);
@@ -1471,8 +1486,8 @@ final class AdminRecordsApiController extends Controller
     public function classFormOptions(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbidden('Academic or registrar administrator permissions are required to view class options.');
         }
 
         $courses = Course::query()
@@ -1583,8 +1598,8 @@ final class AdminRecordsApiController extends Controller
     public function classDetail(Request $request, int $classId): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbidden('Academic or registrar administrator permissions are required to view class details.');
         }
 
         $cls = Classes::query()
@@ -1770,8 +1785,8 @@ final class AdminRecordsApiController extends Controller
     public function schedules(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || (! $this->hasAcademicOrRegistrarAuthority($admin) && $admin->role !== UserRole::MaintenanceStaff)) {
+            return $this->forbidden('Academic, registrar, or facility permissions are required to view schedules.');
         }
 
         $rows = $this->querySerializedSchedules(
@@ -1786,8 +1801,8 @@ final class AdminRecordsApiController extends Controller
     public function roomSchedules(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbidden();
+        if (! $admin instanceof User || (! $this->hasAcademicOrRegistrarAuthority($admin) && $admin->role !== UserRole::MaintenanceStaff)) {
+            return $this->forbidden('Academic, registrar, or facility permissions are required to view room schedules.');
         }
 
         $q = mb_trim($request->string('q')->toString());
@@ -3073,6 +3088,79 @@ final class AdminRecordsApiController extends Controller
         }
 
         return null;
+    }
+
+    private function hasAcademicOrRegistrarAuthority(User $user): bool
+    {
+        return ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [UserRole::Registrar, UserRole::AssistantRegistrar], true);
+    }
+
+    private function hasFinanceAuthority(User $user): bool
+    {
+        return ($user->role?->isFinance() ?? false)
+            || in_array($user->role, [
+                UserRole::Developer,
+                UserRole::SuperAdmin,
+                UserRole::Admin,
+                UserRole::President,
+                UserRole::VicePresident,
+            ], true)
+            || $user->can('manage_tuition_fees');
+    }
+
+    private function hasStudentAffairsAuthority(User $user): bool
+    {
+        return in_array($user->role, [
+            UserRole::StudentAffairsOfficer,
+            UserRole::GuidanceCounselor,
+        ], true);
+    }
+
+    private function canViewStudentDirectory(User $user): bool
+    {
+        return $this->hasAcademicOrRegistrarAuthority($user)
+            || $this->hasFinanceAuthority($user)
+            || $this->hasStudentAffairsAuthority($user)
+            || $user->can('ViewAny:Student');
+    }
+
+    private function canViewFacultyDirectory(User $user): bool
+    {
+        return $this->hasAcademicOrRegistrarAuthority($user)
+            || $user->role === UserRole::HRManager;
+    }
+
+    private function canViewEnrollments(User $user): bool
+    {
+        return $this->hasAcademicOrRegistrarAuthority($user)
+            || $this->hasFinanceAuthority($user)
+            || $user->can('ViewAny:Enrollment')
+            || $user->can('ViewAny:StudentEnrollment');
+    }
+
+    private function canManageHolds(User $user): bool
+    {
+        return $this->hasAcademicOrRegistrarAuthority($user)
+            || $this->hasFinanceAuthority($user)
+            || $this->hasStudentAffairsAuthority($user);
+    }
+
+    private function canViewFinance(User $user): bool
+    {
+        return $this->hasFinanceAuthority($user) || $user->can('view_tuition_fees');
+    }
+
+    private function canViewUsers(User $user): bool
+    {
+        return in_array($user->role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::President,
+            UserRole::VicePresident,
+            UserRole::ITSupport,
+        ], true) || ($user->role?->getManageableRoles() ?? []) !== [];
     }
 
     private function forbidden(string $message = 'Administrator access is required.'): JsonResponse

@@ -152,17 +152,18 @@ final class AdminCredentialRequestApiController extends Controller
         }
 
         if (in_array($user->role, [
+            UserRole::Developer,
             UserRole::Admin,
             UserRole::SuperAdmin,
             UserRole::Registrar,
             UserRole::AssistantRegistrar,
             UserRole::President,
             UserRole::VicePresident,
+            UserRole::Dean,
+            UserRole::AssociateDean,
+            UserRole::DepartmentHead,
+            UserRole::ProgramChair,
         ], true)) {
-            return $user;
-        }
-
-        if ($user->role?->canAccessAdminPortal() || $user->can('ViewAny:Student')) {
             return $user;
         }
 

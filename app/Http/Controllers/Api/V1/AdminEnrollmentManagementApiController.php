@@ -3115,12 +3115,15 @@ final class AdminEnrollmentManagementApiController extends Controller
 
         $actionType = (string) ($nextStep['action_type'] ?? 'standard');
         $needsPayment = $actionType === 'cashier_verification';
+        $label = match ($actionType) {
+            'department_verification' => 'Department Verify',
+            'cashier_verification' => 'Cashier Verify',
+            default => (string) ($nextStep['label'] ?? $nextStep['status'] ?? 'Advance'),
+        };
 
         return [[
             'key' => (string) ($nextStep['key'] ?? 'advance'),
-            'label' => $needsPayment
-                ? 'Cashier Verify'
-                : (string) ($nextStep['label'] ?? $nextStep['status'] ?? 'Advance'),
+            'label' => $label,
             'to' => (string) ($nextStep['key'] ?? ''),
             'to_status' => (string) ($nextStep['status'] ?? ''),
             'action_type' => $actionType,

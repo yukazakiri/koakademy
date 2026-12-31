@@ -24,23 +24,33 @@ final class PublicMobileConfigController extends Controller
     ): JsonResponse {
         $general = GeneralSetting::query()->first();
 
-        $name = $this->firstNonEmptyString(
+        $siteNameCandidate = $this->firstNonEmptyString(
             $siteSettings->portal_name,
             $siteSettings->app_name,
             $siteSettings->name,
+        );
+        $generalNameCandidate = $this->firstNonEmptyString(
             $general?->school_portal_title,
             $general?->site_name,
-        ) ?? $siteSettings->getAppName();
+        );
+        $isStockSiteName = $siteNameCandidate !== null
+            && in_array(mb_strtolower($siteNameCandidate), ['koakademy', 'portal'], true);
+        $name = ($isStockSiteName && $generalNameCandidate !== null)
+            ? $generalNameCandidate
+            : ($siteNameCandidate ?? $generalNameCandidate ?? $siteSettings->getAppName());
 
         $rawLogo = $this->firstNonEmptyString(
             $siteSettings->logo,
             $general?->school_portal_logo,
         ) ?? $siteSettings->getLogo();
 
-        $primaryColor = $this->firstNonEmptyString(
-            $siteSettings->theme_color,
-            $general?->theme_color,
-        ) ?? $siteSettings->getThemeColor();
+        $siteColorCandidate = $this->firstNonEmptyString($siteSettings->theme_color);
+        $generalColorCandidate = $this->firstNonEmptyString($general?->theme_color);
+        $isStockSiteColor = $siteColorCandidate !== null
+            && mb_strtolower($siteColorCandidate) === '#0f172a';
+        $primaryColor = ($isStockSiteColor && $generalColorCandidate !== null)
+            ? $generalColorCandidate
+            : ($siteColorCandidate ?? $generalColorCandidate ?? $siteSettings->getThemeColor());
 
         $supportEmail = $this->firstNonEmptyString(
             $siteSettings->support_email,

@@ -33,6 +33,7 @@ use App\Services\AdministratorUserAccessService;
 use App\Services\Auth\PendingMfaChallengeService;
 use App\Services\ClassGradeReleaseStatusService;
 use App\Services\EnrollmentBillingService;
+use App\Services\EnrollmentPipelineService;
 use App\Services\GradeReleaseNotificationService;
 use App\Services\GradeReleaseService;
 use App\Services\OnlineUserPresenceService;
@@ -60,6 +61,19 @@ final class AdminPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
+        $canViewFinance = $this->hasFinanceAuthority($user) || $user->can('view_tuition_fees');
+        $canFinance = $this->hasFinanceAuthority($user);
+        $canEnrollment = $this->hasAcademicOrRegistrarAuthority($user);
+        $canDocument = $canEnrollment;
+        $canClearance = $this->hasClearanceOrHoldAuthority($user);
+        $canTickets = $this->hasTicketAuthority($user);
+        $canUsers = $this->hasUserManagementAuthority($user);
+        $canStudents = $this->hasStudentDirectoryAuthority($user);
+        $canAuditLogs = $this->hasSystemAdminAuthority($user)
+            || $user->role === UserRole::ITSupport
+            || $canEnrollment
+            || $canFinance;
+
         $general = GeneralSetting::query()->first();
         $term = mb_trim(implode(' · ', array_filter([
             $general?->semester,
@@ -73,14 +87,16 @@ final class AdminPortalController extends Controller
         $collectionRate = 0;
         $totalAssessed = 0.0;
         $totalBalance = 0.0;
-        try {
-            $totalAssessed = (float) StudentTuition::query()->sum('overall_tuition');
-            $totalBalance = (float) StudentTuition::query()->sum('total_balance');
-            if ($totalAssessed > 0.0) {
-                $collectionRate = (int) round(max(0.0, min(100.0, (($totalAssessed - $totalBalance) / $totalAssessed) * 100.0)));
+        if ($canViewFinance) {
+            try {
+                $totalAssessed = (float) StudentTuition::query()->sum('overall_tuition');
+                $totalBalance = (float) StudentTuition::query()->sum('total_balance');
+                if ($totalAssessed > 0.0) {
+                    $collectionRate = (int) round(max(0.0, min(100.0, (($totalAssessed - $totalBalance) / $totalAssessed) * 100.0)));
+                }
+            } catch (Throwable) {
+                $collectionRate = 0;
             }
-        } catch (Throwable) {
-            $collectionRate = 0;
         }
         $totalCollected = max(0.0, $totalAssessed - $totalBalance);
 
@@ -176,221 +192,218 @@ final class AdminPortalController extends Controller
 
         // Pending approvals (enrollments + clearances + holds + tuition update requests)
         $approvals = [];
-        try {
-            $pendingEnrollments = PendingEnrollment::query()
-                ->where(static function ($query): void {
-                    $query->whereNull('status')
-                        ->orWhereIn('status', ['pending', 'submitted', 'for_review']);
-                })
-                ->latest()
-                ->limit(10)
-                ->get();
-            foreach ($pendingEnrollments as $idx => $entry) {
-                $fullName = mb_trim(implode(' ', array_filter([
-                    (string) ($entry->first_name ?? ''),
-                    (string) ($entry->last_name ?? ''),
-                ]))) ?: mb_trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant'));
-
-                $approvals[] = [
-                    'id' => 'ENR-'.($entry->getKey() ?? ($idx + 1)),
-                    'student_name' => $fullName,
-                    'student_id' => (string) ($entry->student_id ?? $entry->data['student_id'] ?? $entry->reference_number ?? 'PENDING'),
-                    'program' => (string) ($entry->course_code ?? $entry->data['course_code'] ?? $entry->program ?? 'Enrollment'),
-                    'category' => 'enrollment',
-                    'title' => 'Pending enrollment application',
-                    'detail' => (string) ($entry->remarks ?? $entry->status ?? 'Awaiting registrar review'),
-                    'submitted_at' => $entry->created_at?->diffForHumans() ?? 'Recently',
-                    'urgent' => true,
-                    'status' => 'pending',
-                ];
-            }
-        } catch (Throwable) {
-        }
-
-        try {
-            $clearances = StudentClearance::query()
-                ->with('student:id,student_id,first_name,middle_name,last_name')
-                ->where('is_cleared', false)
-                ->latest()
-                ->limit(10)
-                ->get();
-            foreach ($clearances as $idx => $clearance) {
-                $approvals[] = [
-                    'id' => 'CLR-'.($clearance->getKey() ?? ($idx + 1)),
-                    'student_name' => (string) ($clearance->student?->full_name ?? 'Student #'.($clearance->student_id ?? $idx + 1)),
-                    'student_id' => (string) ($clearance->student?->student_id ?? $clearance->student_id ?? '—'),
-                    'program' => (string) ($clearance->formatted_semester ?: 'Campus Clearance'),
-                    'category' => 'clearance',
-                    'title' => 'Student clearance review',
-                    'detail' => (string) ($clearance->remarks ?? 'Pending office sign-off'),
-                    'submitted_at' => $clearance->created_at?->diffForHumans() ?? 'Recently',
-                    'urgent' => false,
-                    'status' => 'pending',
-                ];
-            }
-        } catch (Throwable) {
-        }
-
-        try {
-            $holds = StudentHold::query()
-                ->with('student:id,student_id,first_name,middle_name,last_name')
-                ->where('status', StudentHold::StatusActive)
-                ->latest('placed_at')
-                ->limit(10)
-                ->get();
-            foreach ($holds as $hold) {
-                $officeLabel = StudentHold::OFFICES[$hold->office] ?? ucfirst((string) $hold->office);
-                $approvals[] = [
-                    'id' => 'HOLD-'.$hold->id,
-                    'student_name' => (string) ($hold->student?->full_name ?? 'Student #'.$hold->student_id),
-                    'student_id' => (string) ($hold->student?->student_id ?? $hold->student_id),
-                    'program' => $officeLabel,
-                    'category' => 'clearance',
-                    'title' => 'Active Hold · '.($hold->title ?: 'Student Hold'),
-                    'detail' => (string) ($hold->reason ?: 'Requires administrative release'),
-                    'submitted_at' => ($hold->placed_at ?? $hold->created_at)?->diffForHumans() ?? 'Recently',
-                    'urgent' => $hold->severity === StudentHold::SeverityBlocking,
-                    'status' => 'pending',
-                ];
-            }
-        } catch (Throwable) {
-        }
-
-        try {
-            $billing = app(EnrollmentBillingService::class);
-            $tuitionRequests = StudentTuitionUpdateRequest::query()
-                ->with([
-                    'student:id,student_id,first_name,middle_name,last_name',
-                    'tuition',
-                    'receipts',
-                    'reviewer:id,name',
-                ])
-                ->whereIn('status', StudentTuitionUpdateRequest::openStatuses())
-                ->latest()
-                ->limit(15)
-                ->get();
-            foreach ($tuitionRequests as $req) {
-                $concernLabel = Str::headline((string) $req->concern_type);
-                $receiptPart = $req->receipt_number ? "OR #{$req->receipt_number} · " : '';
-                $tuition = $req->tuition;
-                if (! $tuition instanceof StudentTuition && $req->student_id) {
-                    $tuition = StudentTuition::query()
-                        ->where('student_id', $req->student_id)
-                        ->where('school_year', $req->school_year)
-                        ->where('semester', (int) $req->semester)
-                        ->latest('id')
-                        ->first();
-                }
-                $overallTuition = $tuition instanceof StudentTuition
-                    ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
-                    : null;
-                $paidBefore = $tuition instanceof StudentTuition ? $billing->totalPaid($tuition) : null;
-                $balanceBefore = $tuition instanceof StudentTuition ? $billing->balanceDue($tuition) : null;
-
-                $approvals[] = [
-                    'id' => 'TUR-'.$req->id,
-                    'student_name' => (string) ($req->student?->full_name ?? 'Student #'.$req->student_id),
-                    'student_id' => (string) ($req->student?->student_id ?? $req->student_id),
-                    'program' => mb_trim("{$req->school_year} · Sem {$req->semester}"),
-                    'category' => 'finance',
-                    'title' => "Tuition Request · {$concernLabel}",
-                    'detail' => mb_trim($receiptPart.(string) ($req->details ?: 'Awaiting finance verification')),
-                    'submitted_at' => $req->created_at?->diffForHumans() ?? 'Recently',
-                    'urgent' => $req->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment,
-                    'status' => 'pending',
-                    'tuition_request' => [
-                        'id' => (int) $req->id,
-                        'concern_type' => (string) $req->concern_type,
-                        'amount' => $req->amount !== null ? (float) $req->amount : null,
-                        'receipt_number' => $req->receipt_number,
-                        'school_year' => (string) $req->school_year,
-                        'semester' => (int) $req->semester,
-                        'request_status' => (string) $req->status,
-                        'reviewer_name' => $req->reviewer?->name,
-                        'overall_tuition' => $overallTuition,
-                        'paid_before' => $paidBefore,
-                        'balance_before' => $balanceBefore,
-                        'receipts' => $req->receipts->map(static fn (StudentTuitionUpdateRequestReceipt $r): array => [
-                            'id' => (int) $r->id,
-                            'receipt_number' => (string) $r->receipt_number,
-                            'amount' => $r->amount !== null ? (float) $r->amount : null,
-                            'file_name' => $r->file_name,
-                            'mime_type' => $r->mime_type,
-                            'image_url' => filled($r->image_path)
-                                ? route('api.v1.student.tuition-update-requests.receipts.show', ['receipt' => $r->id])
-                                : null,
-                        ])->values()->all(),
-                    ],
-                ];
-            }
-        } catch (Throwable) {
-        }
-
-        try {
-            if (Schema::hasTable('student_document_records')) {
-                $pendingDocs = StudentDocumentRecord::query()
-                    ->with('student:id,student_id,first_name,middle_name,last_name')
-                    ->where('status', StudentDocumentRecord::StatusPendingReview)
-                    ->latest('updated_at')
-                    ->limit(15)
+        if ($canEnrollment) {
+            try {
+                $pendingEnrollments = PendingEnrollment::query()
+                    ->where(static function ($query): void {
+                        $query->whereNull('status')
+                            ->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+                    })
+                    ->latest()
+                    ->limit(10)
                     ->get();
-                foreach ($pendingDocs as $doc) {
-                    $docLabel = Str::headline((string) $doc->document_key);
+                foreach ($pendingEnrollments as $idx => $entry) {
+                    $fullName = mb_trim(implode(' ', array_filter([
+                        (string) ($entry->first_name ?? ''),
+                        (string) ($entry->last_name ?? ''),
+                    ]))) ?: mb_trim((string) ($entry->full_name ?? $entry->student_name ?? 'Pending Applicant'));
+
                     $approvals[] = [
-                        'id' => 'DOC-'.$doc->id,
-                        'student_name' => (string) ($doc->student?->full_name ?? 'Student #'.$doc->student_id),
-                        'student_id' => (string) ($doc->student?->student_id ?? $doc->student_id),
-                        'program' => 'Registrar Documents',
-                        'category' => 'document',
-                        'title' => "Document Verification · {$docLabel}",
-                        'detail' => (string) ($doc->file_name ?: 'Uploaded student document awaiting verification'),
-                        'submitted_at' => ($doc->uploaded_at ?? $doc->updated_at)?->diffForHumans() ?? 'Recently',
+                        'id' => 'ENR-'.($entry->getKey() ?? ($idx + 1)),
+                        'student_name' => $fullName,
+                        'student_id' => (string) ($entry->student_id ?? $entry->data['student_id'] ?? $entry->reference_number ?? 'PENDING'),
+                        'program' => (string) ($entry->course_code ?? $entry->data['course_code'] ?? $entry->program ?? 'Enrollment'),
+                        'category' => 'enrollment',
+                        'title' => 'Pending enrollment application',
+                        'detail' => (string) ($entry->remarks ?? $entry->status ?? 'Awaiting registrar review'),
+                        'submitted_at' => $entry->created_at?->diffForHumans() ?? 'Recently',
+                        'urgent' => true,
+                        'status' => 'pending',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if ($canClearance) {
+            try {
+                $clearances = StudentClearance::query()
+                    ->with('student:id,student_id,first_name,middle_name,last_name')
+                    ->where('is_cleared', false)
+                    ->latest()
+                    ->limit(10)
+                    ->get();
+                foreach ($clearances as $idx => $clearance) {
+                    $approvals[] = [
+                        'id' => 'CLR-'.($clearance->getKey() ?? ($idx + 1)),
+                        'student_name' => (string) ($clearance->student?->full_name ?? 'Student #'.($clearance->student_id ?? $idx + 1)),
+                        'student_id' => (string) ($clearance->student?->student_id ?? $clearance->student_id ?? '—'),
+                        'program' => (string) ($clearance->formatted_semester ?: 'Campus Clearance'),
+                        'category' => 'clearance',
+                        'title' => 'Student clearance review',
+                        'detail' => (string) ($clearance->remarks ?? 'Pending office sign-off'),
+                        'submitted_at' => $clearance->created_at?->diffForHumans() ?? 'Recently',
                         'urgent' => false,
                         'status' => 'pending',
                     ];
                 }
+            } catch (Throwable) {
             }
-        } catch (Throwable) {
+
+            try {
+                $holds = StudentHold::query()
+                    ->with('student:id,student_id,first_name,middle_name,last_name')
+                    ->where('status', StudentHold::StatusActive)
+                    ->when(! $canFinance, static fn ($q) => $q->whereNotIn('office', ['accounting', 'finance', 'bursar', 'cashier']))
+                    ->latest('placed_at')
+                    ->limit(10)
+                    ->get();
+                foreach ($holds as $hold) {
+                    $officeLabel = StudentHold::OFFICES[$hold->office] ?? ucfirst((string) $hold->office);
+                    $approvals[] = [
+                        'id' => 'HOLD-'.$hold->id,
+                        'student_name' => (string) ($hold->student?->full_name ?? 'Student #'.$hold->student_id),
+                        'student_id' => (string) ($hold->student?->student_id ?? $hold->student_id),
+                        'program' => $officeLabel,
+                        'category' => 'clearance',
+                        'title' => 'Active Hold · '.($hold->title ?: 'Student Hold'),
+                        'detail' => (string) ($hold->reason ?: 'Requires administrative release'),
+                        'submitted_at' => ($hold->placed_at ?? $hold->created_at)?->diffForHumans() ?? 'Recently',
+                        'urgent' => $hold->severity === StudentHold::SeverityBlocking,
+                        'status' => 'pending',
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if ($canFinance) {
+            try {
+                $billing = app(EnrollmentBillingService::class);
+                $tuitionRequests = StudentTuitionUpdateRequest::query()
+                    ->with([
+                        'student:id,student_id,first_name,middle_name,last_name',
+                        'tuition',
+                        'receipts',
+                        'reviewer:id,name',
+                    ])
+                    ->whereIn('status', StudentTuitionUpdateRequest::openStatuses())
+                    ->latest()
+                    ->limit(15)
+                    ->get();
+                foreach ($tuitionRequests as $req) {
+                    $concernLabel = Str::headline((string) $req->concern_type);
+                    $receiptPart = $req->receipt_number ? "OR #{$req->receipt_number} · " : '';
+                    $tuition = $req->tuition;
+                    if (! $tuition instanceof StudentTuition && $req->student_id) {
+                        $tuition = StudentTuition::query()
+                            ->where('student_id', $req->student_id)
+                            ->where('school_year', $req->school_year)
+                            ->where('semester', (int) $req->semester)
+                            ->latest('id')
+                            ->first();
+                    }
+                    $overallTuition = $tuition instanceof StudentTuition
+                        ? (float) ($tuition->overall_tuition > 0 ? $tuition->overall_tuition : $tuition->total_tuition)
+                        : null;
+                    $paidBefore = $tuition instanceof StudentTuition ? $billing->totalPaid($tuition) : null;
+                    $balanceBefore = $tuition instanceof StudentTuition ? $billing->balanceDue($tuition) : null;
+
+                    $approvals[] = [
+                        'id' => 'TUR-'.$req->id,
+                        'student_name' => (string) ($req->student?->full_name ?? 'Student #'.$req->student_id),
+                        'student_id' => (string) ($req->student?->student_id ?? $req->student_id),
+                        'program' => mb_trim("{$req->school_year} · Sem {$req->semester}"),
+                        'category' => 'finance',
+                        'title' => "Tuition Request · {$concernLabel}",
+                        'detail' => mb_trim($receiptPart.(string) ($req->details ?: 'Awaiting finance verification')),
+                        'submitted_at' => $req->created_at?->diffForHumans() ?? 'Recently',
+                        'urgent' => $req->concern_type === StudentTuitionUpdateRequest::ConcernMissingPayment,
+                        'status' => 'pending',
+                        'tuition_request' => [
+                            'id' => (int) $req->id,
+                            'concern_type' => (string) $req->concern_type,
+                            'amount' => $req->amount !== null ? (float) $req->amount : null,
+                            'receipt_number' => $req->receipt_number,
+                            'school_year' => (string) $req->school_year,
+                            'semester' => (int) $req->semester,
+                            'request_status' => (string) $req->status,
+                            'reviewer_name' => $req->reviewer?->name,
+                            'overall_tuition' => $overallTuition,
+                            'paid_before' => $paidBefore,
+                            'balance_before' => $balanceBefore,
+                            'receipts' => $req->receipts->map(static fn (StudentTuitionUpdateRequestReceipt $r): array => [
+                                'id' => (int) $r->id,
+                                'receipt_number' => (string) $r->receipt_number,
+                                'amount' => $r->amount !== null ? (float) $r->amount : null,
+                                'file_name' => $r->file_name,
+                                'mime_type' => $r->mime_type,
+                                'image_url' => filled($r->image_path)
+                                    ? route('api.v1.student.tuition-update-requests.receipts.show', ['receipt' => $r->id])
+                                    : null,
+                            ])->values()->all(),
+                        ],
+                    ];
+                }
+            } catch (Throwable) {
+            }
+        }
+
+        if ($canDocument) {
+            try {
+                if (Schema::hasTable('student_document_records')) {
+                    $pendingDocs = StudentDocumentRecord::query()
+                        ->with('student:id,student_id,first_name,middle_name,last_name')
+                        ->where('status', StudentDocumentRecord::StatusPendingReview)
+                        ->latest('updated_at')
+                        ->limit(15)
+                        ->get();
+                    foreach ($pendingDocs as $doc) {
+                        $docLabel = Str::headline((string) $doc->document_key);
+                        $approvals[] = [
+                            'id' => 'DOC-'.$doc->id,
+                            'student_name' => (string) ($doc->student?->full_name ?? 'Student #'.$doc->student_id),
+                            'student_id' => (string) ($doc->student?->student_id ?? $doc->student_id),
+                            'program' => 'Registrar Documents',
+                            'category' => 'document',
+                            'title' => "Document Verification · {$docLabel}",
+                            'detail' => (string) ($doc->file_name ?: 'Uploaded student document awaiting verification'),
+                            'submitted_at' => ($doc->uploaded_at ?? $doc->updated_at)?->diffForHumans() ?? 'Recently',
+                            'urgent' => false,
+                            'status' => 'pending',
+                        ];
+                    }
+                }
+            } catch (Throwable) {
+            }
         }
 
         // Managed users list
         $managedUsers = [];
-        try {
-            $users = User::query()->with(['departmentRelation:id,code,name'])->withCount('tokens')->latest('updated_at')->limit(50)->get();
-            foreach ($users as $u) {
-                $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $user);
+        if ($canUsers) {
+            try {
+                $users = User::query()->with(['departmentRelation:id,code,name'])->withCount('tokens')->latest('updated_at')->limit(50)->get();
+                foreach ($users as $u) {
+                    $managedUsers[] = $this->serializeManagedUser($u, $onlineIdLookup, $user);
+                }
+            } catch (Throwable) {
             }
-        } catch (Throwable) {
         }
 
         // Help desk tickets
         $tickets = [];
-        try {
-            $ticketRows = HelpTicket::query()
-                ->with(['user:id,name,email', 'replies.user:id,name'])
-                ->latest()
-                ->limit(30)
-                ->get();
-            foreach ($ticketRows as $ticket) {
-                $tickets[] = [
-                    'id' => (string) $ticket->id,
-                    'subject' => (string) $ticket->subject,
-                    'message' => (string) $ticket->message,
-                    'type' => (string) ($ticket->type ?? 'general'),
-                    'status' => (string) ($ticket->status ?? 'open'),
-                    'priority' => (string) ($ticket->priority ?? 'normal'),
-                    'reporter_name' => (string) ($ticket->user?->name ?? 'Campus User'),
-                    'reporter_email' => (string) ($ticket->user?->email ?? ''),
-                    'created_at' => $ticket->created_at?->diffForHumans() ?? 'Recently',
-                    'replies' => $ticket->replies->map(static fn (HelpTicketReply $reply): array => [
-                        'id' => (string) $reply->id,
-                        'author' => (string) ($reply->user?->name ?? 'Support'),
-                        'message' => (string) $reply->message,
-                        'created_at' => $reply->created_at?->diffForHumans() ?? 'Recently',
-                    ])->values()->all(),
-                ];
+        if ($canTickets) {
+            try {
+                $ticketRows = HelpTicket::query()
+                    ->with(['user:id,name,email', 'replies.user:id,name'])
+                    ->latest()
+                    ->limit(30)
+                    ->get();
+                foreach ($ticketRows as $ticket) {
+                    $tickets[] = $this->serializeTicket($ticket);
+                }
+            } catch (Throwable) {
             }
-        } catch (Throwable) {
         }
 
         // Feature toggles (kill-switches from GeneralSetting)
@@ -434,22 +447,24 @@ final class AdminPortalController extends Controller
         ];
 
         $roster = [];
-        try {
-            $students = Student::query()->with('course:id,code')->latest()->limit(50)->get();
-            foreach ($students as $student) {
-                $roster[] = [
-                    'student_id' => (string) ($student->student_id ?? ''),
-                    'full_name' => (string) ($student->full_name ?? ''),
-                    'email' => (string) ($student->email ?? ''),
-                    'program' => (string) ($student->course?->code ?? $student->student_type ?? 'Student'),
-                    'status' => (string) ($student->status ?? 'verified'),
-                    'note' => mb_trim(implode(' · ', array_filter([
-                        $student->student_type ? (string) $student->student_type : null,
-                        $student->status ? (string) $student->status : 'Active',
-                    ]))),
-                ];
+        if ($canStudents) {
+            try {
+                $students = Student::query()->with('course:id,code')->latest()->limit(50)->get();
+                foreach ($students as $student) {
+                    $roster[] = [
+                        'student_id' => (string) ($student->student_id ?? ''),
+                        'full_name' => (string) ($student->full_name ?? ''),
+                        'email' => (string) ($student->email ?? ''),
+                        'program' => (string) ($student->course?->code ?? $student->student_type ?? 'Student'),
+                        'status' => (string) ($student->status ?? 'verified'),
+                        'note' => mb_trim(implode(' · ', array_filter([
+                            $student->student_type ? (string) $student->student_type : null,
+                            $student->status ? (string) $student->status : 'Active',
+                        ]))),
+                    ];
+                }
+            } catch (Throwable) {
             }
-        } catch (Throwable) {
         }
 
         $broadcasts = [];
@@ -486,25 +501,27 @@ final class AdminPortalController extends Controller
         }
 
         $auditLogs = [];
-        try {
-            if (Schema::hasTable('activity_log')) {
-                $activities = Activity::query()
-                    ->with('causer:id,name')
-                    ->latest('created_at')
-                    ->limit(15)
-                    ->get();
-                foreach ($activities as $activity) {
-                    $auditLogs[] = [
-                        'id' => (string) $activity->id,
-                        'description' => (string) ($activity->description ?: 'System activity'),
-                        'event' => (string) ($activity->event ?? $activity->log_name ?? 'activity'),
-                        'actor' => (string) ($activity->causer?->name ?? 'System'),
-                        'subject' => $activity->subject_type ? class_basename((string) $activity->subject_type).' #'.$activity->subject_id : 'Campus',
-                        'created_at' => $activity->created_at?->diffForHumans() ?? 'Recently',
-                    ];
+        if ($canAuditLogs) {
+            try {
+                if (Schema::hasTable('activity_log')) {
+                    $activities = Activity::query()
+                        ->with('causer:id,name')
+                        ->latest('created_at')
+                        ->limit(15)
+                        ->get();
+                    foreach ($activities as $activity) {
+                        $auditLogs[] = [
+                            'id' => (string) $activity->id,
+                            'description' => (string) ($activity->description ?: 'System activity'),
+                            'event' => (string) ($activity->event ?? $activity->log_name ?? 'activity'),
+                            'actor' => (string) ($activity->causer?->name ?? 'System'),
+                            'subject' => $activity->subject_type ? class_basename((string) $activity->subject_type).' #'.$activity->subject_id : 'Campus',
+                            'created_at' => $activity->created_at?->diffForHumans() ?? 'Recently',
+                        ];
+                    }
                 }
+            } catch (Throwable) {
             }
-        } catch (Throwable) {
         }
 
         $rooms = [];
@@ -560,44 +577,58 @@ final class AdminPortalController extends Controller
         } catch (Throwable) {
         }
 
-        $openTuitionRequestsCount = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
-        $activeHoldsCount = $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count());
+        $openTuitionRequestsCount = $canViewFinance
+            ? $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count())
+            : 0;
+        $activeHoldsCount = $canClearance
+            ? $this->safeCount(static fn (): int => StudentHold::query()
+                ->where('status', StudentHold::StatusActive)
+                ->when(! $canFinance, static fn ($q) => $q->whereNotIn('office', ['accounting', 'finance', 'bursar', 'cashier']))
+                ->count())
+            : 0;
         $activeRoomsCount = collect($rooms)->where('is_active', true)->count();
-        $pendingDocumentsCount = $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
-            ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
-            : 0);
+        $pendingDocumentsCount = $canDocument
+            ? $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
+                ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
+                : 0)
+            : 0;
         $departmentsCount = $this->safeCount(static fn (): int => Department::query()->count());
         $coursesCount = $this->safeCount(static fn (): int => Course::query()->count());
-        $pendingApplicantsCount = $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
-            $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
-        })->count());
+        $pendingApplicantsCount = $canEnrollment
+            ? $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
+                $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+            })->count())
+            : 0;
         $enrolledCount = $this->safeCount(static fn (): int => StudentEnrollment::query()->count());
 
         // Pulse Analytics: 7-day revenue trend (single range query instead of 7 whereDate queries)
         $revenueSeries = [];
-        $revenueByDate = [];
-        try {
-            StudentTransaction::query()
-                ->where('created_at', '>=', $sevenDaysStart)
-                ->get(['amount', 'created_at'])
-                ->each(static function (StudentTransaction $tx) use (&$revenueByDate): void {
-                    if ($tx->created_at === null) {
-                        return;
-                    }
-                    $dateKey = $tx->created_at->toDateString();
-                    $revenueByDate[$dateKey] = ($revenueByDate[$dateKey] ?? 0.0) + (float) ($tx->amount ?? 0);
-                });
-        } catch (Throwable) {
+        $collectedToday = 0.0;
+        if ($canViewFinance) {
             $revenueByDate = [];
+            try {
+                StudentTransaction::query()
+                    ->where('created_at', '>=', $sevenDaysStart)
+                    ->get(['amount', 'created_at'])
+                    ->each(static function (StudentTransaction $tx) use (&$revenueByDate): void {
+                        if ($tx->created_at === null) {
+                            return;
+                        }
+                        $dateKey = $tx->created_at->toDateString();
+                        $revenueByDate[$dateKey] = ($revenueByDate[$dateKey] ?? 0.0) + (float) ($tx->amount ?? 0);
+                    });
+            } catch (Throwable) {
+                $revenueByDate = [];
+            }
+            for ($i = 6; $i >= 0; $i--) {
+                $day = now()->subDays($i);
+                $revenueSeries[] = [
+                    'label' => $day->format('D'),
+                    'value' => round((float) ($revenueByDate[$day->toDateString()] ?? 0.0), 2),
+                ];
+            }
+            $collectedToday = $revenueSeries !== [] ? (float) end($revenueSeries)['value'] : 0.0;
         }
-        for ($i = 6; $i >= 0; $i--) {
-            $day = now()->subDays($i);
-            $revenueSeries[] = [
-                'label' => $day->format('D'),
-                'value' => round((float) ($revenueByDate[$day->toDateString()] ?? 0.0), 2),
-            ];
-        }
-        $collectedToday = $revenueSeries !== [] ? (float) end($revenueSeries)['value'] : 0.0;
 
         $programDistribution = [];
         try {
@@ -625,48 +656,52 @@ final class AdminPortalController extends Controller
         $fullyPaidStudents = 0;
         $partialStudents = 0;
         $unpaidStudents = 0;
-        try {
-            $fullyPaidStudents = (int) StudentTuition::query()->where('total_balance', '<=', 0)->count();
-            $partialStudents = (int) StudentTuition::query()->where('total_balance', '>', 0)->where('paid', '>', 0)->count();
-            $unpaidStudents = (int) StudentTuition::query()->where('total_balance', '>', 0)->where(static function ($q): void {
-                $q->whereNull('paid')->orWhere('paid', '<=', 0);
-            })->count();
-        } catch (Throwable) {
+        if ($canViewFinance) {
+            try {
+                $fullyPaidStudents = (int) StudentTuition::query()->where('total_balance', '<=', 0)->count();
+                $partialStudents = (int) StudentTuition::query()->where('total_balance', '>', 0)->where('paid', '>', 0)->count();
+                $unpaidStudents = (int) StudentTuition::query()->where('total_balance', '>', 0)->where(static function ($q): void {
+                    $q->whereNull('paid')->orWhere('paid', '<=', 0);
+                })->count();
+            } catch (Throwable) {
+            }
         }
 
         // Payment channels mix (last 30 days or all transactions)
         $paymentMethods = [];
-        try {
-            $methodTotals = [];
-            $methodCounts = [];
-            $txRows = StudentTransaction::query()
-                ->with('transaction:id,payment_method')
-                ->latest('id')
-                ->limit(400)
-                ->get();
-            foreach ($txRows as $txRow) {
-                $rawMethod = $txRow->transaction?->payment_method;
-                $label = $rawMethod instanceof BackedEnum
-                    ? Str::headline((string) $rawMethod->value)
-                    : (filled($rawMethod) ? Str::headline((string) $rawMethod) : 'Cash');
-                $amt = (float) ($txRow->amount ?? 0.0);
-                if ($amt <= 0) {
-                    continue;
+        if ($canViewFinance) {
+            try {
+                $methodTotals = [];
+                $methodCounts = [];
+                $txRows = StudentTransaction::query()
+                    ->with('transaction:id,payment_method')
+                    ->latest('id')
+                    ->limit(400)
+                    ->get();
+                foreach ($txRows as $txRow) {
+                    $rawMethod = $txRow->transaction?->payment_method;
+                    $label = $rawMethod instanceof BackedEnum
+                        ? Str::headline((string) $rawMethod->value)
+                        : (filled($rawMethod) ? Str::headline((string) $rawMethod) : 'Cash');
+                    $amt = (float) ($txRow->amount ?? 0.0);
+                    if ($amt <= 0) {
+                        continue;
+                    }
+                    $methodTotals[$label] = ($methodTotals[$label] ?? 0.0) + $amt;
+                    $methodCounts[$label] = ($methodCounts[$label] ?? 0) + 1;
                 }
-                $methodTotals[$label] = ($methodTotals[$label] ?? 0.0) + $amt;
-                $methodCounts[$label] = ($methodCounts[$label] ?? 0) + 1;
+                arsort($methodTotals);
+                $grandTotal = max(0.01, array_sum($methodTotals));
+                foreach (array_slice($methodTotals, 0, 5, true) as $label => $amt) {
+                    $paymentMethods[] = [
+                        'label' => $label,
+                        'amount' => round($amt, 2),
+                        'count' => (int) ($methodCounts[$label] ?? 0),
+                        'percent' => (int) round(($amt / $grandTotal) * 100),
+                    ];
+                }
+            } catch (Throwable) {
             }
-            arsort($methodTotals);
-            $grandTotal = max(0.01, array_sum($methodTotals));
-            foreach (array_slice($methodTotals, 0, 5, true) as $label => $amt) {
-                $paymentMethods[] = [
-                    'label' => $label,
-                    'amount' => round($amt, 2),
-                    'count' => (int) ($methodCounts[$label] ?? 0),
-                    'percent' => (int) round(($amt / $grandTotal) * 100),
-                ];
-            }
-        } catch (Throwable) {
         }
 
         // Student distribution by year level
@@ -789,8 +824,10 @@ final class AdminPortalController extends Controller
         $gateCheckInsToday = $this->safeCount(static fn (): int => Schema::hasTable('campus_gate_logs')
             ? CampusGateLog::query()->whereDate('scanned_at', today())->count()
             : 0);
-        $pendingClearancesCount = $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count());
-        $totalPendingApprovals = $pendingApplicantsCount + $pendingClearancesCount + $activeHoldsCount + $openTuitionRequestsCount + $pendingDocumentsCount;
+        $pendingClearancesCount = $canClearance
+            ? $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count())
+            : 0;
+        $totalPendingApprovals = $pendingApplicantsCount + $pendingClearancesCount + $activeHoldsCount + ($canFinance ? $openTuitionRequestsCount : 0) + $pendingDocumentsCount;
 
         $desk = $this->buildRoleDeskSummary(
             roleValue: (string) ($user->role?->value ?? 'admin'),
@@ -1010,24 +1047,124 @@ final class AdminPortalController extends Controller
                 return response()->json(['error' => true, 'message' => 'Pending enrollment not found.'], 404);
             }
 
-            $entry->status = $decision === 'approved' ? 'approved' : 'returned';
-            $entry->approved_by = $admin->id;
-            $entry->processed_at = now();
-            if ($note !== null) {
-                $entry->remarks = $note;
+            $createdStudentId = null;
+            $createdEnrollmentId = null;
+
+            DB::transaction(function () use ($entry, $decision, $admin, $note, &$createdStudentId, &$createdEnrollmentId): void {
+                $entry->status = $decision === 'approved' ? 'approved' : 'returned';
+                $entry->approved_by = $admin->id;
+                $entry->processed_at = now();
+                if ($note !== null) {
+                    $entry->remarks = $note;
+                }
+                $entry->save();
+
+                if ($decision !== 'approved') {
+                    return;
+                }
+
+                $data = is_array($entry->data) ? $entry->data : [];
+                $firstName = mb_trim((string) ($data['first_name'] ?? ''));
+                $lastName = mb_trim((string) ($data['last_name'] ?? ''));
+                if ($firstName === '' || $lastName === '') {
+                    return;
+                }
+
+                $courseId = null;
+                if (! empty($data['course_id']) && is_numeric($data['course_id'])) {
+                    $courseId = Course::query()->whereKey((int) $data['course_id'])->value('id');
+                }
+                if ($courseId === null && ! empty($data['course_code'])) {
+                    $courseId = Course::query()
+                        ->whereRaw('LOWER(code) = ?', [mb_strtolower(mb_trim((string) $data['course_code']))])
+                        ->value('id');
+                }
+                if ($courseId === null) {
+                    return;
+                }
+
+                $email = isset($data['email']) && mb_trim((string) $data['email']) !== ''
+                    ? mb_trim((string) $data['email'])
+                    : null;
+                $rawStudentNumber = isset($data['student_id']) && is_numeric($data['student_id'])
+                    ? (int) $data['student_id']
+                    : null;
+
+                $student = null;
+                if ($rawStudentNumber !== null && $rawStudentNumber > 0) {
+                    $student = Student::query()->where('student_id', $rawStudentNumber)->first();
+                }
+                if (! $student instanceof Student && $email !== null) {
+                    $student = Student::query()->where('email', $email)->first();
+                }
+                if (! $student instanceof Student) {
+                    $student = Student::query()->create([
+                        'school_id' => $admin->school_id,
+                        'student_id' => $rawStudentNumber,
+                        'first_name' => $firstName,
+                        'middle_name' => isset($data['middle_name']) ? (mb_trim((string) $data['middle_name']) ?: null) : null,
+                        'last_name' => $lastName,
+                        'email' => $email,
+                        'phone' => isset($data['phone']) ? (mb_trim((string) $data['phone']) ?: null) : null,
+                        'birth_date' => ! empty($data['birth_date']) ? (string) $data['birth_date'] : '2000-01-01',
+                        'gender' => ! empty($data['gender']) ? mb_trim((string) $data['gender']) : 'Unspecified',
+                        'course_id' => (int) $courseId,
+                        'academic_year' => max(1, (int) ($data['academic_year'] ?? 1)),
+                        'status' => \App\Enums\StudentStatus::Applicant->value,
+                    ]);
+                }
+
+                $createdStudentId = (int) $student->id;
+
+                $settings = app(\App\Services\GeneralSettingsService::class);
+                $schoolYear = mb_trim((string) ($data['school_year'] ?? '')) ?: $settings->getCurrentSchoolYearString();
+                $semester = isset($data['semester']) && is_numeric($data['semester']) && (int) $data['semester'] > 0
+                    ? (int) $data['semester']
+                    : $settings->getCurrentSemester();
+                $academicYear = max(1, (int) ($data['academic_year'] ?? $student->academic_year ?? 1));
+                $pendingStatus = app(EnrollmentPipelineService::class)->getPendingStatus();
+
+                $enrollment = StudentEnrollment::query()->firstOrCreate(
+                    [
+                        'student_id' => (string) $student->id,
+                        'school_year' => $schoolYear,
+                        'semester' => $semester,
+                    ],
+                    [
+                        'school_id' => $student->school_id ?? $admin->school_id,
+                        'course_id' => (int) $courseId,
+                        'academic_year' => $academicYear,
+                        'status' => $pendingStatus,
+                        'downpayment' => is_numeric($data['downpayment'] ?? null) ? (float) $data['downpayment'] : 0,
+                        'remarks' => $note ?? "Converted from pending enrollment #{$entry->id}",
+                    ],
+                );
+
+                $createdEnrollmentId = (int) $enrollment->id;
+            });
+
+            $responseData = [
+                'id' => "ENR-{$entry->id}",
+                'status' => $decision,
+            ];
+            if ($createdStudentId !== null) {
+                $responseData['student_id'] = (string) $createdStudentId;
             }
-            $entry->save();
+            if ($createdEnrollmentId !== null) {
+                $responseData['student_enrollment_id'] = (string) $createdEnrollmentId;
+            }
 
             return response()->json([
                 'message' => $decision === 'approved' ? 'Enrollment request approved.' : 'Enrollment request returned.',
-                'data' => [
-                    'id' => "ENR-{$entry->id}",
-                    'status' => $decision,
-                ],
+                'data' => $responseData,
             ]);
         }
 
         if ($prefix === 'CLR') {
+            if (! $this->hasClearanceOrHoldAuthority($admin)) {
+                return $this->forbiddenResponse('Clearance management permissions are required to decide clearance requests.');
+            }
+
             $clearance = StudentClearance::query()->find($recordId);
             if (! $clearance instanceof StudentClearance) {
                 return response()->json(['error' => true, 'message' => 'Student clearance record not found.'], 404);
@@ -1052,6 +1189,10 @@ final class AdminPortalController extends Controller
             $hold = StudentHold::query()->find($recordId);
             if (! $hold instanceof StudentHold) {
                 return response()->json(['error' => true, 'message' => 'Student hold not found.'], 404);
+            }
+
+            if (! $this->hasClearanceOrHoldAuthority($admin, (string) $hold->office)) {
+                return $this->forbiddenResponse('Insufficient permissions to decide this student hold.');
             }
 
             if ($decision === 'approved') {
@@ -1210,8 +1351,8 @@ final class AdminPortalController extends Controller
     public function searchUsers(Request $request, OnlineUserPresenceService $presence): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || ! $this->hasUserManagementAuthority($admin)) {
+            return $this->forbiddenResponse('User management permissions are required to browse user accounts.');
         }
 
         $q = mb_trim((string) $request->query('q', ''));
@@ -1633,6 +1774,20 @@ final class AdminPortalController extends Controller
         $perPage = max(10, min(100, (int) $request->query('per_page', 30)));
         $page = max(1, (int) $request->query('page', 1));
 
+        $canEnrollment = $this->hasAcademicOrRegistrarAuthority($admin);
+        $canDocument = $this->hasAcademicOrRegistrarAuthority($admin);
+        $canFinance = $this->hasFinanceAuthority($admin);
+        $canClearance = $this->hasClearanceOrHoldAuthority($admin);
+
+        if (
+            ($category === 'enrollment' && ! $canEnrollment)
+            || ($category === 'document' && ! $canDocument)
+            || ($category === 'finance' && ! $canFinance)
+            || ($category === 'clearance' && ! $canClearance)
+        ) {
+            return $this->forbiddenResponse("You do not have permission to view {$category} approvals.");
+        }
+
         $allItems = [];
         $counts = [
             'enrollment' => 0,
@@ -1641,21 +1796,32 @@ final class AdminPortalController extends Controller
             'document' => 0,
         ];
 
-        $counts['enrollment'] = $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
-            $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
-        })->count());
-        $counts['clearance'] = $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count())
-            + $this->safeCount(static fn (): int => StudentHold::query()->where('status', StudentHold::StatusActive)->count());
-        $counts['finance'] = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
-        $counts['document'] = $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
-            ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
-            : 0);
+        if ($canEnrollment) {
+            $counts['enrollment'] = $this->safeCount(static fn (): int => PendingEnrollment::query()->where(static function ($q): void {
+                $q->whereNull('status')->orWhereIn('status', ['pending', 'submitted', 'for_review']);
+            })->count());
+        }
+        if ($canClearance) {
+            $counts['clearance'] = $this->safeCount(static fn (): int => StudentClearance::query()->where('is_cleared', false)->count())
+                + $this->safeCount(static fn (): int => StudentHold::query()
+                    ->where('status', StudentHold::StatusActive)
+                    ->when(! $canFinance, static fn ($q) => $q->whereNotIn('office', ['accounting', 'finance', 'bursar', 'cashier']))
+                    ->count());
+        }
+        if ($canFinance) {
+            $counts['finance'] = $this->safeCount(static fn (): int => StudentTuitionUpdateRequest::query()->whereIn('status', StudentTuitionUpdateRequest::openStatuses())->count());
+        }
+        if ($canDocument) {
+            $counts['document'] = $this->safeCount(static fn (): int => Schema::hasTable('student_document_records')
+                ? StudentDocumentRecord::query()->where('status', StudentDocumentRecord::StatusPendingReview)->count()
+                : 0);
+        }
 
         $offset = ($page - 1) * $perPage;
         $isSingleTableCategory = in_array($category, ['enrollment', 'finance', 'document'], true);
         $maxFetch = min(2000, $offset + $perPage + 1);
 
-        if (in_array($category, ['all', 'enrollment'], true)) {
+        if ($canEnrollment && in_array($category, ['all', 'enrollment'], true)) {
             try {
                 $enrollmentQuery = PendingEnrollment::query()
                     ->where(static function ($q): void {
@@ -1688,7 +1854,7 @@ final class AdminPortalController extends Controller
             }
         }
 
-        if (in_array($category, ['all', 'clearance'], true)) {
+        if ($canClearance && in_array($category, ['all', 'clearance'], true)) {
             try {
                 $clearances = StudentClearance::query()
                     ->with('student:id,student_id,first_name,middle_name,last_name')
@@ -1718,6 +1884,7 @@ final class AdminPortalController extends Controller
                 $holds = StudentHold::query()
                     ->with('student:id,student_id,first_name,middle_name,last_name')
                     ->where('status', StudentHold::StatusActive)
+                    ->when(! $canFinance, static fn ($q) => $q->whereNotIn('office', ['accounting', 'finance', 'bursar', 'cashier']))
                     ->latest('placed_at')
                     ->limit($maxFetch)
                     ->get();
@@ -1741,7 +1908,7 @@ final class AdminPortalController extends Controller
             }
         }
 
-        if (in_array($category, ['all', 'finance'], true)) {
+        if ($canFinance && in_array($category, ['all', 'finance'], true)) {
             try {
                 $tuitionQuery = StudentTuitionUpdateRequest::query()
                     ->with(['student:id,student_id,first_name,middle_name,last_name', 'tuition', 'receipts', 'reviewer:id,name'])
@@ -1807,7 +1974,7 @@ final class AdminPortalController extends Controller
             }
         }
 
-        if (in_array($category, ['all', 'document'], true) && Schema::hasTable('student_document_records')) {
+        if ($canDocument && in_array($category, ['all', 'document'], true) && Schema::hasTable('student_document_records')) {
             try {
                 $docQuery = StudentDocumentRecord::query()
                     ->with('student:id,student_id,first_name,middle_name,last_name')
@@ -2027,11 +2194,83 @@ final class AdminPortalController extends Controller
         ]);
     }
 
+    public function tickets(Request $request): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User || ! $this->hasTicketAuthority($admin)) {
+            return $this->forbiddenResponse('Support ticket permissions are required to view tickets.');
+        }
+
+        $q = mb_trim((string) $request->query('q', ''));
+        $status = mb_strtolower(mb_trim((string) $request->query('status', '')));
+        $priority = mb_strtolower(mb_trim((string) $request->query('priority', '')));
+        $perPage = max(10, min(100, (int) $request->query('per_page', 30)));
+        $page = max(1, (int) $request->query('page', 1));
+
+        $query = HelpTicket::query()
+            ->with(['user:id,name,email', 'replies.user:id,name'])
+            ->latest('id');
+
+        if ($status !== '' && $status !== 'all') {
+            $query->where('status', $status);
+        }
+
+        if ($priority !== '' && $priority !== 'all') {
+            $query->where('priority', $priority);
+        }
+
+        if ($q !== '') {
+            $like = '%'.mb_strtolower($q).'%';
+            $query->where(static function ($nested) use ($like): void {
+                $nested->whereRaw('LOWER(subject) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(message) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(type) LIKE ?', [$like])
+                    ->orWhereHas('user', static function ($userQuery) use ($like): void {
+                        $userQuery->where(static function ($u) use ($like): void {
+                            $u->whereRaw('LOWER(name) LIKE ?', [$like])
+                                ->orWhereRaw('LOWER(email) LIKE ?', [$like]);
+                        });
+                    });
+            });
+        }
+
+        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+        $items = $paginator->getCollection()
+            ->map(fn (HelpTicket $ticket): array => $this->serializeTicket($ticket))
+            ->values()
+            ->all();
+
+        return response()->json([
+            'data' => $items,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'last_page' => $paginator->lastPage(),
+                'has_more' => $paginator->hasMorePages(),
+            ],
+        ]);
+    }
+
+    public function showTicket(Request $request, HelpTicket $ticket): JsonResponse
+    {
+        $admin = $this->requireAdmin($request);
+        if (! $admin instanceof User || ! $this->hasTicketAuthority($admin)) {
+            return $this->forbiddenResponse('Support ticket permissions are required to view tickets.');
+        }
+
+        $ticket->loadMissing(['user:id,name,email', 'replies.user:id,name']);
+
+        return response()->json([
+            'data' => $this->serializeTicket($ticket),
+        ]);
+    }
+
     public function replyTicket(Request $request, HelpTicket $ticket): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || ! $this->hasTicketAuthority($admin)) {
+            return $this->forbiddenResponse('Support ticket permissions are required to reply to tickets.');
         }
 
         $validated = $request->validate([
@@ -2063,8 +2302,8 @@ final class AdminPortalController extends Controller
     public function updateTicketStatus(Request $request, HelpTicket $ticket): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || ! $this->hasTicketAuthority($admin)) {
+            return $this->forbiddenResponse('Support ticket permissions are required to update ticket status.');
         }
 
         $validated = $request->validate([
@@ -2169,8 +2408,8 @@ final class AdminPortalController extends Controller
     public function searchStudents(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || ! $this->hasStudentDirectoryAuthority($admin)) {
+            return $this->forbiddenResponse('Student directory permissions are required to browse students.');
         }
 
         $q = mb_trim((string) $request->query('q', ''));
@@ -2312,8 +2551,8 @@ final class AdminPortalController extends Controller
     public function placeStudentHold(Request $request, Student $student): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || ! $this->hasClearanceOrHoldAuthority($admin)) {
+            return $this->forbiddenResponse('Hold management permissions are required to place student holds.');
         }
 
         $validated = $request->validate([
@@ -2324,6 +2563,9 @@ final class AdminPortalController extends Controller
         ]);
 
         $office = (string) ($validated['office'] ?? 'registrar');
+        if (! $this->hasClearanceOrHoldAuthority($admin, $office)) {
+            return $this->forbiddenResponse('Finance or system administrator permissions are required to place financial holds.');
+        }
         $severity = (string) ($validated['severity'] ?? StudentHold::SeverityBlocking);
 
         $hold = StudentHold::query()->create([
@@ -2356,8 +2598,8 @@ final class AdminPortalController extends Controller
     public function searchClasses(Request $request): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || (! $this->hasAcademicOrRegistrarAuthority($admin) && $admin->role !== UserRole::MaintenanceStaff)) {
+            return $this->forbiddenResponse('Academic, registrar, or facility permissions are required to view classes.');
         }
 
         $q = mb_trim((string) $request->query('q', ''));
@@ -2522,8 +2764,8 @@ final class AdminPortalController extends Controller
     public function askAssistant(Request $request, OnlineUserPresenceService $presence): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || in_array($admin->role, [UserRole::SecurityGuard, UserRole::MaintenanceStaff], true)) {
+            return $this->forbiddenResponse('Campus AI permissions are required to use the assistant.');
         }
 
         $validated = $request->validate([
@@ -2627,8 +2869,8 @@ final class AdminPortalController extends Controller
     public function gradeReleaseSummary(Request $request, GradeReleaseService $gradeReleases): JsonResponse
     {
         $admin = $this->requireAdmin($request);
-        if (! $admin instanceof User) {
-            return $this->forbiddenResponse();
+        if (! $admin instanceof User || ! $this->hasAcademicOrRegistrarAuthority($admin)) {
+            return $this->forbiddenResponse('Academic or registrar administrator permissions are required to view grade release summaries.');
         }
 
         $q = mb_trim((string) $request->query('q', ''));
@@ -2852,6 +3094,30 @@ final class AdminPortalController extends Controller
                 'is_published' => $skippedCount === 0,
             ],
         ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeTicket(HelpTicket $ticket): array
+    {
+        return [
+            'id' => (string) $ticket->id,
+            'subject' => (string) $ticket->subject,
+            'message' => (string) $ticket->message,
+            'type' => (string) ($ticket->type ?? 'general'),
+            'status' => (string) ($ticket->status ?? 'open'),
+            'priority' => (string) ($ticket->priority ?? 'normal'),
+            'reporter_name' => (string) ($ticket->user?->name ?? 'Campus User'),
+            'reporter_email' => (string) ($ticket->user?->email ?? ''),
+            'created_at' => $ticket->created_at?->diffForHumans() ?? 'Recently',
+            'replies' => $ticket->replies->map(static fn (HelpTicketReply $reply): array => [
+                'id' => (string) $reply->id,
+                'author' => (string) ($reply->user?->name ?? 'Support'),
+                'message' => (string) $reply->message,
+                'created_at' => $reply->created_at?->diffForHumans() ?? 'Recently',
+            ])->values()->all(),
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -3129,16 +3395,69 @@ final class AdminPortalController extends Controller
         return in_array($user->role, $allowed, true) ? $user : null;
     }
 
+    private function hasSystemAdminAuthority(User $user): bool
+    {
+        return in_array($user->role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::President,
+            UserRole::VicePresident,
+        ], true);
+    }
+
+    private function hasStudentAffairsAuthority(User $user): bool
+    {
+        return in_array($user->role, [
+            UserRole::StudentAffairsOfficer,
+            UserRole::GuidanceCounselor,
+        ], true);
+    }
+
+    private function hasTicketAuthority(User $user): bool
+    {
+        return $this->hasSystemAdminAuthority($user)
+            || $user->role === UserRole::ITSupport
+            || $this->hasStudentAffairsAuthority($user)
+            || $this->hasAcademicOrRegistrarAuthority($user)
+            || $this->hasFinanceAuthority($user);
+    }
+
+    private function hasUserManagementAuthority(User $user): bool
+    {
+        return $this->hasSystemAdminAuthority($user)
+            || $user->role === UserRole::ITSupport
+            || ($user->role?->getManageableRoles() ?? []) !== [];
+    }
+
+    private function hasStudentDirectoryAuthority(User $user): bool
+    {
+        return $this->hasSystemAdminAuthority($user)
+            || $this->hasAcademicOrRegistrarAuthority($user)
+            || $this->hasFinanceAuthority($user)
+            || $this->hasStudentAffairsAuthority($user)
+            || $user->can('ViewAny:Student');
+    }
+
+    private function hasClearanceOrHoldAuthority(User $user, ?string $office = null): bool
+    {
+        if ($this->hasSystemAdminAuthority($user)) {
+            return true;
+        }
+
+        if ($office !== null && in_array(mb_strtolower(mb_trim($office)), ['accounting', 'finance', 'bursar', 'cashier'], true)) {
+            return $this->hasFinanceAuthority($user);
+        }
+
+        return $this->hasAcademicOrRegistrarAuthority($user)
+            || $this->hasFinanceAuthority($user)
+            || $this->hasStudentAffairsAuthority($user);
+    }
+
     private function hasFinanceAuthority(User $user): bool
     {
         return ($user->role?->isFinance() ?? false)
-            || in_array($user->role, [
-                UserRole::Developer,
-                UserRole::SuperAdmin,
-                UserRole::Admin,
-                UserRole::President,
-                UserRole::VicePresident,
-            ], true)
+            || $this->hasSystemAdminAuthority($user)
             || $user->can('manage_tuition_fees');
     }
 

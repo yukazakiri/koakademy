@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Enums\UserRole;
 use App\Exceptions\FinancialAuditLockException;
 use App\Models\Student;
 use App\Models\User;
@@ -296,7 +297,10 @@ final class AdministratorStudentDuplicateController extends Controller
             abort(403, 'Authentication required.');
         }
 
-        if (! $user->canAccessAdminPortal()) {
+        $hasAuthority = ($user->role?->isAdministrative() ?? false)
+            || in_array($user->role, [UserRole::Registrar, UserRole::AssistantRegistrar], true);
+
+        if (! $hasAuthority) {
             abort(403, 'You do not have permission to manage duplicate student records.');
         }
 

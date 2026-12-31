@@ -143,7 +143,10 @@ final readonly class EnrollmentWorkflowCoordinator
                 };
 
                 if (! $successful) {
-                    throw new EnrollmentTransitionException('The legacy enrollment step could not be completed.');
+                    $message = ($nextStep['action_type'] ?? 'standard') === 'cashier_verification'
+                        ? 'Cashier verification could not be completed. Provide a valid payment receipt/invoice number or use the payment verification action.'
+                        : 'The legacy enrollment step could not be completed.';
+                    throw new EnrollmentTransitionException($message);
                 }
 
                 $updated = $locked->refresh();

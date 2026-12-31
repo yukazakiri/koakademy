@@ -28,6 +28,13 @@ final class StudentEnrollmentPolicy
         UserRole::Admin,
         UserRole::Registrar,
         UserRole::AssistantRegistrar,
+        UserRole::Dean,
+        UserRole::AssociateDean,
+        UserRole::DepartmentHead,
+        UserRole::ProgramChair,
+        UserRole::Cashier,
+        UserRole::AccountingOfficer,
+        UserRole::BursarOfficer,
     ];
 
     /**

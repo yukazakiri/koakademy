@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Enums\UserRole;
 use App\Http\Controllers\Controller;
 use App\Models\CampusGateLog;
 use App\Models\Classes;
@@ -67,12 +68,33 @@ final class AdminDeltaSyncApiController extends Controller
             ], 403);
         }
 
+        $allowedEntities = $this->allowedEntitiesFor($user);
+        if ($allowedEntities === []) {
+            return response()->json([
+                'error' => true,
+                'message' => 'You do not have permission to sync administrative records.',
+                'code' => 'INSUFFICIENT_AUTHORITY',
+            ], 403);
+        }
+
         $since = $this->parseSince($request->query('since'));
         $isDelta = $since instanceof Carbon;
         // 1-second overlap guarantees concurrent commits within the cursor second are never skipped.
         $cutoff = $since instanceof Carbon ? $since->copy()->subSecond() : null;
 
-        $entities = $this->resolveEntities($request->query('entities'));
+        $requestedEntities = $this->resolveEntities($request->query('entities'));
+        $entities = array_values(array_intersect($requestedEntities, $allowedEntities));
+        if ($entities === []) {
+            if (is_string($request->query('entities')) && mb_trim((string) $request->query('entities')) !== '') {
+                return response()->json([
+                    'error' => true,
+                    'message' => 'Requested sync entities are outside your role scope.',
+                    'code' => 'INSUFFICIENT_AUTHORITY',
+                ], 403);
+            }
+            $entities = $allowedEntities;
+        }
+
         $limit = max(50, min(1000, (int) $request->query('limit', 500)));
         $termFilter = mb_strtolower(mb_trim((string) $request->query('term', 'current')));
         $currentTermOnly = $termFilter !== 'all';
@@ -467,6 +489,42 @@ final class AdminDeltaSyncApiController extends Controller
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function allowedEntitiesFor(User $user): array
+    {
+        $role = $user->role;
+
+        if (in_array($role, [
+            UserRole::Developer,
+            UserRole::SuperAdmin,
+            UserRole::Admin,
+            UserRole::President,
+            UserRole::VicePresident,
+        ], true) || ($role?->isAdministrative() ?? false) || in_array($role, [UserRole::Registrar, UserRole::AssistantRegistrar], true)) {
+            return array_merge(self::SUPPORTED_ENTITIES, self::OPTIONAL_ENTITIES);
+        }
+
+        if ($role === UserRole::HRManager) {
+            return ['faculty'];
+        }
+
+        if ($role?->isFinance() ?? false) {
+            return ['students', 'enrollments', 'holds'];
+        }
+
+        if (in_array($role, [UserRole::StudentAffairsOfficer, UserRole::GuidanceCounselor], true)) {
+            return ['students', 'holds', 'gate_logs'];
+        }
+
+        if ($role === UserRole::SecurityGuard) {
+            return ['gate_logs'];
+        }
+
+        return [];
     }
 
     /**

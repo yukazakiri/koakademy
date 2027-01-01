@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.40.1](https://github.com/yukazakiri/koakademy/compare/v1.40.0...v1.40.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** patch php-diff advisories with version history compatibility ([28f7d99](https://github.com/yukazakiri/koakademy/commit/28f7d99cd7c177a2755c503233bac42bdd01efcc))
+
 ## [1.40.0](https://github.com/yukazakiri/koakademy/compare/v1.39.0...v1.40.0) (2027-01-01)
 
 

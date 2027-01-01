@@ -2238,11 +2238,13 @@ it('queries timetable schedule across rooms, students, and faculty via MCP', fun
         'last_name' => 'Hopper',
         'faculty_id_number' => 'FAC-402',
     ]);
+    // Match the same configured default term the MCP query will resolve.
+    $settings = app(GeneralSettingsService::class);
     $class = Classes::factory()->create([
         'subject_code' => 'CS402',
         'section' => 'BSCS-4A',
-        'school_year' => '2026-2027',
-        'semester' => 1,
+        'school_year' => str_replace(' ', '', $settings->getSystemDefaultSchoolYearString()),
+        'semester' => $settings->getSystemDefaultSemester(),
         'room_id' => $room->id,
         'faculty_id' => $faculty->id,
     ]);

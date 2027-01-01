@@ -455,6 +455,14 @@ it('falls back to the configured duration without inventing missing term dates',
         ->toBe(['starts_at' => null, 'ends_at' => null]);
 
     [$user, $faculty] = calendarFeedFacultyUser();
+    // Keep the selected academic year fixed independently of the real clock,
+    // without supplying calendar boundaries that this fallback test omits.
+    UserSetting::query()->create([
+        'user_id' => $user->id,
+        'school_year_start' => 2026,
+        'semester' => 1,
+    ]);
+
     $class = calendarFeedClass($faculty, 'Undated Subject');
     calendarFeedSchedule($class, 'Monday', '08:00', '09:00');
 

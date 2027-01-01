@@ -231,6 +231,14 @@ it('preserves local class times across spring and autumn DST transitions in Amer
 });
 
 it('handles non-DST Asia/Manila and UTC calendar feeds accurately including COUNT windows', function (): void {
+    // Explicit academic selection keeps the COUNT-window test independent
+    // of the server's calendar year while leaving school dates unset.
+    App\Models\UserSetting::query()->create([
+        'user_id' => $this->user->id,
+        'school_year_start' => 2026,
+        'semester' => 1,
+    ]);
+
     $faculty = App\Models\Faculty::factory()->create(['email' => $this->user->email]);
     $subject = App\Models\Subject::factory()->create(['title' => 'Timezone Math', 'code' => 'TZM101']);
     $class = App\Models\Classes::factory()->create([

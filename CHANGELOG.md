@@ -3,6 +3,8 @@
 ## [1.40.0](https://github.com/yukazakiri/koakademy/compare/v1.39.0...v1.40.0) (2027-01-01)
 
 
+**Upgrade note:** Existing installations that have not yet applied `2026_12_28_000001_harden_lms_class_posts_and_submissions` must follow the [LMS publication maintenance window](https://github.com/yukazakiri/koakademy/blob/207e02dce8c861c643d10a33def56228b61ccc3f/docs/src/content/docs/self-hosting/deployment.mdx#lms-publication-maintenance-window), including a verified restorable backup and draining all old writers. This also applies when skipping v1.39.0. Do not perform a start-first rolling update or an image-only rollback: older replicas may expose previously hidden drafts, and the migration cannot restore overwritten legacy statuses.
+
 ### Features
 
 * **api:** mobile productivity platform, faculty portal, FCM channel & hardening ([#868](https://github.com/yukazakiri/koakademy/issues/868)) ([a7175e6](https://github.com/yukazakiri/koakademy/commit/a7175e645588cadddfb24299cc7c04784832d2f1))

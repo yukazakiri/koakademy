@@ -132,6 +132,75 @@
         }
     },
     "repositories": {
+        "versionable-php-diff-compat": {
+            "type": "package",
+            "package": {
+                "name": "overtrue/laravel-versionable",
+                "version": "v6.0.1",
+                "source": {
+                    "type": "git",
+                    "url": "https://github.com/overtrue/laravel-versionable.git",
+                    "reference": "98ab95bd35e3e66c6bb0e9037fc439016b21f506"
+                },
+                "dist": {
+                    "type": "zip",
+                    "url": "https://api.github.com/repos/overtrue/laravel-versionable/zipball/98ab95bd35e3e66c6bb0e9037fc439016b21f506",
+                    "reference": "98ab95bd35e3e66c6bb0e9037fc439016b21f506",
+                    "shasum": ""
+                },
+                "require": {
+                    "doctrine/dbal": "^3.8|^4.0",
+                    "jfcherng/php-diff": "^7.0.5",
+                    "laravel/framework": "^13.0",
+                    "php": "^8.3"
+                },
+                "require-dev": {
+                    "brainmaestro/composer-git-hooks": "dev-master",
+                    "laravel/pint": "^1.29",
+                    "mockery/mockery": "^1.6.10",
+                    "orchestra/testbench": "^11.0",
+                    "phpunit/phpunit": "^12.0"
+                },
+                "type": "library",
+                "extra": {
+                    "hooks": {
+                        "pre-push": [
+                            "composer test"
+                        ],
+                        "pre-commit": [
+                            "composer check-style",
+                            "composer test"
+                        ]
+                    },
+                    "laravel": {
+                        "providers": [
+                            "Overtrue\\LaravelVersionable\\ServiceProvider"
+                        ]
+                    }
+                },
+                "autoload": {
+                    "psr-4": {
+                        "Overtrue\\LaravelVersionable\\": "./src"
+                    }
+                },
+                "notification-url": "https://packagist.org/downloads/",
+                "license": [
+                    "MIT"
+                ],
+                "description": "Make Laravel model versionable.",
+                "support": {
+                    "issues": "https://github.com/overtrue/laravel-versionable/issues",
+                    "source": "https://github.com/overtrue/laravel-versionable/tree/v6.0.1"
+                },
+                "funding": [
+                    {
+                        "url": "https://github.com/overtrue",
+                        "type": "github"
+                    }
+                ],
+                "time": "2026-10-07T06:15:00+00:00"
+            }
+        },
         "extension-starter": {
             "type": "path",
             "url": "extensions/starter",

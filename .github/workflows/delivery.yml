@@ -310,7 +310,7 @@ jobs:
     steps:
       - name: Create or update the reviewed release PR
         id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           target-branch: master
@@ -335,14 +335,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up patched PHP and Composer
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: "8.5.12"
           coverage: none
           tools: composer:v2
 
       - name: Set up patched Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 

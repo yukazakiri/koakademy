@@ -6,7 +6,7 @@
 
 KoAkademy is an open-source, self-hosted student information system for colleges and universities. It brings enrollment, classes, grades, and tuition into one application, starting with Philippine higher-education workflows.
 
-[Explore the project](#what-is-koakademy) · [Run it locally](#try-koakademy-locally) · [View the architecture](#under-the-hood) · [Contribute](#join-the-community)
+[Website](https://koakademy.koamishin.com/) · [Try Android](#choose-your-experience) · [Run it locally](#try-koakademy-locally) · [Documentation](https://koakademy.koamishin.com/koakademy/) · [Contribute](#join-the-community)
 
 [![CI](https://github.com/yukazakiri/koakademy/actions/workflows/ci.yml/badge.svg)](https://github.com/yukazakiri/koakademy/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/yukazakiri/koakademy?sort=semver)](https://github.com/yukazakiri/koakademy/releases)
@@ -21,6 +21,17 @@ KoAkademy is an open-source, self-hosted student information system for colleges
 
 > [!WARNING]
 > **Beta. Use at your own risk.** KoAkademy is available to install and try. Start with test data, and review the [known audit findings](https://github.com/yukazakiri/koakademy/issues/440) before using it with real records. If something breaks or a workflow doesn’t fit your school, [open an issue](https://github.com/yukazakiri/koakademy/issues). For security concerns, follow [SECURITY.md](SECURITY.md).
+
+## Choose your experience
+
+| I'm here to… | Start with |
+| --- | --- |
+| **See what students and faculty experience** | [KoAkademy Mobile for Android](https://github.com/koamishin/koakademy-mobile/releases/latest). Choose the built-in preview campus and use the [synthetic preview accounts](https://github.com/koamishin/koakademy-mobile#preview-demo-accounts-when-not-connected-to-a-live-server); no school account or server is needed. |
+| **Evaluate or host the school system** | [Installation and deployment guides](https://koakademy.koamishin.com/koakademy/self-hosting/installation/) or [run a local development instance](#try-koakademy-locally). Start with fictional data; check the available assets for your chosen server release before installing. |
+| **Explore the native Windows administrative client** | [KoAkademy Desktop](https://github.com/koamishin/koakademy-desktop), with [Windows releases](https://github.com/koamishin/koakademy-desktop/releases/latest). Requires a compatible KoAkademy server and authorized account. |
+| **Contribute or ask a question** | [Contributing guide](CONTRIBUTING.md), [issues](https://github.com/yukazakiri/koakademy/issues), or [discussions](https://github.com/yukazakiri/koakademy/discussions). Report security issues privately using [SECURITY.md](SECURITY.md). |
+
+The Android preview is a local, synthetic-data experience, not a public web demo of a real school.
 
 ## What is KoAkademy?
 

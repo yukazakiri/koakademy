@@ -240,3 +240,32 @@ it('restores the dropped indexes on rollback', function (): void {
         }
     }
 });
+
+it('removes only redundant campus gate log indexes and restores them on rollback', function (): void {
+    $migration = require base_path('database/migrations/2027_01_01_000001_drop_redundant_campus_gate_log_indexes.php');
+
+    foreach (['school_id', 'student_id'] as $column) {
+        expect(Schema::hasIndex('campus_gate_logs', 'campus_gate_logs_'.$column.'_index'))->toBeFalse()
+            ->and(Schema::hasIndex('campus_gate_logs', [$column, 'scanned_at']))->toBeTrue();
+    }
+
+    expect(Schema::hasIndex('campus_gate_logs', 'campus_gate_logs_student_number_index'))->toBeTrue()
+        ->and(Schema::hasIndex('campus_gate_logs', 'campus_gate_logs_scanned_at_index'))->toBeTrue()
+        ->and(Schema::hasIndex('campus_gate_logs', 'campus_gate_logs_client_scan_id_unique', 'unique'))->toBeTrue();
+
+    $migration->down();
+    $migration->down();
+
+    foreach (['school_id', 'student_id'] as $column) {
+        expect(Schema::hasIndex('campus_gate_logs', 'campus_gate_logs_'.$column.'_index'))->toBeTrue()
+            ->and(Schema::hasIndex('campus_gate_logs', [$column, 'scanned_at']))->toBeTrue();
+    }
+
+    $migration->up();
+    $migration->up();
+
+    foreach (['school_id', 'student_id'] as $column) {
+        expect(Schema::hasIndex('campus_gate_logs', 'campus_gate_logs_'.$column.'_index'))->toBeFalse()
+            ->and(Schema::hasIndex('campus_gate_logs', [$column, 'scanned_at']))->toBeTrue();
+    }
+});

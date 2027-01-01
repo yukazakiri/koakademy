@@ -409,11 +409,13 @@ it('resolves room, student, and faculty schedules via QueryTimetableScheduleTool
         'last_name' => 'Turing',
         'faculty_id_number' => 'FAC-101',
     ]);
+    // The room/faculty lookups default to the configured academic period.
+    $settings = app(App\Services\GeneralSettingsService::class);
     $class = App\Models\Classes::factory()->create([
         'subject_code' => 'CS101',
         'section' => 'BSCS-1A',
-        'school_year' => '2026-2027',
-        'semester' => 1,
+        'school_year' => str_replace(' ', '', $settings->getSystemDefaultSchoolYearString()),
+        'semester' => $settings->getSystemDefaultSemester(),
         'room_id' => $room->id,
         'faculty_id' => $faculty->id,
     ]);
